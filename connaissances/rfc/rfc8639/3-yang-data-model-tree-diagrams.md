@@ -1,0 +1,13 @@
+---
+rfc: 8639
+section: "3. YANG Data Model Tree Diagrams"
+titre: "YANG Data Model Tree Diagrams"
+nso_version: "6.7"
+---
+
+
+# 3. YANG Data Model Tree Diagrams
+
+This section contains tree diagrams for nodes defined in Section 4.
+For tree diagrams of subscription state change notifications, see
+Section 2.7.  For the tree diagrams for the RPCs, see Section 2.4.
