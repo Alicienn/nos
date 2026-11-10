@@ -568,8 +568,8 @@ impl Eq for Difference {}
 ///
 /// Erreurs : `SchemaDifferent { attendu: empreinte de a, trouve: empreinte de b }`. Les nœuds
 /// marqués « défaut » comptent comme des nœuds ordinaires. Complexité : O(n log n) sur le nombre de
-/// nœuds ; pour une liste `ordered-by user`, O((n + m) · D) où D est le nombre d'entrées déplacées,
-/// créées ou supprimées. L'algorithme de plus longue sous-suite commune est libre ; le nombre de
+/// nœuds ; pour une liste `ordered-by user`, O((n + m) · log(n + m)) (départage B1, voir
+/// `trouver_plsc`). L'algorithme de plus longue sous-suite commune est libre ; le nombre de
 /// `Deplace` est imposé par I10.
 ///
 /// ```no_run
