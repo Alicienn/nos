@@ -131,6 +131,11 @@ fn dans_enfant(test: &str) -> Result<Identifiants, Output> {
     Err(ok(sortie, "lancement du test enfant"))
 }
 
+/// L'enfant a réussi et a bien exécuté exactement un test (un filtre qui ne trouve rien échoue).
+fn reussi(sortie: &Output) -> bool {
+    sortie.status.success() && String::from_utf8_lossy(&sortie.stdout).contains("1 passed")
+}
+
 /// Texte de diagnostic d'un enfant.
 fn texte(sortie: &Output) -> String {
     format!(
@@ -290,6 +295,57 @@ async fn inventaire_nom_en_double() {
     );
 }
 
+// exigence: NSO-DEVICE-ARBRE-03, NSO-DEVICE-ARBRE-04
+#[tokio::test(flavor = "multi_thread")]
+async fn inventaire_champs_invalides() {
+    let magasin = ok(Magasin::en_memoire(), "magasin");
+    let inventaire = Inventaire::sur(&magasin);
+    let mut cas: Vec<(&str, Equipement)> = Vec::new();
+    let mut sans_hote = equipement("r1");
+    sans_hote.hote = String::new();
+    cas.push(("hôte vide", sans_hote));
+    cas.push(("port 0", equipement("r1").avec_port(0)));
+    for variable in ["", "1abc", "a-b", "a b"] {
+        let mut e = equipement("r1");
+        e.identifiants = SourceIdentifiants::Environnement {
+            utilisateur: variable.to_owned(),
+            mot_de_passe: VAR_MOT_DE_PASSE.to_owned(),
+        };
+        cas.push(("variable d'utilisateur invalide", e));
+        let mut e = equipement("r1");
+        e.identifiants = SourceIdentifiants::Environnement {
+            utilisateur: VAR_UTILISATEUR.to_owned(),
+            mot_de_passe: variable.to_owned(),
+        };
+        cas.push(("variable de mot de passe invalide", e));
+    }
+    for (nom, e) in cas {
+        match inventaire.ajouter(e.clone(), &profils(), "alice", horodatage(1)) {
+            Err(ErreurEquipement::InventaireInvalide { raison }) => {
+                assert!(
+                    raison.contains("r1"),
+                    "{nom} : la raison nomme l'équipement : {raison}"
+                );
+            }
+            autre => panic!("{nom} ({e:?}) : InventaireInvalide attendue, reçu {autre:?}"),
+        }
+        assert!(e.valider().is_err(), "{nom}");
+    }
+    assert!(ok(inventaire.lister(), "lister").is_empty());
+    assert_eq!(
+        ok(magasin.dernier_commit(), "dernier"),
+        None,
+        "rien n'est écrit"
+    );
+    // les noms de variables valides (lettre ou `_`, puis lettres, chiffres, `_`) sont acceptés
+    let mut valide = equipement("r2");
+    valide.identifiants = SourceIdentifiants::Environnement {
+        utilisateur: "_u1".to_owned(),
+        mot_de_passe: "MDP_2".to_owned(),
+    };
+    assert!(valide.valider().is_ok());
+}
+
 // exigence: NSO-DEVICE-ARBRE-05
 #[tokio::test(flavor = "multi_thread")]
 async fn inventaire_profil_inconnu() {
@@ -394,7 +450,7 @@ async fn inventaire_secret_jamais_stocke() {
     let ids = match dans_enfant("inventaire_secret_jamais_stocke") {
         Ok(ids) => ids,
         Err(sortie) => {
-            assert!(sortie.status.success(), "{}", texte(&sortie));
+            assert!(reussi(&sortie), "{}", texte(&sortie));
             return;
         }
     };
@@ -439,7 +495,7 @@ async fn inventaire_variable_absente() {
     let ids = match dans_enfant("inventaire_variable_absente") {
         Ok(ids) => ids,
         Err(sortie) => {
-            assert!(sortie.status.success(), "{}", texte(&sortie));
+            assert!(reussi(&sortie), "{}", texte(&sortie));
             return;
         }
     };
@@ -504,7 +560,7 @@ async fn inventaire_secret_jamais_affiche() {
     let ids = match dans_enfant("inventaire_secret_jamais_affiche") {
         Ok(ids) => ids,
         Err(sortie) => {
-            assert!(sortie.status.success(), "{}", texte(&sortie));
+            assert!(reussi(&sortie), "{}", texte(&sortie));
             return;
         }
     };

@@ -35,14 +35,18 @@ use nos_connect::schemas::CacheSchemas;
 use nos_data::arbre::{ArbreDonnees, IdDatastore};
 use nos_data::chemin::CheminDonnees;
 use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
+use nos_data::diff::diff;
 use nos_devices::erreurs::ErreurEquipement;
 use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants, decoder_fiche};
 use nos_devices::synchro::{
     RapportSynchro, charger_modeles, synchroniser_depuis, synchroniser_sur_session,
 };
+use nos_store::erreurs::ErreurStockage;
 use nos_store::format::ChangementEnregistre;
 use nos_store::historique::FiltreJournal;
-use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
+use nos_store::moteur::{
+    ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+};
 use nos_testkit::sim_netconf::{
     Authentification as AuthSim, ConfigSimulateur, ModuleYang, PoigneeSimulateur, Sens, Simulateur,
 };
@@ -167,6 +171,11 @@ fn dans_enfant(test: &str) -> Result<Identifiants, Output> {
     Err(ok(sortie, "lancement du test enfant"))
 }
 
+/// L'enfant a réussi et a bien exécuté exactement un test (un filtre qui ne trouve rien échoue).
+fn reussi(sortie: &Output) -> bool {
+    sortie.status.success() && String::from_utf8_lossy(&sortie.stdout).contains("1 passed")
+}
+
 /// Texte de diagnostic d'un enfant.
 fn texte(sortie: &Output) -> String {
     format!(
@@ -235,8 +244,12 @@ fn config_b() -> NoeudXml {
 }
 
 fn schema() -> Arc<ContexteYang> {
+    schema_de(MODULE_YANG)
+}
+
+fn schema_de(texte: &str) -> Arc<ContexteYang> {
     let constructeur = ok(
-        ConstructeurContexte::nouveau().ajouter_module_texte(MODULE_YANG, FormatSource::Yang),
+        ConstructeurContexte::nouveau().ajouter_module_texte(texte, FormatSource::Yang),
         "module de test",
     );
     Arc::new(ok(constructeur.compiler(), "compilation du module"))
@@ -284,6 +297,18 @@ fn fichiers(dossier: &Path, sortie: &mut Vec<PathBuf>) {
             }
         }
     }
+}
+
+/// Octets des racines `conf` de la config courante du simulateur (réponse d'un `get-config`).
+fn octets_conf(banc: &Banc) -> Vec<u8> {
+    let racine = banc.sim.config(Datastore::Running);
+    racine
+        .enfants
+        .iter()
+        .filter(|e| e.nom == "conf")
+        .map(|e| e.serialiser())
+        .collect::<String>()
+        .into_bytes()
 }
 
 /// État observable du magasin pour `r1`.
@@ -458,15 +483,18 @@ impl Banc {
 }
 
 /// Doublure de session : renvoie une réponse imposée au `get-config`.
-struct Doublure {
+struct Doublure<'a> {
     capacites: Capacites,
     reponse: Result<Vec<u8>, ErreurConnexion>,
     filtres: Arc<Mutex<Vec<Option<Filtre>>>>,
+    /// Action exécutée au `get-config`, avant la réponse (écriture concurrente dans le magasin).
+    pendant_lecture: Option<Box<dyn Fn() + Send + 'a>>,
 }
 
-impl Doublure {
-    fn nouvelle(banc: &Banc, reponse: Result<Vec<u8>, ErreurConnexion>) -> Doublure {
+impl Doublure<'_> {
+    fn nouvelle(banc: &Banc, reponse: Result<Vec<u8>, ErreurConnexion>) -> Doublure<'static> {
         Doublure {
+            pendant_lecture: None,
             capacites: ok(
                 Capacites::depuis_uris(&banc.sim.capacites()),
                 "capacités du simulateur",
@@ -477,7 +505,7 @@ impl Doublure {
     }
 }
 
-impl SessionEquipement for Doublure {
+impl SessionEquipement for Doublure<'_> {
     fn capacites(&self) -> &Capacites {
         &self.capacites
     }
@@ -495,6 +523,9 @@ impl SessionEquipement for Doublure {
         _source: IdDatastore,
         filtre: Option<&Filtre>,
     ) -> Result<Vec<u8>, ErreurConnexion> {
+        if let Some(action) = &self.pendant_lecture {
+            action();
+        }
         if let Ok(mut filtres) = self.filtres.lock() {
             filtres.push(filtre.cloned());
         }
@@ -546,6 +577,25 @@ impl SessionEquipement for Doublure {
     async fn fermer(self) -> Result<(), ErreurConnexion> {
         Ok(())
     }
+}
+
+/// Nombre de `close-session` reçus par le simulateur.
+fn nb_close_session(sim: &PoigneeSimulateur) -> usize {
+    sim.journal()
+        .iter()
+        .filter(|m| matches!(m.sens, Sens::Recu) && m.xml.contains("close-session"))
+        .count()
+}
+
+/// Attend que le simulateur ait reçu au moins `n` `close-session`.
+async fn attendre_close_session(sim: &PoigneeSimulateur, n: usize) -> bool {
+    for _ in 0..100 {
+        if nb_close_session(sim) >= n {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    nb_close_session(sim) >= n
 }
 
 /// Attend que le simulateur n'ait plus de session ouverte (la fermeture arrive de façon asynchrone).
@@ -634,7 +684,10 @@ async fn synchro_racines_du_profil() {
     let requete = &recus[0];
     assert!(requete.contains("filter"), "le get-config porte un filtre");
     assert!(requete.contains("subtree"));
-    assert!(requete.contains("conf"), "filtre sur la racine du profil");
+    assert!(
+        requete.contains("<conf xmlns=\"urn:nos:wp121t\""),
+        "filtre sur la racine du profil"
+    );
     assert!(
         !requete.contains("autre"),
         "la racine hors profil n'est pas demandée"
@@ -722,7 +775,7 @@ async fn synchro_equipement_injoignable() {
     let ids = match dans_enfant("synchro_equipement_injoignable") {
         Ok(ids) => ids,
         Err(sortie) => {
-            assert!(sortie.status.success(), "{}", texte(&sortie));
+            assert!(reussi(&sortie), "{}", texte(&sortie));
             return;
         }
     };
@@ -785,11 +838,12 @@ async fn synchro_reponse_illisible() {
     let banc = Banc::nouveau(config_a()).await;
     ok(banc.synchroniser("alice").await, "synchronisation initiale");
     let avant = banc.etat();
+    let reglages = banc.reglages();
 
-    // XML mal formé : la balise ouvrante `conf` est fermée par `nom`
+    // 1. le client rend un fragment qui n'est pas du XML bien formé (la balise `conf` est fermée
+    //    par `nom`) : le décodage échoue, `Donnees`
     let illisible = format!("<conf xmlns=\"{NS}\"><nom>x</conf>").into_bytes();
     let mut doublure = Doublure::nouvelle(&banc, Ok(illisible));
-    let reglages = banc.reglages();
     let resultat = synchroniser_sur_session(
         &mut doublure,
         &banc.equipement(),
@@ -801,13 +855,164 @@ async fn synchro_reponse_illisible() {
     )
     .await;
     match resultat {
-        Err(
-            ErreurEquipement::Donnees { equipement, .. }
-            | ErreurEquipement::Connexion { equipement, .. },
-        ) => assert_eq!(equipement.as_str(), "r1"),
-        autre => panic!("erreur de lecture attendue, reçu {autre:?}"),
+        Err(ErreurEquipement::Donnees { equipement, .. }) => {
+            assert_eq!(equipement.as_str(), "r1");
+        }
+        autre => panic!("Donnees attendue, reçu {autre:?}"),
     }
-    assert!(banc.etat() == avant, "copie et historique inchangés");
+    assert!(banc.etat() == avant, "rien n'est écrit (XML mal formé)");
+
+    // 2. le client signale lui-même une réponse illisible ou une trame cassée : `Connexion`
+    let cassees = [
+        ErreurConnexion::XmlInvalide {
+            raison: "réponse sans <data>".to_owned(),
+        },
+        ErreurConnexion::TrameInvalide {
+            raison: "taille de morceau nulle".to_owned(),
+        },
+    ];
+    for cassee in cassees {
+        let mut doublure = Doublure::nouvelle(&banc, Err(cassee.clone()));
+        let resultat = synchroniser_sur_session(
+            &mut doublure,
+            &banc.equipement(),
+            Some(&reglages),
+            &banc.schema,
+            &banc.magasin,
+            "alice",
+            banc.horodatage(),
+        )
+        .await;
+        match resultat {
+            Err(ErreurEquipement::Connexion { equipement, .. }) => {
+                assert_eq!(equipement.as_str(), "r1", "cause : {cassee:?}");
+            }
+            autre => panic!("Connexion attendue pour {cassee:?}, reçu {autre:?}"),
+        }
+        assert!(banc.etat() == avant, "rien n'est écrit ({cassee:?})");
+    }
+}
+
+// exigence: NSO-DEVICE-SYNCFROM-01
+#[tokio::test(flavor = "multi_thread")]
+async fn synchro_base_obsolete() {
+    let banc = Banc::nouveau(config_a()).await;
+    ok(banc.synchroniser("alice").await, "synchronisation initiale");
+    let (version, copie) = present(banc.etat().copie, "copie");
+    let id = banc.id();
+
+    // une autre écriture modifie la copie pendant la lecture de l'équipement
+    let ecrit = AtomicU64::new(0);
+    let ecriture = || {
+        let mut modifiee = copie.clone();
+        ok(
+            modifiee.definir_texte(&chemin("/nos-wp121t:conf/nom"), "modifie-ailleurs"),
+            "modification concurrente",
+        );
+        let difference = ok(diff(&copie, &modifiee), "différence");
+        let numero = ok(
+            banc.magasin.valider_commit(NouveauCommit {
+                auteur: "bob".to_owned(),
+                message: "écriture concurrente".to_owned(),
+                horodatage: banc.horodatage(),
+                changements: vec![ChangementEquipement::Config {
+                    equipement: id.clone(),
+                    base: Some(version),
+                    difference,
+                }],
+            }),
+            "commit concurrent",
+        );
+        ecrit.store(numero.0, Ordering::SeqCst);
+    };
+    let octets = octets_conf(&banc);
+    let mut doublure = Doublure::nouvelle(&banc, Ok(octets));
+    doublure.pendant_lecture = Some(Box::new(ecriture));
+    let reglages = banc.reglages();
+    let avant = banc.etat();
+    let resultat = synchroniser_sur_session(
+        &mut doublure,
+        &banc.equipement(),
+        Some(&reglages),
+        &banc.schema,
+        &banc.magasin,
+        "alice",
+        banc.horodatage(),
+    )
+    .await;
+    drop(doublure);
+    match resultat {
+        Err(ErreurEquipement::Stockage {
+            equipement, source, ..
+        }) => {
+            assert_eq!(equipement.as_str(), "r1");
+            assert!(
+                matches!(source, ErreurStockage::BaseObsolete { .. }),
+                "source : {source:?}"
+            );
+        }
+        autre => panic!("Stockage(BaseObsolete) attendue, reçu {autre:?}"),
+    }
+    // le seul commit en plus est celui de l'écriture concurrente
+    let apres = banc.etat();
+    let numero = ecrit.load(Ordering::SeqCst);
+    assert!(numero > 0, "l'écriture concurrente a eu lieu");
+    assert_eq!(apres.dernier, Some(NumeroCommit(numero)));
+    assert_eq!(apres.commits, avant.commits + 1);
+}
+
+// exigence: NSO-DEVICE-SYNCFROM-01
+#[tokio::test(flavor = "multi_thread")]
+async fn synchro_schema_incompatible() {
+    let banc = Banc::nouveau(config_a()).await;
+    // la copie est écrite avec un autre jeu de modèles (une feuille de plus)
+    let autre_texte = MODULE_YANG.replace(
+        "leaf nom { type string; }\n    list interface",
+        "leaf nom { type string; }\n    leaf extra { type string; }\n    list interface",
+    );
+    assert_ne!(autre_texte, MODULE_YANG);
+    let autre = schema_de(&autre_texte);
+    assert!(autre.empreinte() != banc.schema.empreinte());
+    let vide = ArbreDonnees::nouveau(Arc::clone(&autre));
+    let mut plein = ArbreDonnees::nouveau(Arc::clone(&autre));
+    ok(
+        plein.definir_texte(&chemin("/nos-wp121t:conf/nom"), "ancien"),
+        "arbre de l'autre schéma",
+    );
+    ok(
+        banc.magasin.valider_commit(NouveauCommit {
+            auteur: "bob".to_owned(),
+            message: "copie d'un autre jeu de modèles".to_owned(),
+            horodatage: banc.horodatage(),
+            changements: vec![ChangementEquipement::Config {
+                equipement: banc.id(),
+                base: None,
+                difference: ok(diff(&vide, &plein), "différence"),
+            }],
+        }),
+        "commit",
+    );
+    let dernier = ok(banc.magasin.dernier_commit(), "dernier");
+    let commits = ok(banc.magasin.journal(&FiltreJournal::default()), "journal").len();
+
+    match banc.synchroniser("alice").await.map_err(|e| *e) {
+        Err(ErreurEquipement::Stockage {
+            equipement, source, ..
+        }) => {
+            assert_eq!(equipement.as_str(), "r1");
+            assert!(
+                matches!(source, ErreurStockage::SchemaIncompatible { .. }),
+                "source : {source:?}"
+            );
+        }
+        autre => panic!("Stockage(SchemaIncompatible) attendue, reçu {autre:?}"),
+    }
+    // refus : rien n'est converti ni remplacé
+    assert_eq!(ok(banc.magasin.dernier_commit(), "dernier"), dernier);
+    assert_eq!(
+        ok(banc.magasin.journal(&FiltreJournal::default()), "journal").len(),
+        commits
+    );
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-03
@@ -1088,7 +1293,7 @@ async fn synchro_ferme_la_session() {
     let ids = match dans_enfant("synchro_ferme_la_session") {
         Ok(ids) => ids,
         Err(sortie) => {
-            assert!(sortie.status.success(), "{}", texte(&sortie));
+            assert!(reussi(&sortie), "{}", texte(&sortie));
             return;
         }
     };
@@ -1113,6 +1318,10 @@ async fn synchro_ferme_la_session() {
         attendre_fermeture(&banc.sim).await,
         "session fermée après le succès"
     );
+    assert!(
+        attendre_close_session(&banc.sim, 1).await,
+        "close-session reçu après le succès"
+    );
     assert!(present(banc.copie(), "copie") == attendu(&banc.schema, &banc.sim));
 
     // erreur : la session est aussi fermée
@@ -1134,5 +1343,9 @@ async fn synchro_ferme_la_session() {
     assert!(
         attendre_fermeture(&banc.sim).await,
         "session fermée après l'erreur"
+    );
+    assert!(
+        attendre_close_session(&banc.sim, 2).await,
+        "close-session reçu après l'erreur"
     );
 }
