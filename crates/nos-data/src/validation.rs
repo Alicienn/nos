@@ -443,13 +443,15 @@ fn erreur_donnees_vers_erreur_validation(
             genre: GenreValidation::NoeudInconnu,
             message: format!("le nœud '{chemin_noeud}' n'existe pas dans le nouveau schéma"),
         },
-        ErreurDonnees::ClesManquantes { chemin, cles } => ErreurValidation {
-            chemin,
-            genre: GenreValidation::CleManquante {
-                nom: cles.into_iter().next().unwrap_or_default(),
-            },
-            message: format!("clé manquante pour {chemin_noeud}"),
-        },
+        ErreurDonnees::ClesManquantes { chemin, cles } => {
+            let premiere_cle = cles.first().cloned().unwrap_or_default();
+            let cles_str = cles.join(", ");
+            ErreurValidation {
+                chemin,
+                genre: GenreValidation::CleManquante { nom: premiere_cle },
+                message: format!("clé(s) manquante(s) [{cles_str}] pour {chemin_noeud}"),
+            }
+        }
         ErreurDonnees::NoeudNonConfig { chemin } => ErreurValidation {
             chemin,
             genre: GenreValidation::NoeudNonConfig,
@@ -461,23 +463,9 @@ fn erreur_donnees_vers_erreur_validation(
                 .cloned()
                 .unwrap_or_else(|| chemin_noeud.clone());
             let msg = autre.to_string();
-            let genre = if let Some(txt) = valeur_opt {
-                GenreValidation::ValeurInvalide {
-                    valeur: txt.to_owned(),
-                    raison: msg.clone(),
-                }
-            } else {
-                match &autre {
-                    ErreurDonnees::CheminInconnu { .. } => GenreValidation::NoeudInconnu,
-                    ErreurDonnees::ClesManquantes { cles, .. } => GenreValidation::CleManquante {
-                        nom: cles.first().cloned().unwrap_or_default(),
-                    },
-                    ErreurDonnees::NoeudNonConfig { .. } => GenreValidation::NoeudNonConfig,
-                    _ => GenreValidation::ValeurInvalide {
-                        valeur: String::new(),
-                        raison: msg.clone(),
-                    },
-                }
+            let genre = GenreValidation::ValeurInvalide {
+                valeur: valeur_opt.unwrap_or_default().to_owned(),
+                raison: msg.clone(),
             };
             ErreurValidation {
                 chemin: ch,
@@ -841,7 +829,7 @@ mod tests {
 
         let e2 = ErreurDonnees::ClesManquantes {
             chemin: ch.clone(),
-            cles: vec!["id".to_string()],
+            cles: vec!["id".to_string(), "vrf".to_string()],
         };
         let ev2 = erreur_donnees_vers_erreur_validation(e2, &ch, None);
         assert_eq!(
@@ -850,6 +838,7 @@ mod tests {
                 nom: "id".to_string()
             }
         );
+        assert!(ev2.message.contains("id") && ev2.message.contains("vrf"));
 
         let e3 = ErreurDonnees::NoeudNonConfig { chemin: ch.clone() };
         let ev3 = erreur_donnees_vers_erreur_validation(e3, &ch, None);
