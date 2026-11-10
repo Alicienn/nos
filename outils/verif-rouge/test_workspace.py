@@ -17,7 +17,7 @@ PERMISES = {
     "tokio", "yang3", "russh", "quick-xml", "axum", "rustls", "tonic", "prost", "tonic-build", "redb", "rocksdb",
     "openraft", "tracing", "tracing-subscriber", "opentelemetry", "prometheus", "thiserror", "anyhow", "serde",
     "serde_json", "yaml_serde", "sha2", "aes-gcm", "argon2", "x509-parser", "rcgen", "tar", "flate2", "gix",
-    "proptest", "criterion",
+    "proptest", "criterion", "hyper", "opentelemetry-otlp", "tracing-opentelemetry",
 }
 TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
@@ -114,8 +114,9 @@ def test_suivi():
     # exigence: BRIEF-TECH-9
     for c in CRATES:
         assert "tracing" in deps(c), c
-    for d in ("opentelemetry", "prometheus", "tracing-subscriber"):
+    for d in ("opentelemetry", "opentelemetry-otlp", "tracing-opentelemetry", "prometheus", "tracing-subscriber"):
         assert d in deps("nos-server"), d
+    assert "hyper" in deps("nos-testkit")
 
 
 def test_outils_test():
