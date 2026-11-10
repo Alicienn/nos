@@ -1,1 +1,180 @@
-//! Erreurs typées de nos-store.
+//! Erreurs typées de `nos-store` (définitives pour J1).
+//!
+//! Toutes les fonctions faillibles du module M3 rendent une [`ErreurStockage`]. Les messages disent
+//! quel équipement, quel commit et pourquoi (brief, « Rust »). Une erreur de `redb` n'est jamais
+//! convertie en `panic!` et aucun type de `redb` n'apparaît ici : elle devient
+//! [`ErreurStockage::Moteur`], [`ErreurStockage::Io`] ou [`ErreurStockage::EspaceInsuffisant`]. Un
+//! octet lu sur disque qui n'a pas le format attendu devient [`ErreurStockage::Corrompu`], jamais
+//! un `panic!`.
+//!
+//! Les variantes portent des champs publics pour que les appelants (et les tests) puissent les
+//! reconnaître avec `matches!`. L'énumération n'est volontairement pas `#[non_exhaustive]` : toute
+//! variante ajoutée plus tard (WP202, WP801) est une modification de contrat relue par un humain.
+//! Elle ne dérive que `Debug` : `ErreurDonnees` (WP102) n'est pas forcément comparable.
+//!
+//! ```
+//! use nos_store::erreurs::ErreurStockage;
+//!
+//! let e = ErreurStockage::FormatInconnu { trouvee: 7, attendue: 1 };
+//! assert_eq!(
+//!     e.to_string(),
+//!     "format de stockage inconnu : version 7 trouvée, version 1 attendue"
+//! );
+//! ```
+
+use std::path::PathBuf;
+
+use nos_data::erreurs::ErreurDonnees;
+use nos_yang::contexte::EmpreinteSchema;
+use thiserror::Error;
+
+use crate::moteur::{IdEquipement, NumeroCommit};
+
+/// Écrit `aucune` quand il n'y a pas de version, le numéro sinon (aide de formatage des messages).
+fn texte_version(version: &Option<NumeroCommit>) -> String {
+    match version {
+        Some(n) => format!("{n}"),
+        None => "aucune".to_owned(),
+    }
+}
+
+/// Erreur du module M3 (`nos-store`).
+///
+/// Chaque variante dit **quel équipement ou quel commit**, et **pourquoi**. Le tableau donne, pour
+/// chaque variante, quand elle est rendue (la proposition de contrat WP103 le détaille fonction par
+/// fonction).
+///
+/// | Variante | Rendue quand |
+/// |---|---|
+/// | `Io` | le fichier ne s'ouvre pas, ne se crée pas, ne se lit pas |
+/// | `Moteur` | `redb` refuse une opération (verrou pris par un autre processus, transaction rompue…) |
+/// | `Corrompu` | des octets lus ne respectent pas le format (somme de contrôle, longueur, index) |
+/// | `FormatInconnu` | la version de format du fichier n'est pas `VERSION_FORMAT` |
+/// | `BaseObsolete` | la config a changé depuis la version sur laquelle le commit s'appuie |
+/// | `EquipementInconnu` | un changement de config vise un équipement sans fiche |
+/// | `CommitInconnu` | un numéro de commit n'existe pas dans le journal |
+/// | `SchemaIncompatible` | la config enregistrée l'a été avec un autre jeu de modèles YANG |
+/// | `SchemaAbsent` | un schéma nécessaire pour relire le journal n'est pas fourni |
+/// | `IdentifiantInvalide` | un identifiant d'équipement, un auteur… ne respecte pas les règles |
+/// | `EspaceInsuffisant` | le disque est plein, ou une entrée dépasse la taille permise par le format |
+/// | `Donnees` | une opération de `nos-data` (application d'une différence, décodage) échoue |
+///
+/// ```
+/// use nos_store::erreurs::ErreurStockage;
+/// use nos_store::moteur::NumeroCommit;
+///
+/// let e = ErreurStockage::CommitInconnu { numero: NumeroCommit(42) };
+/// assert_eq!(e.to_string(), "le commit 42 n'existe pas dans le journal");
+/// ```
+#[derive(Debug, Error)]
+pub enum ErreurStockage {
+    /// Erreur du système de fichiers (ouverture, création, lecture). `chemin` est le chemin tel
+    /// que l'appelant l'a donné.
+    #[error("erreur d'entrée-sortie sur {} : {message}", .chemin.display())]
+    Io {
+        /// Fichier concerné.
+        chemin: PathBuf,
+        /// Message du système, en clair.
+        message: String,
+    },
+
+    /// Erreur du moteur `redb`, traduite en texte (aucun type de `redb` ne sort du contrat).
+    #[error("erreur du moteur de stockage : {message}")]
+    Moteur {
+        /// Message du moteur, en clair.
+        message: String,
+    },
+
+    /// Des octets lus sur disque ne respectent pas le format de stockage.
+    #[error("stockage corrompu (table {table}, clé {cle}) : {raison}")]
+    Corrompu {
+        /// Nom de la table (`journal`, `configs`, `fiches`, `meta`, `versions`).
+        table: String,
+        /// Clé de l'enregistrement, en clair (index du journal, identifiant d'équipement…).
+        cle: String,
+        /// Ce qui ne va pas (somme de contrôle fausse, longueur annoncée trop grande, index non
+        /// consécutif…).
+        raison: String,
+    },
+
+    /// La version de format du fichier n'est pas celle que ce code sait lire.
+    #[error("format de stockage inconnu : version {trouvee} trouvée, version {attendue} attendue")]
+    FormatInconnu {
+        /// Version écrite dans le fichier.
+        trouvee: u16,
+        /// Version que ce code sait lire (`VERSION_FORMAT`).
+        attendue: u16,
+    },
+
+    /// Concurrence optimiste : la config de l'équipement n'est plus à la version sur laquelle le
+    /// commit s'appuyait.
+    #[error(
+        "équipement {equipement} : base obsolète (le commit s'appuie sur la version {}, la config est à la version {})",
+        texte_version(.attendue),
+        texte_version(.actuelle)
+    )]
+    BaseObsolete {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Version donnée par l'appelant (`None` : il croyait qu'il n'y avait pas de config).
+        attendue: Option<NumeroCommit>,
+        /// Version réellement courante (`None` : pas de config).
+        actuelle: Option<NumeroCommit>,
+    },
+
+    /// Un changement de config vise un équipement qui n'a pas de fiche d'inventaire.
+    #[error("équipement {equipement} : inconnu du stockage (aucune fiche d'inventaire)")]
+    EquipementInconnu {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+    },
+
+    /// Le numéro de commit demandé n'existe pas dans le journal.
+    #[error("le commit {numero} n'existe pas dans le journal")]
+    CommitInconnu {
+        /// Numéro demandé.
+        numero: NumeroCommit,
+    },
+
+    /// La config enregistrée l'a été avec un autre jeu de modèles YANG que celui demandé.
+    /// L'appelant convertit avec `nos_data::validation::revalider_dans`.
+    #[error(
+        "équipement {equipement} : schéma incompatible (config enregistrée avec l'empreinte {enregistree}, schéma demandé {demandee})"
+    )]
+    SchemaIncompatible {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Empreinte du schéma avec lequel la config a été écrite.
+        enregistree: EmpreinteSchema,
+        /// Empreinte du schéma que l'appelant a fourni.
+        demandee: EmpreinteSchema,
+    },
+
+    /// Un schéma nécessaire pour décoder une entrée du journal n'a pas été fourni par le
+    /// `FournisseurSchemas`.
+    #[error("schéma absent : aucun contexte YANG disponible pour l'empreinte {empreinte}")]
+    SchemaAbsent {
+        /// Empreinte demandée.
+        empreinte: EmpreinteSchema,
+    },
+
+    /// Un identifiant (équipement, auteur d'un commit…) ne respecte pas les règles du contrat.
+    #[error("identifiant invalide {valeur:?} : {raison}")]
+    IdentifiantInvalide {
+        /// Valeur refusée, telle que reçue.
+        valeur: String,
+        /// Règle non respectée.
+        raison: String,
+    },
+
+    /// Le disque est plein, ou une entrée de journal dépasse la taille maximale du format (4 Gio).
+    #[error("espace insuffisant : {message}")]
+    EspaceInsuffisant {
+        /// Explication en clair.
+        message: String,
+    },
+
+    /// Une opération de `nos-data` (application d'une différence, décodage d'un arbre) a échoué.
+    #[error("erreur sur les données : {0}")]
+    Donnees(#[from] ErreurDonnees),
+}
