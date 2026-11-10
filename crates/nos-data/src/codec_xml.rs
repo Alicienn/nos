@@ -41,8 +41,12 @@
 //!   `Inconnus::Ignorer`). Attribut inconnu : `AttributInconnu` (ou ignoré avec `Ignorer`) ; les
 //!   déclarations `xmlns` sont toujours permises.
 //! - Texte d'une feuille pris tel quel, sans suppression d'espaces. Texte non blanc dans un
-//!   conteneur ou une liste, ou éléments dans une feuille : `GenreIncompatible`. Blancs entre
-//!   éléments ignorés.
+//!   conteneur ou une liste, ou élément enfant ouvert dans une feuille ou liste de feuilles :
+//!   `GenreIncompatible`. Ordre des contrôles : lorsqu'un élément enfant s'ouvre sous un parent
+//!   de genre feuille ou liste de feuilles, l'incompatibilité de genre (`GenreIncompatible`) est
+//!   contrôlée et rejetée en priorité, avant même la vérification de l'espace de noms de l'enfant
+//!   (y compris si son espace de noms est inconnu ou si l'option `Inconnus::Ignorer` est active).
+//!   Blancs entre éléments ignorés.
 //! - Valeur invalide : `ValeurInvalide`. Entrée de liste sans toutes ses clés : `ClesManquantes`.
 //!   Clés acceptées à n'importe quelle place dans l'entrée. Même nœud deux fois (feuille, conteneur,
 //!   entrée de même clés, entrée de liste de feuilles de même valeur) : `ElementDuplique`. Nœuds de
@@ -3054,6 +3058,7 @@ pub fn encoder_edition_xml(
 mod tests {
     use super::*;
 
+    // exigence: BRIEF-TEST-3
     #[test]
     fn test_table_prefixes_portee() {
         let mut s = SuiviEspaces::default();
@@ -3083,6 +3088,7 @@ mod tests {
         assert_eq!(s.resoudre_prefixe("p"), None);
     }
 
+    // exigence: RFC7950-9.1-MUST-2
     #[test]
     fn test_echappement_texte_et_attribut() {
         let brut = "a & b < c > d \" e ' f \r\n";
@@ -3093,6 +3099,7 @@ mod tests {
         assert_eq!(attr_ech, "a &amp; b &lt; c > d &quot; e ' f &#13;\n");
     }
 
+    // exigence: RFC7950-9.10.3-MUST-1
     #[test]
     fn test_allocation_prefixes_reserves() {
         let m1_txt = r#"module m1 { yang-version 1.1; namespace "urn:m1"; prefix nc; }"#;
@@ -3113,6 +3120,7 @@ mod tests {
         assert_eq!(decls[1].0, "yang2");
     }
 
+    // exigence: RFC7950-7.8.6-MUST-1
     #[test]
     fn test_analyse_yang_key() {
         let yang = r#"module test-key {
@@ -3186,6 +3194,7 @@ mod tests {
         assert!(analyser_yang_key("[nom='a']", list_schema, &espaces, &ch, &ctx).is_err());
     }
 
+    // exigence: RFC7950-9.13.2-MUST-1
     #[test]
     fn test_formater_chemin_xml_predicats() {
         let mut prefixes = BTreeMap::new();
@@ -3221,6 +3230,7 @@ mod tests {
         );
     }
 
+    // exigence: RFC7950-9.13.2-MUST-2
     #[test]
     fn test_traduire_instance_identifier_lexical_cas_limites() {
         let yang = r#"module test-iid {
@@ -3271,6 +3281,7 @@ mod tests {
         assert_eq!(res, "simple");
     }
 
+    // exigence: RFC6241-7.2-MUST-1, RFC7950-7.8.6-MUST-1
     #[test]
     fn test_encoder_edition_xml_variantes() {
         let yang = r#"module test-ed {
@@ -3404,6 +3415,7 @@ mod tests {
         assert!(xml_pos.contains("yang:insert=\"after\" yang:value=\"ref_val\""));
     }
 
+    // exigence: RFC6241-3-MUST-1
     #[test]
     fn test_xml_malforme_et_entites() {
         let yang = r#"module test-err {
@@ -3432,6 +3444,7 @@ mod tests {
         assert!(matches!(err2, Err(ErreurDonnees::XmlMalForme { .. })));
     }
 
+    // exigence: RFC7950-7.8.6-MUST-1
     #[test]
     fn test_relecture_formater_yang_key_echappement_esperluette() {
         let cles = vec![("cle".to_owned(), "o'k & co".to_owned())];
@@ -3441,6 +3454,7 @@ mod tests {
         assert_eq!(res, "[cle=&quot;o'k &amp; co&quot;]");
     }
 
+    // exigence: RFC7950-9.13.2-MUST-2
     #[test]
     fn test_relecture_instance_identifier_fin_inattendue_et_crochet_dans_guillemets() {
         let yang = r#"module test-iid2 {
@@ -3483,6 +3497,7 @@ mod tests {
         assert_eq!(ok_crochet, "/test-iid2:element[nom='a]b']");
     }
 
+    // exigence: RFC7950-9.10.3-MUST-1, RFC7950-7.8.6-MUST-1, RFC7950-7.7.9-MUST-1
     #[test]
     fn test_relecture_aller_retour_yang_key_et_value_identityref() {
         let yang = r#"module test-mod-id {
@@ -3596,6 +3611,7 @@ mod tests {
         assert_eq!(ed_relue.racines, edition.racines);
     }
 
+    // exigence: RFC7950-7.7.9-MUST-1, RFC7950-9.10.3-MUST-1
     #[test]
     fn test_relecture_decodage_yang_value_identityref_et_invalide() {
         let yang = r#"module test-mod-id2 {
@@ -3648,6 +3664,139 @@ mod tests {
         );
     }
 
+    // exigence: RFC7950-9.13.2-MUST-1, RFC7950-9.13.2-MUST-2, RFC7950-7.8.6-MUST-1, RFC7950-7.7.9-MUST-1
+    #[test]
+    fn test_relecture_aller_retour_yang_key_et_value_instance_identifier() {
+        let yang_cible = r#"module test-target {
+            yang-version 1.1;
+            namespace "urn:test:target";
+            prefix tgt;
+
+            container cible {
+                leaf nom {
+                    type string;
+                }
+            }
+        }"#;
+
+        let yang_iid = r#"module test-mod-iid {
+            yang-version 1.1;
+            namespace "urn:test:mod:iid";
+            prefix tmiid;
+
+            import test-target {
+                prefix tgt;
+            }
+
+            list regle {
+                key cible-ref;
+                ordered-by user;
+                leaf cible-ref {
+                    type instance-identifier;
+                }
+                leaf desc {
+                    type string;
+                }
+            }
+
+            leaf-list refs {
+                type instance-identifier;
+                ordered-by user;
+            }
+        }"#;
+
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang_cible, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .ajouter_module_texte(yang_iid, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let cible_path = "/test-target:cible/test-target:nom";
+        let s_cible_ref = ctx.noeud("/test-mod-iid:regle/cible-ref").unwrap();
+        let val_iid_cle = Valeur::depuis_lexical(s_cible_ref, cible_path).unwrap();
+
+        let s_refs = ctx.noeud("/test-mod-iid:refs").unwrap();
+        let val_iid_ll = Valeur::depuis_lexical(s_refs, cible_path).unwrap();
+
+        let cible_canonique = val_iid_cle.canonique();
+
+        let ch_regle = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("test-mod-iid"),
+            "regle",
+            Predicat::Cles(vec![("cible-ref".to_owned(), cible_canonique.clone())]),
+        ));
+        let ch_cle = ch_regle.joindre(Etape::simple(Some("test-mod-iid"), "cible-ref"));
+        let ch_desc = ch_regle.joindre(Etape::simple(Some("test-mod-iid"), "desc"));
+
+        let ch_ll = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("test-mod-iid"),
+            "refs",
+            Predicat::Valeur(cible_canonique.clone()),
+        ));
+
+        let edition = Edition {
+            schema: ctx.clone(),
+            racines: vec![
+                NoeudEdition {
+                    chemin: ch_regle,
+                    valeur: None,
+                    operation: Some(GenreOperation::Fusion),
+                    insertion: Some(Insertion {
+                        position: Position::Avant(Predicat::Cles(vec![(
+                            "cible-ref".to_owned(),
+                            cible_canonique.clone(),
+                        )])),
+                    }),
+                    enfants: vec![
+                        NoeudEdition {
+                            chemin: ch_cle,
+                            valeur: Some(val_iid_cle),
+                            operation: None,
+                            insertion: None,
+                            enfants: Vec::new(),
+                        },
+                        NoeudEdition {
+                            chemin: ch_desc,
+                            valeur: Some(Valeur::Chaine("desc-iid".to_owned())),
+                            operation: None,
+                            insertion: None,
+                            enfants: Vec::new(),
+                        },
+                    ],
+                },
+                NoeudEdition {
+                    chemin: ch_ll,
+                    valeur: Some(val_iid_ll),
+                    operation: Some(GenreOperation::Fusion),
+                    insertion: Some(Insertion {
+                        position: Position::Apres(Predicat::Valeur(cible_canonique)),
+                    }),
+                    enfants: Vec::new(),
+                },
+            ],
+        };
+
+        let xml = encoder_edition_xml(&edition, &OptionsEncodage::default()).unwrap();
+
+        // Vérification des xmlns déclarés et des attributs yang:key et yang:value
+        assert!(xml.contains("xmlns:tgt=\"urn:test:target\""));
+        assert!(xml.contains("xmlns:yang=\"urn:ietf:params:xml:ns:yang:1\""));
+        assert!(xml.contains("xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\""));
+        assert!(xml.contains("yang:key=\"[cible-ref='/tgt:cible/tgt:nom']\""));
+        assert!(xml.contains("yang:value=\"/tgt:cible/tgt:nom\""));
+
+        // Aller-retour décodage et égalité stricte de l'édition
+        let (ed_relue, _) =
+            decoder_edition_xml_detaille(&ctx, xml.as_bytes(), &OptionsDecodage::default())
+                .unwrap();
+        assert_eq!(ed_relue.racines, edition.racines);
+    }
+
+    // exigence: BRIEF-TEST-3
     #[test]
     fn test_relecture_enfant_dans_feuille_rejete_en_mode_ignorer() {
         let yang = r#"module test-leaf-child {
@@ -3675,12 +3824,13 @@ mod tests {
         assert!(matches!(res, Err(ErreurDonnees::GenreIncompatible { .. })));
     }
 
+    // exigence: RFC7950-9.1-MUST-2
     #[test]
     fn test_relecture_tri_deterministe_xmlns() {
         let yang = r#"module test-sort-ns {
             yang-version 1.1;
             namespace "urn:test:sort:ns";
-            prefix tsn;
+            prefix abc;
 
             identity my-base;
             identity my-id {
@@ -3717,12 +3867,60 @@ mod tests {
         };
 
         let xml = encoder_edition_xml(&ed, &OptionsEncodage::default()).unwrap();
-        // xmlns:nc vient avant xmlns:tsn dans l'ordre alphabétique
+        // xmlns:abc vient avant xmlns:nc dans l'ordre alphabétique
+        let pos_abc = xml.find("xmlns:abc=").unwrap();
         let pos_nc = xml.find("xmlns:nc=").unwrap();
-        let pos_tsn = xml.find("xmlns:tsn=").unwrap();
-        assert!(pos_nc < pos_tsn);
+        assert!(pos_abc < pos_nc);
     }
 
+    // exigence: RFC6243-3.4-MUST-1, RFC7950-9.1-MUST-2
+    #[test]
+    fn test_relecture_tri_deterministe_xmlns_encoder_xml_defauts() {
+        let yang = r#"module test-sort-defauts {
+            yang-version 1.1;
+            namespace "urn:test:sort:defauts";
+            prefix abc;
+
+            identity base-statut;
+            identity actif {
+                base base-statut;
+            }
+
+            leaf statut {
+                type identityref {
+                    base base-statut;
+                }
+                default actif;
+            }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let ch =
+            CheminDonnees::racine().joindre(Etape::simple(Some("test-sort-defauts"), "statut"));
+        let mut arbre = ArbreDonnees::nouveau(ctx.clone());
+        let s_statut = ctx.noeud("/test-sort-defauts:statut").unwrap();
+        let val = Valeur::depuis_lexical(s_statut, "test-sort-defauts:actif").unwrap();
+        arbre.definir_defaut(&ch, val).unwrap();
+
+        let opts = OptionsEncodage {
+            marquer_defauts: true,
+            ..Default::default()
+        };
+        let xml = encoder_xml(&arbre, &opts);
+        // xmlns:abc vient avant xmlns:wd dans l'ordre alphabétique
+        let pos_abc = xml.find("xmlns:abc=").unwrap();
+        let pos_wd = xml.find("xmlns:wd=").unwrap();
+        assert!(pos_abc < pos_wd);
+        assert!(xml.contains("wd:default=\"true\""));
+    }
+
+    // exigence: RFC7950-9.13.2-MUST-1
     #[test]
     fn test_relecture_formater_valeur_avec_prefixes_predicat_valeur_guillemets() {
         let prefixes = BTreeMap::new();
@@ -3758,6 +3956,7 @@ mod tests {
         );
     }
 
+    // exigence: RFC6241-3-MUST-1
     #[test]
     fn test_relecture_texte_hors_element_ou_dans_enveloppe_rejete() {
         let yang = r#"module test-root-text {
@@ -3800,6 +3999,7 @@ mod tests {
         assert!(matches!(res3, Err(ErreurDonnees::XmlMalForme { .. })));
     }
 
+    // exigence: RFC6241-3-MUST-1
     #[test]
     fn test_relecture_attribut_duplique_deux_prefixes_meme_namespace() {
         let yang = r#"module test-dup-attr {
