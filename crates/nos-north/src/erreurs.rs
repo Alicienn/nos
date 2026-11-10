@@ -22,7 +22,7 @@
 //! | `Transaction(..)` | [`code_sortie_transaction`] |
 //!
 //! `ErreurEquipement` (14 variantes, WP105 §6) : `EquipementInconnu`, `Doublon`, `ProfilInconnu`,
-//! `CapacitesInconnues` → 9 ; `InventaireInvalide`, `NomInvalide` → 2 ; `IdentifiantsAbsents`,
+//! `CapacitesInconnues` → 3 (comme `ErreurTxn::Equipement`, code unique) ; `InventaireInvalide`, `NomInvalide` → 2 ; `IdentifiantsAbsents`,
 //! `Connexion`, `ProfilIncompatible`, `Donnees` → 3 ; `Modeles` → 8 ; `Stockage`,
 //! `StockageInventaire`, `FicheCorrompue` → 6.
 //!
@@ -214,7 +214,7 @@ pub fn code_sortie_transaction(erreur: &ErreurTxn) -> CodeSortie {
 /// | Variante | Code |
 /// |---|---|
 /// | `EquipementInconnu`, `Doublon`, `ProfilInconnu` | 9 |
-/// | `CapacitesInconnues` | 9 (même famille que « équipement non synchronisé » : lancer `sync-from` ou `charger-modeles`) |
+/// | `CapacitesInconnues` | 3 (même code par `ErreurTxn::Equipement` et par `ErreurNord::Equipement` : code unique) |
 /// | `IdentifiantsAbsents`, `Connexion`, `ProfilIncompatible` | 3 |
 /// | `Donnees` | 3 (lecture de l'équipement) |
 /// | `Modeles` | 8 |
@@ -233,9 +233,9 @@ pub fn code_sortie_equipement(erreur: &ErreurEquipement) -> CodeSortie {
     match erreur {
         ErreurEquipement::EquipementInconnu { .. }
         | ErreurEquipement::Doublon { .. }
-        | ErreurEquipement::ProfilInconnu { .. }
-        | ErreurEquipement::CapacitesInconnues { .. } => CodeSortie::EquipementInconnu,
-        ErreurEquipement::IdentifiantsAbsents { .. }
+        | ErreurEquipement::ProfilInconnu { .. } => CodeSortie::EquipementInconnu,
+        ErreurEquipement::CapacitesInconnues { .. }
+        | ErreurEquipement::IdentifiantsAbsents { .. }
         | ErreurEquipement::Connexion { .. }
         | ErreurEquipement::ProfilIncompatible { .. }
         | ErreurEquipement::Donnees { .. } => CodeSortie::Equipement,

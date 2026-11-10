@@ -172,6 +172,9 @@ pub enum FormatSortie {
 ///
 /// Le chemin est analysé dès l'analyse des arguments (`CheminDonnees::analyser`).
 ///
+/// `Debug` est **manuel** : il n'écrit que le genre et le chemin (ou le nom du fichier), jamais la
+/// valeur de `--set` (elle peut être un secret de configuration).
+///
 /// ```
 /// use nos_data::chemin::CheminDonnees;
 /// use nos_north::commandes::Modification;
@@ -184,7 +187,7 @@ pub enum FormatSortie {
 /// assert!(matches!(m, Modification::Definir { .. }));
 /// # Ok(()) }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Modification {
     /// `--set <chemin>=<valeur>`.
     Definir {
@@ -200,6 +203,23 @@ pub enum Modification {
     },
     /// `--fichier <edition.xml>`.
     Fichier(PathBuf),
+}
+
+impl std::fmt::Debug for Modification {
+    /// Genre et chemin seulement ; jamais la valeur.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Modification::Definir { chemin, .. } => f
+                .debug_struct("Definir")
+                .field("chemin", chemin)
+                .field("valeur", &"***")
+                .finish(),
+            Modification::Supprimer { chemin } => {
+                f.debug_struct("Supprimer").field("chemin", chemin).finish()
+            }
+            Modification::Fichier(chemin) => f.debug_tuple("Fichier").field(chemin).finish(),
+        }
+    }
 }
 
 /// Options globales, placées avant la commande. Aucune n'est un secret.
@@ -226,12 +246,16 @@ pub struct OptionsGlobales {
 
 /// Une commande analysée : une variante par ligne de la grammaire.
 ///
+/// `Debug` est **manuel** (`BRIEF-SEC-1`) : jamais la valeur d'un `--set`, jamais le texte de
+/// `--raison`, `--message` ou `--auteur` (seule leur présence), et `***` à la place des noms de
+/// variables d'environnement de `Ajouter`.
+///
 /// ```
 /// use nos_north::commandes::Commande;
 ///
 /// assert_eq!(Commande::Aide, Commande::Aide);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Commande {
     /// `aide`, `--help`, `-h`.
     Aide,
@@ -338,6 +362,99 @@ pub enum Commande {
         /// Restreint les changements à cet équipement et montre sa config après ce commit.
         equipement: Option<IdEquipement>,
     },
+}
+
+impl std::fmt::Debug for Commande {
+    /// Sans valeur de `--set`, sans texte libre (`--raison`, `--message`, `--auteur` : présence
+    /// seulement), `***` pour les variables d'`Ajouter`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Commande::Aide => f.write_str("Aide"),
+            Commande::Equipements => f.write_str("Equipements"),
+            Commande::Ajouter {
+                id,
+                hote,
+                port,
+                profil,
+                empreinte_hote,
+                ..
+            } => f
+                .debug_struct("Ajouter")
+                .field("id", id)
+                .field("hote", hote)
+                .field("port", port)
+                .field("profil", profil)
+                .field("empreinte_hote", empreinte_hote)
+                .field("var_utilisateur", &"***")
+                .field("var_mot_de_passe", &"***")
+                .finish(),
+            Commande::Retirer { id } => f.debug_struct("Retirer").field("id", id).finish(),
+            Commande::ChargerModeles { id } => {
+                f.debug_struct("ChargerModeles").field("id", id).finish()
+            }
+            Commande::SyncFrom { id } => f.debug_struct("SyncFrom").field("id", id).finish(),
+            Commande::CheckSync { id } => f.debug_struct("CheckSync").field("id", id).finish(),
+            Commande::Acquitter {
+                id,
+                raison,
+                confirmer,
+                auteur,
+            } => f
+                .debug_struct("Acquitter")
+                .field("id", id)
+                .field("raison", &raison.is_some())
+                .field("confirmer", confirmer)
+                .field("auteur", &auteur.is_some())
+                .finish(),
+            Commande::CompareConfig { id } => {
+                f.debug_struct("CompareConfig").field("id", id).finish()
+            }
+            Commande::ShowConfig { id, chemin } => f
+                .debug_struct("ShowConfig")
+                .field("id", id)
+                .field("chemin", chemin)
+                .finish(),
+            Commande::Plan {
+                id,
+                modifications,
+                format,
+            } => f
+                .debug_struct("Plan")
+                .field("id", id)
+                .field("modifications", modifications)
+                .field("format", format)
+                .finish(),
+            Commande::Appliquer {
+                id,
+                modifications,
+                empreinte,
+                message,
+                auteur,
+            } => f
+                .debug_struct("Appliquer")
+                .field("id", id)
+                .field("modifications", modifications)
+                .field("empreinte", empreinte)
+                .field("message", &message.is_some())
+                .field("auteur", &auteur.is_some())
+                .finish(),
+            Commande::Historique {
+                equipement,
+                limite,
+                marqueurs,
+            } => f
+                .debug_struct("Historique")
+                .field("equipement", equipement)
+                .field("limite", limite)
+                .field("marqueurs", marqueurs)
+                .finish(),
+            Commande::HistoriqueCommit { numero, equipement } => f
+                .debug_struct("HistoriqueCommit")
+                .field("numero", numero)
+                .field("equipement", equipement)
+                .finish(),
+        }
+    }
 }
 
 /// Le moteur appelé par [`executer`] : une méthode par opération, qui rend les types des contrats M1
@@ -560,9 +677,11 @@ pub fn aide() -> String {
 ///   "sync-from <id>")` ; si des clôtures sont écrites, une ligne les annonce. Une clôture en échec
 ///   après une synchronisation réussie : erreur (code de l'erreur), le résultat de la synchronisation
 ///   reste affiché.
-/// - **`check-sync`** : état (`en phase`, `écart`, `jamais synchronisé`) puis les transactions à
-///   résoudre (toutes les `Ouverte`, et la première des `EchecIncertain` / `EchecModifie`). Code 0
-///   seulement si en phase **et** sans transaction à résoudre, sinon 1.
+/// - **`check-sync`** : d'abord (sans connexion) les transactions à résoudre sur `erreurs` (toutes les
+///   `Ouverte`, et la première des `EchecIncertain` / `EchecModifie`), puis la connexion et l'état
+///   (`en phase`, `écart`, `jamais synchronisé`) sur `sortie`. Code 0 seulement si en phase **et**
+///   sans transaction à résoudre, sinon 1 ; si la connexion échoue, l'erreur et son code (les
+///   transactions ont déjà été signalées).
 /// - **`compare-config`** : `RapportEcarts::texte` sur la sortie standard (vide si en phase), code 0 ;
 ///   écart : code 1 ; jamais synchronisé : message sur `erreurs`, code 1.
 /// - **`plan`** : `moteur.modeles`, construction de la cible (une seule `CibleModification::Edition` :
