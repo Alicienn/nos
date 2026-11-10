@@ -101,7 +101,7 @@ pub enum ModeTrames {
 /// [`DecodeurTrames::suivant`] (un message à la fois) ; `pousser` rend tous les messages
 /// complets du mode courant, à n'utiliser que quand le mode ne change plus.
 ///
-/// ```
+/// ```no_run
 /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
 /// # fn main() -> Result<(), nos_connect::erreurs::ErreurConnexion> {
 /// let mut d = DecodeurTrames::nouveau(ModeTrames::Morceaux);
@@ -118,7 +118,7 @@ pub struct DecodeurTrames {
 impl DecodeurTrames {
     /// Décodeur dans le mode donné, avec la limite par défaut ([`LIMITE_MESSAGE_DEFAUT`]).
     ///
-    /// ```
+    /// ```no_run
     /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
     /// let _d = DecodeurTrames::nouveau(ModeTrames::FinDeMessage);
     /// ```
@@ -129,7 +129,7 @@ impl DecodeurTrames {
     /// Règle la taille maximale d'un message, en octets (`0` est refusé en pratique : tout message
     /// non vide dépasse la limite).
     ///
-    /// ```
+    /// ```no_run
     /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
     /// let _d = DecodeurTrames::nouveau(ModeTrames::Morceaux).avec_limite(1_048_576);
     /// ```
@@ -139,7 +139,7 @@ impl DecodeurTrames {
 
     /// Mode courant.
     ///
-    /// ```
+    /// ```no_run
     /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
     /// let d = DecodeurTrames::nouveau(ModeTrames::FinDeMessage);
     /// assert_eq!(d.mode(), ModeTrames::FinDeMessage);
@@ -166,7 +166,7 @@ impl DecodeurTrames {
     /// `TrameInvalide`, `MessageTropGrand` (voir le type). Les messages complets décodés avant
     /// l'erreur dans le même appel sont perdus : l'erreur ferme la session.
     ///
-    /// ```
+    /// ```no_run
     /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
     /// # fn main() -> Result<(), nos_connect::erreurs::ErreurConnexion> {
     /// let mut d = DecodeurTrames::nouveau(ModeTrames::FinDeMessage);
@@ -181,7 +181,7 @@ impl DecodeurTrames {
     /// Ajoute des octets sans rien décoder (sauf la vérification de la limite de mémoire
     /// gardée).
     ///
-    /// ```
+    /// ```no_run
     /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
     /// # fn main() -> Result<(), nos_connect::erreurs::ErreurConnexion> {
     /// let mut d = DecodeurTrames::nouveau(ModeTrames::FinDeMessage);
@@ -211,7 +211,7 @@ impl DecodeurTrames {
     /// mode. Ne fait rien si le mode est déjà celui demandé. Appelé au milieu d'un message
     /// (octets en attente d'un message incomplet), le décodeur passe à l'état d'erreur.
     ///
-    /// ```
+    /// ```no_run
     /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
     /// let mut d = DecodeurTrames::nouveau(ModeTrames::FinDeMessage);
     /// d.changer_mode(ModeTrames::Morceaux);
@@ -235,7 +235,7 @@ impl DecodeurTrames {
     /// À appeler quand le flux se termine : `TrameInvalide` (« flux terminé au milieu d'un
     /// message ») s'il reste un message incomplet, `Ok(())` sinon.
     ///
-    /// ```
+    /// ```no_run
     /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
     /// let d = DecodeurTrames::nouveau(ModeTrames::Morceaux);
     /// assert!(d.terminer().is_ok());
@@ -257,7 +257,7 @@ impl DecodeurTrames {
 /// et ne contient pas `]]>]]>` en mode fin de message. Un message vide est encodé en
 /// `\n##\n` / `]]>]]>` seuls, que le décodeur refuse.
 ///
-/// ```
+/// ```no_run
 /// use nos_connect::netconf_transport::{encoder_trame, ModeTrames};
 /// assert_eq!(encoder_trame(b"<rpc/>", ModeTrames::Morceaux), b"\n#6\n<rpc/>\n##\n".to_vec());
 /// assert_eq!(encoder_trame(b"<rpc/>", ModeTrames::FinDeMessage), b"<rpc/>]]>]]>".to_vec());

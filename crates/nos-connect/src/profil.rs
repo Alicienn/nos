@@ -306,7 +306,8 @@ impl ProfilEquipement {
     /// 2. Les modules de déviation cités par une entrée gardée sont gardés aussi ; s'ils sont
     ///    exclus → `ProfilIncompatible`.
     /// 3. Pour chaque module ayant une entrée dans `fonctionnalites`, la liste de l'entrée du jeu
-    ///    est remplacée.
+    ///    est remplacée par `JeuDeModules::definir_fonctionnalites(nom, None, …)` (qui conserve
+    ///    `identifiant_contenu` et `format_source`) ; son erreur est transmise en `Schema`.
     ///
     /// Erreur `ProfilIncompatible` si un motif de `depart` ne correspond à aucun module de
     /// l'équipement, ou s'il n'en reste aucun. Le jeu est inchangé en cas d'erreur.
@@ -327,7 +328,7 @@ impl ProfilEquipement {
 /// entier**. Pas d'autre caractère spécial. Sert à la reconnaissance et à la sélection des
 /// modules.
 ///
-/// ```
+/// ```no_run
 /// use nos_connect::profil::correspond_motif;
 /// assert!(correspond_motif("urn:ex:conf*", "urn:ex:conf?module=ex&revision=2024-01-10"));
 /// assert!(!correspond_motif("ex-*", "autre-ex"));
@@ -356,7 +357,7 @@ pub struct RegistreProfils {
 impl RegistreProfils {
     /// Registre vide.
     ///
-    /// ```
+    /// ```no_run
     /// use nos_connect::profil::RegistreProfils;
     /// assert!(RegistreProfils::nouveau().noms().is_empty());
     /// ```

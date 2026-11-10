@@ -1,6 +1,6 @@
 //! Client NETCONF (RFC 6241) : `<hello>`, opérations, erreurs RPC, observation des échanges.
 //!
-//! Le client se place au-dessus d'un [`TransportNetconf`](crate::netconf_transport::TransportNetconf).
+//! Le client se place au-dessus d'un [`TransportNetconf`].
 //! Il ne code ni n'interprète les **données** de configuration : `edit_config` reçoit les octets
 //! exacts du contenu de `<config>` (produits par `nos_data::codec_xml`), `get_config` rend les
 //! octets du contenu de `<data>` (à décoder par `nos_data::codec_xml`). Seule l'enveloppe NETCONF
@@ -306,7 +306,7 @@ pub trait ObservateurEchanges: Send + Sync {
 /// | `get_schema` | `<get-schema xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"><identifier>…</identifier>[<version>…</version>]<format>…</format></get-schema>` |
 ///
 /// `DS` vaut `running`, `candidate` ou `startup`. `FILTRE` vaut `<filter type="subtree">` + octets
-/// + `</filter>` ou `<filter type="xpath" select="…"/>` (attribut échappé). Le contenu de `config`
+/// puis `</filter>`, ou `<filter type="xpath" select="…"/>` (attribut échappé). Le contenu de `config`
 /// et du filtre est copié **tel quel** : le client ne le relit pas, ne le reformate pas.
 ///
 /// # Réponses
