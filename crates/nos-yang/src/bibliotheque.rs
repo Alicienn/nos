@@ -685,7 +685,13 @@ impl ConstructeurContexte {
     ///    fois par couple (nom, révision) distinct, récursivement ; un `import` sans `revision-date`
     ///    est satisfait par toute révision déjà fournie du même nom (la plus récente). Introuvable :
     ///    `ModuleIntrouvable`. Ces modules supplémentaires ne sont pas implémentés (sous-modules
-    ///    exceptés, qui suivent leur module).
+    ///    exceptés, qui suivent leur module). **Exception** : un `import` (pas un `include`) d'un
+    ///    module interne de libyang (`MODULES_INTERNES` : `ietf-yang-metadata`, `yang`,
+    ///    `ietf-inet-types`, `ietf-yang-types`, `ietf-datastores`, `ietf-yang-schema-mount`,
+    ///    `ietf-yang-structure-ext`) que le jeu ne fournit pas et que la source ne connaît pas
+    ///    (`Ok(None)`) n'est pas une erreur : libyang le fournit lui-même. Un texte rendu par la
+    ///    source doit porter le nom demandé et, si l'`import` ou l'entrée donne une révision, cette
+    ///    révision : sinon `BibliothequeInvalide`.
     /// 4. Chaque module de déviation cité par une entrée doit être une entrée `Implemente` du jeu ;
     ///    sinon `BibliothequeInvalide` nommant le module et sa déviation.
     ///
@@ -2019,6 +2025,13 @@ fn demander_dependance(
             analyse.nom, dependance.nom
         )));
     }
+    if revision.is_some() && analyse.revision != revision {
+        return Err(invalide(format!(
+            "la source a rendu le module {} à une autre révision que {}",
+            dependance.nom,
+            revision.as_deref().unwrap_or_default()
+        )));
+    }
     if let Some(existant) = chercher_fourni(fournis, &analyse.nom, analyse.revision.as_deref()) {
         return Ok(Some(existant));
     }
@@ -2313,5 +2326,161 @@ mod tests {
         assert_eq!(chercher_fourni(&v, "m", Some("2000-01-01")), None);
         assert_eq!(chercher_fourni(&v, "n", None), Some(2));
         assert_eq!(chercher_fourni(&v, "z", None), None);
+    }
+    /// Source en mémoire : un texte par nom (la révision demandée est ignorée), appels notés.
+    struct Memoire {
+        textes: Vec<(&'static str, &'static str)>,
+        appels: std::sync::Mutex<Vec<(String, Option<String>)>>,
+    }
+
+    impl Memoire {
+        fn nouvelle(textes: Vec<(&'static str, &'static str)>) -> Memoire {
+            Memoire {
+                textes,
+                appels: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn appels(&self) -> Vec<(String, Option<String>)> {
+            self.appels.lock().unwrap().clone()
+        }
+    }
+
+    impl SourceModules for Memoire {
+        fn texte_module(
+            &self,
+            nom: &str,
+            revision: Option<&str>,
+        ) -> Result<Option<(String, FormatSource)>, ErreurYang> {
+            self.appels
+                .lock()
+                .unwrap()
+                .push((nom.to_owned(), revision.map(str::to_owned)));
+            Ok(self
+                .textes
+                .iter()
+                .find(|(n, _)| *n == nom)
+                .map(|(_, t)| ((*t).to_owned(), FormatSource::Yang)))
+        }
+    }
+
+    const MOD_A: &str = "module a { namespace \"urn:a\"; prefix a; revision 2024-01-01;         import b { prefix b; } import c { prefix c; revision-date 2023-01-01; } }";
+    const MOD_B: &str =
+        "module b { namespace \"urn:b\"; prefix b; include bsub; revision 2023-06-06; }";
+    const MOD_BSUB: &str = "submodule bsub { belongs-to b { prefix b; } revision 2023-06-06; }";
+    const MOD_C: &str = "module c { namespace \"urn:c\"; prefix c; revision 2023-01-01; }";
+
+    fn jeu_a() -> JeuDeModules {
+        JeuDeModules::depuis_entrees(vec![module(
+            "a",
+            Some("2024-01-01"),
+            Conformite::Implemente,
+        )])
+        .unwrap()
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn depuis_jeu_ferme_les_dependances_une_fois_chacune() {
+        let source = Memoire::nouvelle(vec![
+            ("a", MOD_A),
+            ("b", MOD_B),
+            ("bsub", MOD_BSUB),
+            ("c", MOD_C),
+        ]);
+        let constructeur = ConstructeurContexte::depuis_jeu(&jeu_a(), &source).unwrap();
+        let mut demandes = source.appels();
+        demandes.sort();
+        assert_eq!(
+            demandes,
+            vec![
+                ("a".to_owned(), Some("2024-01-01".to_owned())),
+                ("b".to_owned(), None),
+                ("bsub".to_owned(), None),
+                ("c".to_owned(), Some("2023-01-01".to_owned())),
+            ]
+        );
+        let mut noms: Vec<&str> = constructeur
+            .textes()
+            .iter()
+            .map(|t| t.nom.as_str())
+            .collect();
+        noms.sort_unstable();
+        assert_eq!(noms, vec!["a", "b", "bsub", "c"]);
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn depuis_jeu_import_introuvable_hors_jeu() {
+        let source = Memoire::nouvelle(vec![("a", MOD_A), ("c", MOD_C)]);
+        let e = ConstructeurContexte::depuis_jeu(&jeu_a(), &source).unwrap_err();
+        assert_eq!(
+            e,
+            ErreurYang::ModuleIntrouvable {
+                nom: "b".to_owned(),
+                revision: None,
+            }
+        );
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn depuis_jeu_repli_sur_un_module_interne() {
+        let texte = "module a { namespace \"urn:a\"; prefix a; revision 2024-01-01;             import ietf-inet-types { prefix inet; } }";
+        let source = Memoire::nouvelle(vec![("a", texte)]);
+        let constructeur = ConstructeurContexte::depuis_jeu(&jeu_a(), &source).unwrap();
+        assert!(
+            source
+                .appels()
+                .contains(&("ietf-inet-types".to_owned(), None)),
+            "la source est interrogée avant le repli"
+        );
+        assert_eq!(constructeur.textes().len(), 1);
+        // Un `include` d'un nom interne n'a pas droit au repli.
+        let texte = "module a { namespace \"urn:a\"; prefix a; revision 2024-01-01;             include yang; }";
+        let source = Memoire::nouvelle(vec![("a", texte)]);
+        let e = ConstructeurContexte::depuis_jeu(&jeu_a(), &source).unwrap_err();
+        assert!(matches!(e, ErreurYang::ModuleIntrouvable { .. }), "{e:?}");
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn depuis_jeu_refuse_un_autre_nom_ou_une_autre_revision() {
+        let autre_nom = Memoire::nouvelle(vec![("a", MOD_C)]);
+        let e = ConstructeurContexte::depuis_jeu(&jeu_a(), &autre_nom).unwrap_err();
+        assert!(
+            matches!(&e, ErreurYang::BibliothequeInvalide { raison } if raison.contains('c')),
+            "{e:?}"
+        );
+        let texte = "module a { namespace \"urn:a\"; prefix a; revision 2024-02-02; }";
+        let autre_revision = Memoire::nouvelle(vec![("a", texte)]);
+        let e = ConstructeurContexte::depuis_jeu(&jeu_a(), &autre_revision).unwrap_err();
+        assert!(
+            matches!(&e, ErreurYang::BibliothequeInvalide { raison } if raison.contains("2024-01-01")),
+            "{e:?}"
+        );
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn depuis_jeu_refuse_une_dependance_a_la_mauvaise_revision_ou_au_mauvais_nom() {
+        let c_recent = "module c { namespace \"urn:c\"; prefix c; revision 2024-05-05; }";
+        let source = Memoire::nouvelle(vec![
+            ("a", MOD_A),
+            ("b", MOD_B),
+            ("bsub", MOD_BSUB),
+            ("c", c_recent),
+        ]);
+        let e = ConstructeurContexte::depuis_jeu(&jeu_a(), &source).unwrap_err();
+        assert!(
+            matches!(&e, ErreurYang::BibliothequeInvalide { raison } if raison.contains("2023-01-01")),
+            "{e:?}"
+        );
+        let source = Memoire::nouvelle(vec![("a", MOD_A), ("b", MOD_C), ("c", MOD_C)]);
+        let e = ConstructeurContexte::depuis_jeu(&jeu_a(), &source).unwrap_err();
+        assert!(
+            matches!(e, ErreurYang::BibliothequeInvalide { .. }),
+            "{e:?}"
+        );
     }
 }
