@@ -1,0 +1,26 @@
+[package]
+name = "nos-yang"
+description = "Lecture des modèles YANG (libyang 3 via yang3), cachée derrière le contrat de M1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# unsafe_code n'est pas interdit ici : les liaisons libyang l'exigent (validation humaine).
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[dependencies]
+yang3.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tracing-subscriber.workspace = true
+nos-testkit = { path = "../nos-testkit" }

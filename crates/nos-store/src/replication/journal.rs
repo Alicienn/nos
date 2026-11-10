@@ -1,0 +1,1 @@
+//! Journal Raft du stockage.
