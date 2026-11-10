@@ -20,12 +20,16 @@
 //! **pas** contrôlés (J2, WP211) ; ce comportement n'est pas figé par un test. `must`, `leafref`,
 //! `unique`, `min-elements` et `max-elements` sont hors J1.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use nos_yang::contexte::ContexteYang;
+use nos_yang::erreurs::ErreurYang;
+use nos_yang::schema::{GenreNoeud, NoeudSchema};
 
-use crate::arbre::ArbreDonnees;
-use crate::erreurs::RapportValidation;
+use crate::arbre::{ArbreDonnees, VueNoeud};
+use crate::chemin::{CheminDonnees, Etape, Predicat};
+use crate::erreurs::{ErreurValidation, GenreValidation, RapportValidation};
 
 /// Quelle part des données est validée.
 ///
@@ -59,6 +63,268 @@ pub struct OptionsValidation {
     pub portee: Portee,
 }
 
+/// Vérifie récursivement si un nœud de schéma ou un de ses ancêtres porte une condition `when`.
+fn est_sous_condition_when(noeud: NoeudSchema<'_>) -> bool {
+    let mut courant = Some(noeud);
+    while let Some(n) = courant {
+        if n.a_condition_when() {
+            return true;
+        }
+        courant = n.parent();
+    }
+    false
+}
+
+/// Vérifie les nœuds `config false` dans l'arbre pour la portée `Config`.
+///
+/// Conforme à la règle : une erreur par nœud `config false` le plus haut, ses descendants ne sont
+/// pas signalés.
+fn valider_non_config(vue: VueNoeud<'_>, erreurs: &mut Vec<ErreurValidation>) {
+    if !vue.schema().est_config() {
+        erreurs.push(ErreurValidation {
+            chemin: vue.chemin(),
+            genre: GenreValidation::NoeudNonConfig,
+            message: format!(
+                "le nœud '{}' est config false et interdit en portée Config",
+                vue.nom()
+            ),
+        });
+        return;
+    }
+    for enfant in vue.enfants() {
+        valider_non_config(enfant, erreurs);
+    }
+}
+
+/// Vérifie si un enfant de données donné existe dans l'arbre sous un chemin de référence parent.
+fn enfant_de_donnees_existe_sous(
+    arbre: &ArbreDonnees,
+    parent_contexte: &CheminDonnees,
+    enfant_schema: NoeudSchema<'_>,
+) -> bool {
+    // Collecter les étapes de conteneurs sans présence entre le parent et l'enfant
+    let mut etapes_intermediaires = Vec::new();
+    let mut courant = enfant_schema.parent_donnees();
+    let id_cible_ancetre = if parent_contexte.est_racine() {
+        None
+    } else {
+        arbre.obtenir(parent_contexte).map(|v| v.schema().id())
+    };
+
+    while let Some(anc) = courant {
+        if id_cible_ancetre == Some(anc.id()) {
+            break;
+        }
+        if matches!(anc.genre(), GenreNoeud::Conteneur { presence: false }) {
+            etapes_intermediaires.push(Etape::simple(Some(anc.module()), anc.nom()));
+        }
+        courant = anc.parent_donnees();
+    }
+    etapes_intermediaires.reverse();
+
+    let mut chemin_parent_direct = parent_contexte.clone();
+    for etape in etapes_intermediaires {
+        chemin_parent_direct = chemin_parent_direct.joindre(etape);
+    }
+
+    match enfant_schema.genre() {
+        GenreNoeud::Feuille | GenreNoeud::Conteneur { .. } => {
+            let chemin_complet = chemin_parent_direct.joindre(Etape::simple(
+                Some(enfant_schema.module()),
+                enfant_schema.nom(),
+            ));
+            arbre.obtenir(&chemin_complet).is_some()
+        }
+        GenreNoeud::Liste | GenreNoeud::ListeFeuilles => {
+            let vues_enfants = if chemin_parent_direct.est_racine() {
+                arbre.racines()
+            } else {
+                match arbre.obtenir(&chemin_parent_direct) {
+                    Some(v) => v.enfants(),
+                    None => Vec::new(),
+                }
+            };
+            vues_enfants
+                .into_iter()
+                .any(|v| v.schema().id() == enfant_schema.id())
+        }
+        _ => false,
+    }
+}
+
+/// Vérifie si un cas d'un choix a au moins un nœud de données présent dans l'arbre sous un parent.
+fn cas_a_noeud_present(
+    arbre: &ArbreDonnees,
+    cas: NoeudSchema<'_>,
+    parent_contexte: &CheminDonnees,
+) -> bool {
+    if !parent_contexte.est_racine() && arbre.obtenir(parent_contexte).is_none() {
+        return false;
+    }
+    for enfant in cas.enfants_donnees() {
+        if enfant_de_donnees_existe_sous(arbre, parent_contexte, enfant) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Vérifie les feuilles et choix obligatoires sous un domaine d'ancêtre de référence.
+fn verifier_obligations_noeud(
+    arbre: &ArbreDonnees,
+    noeud_schema: NoeudSchema<'_>,
+    contexte_chemin: &CheminDonnees,
+    chemin_parent_donnees: &CheminDonnees,
+    dans_cas: Option<NoeudSchema<'_>>,
+    portee: Portee,
+    erreurs: &mut Vec<ErreurValidation>,
+) {
+    if est_sous_condition_when(noeud_schema) {
+        return;
+    }
+    if portee == Portee::Config && !noeud_schema.est_config() {
+        return;
+    }
+
+    match noeud_schema.genre() {
+        GenreNoeud::Feuille => {
+            if noeud_schema.obligatoire() {
+                let actif = match dans_cas {
+                    Some(cas) => cas_a_noeud_present(arbre, cas, contexte_chemin),
+                    None => true,
+                };
+                if actif {
+                    let chemin_feuille = chemin_parent_donnees.joindre(Etape::simple(
+                        Some(noeud_schema.module()),
+                        noeud_schema.nom(),
+                    ));
+                    if arbre.obtenir(&chemin_feuille).is_none() {
+                        erreurs.push(ErreurValidation {
+                            chemin: chemin_parent_donnees.clone(),
+                            genre: GenreValidation::ObligatoireManquant {
+                                nom: noeud_schema.nom().to_owned(),
+                            },
+                            message: format!(
+                                "feuille obligatoire '{}' manquante sous {}",
+                                noeud_schema.nom(),
+                                chemin_parent_donnees
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        GenreNoeud::Choix => {
+            if noeud_schema.obligatoire() {
+                let actif = match dans_cas {
+                    Some(cas) => cas_a_noeud_present(arbre, cas, contexte_chemin),
+                    None => true,
+                };
+                if actif {
+                    let cas_present = noeud_schema
+                        .enfants()
+                        .iter()
+                        .any(|&cas| cas_a_noeud_present(arbre, cas, contexte_chemin));
+                    if !cas_present {
+                        erreurs.push(ErreurValidation {
+                            chemin: chemin_parent_donnees.clone(),
+                            genre: GenreValidation::ChoixObligatoireManquant {
+                                nom: noeud_schema.nom().to_owned(),
+                            },
+                            message: format!(
+                                "choix obligatoire '{}' sans cas sous {}",
+                                noeud_schema.nom(),
+                                chemin_parent_donnees
+                            ),
+                        });
+                    }
+                }
+            }
+            for cas in noeud_schema.enfants() {
+                verifier_obligations_noeud(
+                    arbre,
+                    cas,
+                    contexte_chemin,
+                    chemin_parent_donnees,
+                    Some(cas),
+                    portee,
+                    erreurs,
+                );
+            }
+        }
+        GenreNoeud::Cas => {
+            for enfant in noeud_schema.enfants() {
+                verifier_obligations_noeud(
+                    arbre,
+                    enfant,
+                    contexte_chemin,
+                    chemin_parent_donnees,
+                    dans_cas,
+                    portee,
+                    erreurs,
+                );
+            }
+        }
+        GenreNoeud::Conteneur { presence: false } => {
+            let chemin_np = chemin_parent_donnees.joindre(Etape::simple(
+                Some(noeud_schema.module()),
+                noeud_schema.nom(),
+            ));
+            for enfant in noeud_schema.enfants() {
+                verifier_obligations_noeud(
+                    arbre,
+                    enfant,
+                    contexte_chemin,
+                    &chemin_np,
+                    dans_cas,
+                    portee,
+                    erreurs,
+                );
+            }
+        }
+        GenreNoeud::Conteneur { presence: true } => {
+            let chemin_p = chemin_parent_donnees.joindre(Etape::simple(
+                Some(noeud_schema.module()),
+                noeud_schema.nom(),
+            ));
+            if arbre.obtenir(&chemin_p).is_some() {
+                for enfant in noeud_schema.enfants() {
+                    verifier_obligations_noeud(
+                        arbre, enfant, &chemin_p, &chemin_p, None, portee, erreurs,
+                    );
+                }
+            }
+        }
+        GenreNoeud::Liste => {
+            let vues_enfants = if chemin_parent_donnees.est_racine() {
+                arbre.racines()
+            } else {
+                match arbre.obtenir(chemin_parent_donnees) {
+                    Some(v) => v.enfants(),
+                    None => Vec::new(),
+                }
+            };
+            for vue in vues_enfants {
+                if vue.schema().id() == noeud_schema.id() {
+                    let chemin_entree = vue.chemin();
+                    for enfant in noeud_schema.enfants() {
+                        verifier_obligations_noeud(
+                            arbre,
+                            enfant,
+                            &chemin_entree,
+                            &chemin_entree,
+                            None,
+                            portee,
+                            erreurs,
+                        );
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Valide `arbre`.
 ///
 /// Rend `Ok(())` ou un rapport **complet** (toutes les erreurs), trié et sans doublon (ordre de
@@ -76,11 +342,80 @@ pub struct OptionsValidation {
 /// }
 /// # }
 /// ```
-pub fn valider(
-    _arbre: &ArbreDonnees,
-    _options: &OptionsValidation,
-) -> Result<(), RapportValidation> {
-    unimplemented!()
+pub fn valider(arbre: &ArbreDonnees, options: &OptionsValidation) -> Result<(), RapportValidation> {
+    let mut erreurs = Vec::new();
+
+    // 1. Contrôle des nœuds non-config en portée Config
+    if options.portee == Portee::Config {
+        for racine in arbre.racines() {
+            valider_non_config(racine, &mut erreurs);
+        }
+    }
+
+    // 2. Contrôle des feuilles et choix obligatoires
+    let racine_chemin = CheminDonnees::racine();
+    let ctx = arbre.schema();
+    for racine_schema in ctx.racines() {
+        // Obtenir le nœud racine le plus haut dans le schéma (y compris Choice/Conteneur)
+        let mut plus_haut = racine_schema;
+        while let Some(parent) = plus_haut.parent() {
+            plus_haut = parent;
+        }
+        verifier_obligations_noeud(
+            arbre,
+            plus_haut,
+            &racine_chemin,
+            &racine_chemin,
+            None,
+            options.portee,
+            &mut erreurs,
+        );
+    }
+
+    if erreurs.is_empty() {
+        Ok(())
+    } else {
+        erreurs.sort();
+        erreurs.dedup();
+        Err(RapportValidation { erreurs })
+    }
+}
+
+/// Résout pas à pas un chemin dans le contexte cible pour identifier le nœud de schéma ou l'erreur.
+fn trouver_noeud_dans_schema<'c>(
+    cible: &'c ContexteYang,
+    chemin: &CheminDonnees,
+) -> Result<NoeudSchema<'c>, GenreValidation> {
+    let etapes = chemin.etapes();
+    if etapes.is_empty() {
+        return Err(GenreValidation::NoeudInconnu);
+    }
+
+    let mut parent: Option<NoeudSchema<'c>> = None;
+    for etape in etapes {
+        let module_opt = etape.module.as_deref();
+        let noeud_courant = match parent {
+            Some(p) => p.enfant(module_opt, &etape.nom),
+            None => {
+                let module = module_opt.ok_or(GenreValidation::NoeudInconnu)?;
+                cible
+                    .racines()
+                    .into_iter()
+                    .find(|r| r.module() == module && r.nom() == etape.nom)
+            }
+        };
+
+        let noeud = noeud_courant.ok_or(GenreValidation::NoeudInconnu)?;
+        if !noeud.genre().est_noeud_de_donnees() {
+            return Err(GenreValidation::NoeudInconnu);
+        }
+        parent = Some(noeud);
+    }
+
+    match parent {
+        Some(n) => Ok(n),
+        None => Err(GenreValidation::NoeudInconnu),
+    }
 }
 
 /// Reconstruit `arbre` dans le schéma `cible` (modèles mis à jour) et le valide en portée `Config`.
@@ -108,8 +443,288 @@ pub fn valider(
 /// # }
 /// ```
 pub fn revalider_dans(
-    _arbre: &ArbreDonnees,
-    _cible: &Arc<ContexteYang>,
+    arbre: &ArbreDonnees,
+    cible: &Arc<ContexteYang>,
 ) -> Result<ArbreDonnees, RapportValidation> {
-    unimplemented!()
+    // Si l'empreinte est identique, retirer les marques « défaut » et renvoyer
+    if arbre.empreinte_schema() == cible.empreinte() {
+        let mut copie = arbre.clone();
+        let chemins_marques: Vec<CheminDonnees> = arbre
+            .parcourir()
+            .filter_map(|(c, v)| if v.est_defaut() { Some(c) } else { None })
+            .collect();
+        for c in chemins_marques.into_iter().rev() {
+            let _ = copie.supprimer(&c);
+        }
+        return Ok(copie);
+    }
+
+    let mut erreurs = Vec::new();
+    let mut chemins_inconnus: HashSet<CheminDonnees> = HashSet::new();
+    let mut chemins_non_config: HashSet<CheminDonnees> = HashSet::new();
+
+    // 1. Première passe : vérifier la reconstruction de chaque nœud explicite
+    for (chemin, vue) in arbre.parcourir() {
+        if vue.est_defaut() {
+            continue;
+        }
+
+        // Vérifier si un ancêtre est inconnu ou non-config
+        let mut est_descendant_inconnu = false;
+        let mut est_descendant_non_config = false;
+        let mut parent_opt = chemin.parent();
+        while let Some(p) = parent_opt {
+            if chemins_inconnus.contains(&p) {
+                est_descendant_inconnu = true;
+                break;
+            }
+            if chemins_non_config.contains(&p) {
+                est_descendant_non_config = true;
+                break;
+            }
+            parent_opt = p.parent();
+        }
+
+        if est_descendant_inconnu || est_descendant_non_config {
+            continue;
+        }
+
+        // Trouver le nœud dans le schéma cible
+        let noeud_cible = match trouver_noeud_dans_schema(cible, &chemin) {
+            Ok(n) => n,
+            Err(_) => {
+                erreurs.push(ErreurValidation {
+                    chemin: chemin.clone(),
+                    genre: GenreValidation::NoeudInconnu,
+                    message: format!("le nœud '{chemin}' n'existe pas dans le nouveau schéma"),
+                });
+                chemins_inconnus.insert(chemin.clone());
+                continue;
+            }
+        };
+
+        // Contrôle de la portée Config
+        if !noeud_cible.est_config() {
+            erreurs.push(ErreurValidation {
+                chemin: chemin.clone(),
+                genre: GenreValidation::NoeudNonConfig,
+                message: format!(
+                    "le nœud '{chemin}' est devenu config false et est interdit en portée Config"
+                ),
+            });
+            chemins_non_config.insert(chemin.clone());
+            continue;
+        }
+
+        // Vérification des clés si c'est une entrée de liste
+        if vue.schema().genre() == GenreNoeud::Liste {
+            let cles_attendues = noeud_cible.cles();
+            let cles_vides = Vec::new();
+            let cles_presentes = match chemin.derniere_etape() {
+                Some(Etape {
+                    predicat: Predicat::Cles(couples),
+                    ..
+                }) => couples,
+                _ => &cles_vides,
+            };
+            for cle_cible in &cles_attendues {
+                if !cles_presentes.iter().any(|(nom, _)| nom == cle_cible.nom()) {
+                    erreurs.push(ErreurValidation {
+                        chemin: chemin.clone(),
+                        genre: GenreValidation::CleManquante {
+                            nom: cle_cible.nom().to_owned(),
+                        },
+                        message: format!(
+                            "la clé '{}' est manquante pour l'entrée {}",
+                            cle_cible.nom(),
+                            chemin
+                        ),
+                    });
+                }
+            }
+        }
+
+        // Vérification de la valeur si c'est une feuille ou une liste de feuilles
+        if let Some(valeur) = vue.valeur() {
+            let txt = valeur.canonique();
+            if let Err(err_yang) = noeud_cible.canoniser(&txt) {
+                let raison = match err_yang {
+                    ErreurYang::ValeurInvalide { raison, .. } => raison,
+                    autre => autre.to_string(),
+                };
+                erreurs.push(ErreurValidation {
+                    chemin: chemin.clone(),
+                    genre: GenreValidation::ValeurInvalide {
+                        valeur: txt.clone(),
+                        raison: raison.clone(),
+                    },
+                    message: format!("la valeur '{txt}' n'est pas valide pour {chemin} : {raison}"),
+                });
+            }
+        }
+    }
+
+    // Si des erreurs de reconstruction existent, on les renvoie immédiatement sans valider
+    if !erreurs.is_empty() {
+        erreurs.sort();
+        erreurs.dedup();
+        return Err(RapportValidation { erreurs });
+    }
+
+    // 2. Deuxième passe : reconstruire l'arbre dans le schéma cible
+    let mut nouveau = ArbreDonnees::nouveau(Arc::clone(cible));
+    for (chemin, vue) in arbre.parcourir() {
+        if vue.est_defaut() {
+            continue;
+        }
+        match vue.schema().genre() {
+            GenreNoeud::Feuille => {
+                let txt = vue.valeur().map(|v| v.canonique()).unwrap_or_default();
+                if let Err(e) = nouveau.definir_texte(&chemin, &txt) {
+                    return Err(RapportValidation {
+                        erreurs: vec![ErreurValidation {
+                            chemin: chemin.clone(),
+                            genre: GenreValidation::ValeurInvalide {
+                                valeur: txt,
+                                raison: e.to_string(),
+                            },
+                            message: format!("erreur lors de la reconstruction de {chemin} : {e}"),
+                        }],
+                    });
+                }
+            }
+            GenreNoeud::ListeFeuilles
+            | GenreNoeud::Conteneur { presence: true }
+            | GenreNoeud::Liste => {
+                if let Err(e) = nouveau.creer(&chemin) {
+                    return Err(RapportValidation {
+                        erreurs: vec![ErreurValidation {
+                            chemin: chemin.clone(),
+                            genre: GenreValidation::NoeudInconnu,
+                            message: format!("erreur lors de la création de {chemin} : {e}"),
+                        }],
+                    });
+                }
+            }
+            GenreNoeud::Conteneur { presence: false } => {
+                // Créé automatiquement par ses descendants
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Valider le nouvel arbre en portée Config
+    match valider(
+        &nouveau,
+        &OptionsValidation {
+            portee: Portee::Config,
+        },
+    ) {
+        Ok(()) => Ok(nouveau),
+        Err(rapport) => Err(rapport),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    const YANG_TEST: &str = r#"
+    module test-val {
+      yang-version 1.1; namespace "urn:nos:test:val"; prefix tv;
+      container config-root {
+        leaf nom { type string; mandatory true; }
+        leaf port { type uint16; default 80; }
+        choice type-serv { mandatory true;
+          case web { leaf docroot { type string; mandatory true; } }
+          case api { leaf route { type string; } } }
+        container opt { presence "opt active"; leaf debug { type boolean; } }
+      }
+      container etat-root { config false; leaf compte { type uint32; } }
+    }
+    "#;
+
+    fn ctx_test() -> Arc<ContexteYang> {
+        let b = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(YANG_TEST, FormatSource::Yang)
+            .expect("yang test");
+        Arc::new(b.compiler().expect("compilation"))
+    }
+
+    #[test]
+    fn test_valider_arbre_vide() {
+        let ctx = ctx_test();
+        let a = ArbreDonnees::nouveau(ctx);
+        let res = valider(&a, &OptionsValidation::default());
+        assert!(res.is_err(), "arbre vide doit avoir des erreurs");
+        let r = match res {
+            Err(rap) => rap,
+            Ok(_) => unreachable!(),
+        };
+        // nom mandatory et choix type-serv mandatory
+        assert!(r.erreurs.len() >= 2);
+        assert!(r.erreurs.iter().any(
+            |e| matches!(&e.genre, GenreValidation::ObligatoireManquant { nom } if nom == "nom")
+        ));
+        assert!(r.erreurs.iter().any(|e| matches!(&e.genre, GenreValidation::ChoixObligatoireManquant { nom } if nom == "type-serv")));
+    }
+
+    #[test]
+    fn test_valider_portee_config_vs_tout() {
+        let ctx = ctx_test();
+        let mut a = ArbreDonnees::nouveau(ctx);
+        a.definir_texte(
+            &CheminDonnees::analyser("/test-val:config-root/nom").unwrap(),
+            "serveur",
+        )
+        .unwrap();
+        a.definir_texte(
+            &CheminDonnees::analyser("/test-val:config-root/docroot").unwrap(),
+            "/var/www",
+        )
+        .unwrap();
+        a.definir_texte(
+            &CheminDonnees::analyser("/test-val:etat-root/compte").unwrap(),
+            "42",
+        )
+        .unwrap();
+
+        // En portée Config : etat-root est non-config
+        let res_config = valider(
+            &a,
+            &OptionsValidation {
+                portee: Portee::Config,
+            },
+        );
+        assert!(res_config.is_err());
+        let rap_cfg = match res_config {
+            Err(rap) => rap,
+            Ok(_) => unreachable!(),
+        };
+        assert_eq!(rap_cfg.erreurs.len(), 1);
+        assert_eq!(rap_cfg.erreurs[0].genre, GenreValidation::NoeudNonConfig);
+
+        // En portée Tout : permis
+        let res_tout = valider(
+            &a,
+            &OptionsValidation {
+                portee: Portee::Tout,
+            },
+        );
+        assert!(res_tout.is_ok());
+    }
+
+    #[test]
+    fn test_tri_des_erreurs() {
+        let ctx = ctx_test();
+        let a = ArbreDonnees::nouveau(ctx);
+        if let Err(rap) = valider(&a, &OptionsValidation::default()) {
+            for w in rap.erreurs.windows(2) {
+                assert!(w[0] < w[1], "le rapport doit être strictement trié");
+            }
+        } else {
+            panic!("devrait échouer");
+        }
+    }
 }
