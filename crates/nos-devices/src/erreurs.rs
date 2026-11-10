@@ -184,7 +184,9 @@ pub enum ErreurEquipement {
     /// Un calcul sans connexion (`Equipement::reglages_hors_ligne`) exige les capacités du dernier
     /// `<hello>`, et l'équipement n'en a pas encore (aucune connexion réussie mémorisée par
     /// `Inventaire::memoriser_capacites`).
-    #[error("équipement {equipement} : capacités du dernier <hello> inconnues (aucune connexion mémorisée)")]
+    #[error(
+        "équipement {equipement} : capacités du dernier <hello> inconnues (aucune connexion mémorisée)"
+    )]
     CapacitesInconnues {
         /// Équipement concerné.
         equipement: IdEquipement,
