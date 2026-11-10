@@ -1,10 +1,14 @@
 ---
+source: "rfc8525.html"
+version_doc: "rfc"
 rfc: 8525
-section: "4. YANG Library YANG Module"
+section: "4"
 titre: "YANG Library YANG Module"
-nso_version: "6.7"
+pages: [8, 20]
+
 ---
 
+<!-- page: 8 -->
 
 # 4. YANG Library YANG Module
 
@@ -14,6 +18,7 @@ and from the "ietf-datastores" module defined in [RFC8342].  While
 the YANG module is defined using YANG version 1.1, the YANG library
 supports YANG modules written in any version of YANG.
 
+<!-- page: 9 -->
 <CODE BEGINS> file "ietf-yang-library@2019-01-04.yang"
 
 module ietf-yang-library {
@@ -63,6 +68,7 @@ module ietf-yang-library {
      datastores, and datastore schemas used by a network
      management server.
 
+<!-- page: 10 -->
      The key words 'MUST', 'MUST NOT', 'REQUIRED', 'SHALL', 'SHALL
      NOT', 'SHOULD', 'SHOULD NOT', 'RECOMMENDED', 'NOT RECOMMENDED',
      'MAY', and 'OPTIONAL' in this document are to be interpreted as
@@ -112,6 +118,7 @@ module ietf-yang-library {
    * Groupings
    */
 
+<!-- page: 11 -->
   grouping module-identification-leafs {
     description
       "Parameters for identifying YANG modules and submodules.";
@@ -160,6 +167,7 @@ module ietf-yang-library {
         path "../../module/name";
       }
 
+<!-- page: 12 -->
       description
         "List of all YANG deviation modules used by this server to
          modify the conformance of the module associated with this
@@ -188,7 +196,7 @@ module ietf-yang-library {
       key "name";
       description
         "An entry in this list represents a module implemented by the
-         server, as per Section 5.6.5 of RFC 7950, with a particular
+         server, as per Section 5.6.5 of RFC 7950, with a particular
          set of supported features and deviations.";
       reference
         "RFC 7950: The YANG 1.1 Data Modeling Language";
@@ -209,6 +217,7 @@ module ietf-yang-library {
         uses location-leaf-list;
       }
 
+<!-- page: 13 -->
       uses module-implementation-parameters;
     }
     list import-only-module {
@@ -257,6 +266,7 @@ module ietf-yang-library {
     }
   }
 
+<!-- page: 14 -->
   grouping yang-library-parameters {
     description
       "The YANG library data structure is represented as a grouping
@@ -304,6 +314,7 @@ module ietf-yang-library {
 
          Each datastore indicates which schema it supports.
 
+<!-- page: 15 -->
          The server MUST instantiate one entry in this list per
          specific datastore it supports.
          Each datastore entry with the same datastore schema SHOULD
@@ -353,6 +364,7 @@ module ietf-yang-library {
 
   notification yang-library-update {
 
+<!-- page: 16 -->
     description
       "Generated when any YANG library information on the
        server has changed.";
@@ -402,6 +414,7 @@ module ietf-yang-library {
            is present in the YANG module or submodule.";
       }
 
+<!-- page: 17 -->
     }
 
     grouping schema-leaf {
@@ -449,6 +462,7 @@ module ietf-yang-library {
         key "name revision";
         status deprecated;
 
+<!-- page: 18 -->
         description
           "List of YANG deviation module names and revisions
            used by this server to modify the conformance of
@@ -498,6 +512,7 @@ module ietf-yang-library {
         }
         mandatory true;
 
+<!-- page: 19 -->
         status deprecated;
         description
           "Indicates the type of conformance the server is claiming
@@ -547,6 +562,7 @@ module ietf-yang-library {
   /*
    * Legacy notifications
 
+<!-- page: 20 -->
    */
 
   notification yang-library-change {

@@ -1,10 +1,14 @@
 ---
+source: "rfc8639.html"
+version_doc: "rfc"
 rfc: 8639
-section: "8. Security Considerations"
+section: "8"
 titre: "Security Considerations"
-nso_version: "6.7"
+pages: [68, 71]
+
 ---
 
+<!-- page: 68 -->
 
 # 8. Security Considerations
 
@@ -46,6 +50,7 @@ resources used, such as suspending or terminating a subset of the
 subscriptions or, if the underlying transport is session based,
 terminating the underlying transport session.
 
+<!-- page: 69 -->
 The replay mechanisms described in Sections 2.4.2.1 and 2.5.6 provide
 access to historical event records.  By design, the access control
 model that protects these records could enable subscribers to view
@@ -93,6 +98,7 @@ o  "dscp": If unvalidated, can result in the sending of traffic with
 o  "id": Can overwrite an existing subscription, perhaps one
    configured by another entity.
 
+<!-- page: 70 -->
 o  "name": Adding a new key entry can be used to attempt to send
    traffic to an unwilling receiver.
 
@@ -141,6 +147,7 @@ o  "name": If access control is not properly configured, can expose
 o  "replay-support": If access control is not properly configured,
    can expose logs to those who should not have access.
 
+<!-- page: 71 -->
 Container: "/subscriptions"
 
 o  "excluded-event-records": This leaf can provide information about

@@ -1,10 +1,14 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "3. Properties of the JSON Encoding"
+section: "3"
 titre: "Properties of the JSON Encoding"
-nso_version: "6.7"
+pages: [4, 4]
+
 ---
 
+<!-- page: 4 -->
 
 # 3. Properties of the JSON Encoding
 

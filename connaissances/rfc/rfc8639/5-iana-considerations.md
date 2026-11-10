@@ -1,10 +1,14 @@
 ---
+source: "rfc8639.html"
+version_doc: "rfc"
 rfc: 8639
-section: "5. IANA Considerations"
+section: "5"
 titre: "IANA Considerations"
-nso_version: "6.7"
+pages: [66, 66]
+
 ---
 
+<!-- page: 66 -->
 
 # 5. IANA Considerations
 

@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "8. RESTCONF Module"
+section: "8"
 titre: "RESTCONF Module"
-nso_version: "6.7"
+pages: [79, 85]
+
 ---
 
+<!-- page: 79 -->
 
 # 8. RESTCONF Module
 
@@ -53,6 +57,7 @@ module ietf-restconf {
      provides a normative syntax for XML and JSON
      message-encoding purposes.
 
+<!-- page: 80 -->
      Copyright (c) 2017 IETF Trust and the persons identified as
      authors of the code.  All rights reserved.
 
@@ -102,6 +107,7 @@ module ietf-restconf {
        into an XML instance document, whose top-level element
        corresponds to the top-level container.
 
+<!-- page: 81 -->
        The module name and namespace values for the YANG module using
        the extension statement are assigned to instance document data
        conforming to the data definition statements within
@@ -147,6 +153,7 @@ module ietf-restconf {
     uses restconf;
   }
 
+<!-- page: 82 -->
   grouping errors {
     description
       "A grouping that contains a YANG container
@@ -164,7 +171,7 @@ module ietf-restconf {
            specific error that occurred while processing
            a RESTCONF request.";
         reference
-          "RFC 6241, Section 4.3.";
+          "RFC 6241, Section 4.3.";
 
         leaf error-type {
           type enumeration {
@@ -190,6 +197,7 @@ module ietf-restconf {
             "The protocol layer where the error occurred.";
         }
 
+<!-- page: 83 -->
         leaf error-tag {
           type string;
           mandatory true;
@@ -236,6 +244,7 @@ module ietf-restconf {
         "Conceptual container representing the RESTCONF
          root resource.";
 
+<!-- page: 84 -->
       container data {
         description
           "Container representing the datastore resource.
@@ -285,6 +294,7 @@ module ietf-restconf {
           ";
       }
 
+<!-- page: 85 -->
       leaf yang-library-version {
         type string {
           pattern '\d{4}-\d{2}-\d{2}';

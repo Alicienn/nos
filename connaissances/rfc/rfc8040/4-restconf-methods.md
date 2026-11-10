@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "4. RESTCONF Methods"
+section: "4"
 titre: "RESTCONF Methods"
-nso_version: "6.7"
+pages: [42, 43]
+
 ---
 
+<!-- page: 42 -->
 
 # 4. RESTCONF Methods
 
@@ -53,6 +57,7 @@ be converted internally by the server to the corresponding YANG
 instance identifier.  Using this information, the server can apply
 the NACM access control rules to RESTCONF messages.
 
+<!-- page: 43 -->
 The server MUST NOT allow any RESTCONF operation for any resources
 that the client is not authorized to access.
 

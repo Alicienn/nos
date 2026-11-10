@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "3. Resources"
+section: "3"
 titre: "Resources"
-nso_version: "6.7"
+pages: [17, 17]
+
 ---
 
+<!-- page: 17 -->
 
 # 3. Resources
 

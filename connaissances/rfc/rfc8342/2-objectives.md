@@ -1,10 +1,14 @@
 ---
+source: "rfc8342.html"
+version_doc: "rfc"
 rfc: 8342
-section: "2. Objectives"
+section: "2"
 titre: "Objectives"
-nso_version: "6.7"
+pages: [4, 4]
+
 ---
 
+<!-- page: 4 -->
 
 # 2. Objectives
 

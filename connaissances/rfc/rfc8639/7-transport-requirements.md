@@ -1,10 +1,14 @@
 ---
+source: "rfc8639.html"
+version_doc: "rfc"
 rfc: 8639
-section: "7. Transport Requirements"
+section: "7"
 titre: "Transport Requirements"
-nso_version: "6.7"
+pages: [67, 68]
+
 ---
 
+<!-- page: 67 -->
 
 # 7. Transport Requirements
 
@@ -37,6 +41,7 @@ A specification for a transport MUST identify any encodings that are
 supported.  If a configured subscription's transport allows different
 encodings, the specification MUST identify the default encoding.
 
+<!-- page: 68 -->
 A subscriber that includes a "dscp" leaf in an "establish-
 subscription" request will need to understand and consider what the
 corresponding DSCP value represents in the domain of the publisher.

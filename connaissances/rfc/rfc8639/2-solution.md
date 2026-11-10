@@ -1,10 +1,14 @@
 ---
+source: "rfc8639.html"
+version_doc: "rfc"
 rfc: 8639
-section: "2. Solution"
+section: "2"
 titre: "Solution"
-nso_version: "6.7"
+pages: [8, 8]
+
 ---
 
+<!-- page: 8 -->
 
 # 2. Solution
 

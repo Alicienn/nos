@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "5. Messages"
+section: "5"
 titre: "Messages"
-nso_version: "6.7"
+pages: [60, 60]
+
 ---
 
+<!-- page: 60 -->
 
 # 5. Messages
 

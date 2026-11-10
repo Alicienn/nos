@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "7. Error Reporting"
+section: "7"
 titre: "Error Reporting"
-nso_version: "6.7"
+pages: [73, 74]
+
 ---
 
+<!-- page: 73 -->
 
 # 7. Error Reporting
 
@@ -21,6 +25,7 @@ The specific error-tag and response code to use are specific to the
 data model and might be contained in the YANG "description" statement
 for the "action" or "rpc" statement.
 
+<!-- page: 74 -->
            +-------------------------+------------------+
            | error-tag               | status code      |
            +-------------------------+------------------+

@@ -1,25 +1,27 @@
 ---
+source: "rfc6241_netconf.html"
+version_doc: "rfc"
 rfc: 6241
 section: "11"
 titre: "Contributors"
-nso_version: "6.7"
+pages: [73, 73]
+
 ---
-11.  Contributors
 
+<!-- page: 73 -->
 
-   In addition to the editors, this document was written by:
+# 11. Contributors
 
-      Ken Crozier, Cisco Systems
+In addition to the editors, this document was written by:
 
-      Ted Goddard, IceSoft
+   Ken Crozier, Cisco Systems
 
-      Eliot Lear, Cisco Systems
+   Ted Goddard, IceSoft
 
-      Phil Shafer, Juniper Networks
+   Eliot Lear, Cisco Systems
 
-      Steve Waldbusser
+   Phil Shafer, Juniper Networks
 
-      Margaret Wasserman, Painless Security, LLC
+   Steve Waldbusser
 
-
-[](https://www.rfc-editor.org/rfc/rfc6241.html#section-12)
+   Margaret Wasserman, Painless Security, LLC

@@ -1,17 +1,21 @@
 ---
+source: "rfc8525.html"
+version_doc: "rfc"
 rfc: 8525
-section: "5. IANA Considerations"
+section: "5"
 titre: "IANA Considerations"
-nso_version: "6.7"
+pages: [20, 20]
+
 ---
 
+<!-- page: 20 -->
 
 # 5. IANA Considerations
 
 RFC 7895 previously registered one URI in the "IETF XML Registry"
 [RFC3688].  This document takes over this registration entry made by
 RFC 7895 and changes the Registrant Contact to the IESG according to
-Section 4 of [RFC3688].
+Section 4 of [RFC3688].
 
   URI: urn:ietf:params:xml:ns:yang:ietf-yang-library
 

@@ -1,10 +1,14 @@
 ---
+source: "rfc8342.html"
+version_doc: "rfc"
 rfc: 8342
-section: "4. Background"
+section: "4"
 titre: "Background"
-nso_version: "6.7"
+pages: [8, 8]
+
 ---
 
+<!-- page: 8 -->
 
 # 4. Background
 
@@ -37,9 +41,9 @@ o  Operational state data is a set of data that has been obtained by
    operational state is transient and modified by interactions with
    internal components or other systems via specialized protocols.
 
-Section 4.3.3 of [RFC6244] discusses operational state and mentions,
+Section 4.3.3 of [RFC6244] discusses operational state and mentions,
 among other things, the option to consider operational state as being
-stored in another datastore.  Section 4.4 of [RFC6244] then concludes
+stored in another datastore.  Section 4.4 of [RFC6244] then concludes
 that, at the time of its writing, modeling state as distinct leafs
 and distinct branches is the recommended approach.
 

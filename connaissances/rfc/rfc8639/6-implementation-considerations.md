@@ -1,10 +1,14 @@
 ---
+source: "rfc8639.html"
+version_doc: "rfc"
 rfc: 8639
-section: "6. Implementation Considerations"
+section: "6"
 titre: "Implementation Considerations"
-nso_version: "6.7"
+pages: [66, 67]
+
 ---
 
+<!-- page: 66 -->
 
 # 6. Implementation Considerations
 
@@ -32,6 +36,7 @@ publisher about the existence of other receivers.  But if a network
 operator wants to let the receivers correlate results, it is useful
 to use the subscription "id" across the receivers to allow that
 
+<!-- page: 67 -->
 correlation.  Note that due to the possibility of different access
 control permissions per receiver, each receiver may actually get a
 different set of event records.

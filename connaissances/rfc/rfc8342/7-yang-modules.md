@@ -1,10 +1,14 @@
 ---
+source: "rfc8342.html"
+version_doc: "rfc"
 rfc: 8342
-section: "7. YANG Modules"
+section: "7"
 titre: "YANG Modules"
-nso_version: "6.7"
+pages: [20, 26]
+
 ---
 
+<!-- page: 20 -->
 
 # 7. YANG Modules
 
@@ -52,6 +56,7 @@ module ietf-datastores {
      Relating to IETF Documents
      (https://trustee.ietf.org/license-info).
 
+<!-- page: 21 -->
      This version of this YANG module is part of RFC 8342
      (https://www.rfc-editor.org/info/rfc8342); see the RFC itself
      for full legal notices.";
@@ -97,6 +102,7 @@ module ietf-datastores {
       "The startup configuration datastore.";
   }
 
+<!-- page: 22 -->
   identity intended {
     base conventional;
     description
@@ -130,6 +136,7 @@ module ietf-datastores {
 
 <CODE ENDS>
 
+<!-- page: 23 -->
 <CODE BEGINS> file "ietf-origin@2018-02-14.yang"
 
 module ietf-origin {
@@ -178,6 +185,7 @@ module ietf-origin {
      Relating to IETF Documents
      (https://trustee.ietf.org/license-info).
 
+<!-- page: 24 -->
      This version of this YANG module is part of RFC 8342
      (https://www.rfc-editor.org/info/rfc8342); see the RFC itself
      for full legal notices.";
@@ -223,6 +231,7 @@ module ietf-origin {
        currently present in the device.";
   }
 
+<!-- page: 25 -->
   identity learned {
     base origin;
     description
@@ -264,6 +273,7 @@ module ietf-origin {
       "An origin identity reference.";
   }
 
+<!-- page: 26 -->
   /*
    * Metadata annotations
    */

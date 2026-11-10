@@ -1,10 +1,14 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "6. Representing YANG Data Types in JSON Values"
+section: "6"
 titre: "Representing YANG Data Types in JSON Values"
-nso_version: "6.7"
+pages: [11, 11]
+
 ---
 
+<!-- page: 11 -->
 
 # 6. Representing YANG Data Types in JSON Values
 

@@ -1,10 +1,14 @@
 ---
+source: "rfc8341.html"
+version_doc: "rfc"
 rfc: 8341
-section: "2. Access Control Design Objectives"
+section: "2"
 titre: "Access Control Design Objectives"
-nso_version: "6.7"
+pages: [7, 7]
+
 ---
 
+<!-- page: 7 -->
 
 # 2. Access Control Design Objectives
 

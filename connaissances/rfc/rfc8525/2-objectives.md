@@ -1,10 +1,14 @@
 ---
+source: "rfc8525.html"
+version_doc: "rfc"
 rfc: 8525
-section: "2. Objectives"
+section: "2"
 titre: "Objectives"
-nso_version: "6.7"
+pages: [5, 6]
+
 ---
 
+<!-- page: 5 -->
 
 # 2. Objectives
 
@@ -52,6 +56,7 @@ library data model, the following criteria were used:
     implement <operational> should not have to implement all modules
     at once.
 
+<!-- page: 6 -->
 4.  A given module can only be implemented in one revision in all
     datastores.  If a module is implemented in more than one
     datastore, the same revision is implemented in all these

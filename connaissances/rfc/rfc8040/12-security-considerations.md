@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "12. Security Considerations"
+section: "12"
 titre: "Security Considerations"
-nso_version: "6.7"
+pages: [99, 100]
+
 ---
 
+<!-- page: 99 -->
 
 # 12. Security Considerations
 
@@ -55,6 +59,7 @@ Configuration information is by its very nature sensitive.  Its
 transmission in the clear and without integrity checking leaves
 devices open to classic eavesdropping and false data injection
 
+<!-- page: 100 -->
 attacks.  Configuration information often contains passwords, user
 names, service descriptions, and topological information, all of
 which are sensitive.  There are many patterns of attack that have

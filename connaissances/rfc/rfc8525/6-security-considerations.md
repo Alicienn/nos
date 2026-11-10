@@ -1,10 +1,14 @@
 ---
+source: "rfc8525.html"
+version_doc: "rfc"
 rfc: 8525
-section: "6. Security Considerations"
+section: "6"
 titre: "Security Considerations"
-nso_version: "6.7"
+pages: [21, 21]
+
 ---
 
+<!-- page: 21 -->
 
 # 6. Security Considerations
 

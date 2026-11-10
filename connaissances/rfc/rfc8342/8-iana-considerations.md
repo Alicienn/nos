@@ -1,10 +1,14 @@
 ---
+source: "rfc8342.html"
+version_doc: "rfc"
 rfc: 8342
-section: "8. IANA Considerations"
+section: "8"
 titre: "IANA Considerations"
-nso_version: "6.7"
+pages: [26, 26]
+
 ---
 
+<!-- page: 26 -->
 
 # 8. IANA Considerations
 

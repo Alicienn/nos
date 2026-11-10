@@ -1,10 +1,14 @@
 ---
+source: "rfc8342.html"
+version_doc: "rfc"
 rfc: 8342
-section: "3. Terminology"
+section: "3"
 titre: "Terminology"
-nso_version: "6.7"
+pages: [5, 7]
+
 ---
 
+<!-- page: 5 -->
 
 # 3. Terminology
 
@@ -51,6 +55,7 @@ o  startup configuration datastore: A configuration datastore holding
    configuration datastore when it boots.  This datastore is referred
    to as "<startup>".
 
+<!-- page: 6 -->
 o  intended configuration: Configuration that is intended to be used
    by the device.  It represents the configuration after all
    configuration transformations to <running> have been performed and
@@ -98,6 +103,7 @@ o  applied configuration: Configuration that is actively in use by a
    device.  Applied configuration originates from conventional,
    dynamic, learned, system, and default configuration.
 
+<!-- page: 7 -->
 o  system state: The additional data on a system that is not
    configuration, such as read-only status information and collected
    statistics.  System state is transient and modified by

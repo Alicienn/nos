@@ -1,11 +1,15 @@
 ---
+source: "rfc6241_netconf.html"
+version_doc: "rfc"
 rfc: 6241
 section: "10"
 titre: "IANA Considerations"
-nso_version: "6.7"
+pages: [71, 71]
+
 ---
-10.  IANA Considerations
+
+<!-- page: 71 -->
+
+# 10. IANA Considerations
 
 
-
-[](https://www.rfc-editor.org/rfc/rfc6241.html#section-10.1)

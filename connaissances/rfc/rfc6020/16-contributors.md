@@ -1,19 +1,22 @@
 ---
+source: "rfc6020.html"
+version_doc: "rfc"
 rfc: 6020
 section: "16"
 titre: "Contributors"
-nso_version: "6.7"
+pages: [171, 171]
+
 ---
-16.  Contributors
 
+<!-- page: 171 -->
 
-   The following people all contributed significantly to the initial
-   YANG document:
+# 16. Contributors
 
-    - Andy Bierman (Brocade)
-    - Balazs Lengyel (Ericsson)
-    - David Partain (Ericsson)
-    - Juergen Schoenwaelder (Jacobs University Bremen)
-    - Phil Shafer (Juniper Networks)
+The following people all contributed significantly to the initial
+YANG document:
 
-
+ - Andy Bierman (Brocade)
+ - Balazs Lengyel (Ericsson)
+ - David Partain (Ericsson)
+ - Juergen Schoenwaelder (Jacobs University Bremen)
+ - Phil Shafer (Juniper Networks)

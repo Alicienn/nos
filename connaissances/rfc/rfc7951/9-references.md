@@ -1,10 +1,14 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "9. References"
+section: "9"
 titre: "References"
-nso_version: "6.7"
+pages: [16, 16]
+
 ---
 
+<!-- page: 16 -->
 
 # 9. References
 

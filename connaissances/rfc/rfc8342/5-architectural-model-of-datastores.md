@@ -1,10 +1,14 @@
 ---
+source: "rfc8342.html"
+version_doc: "rfc"
 rfc: 8342
-section: "5. Architectural Model of Datastores"
+section: "5"
 titre: "Architectural Model of Datastores"
-nso_version: "6.7"
+pages: [11, 11]
+
 ---
 
+<!-- page: 11 -->
 
 # 5. Architectural Model of Datastores
 

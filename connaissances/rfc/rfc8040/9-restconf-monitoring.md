@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "9. RESTCONF Monitoring"
+section: "9"
 titre: "RESTCONF Monitoring"
-nso_version: "6.7"
+pages: [85, 85]
+
 ---
 
+<!-- page: 85 -->
 
 # 9. RESTCONF Monitoring
 

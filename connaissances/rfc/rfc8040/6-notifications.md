@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "6. Notifications"
+section: "6"
 titre: "Notifications"
-nso_version: "6.7"
+pages: [66, 66]
+
 ---
 
+<!-- page: 66 -->
 
 # 6. Notifications
 

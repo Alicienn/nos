@@ -1,10 +1,14 @@
 ---
+source: "rfc8342.html"
+version_doc: "rfc"
 rfc: 8342
-section: "6. Implications on YANG"
+section: "6"
 titre: "Implications on YANG"
-nso_version: "6.7"
+pages: [18, 18]
+
 ---
 
+<!-- page: 18 -->
 
 # 6. Implications on YANG
 

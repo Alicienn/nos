@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "13. References"
+section: "13"
 titre: "References"
-nso_version: "6.7"
+pages: [100, 100]
+
 ---
 
+<!-- page: 100 -->
 
 # 13. References
 

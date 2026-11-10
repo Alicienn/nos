@@ -1,10 +1,14 @@
 ---
+source: "rfc8341.html"
+version_doc: "rfc"
 rfc: 8341
-section: "5. Security Considerations"
+section: "5"
 titre: "Security Considerations"
-nso_version: "6.7"
+pages: [42, 43]
+
 ---
 
+<!-- page: 42 -->
 
 # 5. Security Considerations
 
@@ -28,6 +32,7 @@ absence of a resource corresponding to the URL's path.  If this is
 the case, then it can be used to trivially probe for the presence or
 absence of values within a tree.  Therefore, a server MUST NOT vary
 
+<!-- page: 43 -->
 its responses based on the existence of the underlying resource,
 which would indicate the presence or absence of resource instances.
 In particular, servers should not expose any instance information

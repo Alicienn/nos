@@ -1,10 +1,14 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "7. I-JSON Compliance"
+section: "7"
 titre: "I-JSON Compliance"
-nso_version: "6.7"
+pages: [15, 15]
+
 ---
 
+<!-- page: 15 -->
 
 # 7. I-JSON Compliance
 

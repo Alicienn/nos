@@ -1,10 +1,14 @@
 ---
+source: "rfc8639.html"
+version_doc: "rfc"
 rfc: 8639
-section: "3. YANG Data Model Tree Diagrams"
+section: "3"
 titre: "YANG Data Model Tree Diagrams"
-nso_version: "6.7"
+pages: [34, 34]
+
 ---
 
+<!-- page: 34 -->
 
 # 3. YANG Data Model Tree Diagrams
 

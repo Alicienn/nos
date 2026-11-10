@@ -1,10 +1,14 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "5. Encoding of YANG Data Node Instances"
+section: "5"
 titre: "Encoding of YANG Data Node Instances"
-nso_version: "6.7"
+pages: [7, 7]
+
 ---
 
+<!-- page: 7 -->
 
 # 5. Encoding of YANG Data Node Instances
 

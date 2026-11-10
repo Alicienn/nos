@@ -1,24 +1,27 @@
 ---
+source: "rfc6020.html"
+version_doc: "rfc"
 rfc: 6020
 section: "11"
 titre: "YIN"
-nso_version: "6.7"
+pages: [137, 137]
+
 ---
-11.  YIN
 
+<!-- page: 137 -->
 
-   A YANG module can be translated into an alternative XML-based syntax
-   called YIN.  The translated module is called a YIN module.  This
-   section describes symmetric mapping rules between the two formats.
+# 11. YIN
 
-   The YANG and YIN formats contain equivalent information using
-   different notations.  The YIN notation enables developers to
-   represent YANG data models in XML and therefore use the rich set of
-   XML-based tools for data filtering and validation, automated
-   generation of code and documentation, and other tasks.  Tools like
-   XSLT or XML validators can be utilized.
+A YANG module can be translated into an alternative XML-based syntax
+called YIN.  The translated module is called a YIN module.  This
+section describes symmetric mapping rules between the two formats.
 
-   The mapping between YANG and YIN does not modify the information
-   content of the model.  Comments and whitespace are not preserved.
+The YANG and YIN formats contain equivalent information using
+different notations.  The YIN notation enables developers to
+represent YANG data models in XML and therefore use the rich set of
+XML-based tools for data filtering and validation, automated
+generation of code and documentation, and other tasks.  Tools like
+XSLT or XML validators can be utilized.
 
-
+The mapping between YANG and YIN does not modify the information
+content of the model.  Comments and whitespace are not preserved.

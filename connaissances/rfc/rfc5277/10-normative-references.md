@@ -1,10 +1,16 @@
 ---
+source: "rfc5277.txt"
+version_doc: "rfc"
 rfc: 5277
 section: "10"
 titre: "Normative References"
-nso_version: "6.7"
+pages: [33, 35]
+
 ---
-10.  Normative References
+
+<!-- page: 33 -->
+
+# 10. Normative References
 
    [NETCONF]    Enns, R., Ed., "NETCONF Configuration Protocol",
                 RFC 4741, December 2006.
@@ -27,13 +33,7 @@ nso_version: "6.7"
                 ://www.w3.org/TR/2004/REC-xmlschema-1-20041028/
                 structures.html, October 2004.
 
-
-
-Chisholm & Trevino          Standards Track                    [Page 33]
-
-RFC 5277              NETCONF Event Notifications              July 2008
-
-
+<!-- page: 34 -->
    [XPATH]      Clark, J. and S. DeRose, "XML Path Language (XPath)
                 Version 1.0",
                 W3C http://www.w3.org/TR/1999/REC-xpath-19991116,
@@ -49,7 +49,6 @@ Authors' Addresses
 
    EMail: schishol@nortel.com
 
-
    Hector Trevino
    Cisco
    Suite 400
@@ -59,37 +58,7 @@ Authors' Addresses
 
    EMail: htrevino@cisco.com
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Chisholm & Trevino          Standards Track                    [Page 34]
-
-RFC 5277              NETCONF Event Notifications              July 2008
-
-
+<!-- page: 35 -->
 Full Copyright Statement
 
    Copyright (C) The IETF Trust (2008).
@@ -129,17 +98,3 @@ Intellectual Property
    rights that may cover technology that may be required to implement
    this standard.  Please address the information to the IETF at
    ietf-ipr@ietf.org.
-
-
-
-
-
-
-
-
-
-
-
-
-Chisholm & Trevino          Standards Track                    [Page 35]
-

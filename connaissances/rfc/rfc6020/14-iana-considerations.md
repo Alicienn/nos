@@ -1,82 +1,61 @@
 ---
+source: "rfc6020.html"
+version_doc: "rfc"
 rfc: 6020
 section: "14"
 titre: "IANA Considerations"
-nso_version: "6.7"
+pages: [167, 168]
+
 ---
-14.  IANA Considerations
 
+<!-- page: 167 -->
 
-   This document defines a registry for YANG module and submodule names.
-   The name of the registry is "YANG Module Names".
+# 14. IANA Considerations
 
-   The registry shall record for each entry:
+This document defines a registry for YANG module and submodule names.
+The name of the registry is "YANG Module Names".
 
-   o  the name of the module or submodule
+The registry shall record for each entry:
 
-   o  for modules, the assigned XML namespace
+o  the name of the module or submodule
 
-   o  for modules, the prefix of the module
+o  for modules, the assigned XML namespace
 
-   o  for submodules, the name of the module it belongs to
+o  for modules, the prefix of the module
 
-   o  a reference to the (sub)module's documentation (e.g., the RFC
-      number)
+o  for submodules, the name of the module it belongs to
 
-   There are no initial assignments.
+o  a reference to the (sub)module's documentation (e.g., the RFC
+   number)
 
-   For allocation, RFC publication is required as per 
-[RFC 5226](https://www.rfc-editor.org/rfc/rfc5226)
+There are no initial assignments.
 
-   [
-[RFC5226](https://www.rfc-editor.org/rfc/rfc5226)
-].  All registered YANG module names MUST comply with the
-   rules for identifiers stated in 
-Section 6.2
-, and MUST have a module
-   name prefix.
+For allocation, RFC publication is required as per RFC 5226
+[RFC5226].  All registered YANG module names MUST comply with the
+rules for identifiers stated in Section 6.2, and MUST have a module
+name prefix.
 
-   The module name prefix 'ietf-' is reserved for IETF stream documents
-   [
-[RFC4844](https://www.rfc-editor.org/rfc/rfc4844)
-], while the module name prefix 'irtf-' is reserved for IRTF
-   stream documents.  Modules published in other RFC streams MUST have a
-   similar suitable prefix.
+The module name prefix 'ietf-' is reserved for IETF stream documents
+[RFC4844], while the module name prefix 'irtf-' is reserved for IRTF
+stream documents.  Modules published in other RFC streams MUST have a
+similar suitable prefix.
 
-   All module and submodule names in the registry MUST be unique.
+All module and submodule names in the registry MUST be unique.
 
-   All XML namespaces in the registry MUST be unique.
+All XML namespaces in the registry MUST be unique.
 
-   This document registers two URIs for the YANG and YIN XML namespaces
-   in the IETF XML registry [
-[RFC3688](https://www.rfc-editor.org/rfc/rfc3688)
-].  Following the format in 
-[RFC](https://www.rfc-editor.org/rfc/rfc3688)
+This document registers two URIs for the YANG and YIN XML namespaces
+in the IETF XML registry [RFC3688].  Following the format in RFC
+3688, the following have been registered.
 
-   
-[3688](https://www.rfc-editor.org/rfc/rfc3688)
-, the following have been registered.
+  URI: urn:ietf:params:xml:ns:yang:yin:1
 
-     URI: urn:ietf:params:xml:ns:yang:yin:1
+<!-- page: 168 -->
+  URI: urn:ietf:params:xml:ns:yang:1
 
+  Registrant Contact: The IESG.
 
+  XML: N/A, the requested URIs are XML namespaces.
 
-
-
-
-
-
-[](https://www.rfc-editor.org/rfc/rfc6020)
-
-
-
-     URI: urn:ietf:params:xml:ns:yang:1
-
-     Registrant Contact: The IESG.
-
-     XML: N/A, the requested URIs are XML namespaces.
-
-   This document registers two new media types as defined in the
-   following sections.
-
-
+This document registers two new media types as defined in the
+following sections.

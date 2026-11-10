@@ -1,10 +1,14 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "1. Introduction"
+section: "1"
 titre: "Introduction"
-nso_version: "6.7"
+pages: [3, 3]
+
 ---
 
+<!-- page: 3 -->
 
 # 1. Introduction
 

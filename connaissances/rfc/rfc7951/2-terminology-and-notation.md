@@ -1,10 +1,14 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "2. Terminology and Notation"
+section: "2"
 titre: "Terminology and Notation"
-nso_version: "6.7"
+pages: [3, 4]
+
 ---
 
+<!-- page: 3 -->
 
 # 2. Terminology and Notation
 
@@ -38,6 +42,7 @@ o  leaf-list
 
 o  list
 
+<!-- page: 4 -->
 o  module
 
 o  RPC operation

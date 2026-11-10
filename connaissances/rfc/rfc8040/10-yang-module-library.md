@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "10. YANG Module Library"
+section: "10"
 titre: "YANG Module Library"
-nso_version: "6.7"
+pages: [93, 93]
+
 ---
 
+<!-- page: 93 -->
 
 # 10. YANG Module Library
 

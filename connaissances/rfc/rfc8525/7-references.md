@@ -1,10 +1,14 @@
 ---
+source: "rfc8525.html"
+version_doc: "rfc"
 rfc: 8525
-section: "7. References"
+section: "7"
 titre: "References"
-nso_version: "6.7"
+pages: [22, 22]
+
 ---
 
+<!-- page: 22 -->
 
 # 7. References
 

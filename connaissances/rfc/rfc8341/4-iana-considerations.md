@@ -1,10 +1,14 @@
 ---
+source: "rfc8341.html"
+version_doc: "rfc"
 rfc: 8341
-section: "4. IANA Considerations"
+section: "4"
 titre: "IANA Considerations"
-nso_version: "6.7"
+pages: [42, 42]
+
 ---
 
+<!-- page: 42 -->
 
 # 4. IANA Considerations
 

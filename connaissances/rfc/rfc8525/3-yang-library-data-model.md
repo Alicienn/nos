@@ -1,10 +1,14 @@
 ---
+source: "rfc8525.html"
+version_doc: "rfc"
 rfc: 8525
-section: "3. YANG Library Data Model"
+section: "3"
 titre: "YANG Library Data Model"
-nso_version: "6.7"
+pages: [6, 8]
+
 ---
 
+<!-- page: 6 -->
 
 # 3. YANG Library Data Model
 
@@ -39,6 +43,7 @@ superset of the schema used by conventional configuration datastores.
 Below is the YANG tree diagram for the "ietf-yang-library" module,
 excluding the deprecated "/modules-state" tree:
 
+<!-- page: 7 -->
 module: ietf-yang-library
   +--ro yang-library
      +--ro module-set* [name]
@@ -86,6 +91,7 @@ o  The "/yang-library/module-set" contains entries representing
    import-only-module" lists all modules (and their submodules) used
    only for imports.  The assignment of a module to a module set is
 
+<!-- page: 8 -->
    at the server's discretion.  This revision of the YANG library
    attaches no semantics as to which module set a module is listed
    in.

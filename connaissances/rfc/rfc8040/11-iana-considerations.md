@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "11. IANA Considerations"
+section: "11"
 titre: "IANA Considerations"
-nso_version: "6.7"
+pages: [94, 94]
+
 ---
 
+<!-- page: 94 -->
 
 # 11. IANA Considerations
 

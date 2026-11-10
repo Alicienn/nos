@@ -1,10 +1,14 @@
 ---
+source: "rfc8040_restconf.html"
+version_doc: "rfc"
 rfc: 8040
-section: "1. Introduction"
+section: "1"
 titre: "Introduction"
-nso_version: "6.7"
+pages: [5, 5]
+
 ---
 
+<!-- page: 5 -->
 
 # 1. Introduction
 

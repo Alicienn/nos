@@ -1,10 +1,14 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "4. Names and Namespaces"
+section: "4"
 titre: "Names and Namespaces"
-nso_version: "6.7"
+pages: [5, 7]
+
 ---
 
+<!-- page: 5 -->
 
 # 4. Names and Namespaces
 
@@ -24,7 +28,7 @@ then the namespace-qualified member name uses the name of the main
 module to which the submodule belongs.
 
 ABNF syntax [RFC5234] of a member name is shown in Figure 1, where
-the production for "identifier" is defined in Section 14 of
+the production for "identifier" is defined in Section 14 of
 [RFC7950].
 
         member-name = [identifier ":"] identifier
@@ -51,6 +55,7 @@ module example-foomod {
   }
 }
 
+<!-- page: 6 -->
 If the data model consists only of this module, then the following is
 valid JSON-encoded configuration data:
 
@@ -97,6 +102,7 @@ look like this:
 The name of the "bar" leaf is prefixed with the namespace identifier
 because its parent is defined in a different module.
 
+<!-- page: 7 -->
 Explicit namespace identifiers are sometimes needed when encoding
 values of the "identityref" and "instance-identifier" types.  The
 same form of namespace-qualified name as defined above is then used.

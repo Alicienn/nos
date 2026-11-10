@@ -1,10 +1,14 @@
 ---
+source: "rfc8342.html"
+version_doc: "rfc"
 rfc: 8342
-section: "9. Security Considerations"
+section: "9"
 titre: "Security Considerations"
-nso_version: "6.7"
+pages: [27, 27]
+
 ---
 
+<!-- page: 27 -->
 
 # 9. Security Considerations
 

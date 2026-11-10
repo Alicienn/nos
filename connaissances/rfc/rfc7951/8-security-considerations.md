@@ -1,16 +1,20 @@
 ---
+source: "rfc7951.html"
+version_doc: "rfc"
 rfc: 7951
-section: "8. Security Considerations"
+section: "8"
 titre: "Security Considerations"
-nso_version: "6.7"
+pages: [16, 16]
+
 ---
 
+<!-- page: 16 -->
 
 # 8. Security Considerations
 
 This document defines an alternative encoding for data modeled in the
 YANG data modeling language.  As such, it doesn't contribute any new
-security issues beyond those discussed in Section 17 of [RFC7950].
+security issues beyond those discussed in Section 17 of [RFC7950].
 
 This document defines no mechanisms for signing and encrypting data
 modeled with YANG.  Under normal circumstances, data security and
