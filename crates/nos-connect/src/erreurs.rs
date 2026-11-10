@@ -1,1 +1,615 @@
-//! Erreurs typées de nos-connect.
+//! Erreurs typées de `nos-connect` (définitives pour J1).
+//!
+//! Toutes les fonctions faillibles du module M6 rendent une [`ErreurConnexion`]. Les messages
+//! sont en français, nomment l'équipement quand on le connaît et ne contiennent **jamais** un
+//! secret (mot de passe, phrase de passe) : les secrets passent par le type masqué
+//! [`Secret`](crate::netconf_transport::Secret).
+//!
+//! Une `<rpc-error>` NETCONF (RFC 6241 §4.3) est conservée champ par champ dans [`ErreurRpc`] ;
+//! une réponse qui en contient au moins une de sévérité `error` devient
+//! [`ErreurConnexion::Rpc`].
+//!
+//! Les erreurs rendues par les méthodes de `ClientNetconf` (`netconf_client`) sont enveloppées
+//! dans [`ErreurConnexion::Operation`], qui ajoute le nom de l'équipement et de l'opération.
+//! Le code qui veut tester la nature de l'erreur utilise [`ErreurConnexion::cause`], qui rend
+//! la variante « de fond » que l'erreur soit enveloppée ou non.
+//!
+//! ```
+//! use nos_connect::erreurs::ErreurConnexion;
+//!
+//! let e = ErreurConnexion::Operation {
+//!     equipement: "pe1".to_owned(),
+//!     operation: "get-config".to_owned(),
+//!     source: Box::new(ErreurConnexion::SessionFermee),
+//! };
+//! assert!(matches!(e.cause(), ErreurConnexion::SessionFermee));
+//! assert!(e.to_string().contains("pe1"));
+//! assert!(e.to_string().contains("get-config"));
+//! ```
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use nos_data::erreurs::ErreurDonnees;
+use nos_yang::erreurs::ErreurYang;
+use thiserror::Error;
+
+fn suffixe_attendue(attendue: &Option<String>) -> String {
+    match attendue {
+        Some(a) => format!(" (attendue : {a})"),
+        None => " (aucune empreinte attendue pour cet hôte)".to_owned(),
+    }
+}
+
+fn suffixe_ligne(ligne: &Option<u32>) -> String {
+    match ligne {
+        Some(n) => format!(" ligne {n}"),
+        None => String::new(),
+    }
+}
+
+fn suffixe_champ(champ: &Option<String>) -> String {
+    match champ {
+        Some(c) => format!(" champ « {c} »"),
+        None => String::new(),
+    }
+}
+
+fn resume_erreurs_rpc(erreurs: &[ErreurRpc]) -> String {
+    match erreurs.first() {
+        Some(premiere) if erreurs.len() == 1 => premiere.to_string(),
+        Some(premiere) => format!("{} (et {} autre(s))", premiere, erreurs.len() - 1),
+        None => "aucun détail".to_owned(),
+    }
+}
+
+/// Erreur de connexion, de transport, de protocole NETCONF ou de profil.
+///
+/// L'énumération n'est volontairement pas `#[non_exhaustive]` : toute variante ajoutée plus tard
+/// est une modification de contrat relue par un humain. Elle dérive seulement `Debug` (le type
+/// `ErreurDonnees` de M2 n'est pas garanti `Clone` ni `PartialEq`) : les tests comparent avec
+/// `matches!` ou avec [`ErreurConnexion::cause`].
+///
+/// ```
+/// use nos_connect::erreurs::ErreurConnexion;
+///
+/// let e = ErreurConnexion::MessageTropGrand { limite: 1_048_576 };
+/// assert!(e.to_string().contains("1048576"));
+/// ```
+#[derive(Debug, Error)]
+pub enum ErreurConnexion {
+    /// Connexion TCP impossible ou coupée (hôte injoignable, port fermé, connexion réinitialisée).
+    #[error("connexion impossible avec {hote} : {message}")]
+    Reseau {
+        /// Adresse et port (`hote:port`).
+        hote: String,
+        /// Cause, sans secret.
+        message: String,
+    },
+
+    /// Échec du protocole SSH autre qu'un refus de clé ou de mot de passe (algorithmes
+    /// incompatibles, sous-système `netconf` refusé, canal fermé...).
+    #[error("erreur SSH avec {hote} : {message}")]
+    Ssh {
+        /// Adresse et port (`hote:port`).
+        hote: String,
+        /// Cause, sans secret.
+        message: String,
+    },
+
+    /// La clé d'hôte présentée n'est pas celle qu'on attendait (ou n'est pas connue). La
+    /// connexion est coupée **avant** toute authentification (RFC 6242 §6).
+    #[error(
+        "clé d'hôte refusée pour {hote} : reçue {empreinte_recue}{}",
+        suffixe_attendue(.empreinte_attendue)
+    )]
+    CleHoteRefusee {
+        /// Adresse et port (`hote:port`).
+        hote: String,
+        /// Empreinte SHA-256 de la clé reçue, format OpenSSH (`SHA256:<base64 sans =>`).
+        empreinte_recue: String,
+        /// Empreinte attendue : `Some` pour `VerificationHote::Empreinte` et pour un hôte connu
+        /// du fichier avec une autre clé ; `None` quand l'hôte est absent du fichier des hôtes
+        /// connus (« clé d'hôte inconnue »).
+        empreinte_attendue: Option<String>,
+    },
+
+    /// L'équipement a refusé l'authentification.
+    #[error("authentification refusée par {hote} pour l'utilisateur {utilisateur}")]
+    AuthentificationRefusee {
+        /// Adresse et port (`hote:port`).
+        hote: String,
+        /// Nom d'utilisateur présenté (jamais le secret).
+        utilisateur: String,
+    },
+
+    /// Une opération n'a pas abouti dans le délai réglé (`DelaisTransport`).
+    #[error("délai dépassé pour {operation} après {duree:?}")]
+    DelaiDepasse {
+        /// Opération en cours (`connexion`, `hello`, `get-config`...).
+        operation: String,
+        /// Délai qui était réglé.
+        duree: Duration,
+    },
+
+    /// Découpage invalide (RFC 6242 §4.2) : taille de morceau nulle, trop longue, caractère
+    /// inattendu, flux terminé au milieu d'un message. La session doit être fermée.
+    #[error("trame NETCONF invalide : {raison}")]
+    TrameInvalide {
+        /// Explication précise.
+        raison: String,
+    },
+
+    /// Un message dépasse la taille maximale réglée (RFC 6242 §4.2 : pas de débordement).
+    #[error("message NETCONF trop grand (limite {limite} octets)")]
+    MessageTropGrand {
+        /// Limite réglée, en octets.
+        limite: usize,
+    },
+
+    /// `<hello>` du serveur inacceptable (RFC 6241 §8.1) : XML invalide, `session-id` absent ou
+    /// invalide, aucune capacité `base`.
+    #[error("<hello> invalide : {raison}")]
+    HelloInvalide {
+        /// Explication précise.
+        raison: String,
+    },
+
+    /// Les deux pairs n'ont aucune version de base en commun : la session ne continue pas
+    /// (RFC 6241 §8.1).
+    #[error("aucune version de base NETCONF en commun avec l'équipement")]
+    AucuneVersionCommune,
+
+    /// Réponse qui n'est pas du XML bien formé, ou qui n'a pas la forme attendue.
+    #[error("XML invalide : {raison}")]
+    XmlInvalide {
+        /// Explication précise.
+        raison: String,
+    },
+
+    /// Le `message-id` de la réponse n'est pas celui de la requête (RFC 6241 §4.1, §4.2) ou la
+    /// réponse n'est pas un `<rpc-reply>`. La session est alors inutilisable.
+    #[error("réponse inattendue : attendu message-id {attendu}, reçu {}", .recu.as_deref().unwrap_or("aucun"))]
+    ReponseInattendue {
+        /// `message-id` de la requête.
+        attendu: String,
+        /// `message-id` de la réponse, s'il y en a un.
+        recu: Option<String>,
+    },
+
+    /// L'équipement a répondu par au moins une `<rpc-error>` de sévérité `error`.
+    #[error("{equipement} : l'équipement a rendu une erreur NETCONF : {}", resume_erreurs_rpc(.erreurs))]
+    Rpc {
+        /// Nom de l'équipement (le nom donné au client).
+        equipement: String,
+        /// Toutes les `<rpc-error>` de la réponse, dans l'ordre (avertissements compris).
+        erreurs: Vec<ErreurRpc>,
+    },
+
+    /// L'opération exige une capacité que l'équipement n'annonce pas ; rien n'a été envoyé.
+    #[error("capacité NETCONF absente : {capacite}")]
+    CapaciteAbsente {
+        /// Nom court de la capacité (`candidate`, `validate`, `writable-running`,
+        /// `rollback-on-error`, `xpath`, `ietf-netconf-monitoring`...).
+        capacite: String,
+    },
+
+    /// La session est fermée ou inutilisable (après `close-session`, un délai dépassé, une
+    /// trame invalide ou une réponse désynchronisée).
+    #[error("session NETCONF fermée")]
+    SessionFermee,
+
+    /// Profil d'équipement illisible ou incohérent.
+    #[error(
+        "profil invalide ({chemin_ou_nom}{}{}) : {raison}",
+        suffixe_ligne(.ligne),
+        suffixe_champ(.champ)
+    )]
+    ProfilInvalide {
+        /// Chemin du fichier, ou nom du profil quand il n'y a pas de fichier.
+        chemin_ou_nom: String,
+        /// Ligne du fichier YAML, si on la connaît.
+        ligne: Option<u32>,
+        /// Champ fautif, si on le connaît.
+        champ: Option<String>,
+        /// Explication précise (valeur reçue et valeurs permises quand cela a un sens).
+        raison: String,
+    },
+
+    /// Le profil ne convient pas à cet équipement (par exemple cible `candidate` alors que
+    /// `:candidate` n'est pas annoncée).
+    #[error("profil {profil} incompatible avec l'équipement : {raison}")]
+    ProfilIncompatible {
+        /// Nom du profil.
+        profil: String,
+        /// Explication précise.
+        raison: String,
+    },
+
+    /// Aucun profil du registre ne reconnaît le `<hello>` de l'équipement.
+    #[error("aucun profil ne reconnaît cet équipement (profils essayés : {})", .essayes.join(", "))]
+    AucunProfilReconnu {
+        /// Noms des profils essayés, triés.
+        essayes: Vec<String>,
+    },
+
+    /// Plusieurs profils reconnaissent le même `<hello>` : on ne choisit pas au hasard.
+    #[error("plusieurs profils reconnaissent cet équipement : {}", .candidats.join(", "))]
+    ProfilsAmbigus {
+        /// Noms des profils qui correspondent, triés.
+        candidats: Vec<String>,
+    },
+
+    /// Le répertoire de cache des modèles est dans un dépôt git du projet : refusé (propreté
+    /// juridique, brief).
+    #[error("le cache des modèles ne doit pas être dans le dépôt : {}", .chemin.display())]
+    CacheDansLeDepot {
+        /// Chemin refusé.
+        chemin: PathBuf,
+    },
+
+    /// Variable d'environnement d'un secret absente ou vide. Nomme la variable, jamais une
+    /// valeur.
+    #[error("variable d'environnement absente ou vide : {variable}")]
+    SecretAbsent {
+        /// Nom de la variable.
+        variable: String,
+    },
+
+    /// Erreur du contrat de M1 (lecture de la YANG library, texte de module).
+    #[error("modèles YANG : {0}")]
+    Schema(#[from] ErreurYang),
+
+    /// Erreur du contrat de M2 (capacité `with-defaults`, données).
+    #[error("données : {0}")]
+    Donnees(#[from] ErreurDonnees),
+
+    /// Erreur d'entrée-sortie sur un fichier (cache des modèles, profil, clé privée).
+    #[error("erreur d'entrée-sortie sur {} : {message}", .chemin.display())]
+    Io {
+        /// Fichier ou répertoire concerné.
+        chemin: PathBuf,
+        /// Cause, sans secret.
+        message: String,
+    },
+
+    /// Contexte ajouté par `ClientNetconf` : équipement et opération en cours. `source` est
+    /// l'erreur de fond (jamais une autre `Operation`).
+    #[error("{equipement} : opération {operation} : {source}")]
+    Operation {
+        /// Nom de l'équipement (le nom donné au client ; `hote:port` par défaut).
+        equipement: String,
+        /// Nom de l'opération NETCONF (`get-config`, `edit-config`, `lock`, `hello`...).
+        operation: String,
+        /// Erreur de fond.
+        source: Box<ErreurConnexion>,
+    },
+}
+
+impl ErreurConnexion {
+    /// Variante « de fond » : pour [`ErreurConnexion::Operation`], l'erreur enveloppée ; sinon
+    /// l'erreur elle-même. Les tests et les appelants (M4, M5) l'utilisent pour tester la nature
+    /// d'une erreur sans se soucier de l'enveloppe.
+    ///
+    /// ```
+    /// use nos_connect::erreurs::ErreurConnexion;
+    ///
+    /// let e = ErreurConnexion::SessionFermee;
+    /// assert!(matches!(e.cause(), ErreurConnexion::SessionFermee));
+    /// ```
+    pub fn cause(&self) -> &ErreurConnexion {
+        match self {
+            ErreurConnexion::Operation { source, .. } => source.cause(),
+            autre => autre,
+        }
+    }
+}
+
+/// Type d'erreur (`error-type`, RFC 6241 §4.3) : couche où l'erreur est survenue.
+///
+/// Les noms des variantes sont les mots de la RFC.
+///
+/// ```
+/// use nos_connect::erreurs::TypeErreurRpc;
+/// assert_eq!(TypeErreurRpc::depuis_texte("application").comme_texte(), "application");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TypeErreurRpc {
+    /// `transport`.
+    Transport,
+    /// `rpc`.
+    Rpc,
+    /// `protocol`.
+    Protocol,
+    /// `application`.
+    Application,
+    /// Valeur inconnue, gardée telle que reçue.
+    Autre(String),
+}
+
+impl TypeErreurRpc {
+    /// Lit la valeur textuelle de `<error-type>` ; une valeur inconnue donne `Autre`.
+    ///
+    /// ```
+    /// use nos_connect::erreurs::TypeErreurRpc;
+    /// assert_eq!(TypeErreurRpc::depuis_texte("rpc"), TypeErreurRpc::Rpc);
+    /// assert_eq!(TypeErreurRpc::depuis_texte("x"), TypeErreurRpc::Autre("x".to_owned()));
+    /// ```
+    pub fn depuis_texte(texte: &str) -> TypeErreurRpc {
+        match texte {
+            "transport" => TypeErreurRpc::Transport,
+            "rpc" => TypeErreurRpc::Rpc,
+            "protocol" => TypeErreurRpc::Protocol,
+            "application" => TypeErreurRpc::Application,
+            autre => TypeErreurRpc::Autre(autre.to_owned()),
+        }
+    }
+
+    /// Valeur textuelle de `<error-type>` ; réciproque de [`TypeErreurRpc::depuis_texte`].
+    ///
+    /// ```
+    /// use nos_connect::erreurs::TypeErreurRpc;
+    /// assert_eq!(TypeErreurRpc::Protocol.comme_texte(), "protocol");
+    /// ```
+    pub fn comme_texte(&self) -> &str {
+        match self {
+            TypeErreurRpc::Transport => "transport",
+            TypeErreurRpc::Rpc => "rpc",
+            TypeErreurRpc::Protocol => "protocol",
+            TypeErreurRpc::Application => "application",
+            TypeErreurRpc::Autre(texte) => texte,
+        }
+    }
+}
+
+/// Étiquette d'erreur (`error-tag`, RFC 6241 annexe A).
+///
+/// Les noms des variantes sont les mots de la RFC en `CamelCase` (exception assumée à la règle
+/// des noms français : ce sont des jetons de protocole).
+///
+/// ```
+/// use nos_connect::erreurs::EtiquetteRpc;
+/// assert_eq!(EtiquetteRpc::depuis_texte("lock-denied"), EtiquetteRpc::LockDenied);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EtiquetteRpc {
+    /// `in-use`.
+    InUse,
+    /// `invalid-value`.
+    InvalidValue,
+    /// `too-big`.
+    TooBig,
+    /// `missing-attribute`.
+    MissingAttribute,
+    /// `bad-attribute`.
+    BadAttribute,
+    /// `unknown-attribute`.
+    UnknownAttribute,
+    /// `missing-element`.
+    MissingElement,
+    /// `bad-element`.
+    BadElement,
+    /// `unknown-element`.
+    UnknownElement,
+    /// `unknown-namespace`.
+    UnknownNamespace,
+    /// `access-denied`.
+    AccessDenied,
+    /// `lock-denied`.
+    LockDenied,
+    /// `resource-denied`.
+    ResourceDenied,
+    /// `rollback-failed`.
+    RollbackFailed,
+    /// `data-exists`.
+    DataExists,
+    /// `data-missing`.
+    DataMissing,
+    /// `operation-not-supported`.
+    OperationNotSupported,
+    /// `operation-failed`.
+    OperationFailed,
+    /// `partial-operation` (obsolète depuis la RFC 6241, encore rencontrée).
+    PartialOperation,
+    /// `malformed-message`.
+    MalformedMessage,
+    /// Valeur inconnue (étiquette propre à un constructeur), gardée telle que reçue.
+    Autre(String),
+}
+
+impl EtiquetteRpc {
+    /// Lit la valeur textuelle de `<error-tag>` ; une valeur inconnue donne `Autre`.
+    ///
+    /// ```
+    /// use nos_connect::erreurs::EtiquetteRpc;
+    /// assert_eq!(EtiquetteRpc::depuis_texte("in-use"), EtiquetteRpc::InUse);
+    /// ```
+    pub fn depuis_texte(texte: &str) -> EtiquetteRpc {
+        match texte {
+            "in-use" => EtiquetteRpc::InUse,
+            "invalid-value" => EtiquetteRpc::InvalidValue,
+            "too-big" => EtiquetteRpc::TooBig,
+            "missing-attribute" => EtiquetteRpc::MissingAttribute,
+            "bad-attribute" => EtiquetteRpc::BadAttribute,
+            "unknown-attribute" => EtiquetteRpc::UnknownAttribute,
+            "missing-element" => EtiquetteRpc::MissingElement,
+            "bad-element" => EtiquetteRpc::BadElement,
+            "unknown-element" => EtiquetteRpc::UnknownElement,
+            "unknown-namespace" => EtiquetteRpc::UnknownNamespace,
+            "access-denied" => EtiquetteRpc::AccessDenied,
+            "lock-denied" => EtiquetteRpc::LockDenied,
+            "resource-denied" => EtiquetteRpc::ResourceDenied,
+            "rollback-failed" => EtiquetteRpc::RollbackFailed,
+            "data-exists" => EtiquetteRpc::DataExists,
+            "data-missing" => EtiquetteRpc::DataMissing,
+            "operation-not-supported" => EtiquetteRpc::OperationNotSupported,
+            "operation-failed" => EtiquetteRpc::OperationFailed,
+            "partial-operation" => EtiquetteRpc::PartialOperation,
+            "malformed-message" => EtiquetteRpc::MalformedMessage,
+            autre => EtiquetteRpc::Autre(autre.to_owned()),
+        }
+    }
+
+    /// Valeur textuelle de `<error-tag>` ; réciproque de [`EtiquetteRpc::depuis_texte`].
+    ///
+    /// ```
+    /// use nos_connect::erreurs::EtiquetteRpc;
+    /// assert_eq!(EtiquetteRpc::DataExists.comme_texte(), "data-exists");
+    /// ```
+    pub fn comme_texte(&self) -> &str {
+        match self {
+            EtiquetteRpc::InUse => "in-use",
+            EtiquetteRpc::InvalidValue => "invalid-value",
+            EtiquetteRpc::TooBig => "too-big",
+            EtiquetteRpc::MissingAttribute => "missing-attribute",
+            EtiquetteRpc::BadAttribute => "bad-attribute",
+            EtiquetteRpc::UnknownAttribute => "unknown-attribute",
+            EtiquetteRpc::MissingElement => "missing-element",
+            EtiquetteRpc::BadElement => "bad-element",
+            EtiquetteRpc::UnknownElement => "unknown-element",
+            EtiquetteRpc::UnknownNamespace => "unknown-namespace",
+            EtiquetteRpc::AccessDenied => "access-denied",
+            EtiquetteRpc::LockDenied => "lock-denied",
+            EtiquetteRpc::ResourceDenied => "resource-denied",
+            EtiquetteRpc::RollbackFailed => "rollback-failed",
+            EtiquetteRpc::DataExists => "data-exists",
+            EtiquetteRpc::DataMissing => "data-missing",
+            EtiquetteRpc::OperationNotSupported => "operation-not-supported",
+            EtiquetteRpc::OperationFailed => "operation-failed",
+            EtiquetteRpc::PartialOperation => "partial-operation",
+            EtiquetteRpc::MalformedMessage => "malformed-message",
+            EtiquetteRpc::Autre(texte) => texte,
+        }
+    }
+}
+
+/// Sévérité (`error-severity`, RFC 6241 §4.3).
+///
+/// ```
+/// use nos_connect::erreurs::SeveriteRpc;
+/// assert_ne!(SeveriteRpc::Error, SeveriteRpc::Warning);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SeveriteRpc {
+    /// `error` : l'opération a échoué.
+    Error,
+    /// `warning` : l'opération a réussi, avec une remarque.
+    Warning,
+}
+
+/// Un élément enfant d'`<error-info>` (par exemple `<session-id>` pour `lock-denied`,
+/// `<bad-element>`, `<bad-namespace>`).
+///
+/// ```
+/// use nos_connect::erreurs::ElementInfo;
+/// let e = ElementInfo { nom: "session-id".to_owned(), espace_de_noms: None, contenu: "4".to_owned() };
+/// assert_eq!(e.contenu, "4");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElementInfo {
+    /// Nom local de l'élément.
+    pub nom: String,
+    /// Espace de noms (URI) de l'élément, s'il est déclaré.
+    pub espace_de_noms: Option<String>,
+    /// Contenu : le texte décodé quand l'élément n'a que du texte, sinon le XML interne tel que
+    /// reçu.
+    pub contenu: String,
+}
+
+/// Une `<rpc-error>` (RFC 6241 §4.3), tous champs gardés.
+///
+/// `Display` : `rpc-error type=… tag=… severity=…[ app-tag=…][ chemin=…][ : message]`, sans
+/// `error-info` (qui peut être long). `std::error::Error` est implémenté.
+///
+/// ```
+/// use nos_connect::erreurs::{ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc};
+///
+/// let e = ErreurRpc {
+///     type_erreur: TypeErreurRpc::Application,
+///     etiquette: EtiquetteRpc::InvalidValue,
+///     severite: SeveriteRpc::Error,
+///     etiquette_app: None,
+///     chemin: Some("/ex:conf/ex:nom".to_owned()),
+///     message: Some("valeur refusée".to_owned()),
+///     info: Vec::new(),
+/// };
+/// assert!(e.to_string().contains("invalid-value"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "rpc-error type={} tag={} severity={}{}{}{}",
+    .type_erreur.comme_texte(),
+    .etiquette.comme_texte(),
+    if matches!(.severite, SeveriteRpc::Warning) { "warning" } else { "error" },
+    .etiquette_app.as_ref().map(|a| format!(" app-tag={a}")).unwrap_or_default(),
+    .chemin.as_ref().map(|c| format!(" chemin={c}")).unwrap_or_default(),
+    .message.as_ref().map(|m| format!(" : {m}")).unwrap_or_default()
+)]
+pub struct ErreurRpc {
+    /// `error-type`.
+    pub type_erreur: TypeErreurRpc,
+    /// `error-tag`.
+    pub etiquette: EtiquetteRpc,
+    /// `error-severity`.
+    pub severite: SeveriteRpc,
+    /// `error-app-tag`, s'il est présent.
+    pub etiquette_app: Option<String>,
+    /// `error-path`, s'il est présent (expression XPath telle que reçue).
+    pub chemin: Option<String>,
+    /// `error-message`, s'il est présent.
+    pub message: Option<String>,
+    /// Enfants d'`error-info`, dans l'ordre (vide s'il n'y a pas d'`error-info`).
+    pub info: Vec<ElementInfo>,
+}
+
+impl ErreurRpc {
+    /// Lit un élément `<rpc-error>` complet (octets d'un seul élément, espaces de noms résolus).
+    ///
+    /// - Tous les champs de la RFC 6241 §4.3 sont lus ; l'ordre des enfants est indifférent ;
+    ///   les champs inconnus sont ignorés (RFC 6241 §8, extensions).
+    /// - `error-type`, `error-tag` et `error-severity` sont obligatoires : s'il en manque un,
+    ///   `XmlInvalide` nomme le champ.
+    /// - Un `error-message` avec `xml:lang` est lu sans tenir compte de la langue.
+    ///
+    /// ```no_run
+    /// use nos_connect::erreurs::ErreurRpc;
+    /// # fn main() -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// let xml = b"<rpc-error xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">\
+    ///   <error-type>application</error-type><error-tag>in-use</error-tag>\
+    ///   <error-severity>error</error-severity></rpc-error>";
+    /// let e = ErreurRpc::depuis_xml(xml)?;
+    /// assert!(e.etiquette_app.is_none());
+    /// # Ok(()) }
+    /// ```
+    pub fn depuis_xml(_element: &[u8]) -> Result<ErreurRpc, ErreurConnexion> {
+        unimplemented!()
+    }
+
+    /// `true` si la sévérité est `warning`.
+    ///
+    /// ```
+    /// # use nos_connect::erreurs::*;
+    /// # fn exemple(e: &ErreurRpc) -> bool {
+    /// e.est_avertissement()
+    /// # }
+    /// ```
+    pub fn est_avertissement(&self) -> bool {
+        self.severite == SeveriteRpc::Warning
+    }
+
+    /// Contenu du premier enfant d'`error-info` de ce nom, s'il existe. Sert par exemple à lire
+    /// le `session-id` du détenteur d'un verrou refusé (RFC 6241 §7.5).
+    ///
+    /// ```
+    /// # use nos_connect::erreurs::*;
+    /// # fn exemple(e: &ErreurRpc) -> Option<&str> {
+    /// e.info_texte("session-id")
+    /// # }
+    /// ```
+    pub fn info_texte(&self, nom: &str) -> Option<&str> {
+        self.info
+            .iter()
+            .find(|i| i.nom == nom)
+            .map(|i| i.contenu.as_str())
+    }
+}
