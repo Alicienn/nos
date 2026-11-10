@@ -331,11 +331,8 @@ fn canon_listes_ordonnees() {
     assert_eq!(differences[0].aspect, Aspect::Config);
     assert_eq!(differences[0].equipement, EQ);
     assert_eq!(differences[0].nature, Nature::OrdreDifferent);
-    assert!(
-        differences[0].chemin.starts_with("/acl/regles"),
-        "chemin : {}",
-        differences[0].chemin
-    );
+    // §14.3 : chemin de la liste ordonnée elle-même, sans prédicat.
+    assert_eq!(differences[0].chemin, "/acl/regles");
 
     // Même ordre des deux côtés : rien à signaler.
     assert!(comparer_xml(Aspect::Config, EQ, &a, &a, &ordonnees).is_empty());
@@ -668,6 +665,18 @@ fn regle_sans_raison() {
         matches!(resultat, Err(ErreurComparaison::Regles { .. })),
         "{resultat:?}"
     );
+    // Une règle sans raison ou sans décision, ou avec une raison vide, est refusée.
+    for yaml_invalide in [
+        "ignorer:\n  - {chemin: /system/horloge, raison: varie}\n",
+        "ignorer:\n  - {chemin: /system/horloge, decision: validee}\n",
+        "ignorer:\n  - {chemin: /system/horloge, raison: \"\", decision: validee}\n",
+    ] {
+        let r = ReglesComparaison::depuis_yaml(yaml_invalide);
+        assert!(
+            matches!(r, Err(ErreurComparaison::Regles { .. })),
+            "{yaml_invalide} -> {r:?}"
+        );
+    }
     // Du YAML illisible est aussi une erreur de règles.
     let illisible = ReglesComparaison::depuis_yaml("ignorer: [");
     assert!(
@@ -916,6 +925,19 @@ fn captures_un_seul_cote() {
             nature: Nature::AbsentDansA,
         }]
     );
+
+    // §14.5 : une différence par aspect où l'équipement n'apparaît que d'un côté ;
+    // ici sim-00002 n'existe que dans `config/`, donc une seule différence avec les trois aspects.
+    let tous = comparer_captures(&a, &b, &regles, &TOUS);
+    assert_eq!(
+        tous.differences,
+        vec![Difference {
+            aspect: Aspect::Config,
+            equipement: s("sim-00002"),
+            chemin: s("/"),
+            nature: Nature::AbsentDansB,
+        }]
+    );
 }
 
 // ---------------------------------------------------------------- échanges
@@ -953,7 +975,8 @@ fn echanges_message_en_trop() {
     let trop = &rapport.differences[0];
     assert_eq!(trop.aspect, Aspect::Echanges);
     assert_eq!(trop.equipement, EQ);
-    assert!(trop.chemin.starts_with("#2"), "chemin : {}", trop.chemin);
+    // §14.4 : chemin `#<index + 1>`, sans suffixe.
+    assert_eq!(trop.chemin, "#2");
     assert_eq!(
         trop.nature,
         Nature::MessageEnTrop {
@@ -964,12 +987,32 @@ fn echanges_message_en_trop() {
 
     let inverse = comparer_captures(&b, &a, &regles, &[Aspect::Echanges]);
     assert_eq!(inverse.differences.len(), 1);
+    assert_eq!(inverse.differences[0].chemin, "#2");
     assert_eq!(
         inverse.differences[0].nature,
         Nature::MessageEnTrop {
             cote: Cote::A,
             index: 1
         }
+    );
+
+    // Deux messages en trop : une seule différence, au premier message en trop.
+    let c = capture_echanges(vec![
+        recu(&rpc("1", GET_CONFIG)),
+        recu(&rpc("2", LOCK)),
+        recu(&rpc("3", LOCK)),
+    ]);
+    let deux = comparer_captures(&a, &c, &regles, &[Aspect::Echanges]);
+    assert_eq!(
+        deux.differences,
+        vec![diff(
+            Aspect::Echanges,
+            "#2",
+            Nature::MessageEnTrop {
+                cote: Cote::B,
+                index: 1
+            }
+        )]
     );
 }
 
@@ -1201,6 +1244,9 @@ fn rapport_identique_avec_ignorees() {
     assert_eq!(liste(&racine, "differences").len(), 0);
     assert_eq!(liste(&racine, "ignorees").len(), 1);
     assert!(rapport.texte().contains(RAISON_HORLOGE));
+    // Déterminisme : mêmes entrées, mêmes octets.
+    assert_eq!(rapport.texte(), rapport.texte());
+    assert_eq!(rapport.vers_yaml(), rapport.vers_yaml());
 }
 
 // ---------------------------------------------------------------- binaire nos-compare
@@ -1378,8 +1424,9 @@ async fn scenario_comparer_ecart_refuse() {
         assert_eq!(etape.statut, StatutEtape::Reussie, "étape {}", etape.nom);
     }
     assert_eq!(rapport.etapes[8].nom, "comparer_a_b");
+    // §14.2 : attente non satisfaite = Echouee avec un message non vide.
     assert!(
-        matches!(rapport.etapes[8].statut, StatutEtape::Echouee(_)),
+        matches!(&rapport.etapes[8].statut, StatutEtape::Echouee(m) if !m.trim().is_empty()),
         "{:?}",
         rapport.etapes[8].statut
     );
