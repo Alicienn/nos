@@ -238,3 +238,25 @@ Une autre racine : `bad-element` (RPC) ou `ErreurSimulateur::Configuration` (dé
 - `contient_xml` / `egal_xml` : le XML attendu (un élément racine) est comparé à **chacun des enfants** du contenu observé (contenu de `<data>` pour get / get-config, de `<rpc-reply>` sinon), après canonicalisation. `contient_xml` réussit si la racine attendue est incluse comme sous-arbre dans l'un d'eux. `egal_xml` exige que le contenu observé ait exactement un enfant, égal (canonique) au XML attendu ; pour comparer plusieurs enfants, envelopper le XML attendu dans `<data>`.
 - `etat_objectifs` renvoie des paires (`Objectif.mesure`, état) : l'identifiant unique de la mesure, pas l'`id` `BRIEF-PERF-n`.
 - `comparer_captures`, aspect `Echanges` : seul le champ `xml` des messages est comparé ; `octets`, `session_id` et `instant_ms` sont ignorés (trames 1.0 et 1.1 différentes).
+
+## 14. Précisions après la relecture des tests de WP018T (2026-11-10)
+
+Ajoutées par l'orchestrateur à partir de la relecture indépendante des tests verrouillés de WP018T, à la place d'une
+validation humaine (noté dans `agentwork/state/A-VALIDER-PAR-HUMAIN.md`). Elles **priment** sur le reste du contrat et
+ne changent aucune signature.
+
+1. **Action `comparer` d'un scénario.** `comparer.a` et `comparer.b` désignent des dossiers de capture **relatifs au
+   dossier de captures du scénario** ; le préfixe `capture:` est facultatif. `verifier()` ne les contrôle pas comme des
+   fichiers relatifs au scénario.
+2. **`attendu.identique`.** `identique: true` attend un rapport sans différence ; `identique: false` attend au moins une
+   différence. Une attente non satisfaite donne `StatutEtape::Echouee` (message non vide) et `reussi == false`.
+3. **`Nature::OrdreDifferent`.** Son `chemin` est celui de la **liste ordonnée** elle-même (ex. `/acl/regles`), sans
+   prédicat d'entrée.
+4. **`Nature::MessageEnTrop`.** Une seule différence par côté, même si plusieurs messages sont en trop ; `index` est
+   celui du premier message en trop ; `chemin` vaut `#<rang>` (rang = index + 1), sans suffixe.
+5. **Équipement présent d'un seul côté.** Une différence par aspect comparé où l'équipement n'apparaît que d'un côté.
+6. **Appariement des frères.** La clé d'une entrée est son **premier enfant feuille dans l'ordre du document**, prise
+   **avant** le tri canonique. Le prédicat `[clé='valeur']` est utilisé dès qu'**un des deux côtés** a au moins deux frères
+   de même nom (décision prise sur l'union des deux côtés). Les frères sans enfant feuille, ou dont la clé est dupliquée,
+   sont appariés par rang à l'intérieur de leur groupe (le k-ième avec le k-ième), avec le chemin `[k]`. Cette règle rend
+   `comparer_xml(a, b)` symétrique de `comparer_xml(b, a)`.
