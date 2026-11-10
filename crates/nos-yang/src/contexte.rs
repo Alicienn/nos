@@ -33,6 +33,23 @@
 //! - Les modules internes de libyang (types IETF embarqués, `ietf-yang-metadata`...) ne sont
 //!   listés par [`ContexteYang::modules`] que s'ils sont importés par un autre module listé.
 //!
+//! # Doublons, sous-modules et formats
+//!
+//! - Le même (nom, révision) ajouté deux fois avec un texte **identique** (octet pour octet) est
+//!   un seul module (idempotent) ; avec deux textes **différents** : `Compilation { module, chemin:
+//!   None, message }` (le message cite `nom@révision`), quelle que soit la façon dont les deux
+//!   textes sont arrivés. Un module ajouté à la fois par `ajouter_*` et comme simple import est
+//!   implémenté. Un texte de sous-module suit les mêmes règles de doublon.
+//! - Un texte de **sous-module** passé seul à `ajouter_*` ou `charger_module` n'est pas un module :
+//!   `Compilation`. Un module qui `include` un sous-module dont le `belongs-to` désigne un autre
+//!   module (RFC 7950 §7.2.2) : `Compilation`.
+//! - Un texte YIN contenant une déclaration `<!DOCTYPE` est refusé (`Syntaxe`) ; aucune entité
+//!   n'est jamais développée. Un texte YIN mal formé est une `Syntaxe`, avec `ligne: None` si la
+//!   position n'est pas connue.
+//! - `Syntaxe.ligne` vaut `Some(n)` (n >= 1) pour toute erreur d'analyse d'un texte YANG que le
+//!   parseur localise (exemple : un `}` en trop à la ligne 3 donne `Some(3)`) ; elle vaut `None`
+//!   pour un texte vide ou une erreur non localisée.
+//!
 //! # Où une erreur est rendue
 //!
 //! Syntaxe, import absent, compilation, conflit de révisions et fonctionnalité inconnue sont
@@ -46,7 +63,7 @@ use std::path::Path;
 
 use crate::bibliotheque::JeuDeModules;
 use crate::erreurs::ErreurYang;
-use crate::schema::NoeudSchema;
+use crate::schema::{NoeudSchema, TypeFeuille, ValeurCanonique};
 
 /// Format d'écriture d'un module.
 ///
@@ -138,36 +155,56 @@ impl fmt::Display for EmpreinteSchema {
     }
 }
 
-/// Identité stockable d'un nœud de schéma.
+/// Identité stockable d'un nœud de schéma : son **rang** dans l'ordre canonique du schéma.
 ///
-/// `Copy`, `Eq`, `Hash`, `Ord`, `'static`. Elle n'est valable que pour le [`ContexteYang`] qui l'a
-/// produite : [`ContexteYang::noeud_par_id`] rend `None` pour l'identifiant d'un autre contexte,
-/// **même compilé à l'identique**. Elle n'est stable ni d'un processus à l'autre ni d'un contexte à
-/// l'autre : on ne l'écrit jamais sur disque (M3 écrit des chemins de schéma). L'ordre `Ord` est
-/// total mais sans signification.
+/// `Copy`, `Eq`, `Hash`, `Ord`, `'static`. Le rang est la position (à partir de 0) du nœud dans le
+/// parcours en profondeur, préfixe, des modules **implémentés** : modules triés par (nom,
+/// révision) ; pour chaque module, ses nœuds de premier niveau (données, `Choix` et `Cas`
+/// compris, puis `rpc`, puis `notification`, chacun dans l'ordre de définition) ; sous chaque
+/// nœud, `NoeudSchema::enfants` dans son ordre. Cet ordre ne dépend ni de l'ordre de chargement ni
+/// du processus.
+///
+/// # Validité
+///
+/// - Deux contextes de **même empreinte** ([`ContexteYang::empreinte`]) ont les mêmes rangs : un
+///   identifiant produit par l'un désigne le **même nœud** dans l'autre
+///   ([`ContexteYang::noeud_par_id`] le rend). Cela suppose que les modules de même (nom,
+///   révision) ont le même texte, hypothèse de l'empreinte.
+/// - Un identifiant dont le rang n'existe pas dans le contexte (contexte d'empreinte différente,
+///   plus petit) donne `None`. Pour deux contextes d'empreintes différentes, le résultat
+///   n'est pas garanti : M2 compare les empreintes avant d'utiliser un identifiant
+///   (`SchemaDifferent`).
+/// - Le rang n'est pas un format de stockage : M3 écrit des chemins de schéma, jamais des rangs.
+///
+/// L'ordre `Ord` est celui des rangs.
 ///
 /// ```
 /// use std::collections::BTreeSet;
 /// use nos_yang::contexte::IdNoeudSchema;
-/// let _ensemble: BTreeSet<IdNoeudSchema> = BTreeSet::new();
+/// let mut ensemble: BTreeSet<IdNoeudSchema> = BTreeSet::new();
+/// ensemble.insert(IdNoeudSchema::nouveau(3));
+/// assert_eq!(ensemble.iter().next().map(IdNoeudSchema::rang), Some(3));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IdNoeudSchema {
-    contexte: u64,
-    index: u32,
+    rang: u32,
 }
 
 impl IdNoeudSchema {
-    /// Construit un identifiant (réservé à l'implémentation de la crate).
+    /// Construit un identifiant à partir d'un rang (réservé à l'implémentation de la crate).
     #[doc(hidden)]
-    pub fn nouveau(contexte: u64, index: u32) -> IdNoeudSchema {
-        IdNoeudSchema { contexte, index }
+    pub fn nouveau(rang: u32) -> IdNoeudSchema {
+        IdNoeudSchema { rang }
     }
 
-    /// Identifiant du contexte producteur et rang du nœud (réservé à l'implémentation).
-    #[doc(hidden)]
-    pub fn composantes(&self) -> (u64, u32) {
-        (self.contexte, self.index)
+    /// Rang du nœud dans l'ordre canonique du schéma.
+    ///
+    /// ```
+    /// use nos_yang::contexte::IdNoeudSchema;
+    /// assert_eq!(IdNoeudSchema::nouveau(7).rang(), 7);
+    /// ```
+    pub fn rang(&self) -> u32 {
+        self.rang
     }
 }
 
@@ -296,7 +333,9 @@ impl ConstructeurContexte {
     /// Ajoute et **implémente** un module donné par son texte.
     ///
     /// Le nom et la révision viennent du texte. Un texte vide ou qui n'est pas du YANG/YIN rend
-    /// `Syntaxe` (jamais de panique), avec `ligne` quand elle est connue. Le texte est refusé s'il
+    /// `Syntaxe` (jamais de panique), avec `ligne` selon la règle du module ; un texte YIN avec
+    /// `<!DOCTYPE` rend `Syntaxe`. Taille maximale du texte : 16 Mio (`16 * 1024 * 1024` octets),
+    /// au-delà `Syntaxe`. Le texte est refusé s'il
     /// contient un caractère interdit en XML 1.0 (dont NUL) : `Syntaxe`.
     ///
     /// ```no_run
@@ -436,6 +475,29 @@ impl ContexteYang {
         unimplemented!()
     }
 
+    /// Les mêmes modules que [`ContexteYang::modules`], **par référence** (aucune copie), pour
+    /// l'usage répété par élément. Temps constant.
+    ///
+    /// ```no_run
+    /// # fn exemple(ctx: &nos_yang::contexte::ContexteYang) {
+    /// let n = ctx.modules_ref().len();
+    /// # let _ = n; }
+    /// ```
+    pub fn modules_ref(&self) -> &[InfoModule] {
+        unimplemented!()
+    }
+
+    /// Comme [`ContexteYang::module`], par référence ; temps constant ou logarithmique.
+    ///
+    /// ```no_run
+    /// # fn exemple(ctx: &nos_yang::contexte::ContexteYang) {
+    /// let _m = ctx.module_ref("ex-reseau");
+    /// # }
+    /// ```
+    pub fn module_ref(&self, _nom: &str) -> Option<&InfoModule> {
+        unimplemented!()
+    }
+
     /// Le module de ce nom : sa révision **implémentée** si elle existe, sinon la plus récente.
     ///
     /// ```no_run
@@ -492,7 +554,9 @@ impl ContexteYang {
         unimplemented!()
     }
 
-    /// Nœud d'un identifiant, ou `None` si l'identifiant vient d'un autre contexte.
+    /// Nœud d'un identifiant (voir [`IdNoeudSchema`] pour la validité). Un identifiant produit par un
+    /// contexte de **même empreinte** rend le même nœud ; un rang inexistant rend `None`. Temps
+    /// constant.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), nos_yang::erreurs::ErreurYang> {
@@ -544,7 +608,12 @@ impl ContexteYang {
         unimplemented!()
     }
 
-    /// Empreinte du jeu de modules (voir [`EmpreinteSchema`] pour le calcul).
+    /// Empreinte du jeu de modules (voir [`EmpreinteSchema`] pour le calcul). Calculée à la
+    /// compilation ; temps constant.
+    ///
+    /// Invariant exact : `ctx.bibliotheque().empreinte() == ctx.empreinte()` (toujours). Les modules
+    /// internes de libyang qui sont importés sont listés, donc comptés ; leur révision dépend de la
+    /// version de libyang embarquée, qui est donc figée avec la version de `yang3`.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::contexte::ContexteYang) {
@@ -557,9 +626,11 @@ impl ContexteYang {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Aides partagées avec `bibliotheque.rs` (WP111). Elles sont `pub` + `doc(hidden)` (et non
-// `pub(crate)`) pour éviter les avertissements `dead_code` du squelette sans `#[allow]` ; WP110
-// pourra les restreindre à `pub(crate)` une fois utilisées.
+// Aides partagées avec `bibliotheque.rs` (WP111). Celles qui restent `doc(hidden)`
+// (`ModuleEmpreinte`, `calculer_empreinte`, `ajouter_import_texte`, `IdNoeudSchema::nouveau`) sont
+// `pub` et non `pub(crate)` pour éviter les avertissements `dead_code` du squelette sans
+// `#[allow]` ; WP110 les restreint à `pub(crate)` une fois utilisées. `analyser_module` et ses
+// types sont, eux, des API publiques documentées (consommateurs M6).
 // ---------------------------------------------------------------------------------------------
 
 /// Une ligne du calcul d'empreinte (réservé à l'implémentation de la crate).
@@ -578,7 +649,10 @@ pub struct ModuleEmpreinte<'a> {
     pub deviations: &'a [String],
 }
 
-/// Calcule l'empreinte de modules dans un ordre quelconque : trie une copie, construit le texte
+/// Calcule l'empreinte de modules dans un ordre quelconque. **Précondition** : les noms,
+/// révisions, fonctionnalités et déviations sont déjà validés (identifiants YANG, révision
+/// `AAAA-MM-JJ`, aucun espace ni saut de ligne) ; `Some("")` est normalisé en `None` **avant** (par
+/// les constructeurs de `JeuDeModules` et par `ContexteYang`). La fonction ne valide rien. Calcul : trie une copie, construit le texte
 /// décrit sur [`EmpreinteSchema`] puis le hache en SHA-256. Partagé par
 /// [`ContexteYang::empreinte`] et `JeuDeModules::empreinte` pour garantir l'égalité des deux.
 ///
@@ -594,7 +668,6 @@ pub fn calculer_empreinte(_modules: &[ModuleEmpreinte<'_>]) -> EmpreinteSchema {
 }
 
 /// Nature d'une dépendance d'un module.
-#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenreDependance {
     /// Énoncé `import`.
@@ -603,8 +676,7 @@ pub enum GenreDependance {
     Inclusion,
 }
 
-/// Dépendance lue dans le texte d'un module.
-#[doc(hidden)]
+/// Dépendance (`import` ou `include`) lue dans le texte d'un module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DependanceModule {
     /// Nom du module ou sous-module visé.
@@ -615,8 +687,8 @@ pub struct DependanceModule {
     pub genre: GenreDependance,
 }
 
-/// En-tête d'un module lu sans le compiler.
-#[doc(hidden)]
+/// En-tête d'un module lu sans le compiler : API publique pour M6 (téléchargement des dépendances
+/// d'un module, WP104 / WP105 / WP120).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalyseModule {
     /// Nom du module ou du sous-module.
@@ -628,9 +700,14 @@ pub struct AnalyseModule {
 }
 
 /// Lit le nom, la révision et les dépendances d'un texte YANG ou YIN **sans** le compiler (sans
-/// résoudre aucun import). Sert à `depuis_jeu` (fermeture des dépendances) et à
-/// `RepertoireModules` (vérification de la révision d'un fichier sans révision dans son nom).
-/// Les commentaires et les chaînes sont respectés. Erreurs : `Syntaxe`.
+/// résoudre aucun import). Sert à `depuis_jeu` (fermeture des dépendances), à `RepertoireModules`
+/// (vérification de la révision d'un fichier sans révision dans son nom) et à M6
+/// (`CacheSchemas::remplir` télécharge, après les entrées d'un jeu, les modules que leurs
+/// `import` / `include` désignent hors du jeu : voir [`ConstructeurContexte::depuis_jeu`]).
+///
+/// Les commentaires et les chaînes sont respectés ; `AnalyseModule::dependances` suit l'ordre du
+/// texte, sans doublon exact. Erreurs : `Syntaxe` (dont YIN avec `<!DOCTYPE`). Un sous-module est
+/// analysé comme un module (son nom est celui du sous-module).
 ///
 /// ```no_run
 /// use nos_yang::contexte::{analyser_module, FormatSource};
@@ -639,7 +716,6 @@ pub struct AnalyseModule {
 /// assert_eq!(a.nom, "m");
 /// # Ok(()) }
 /// ```
-#[doc(hidden)]
 pub fn analyser_module(_texte: &str, _format: FormatSource) -> Result<AnalyseModule, ErreurYang> {
     unimplemented!()
 }
@@ -671,3 +747,6 @@ const fn exige_send_sync<T: Send + Sync>() {}
 const _: () = exige_send_sync::<ContexteYang>();
 const _: () = exige_send_sync::<NoeudSchema<'static>>();
 const _: () = exige_send_sync::<JeuDeModules>();
+const _: () = exige_send_sync::<InfoModule>();
+const _: () = exige_send_sync::<TypeFeuille<'static>>();
+const _: () = exige_send_sync::<ValeurCanonique>();

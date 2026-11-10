@@ -13,7 +13,15 @@
 //! - deux entrées n'ont jamais le même (nom, révision) ;
 //! - au plus une révision `Implemente` par nom (RFC 7950 §5.6.5) : sinon `RevisionEnConflit` ;
 //! - une entrée `ImportSeulement` n'a ni fonctionnalité ni déviation (RFC 8525 §3) ;
-//! - les listes d'une entrée sont triées et sans doublon.
+//! - les listes d'une entrée sont triées et sans doublon ;
+//! - **validation** à la construction (`BibliothequeInvalide` sinon) : nom, fonctionnalités,
+//!   déviations et sous-modules sont des identifiants YANG (`[A-Za-z_][A-Za-z0-9_.-]*`, 255 octets
+//!   au plus) ; une révision est `AAAA-MM-JJ` ; `Some("")` est **normalisé en `None`** (révision
+//!   absente) ; un espace de noms n'est ni vide ni fait d'espaces. Ces règles garantissent que le
+//!   texte haché pour l'empreinte est sans ambiguïté.
+//!
+//! Limites (contrôlées avant tout traitement) : un document XML de YANG library de 64 Mio au plus ;
+//! 100 000 entrées au plus ; une capacité de `<hello>` de 4096 octets au plus, 100 000 capacités.
 //!
 //! # Lecture d'une YANG library
 //!
@@ -130,9 +138,11 @@ impl JeuDeModules {
     /// chaque entrée (tri, sans doublon) et vérifie les invariants du module. `format_source` et
     /// `identifiant_contenu` du jeu rendu valent `None`.
     ///
+    /// Validation et normalisation : voir la documentation du module (`Some("")` devient `None`).
+    ///
     /// Erreurs : `RevisionEnConflit` (deux révisions implémentées d'un nom), `BibliothequeInvalide`
     /// (même (nom, révision) deux fois, ou `ImportSeulement` avec fonctionnalités ou déviations,
-    /// ou nom vide).
+    /// ou identifiant, révision ou espace de noms invalide, ou nom vide).
     ///
     /// ```no_run
     /// use nos_yang::bibliotheque::{Conformite, EntreeModule, JeuDeModules};
@@ -195,6 +205,10 @@ impl JeuDeModules {
     ///
     /// Un jeu dont `format_source()` est `Some(Rfc8525)` ou `Some(Rfc7895)`, `identifiant_contenu()`
     /// égal à `content-id` / `module-set-id` (`None` si `content-id` est absent : lecture tolérante).
+    ///
+    /// RFC 7895 : un module `import` qui porte des `feature` ou des `deviation` est lu **sans**
+    /// elles (choix prudent : elles n'ont aucun effet sur un module non implémenté et un
+    /// cible externe peut les annoncer) ; un événement `tracing` de niveau `warn` le signale.
     /// RFC 8525 : `module` donne `Implemente`, `import-only-module` donne `ImportSeulement`,
     /// `location` donne `emplacements`. RFC 7895 : `conformance-type` `implement` / `import`,
     /// `deviation` (nom, révision) donne `deviations` (noms), `schema` donne `emplacements`. Une
@@ -234,15 +248,17 @@ impl JeuDeModules {
     ///
     /// - Une capacité contenant un paramètre `module=` est un module :
     ///   `<espace de noms>?module=<nom>&revision=<date>&features=<f1,f2>&deviations=<d1,d2>`. Les
-    ///   valeurs sont décodées du pourcentage (UTF-8). L'espace de noms (partie avant `?`) devient
-    ///   `espace_de_noms`. `revision` vide ou absent donne `None` ; `features=` / `deviations=`
+    ///   valeurs sont décodées du pourcentage (UTF-8) ; `+` reste un `+` (pas une espace) ; les
+    ///   capacités sont des chaînes **déjà décodées du XML** : `&amp;` n'est pas décodé une seconde
+    ///   fois (le séparateur est le seul `&`). L'espace de noms (partie avant `?`) devient
+    ///   `espace_de_noms` ; vide, c'est une erreur. `revision` vide ou absent donne `None` ; `features=` / `deviations=`
     ///   vides donnent aucune valeur ; les paramètres inconnus sont ignorés.
     /// - Toute capacité **sans** `module=` est ignorée (dont `yang-library`, voir
     ///   [`IdentifiantBibliotheque::depuis_capacites`]).
     /// - Tous les modules annoncés sont `Implemente` (le `<hello>` ne distingue pas les modules
     ///   importés). `format_source()` et `identifiant_contenu()` valent `None`.
     ///
-    /// Erreurs `BibliothequeInvalide` : `module=` vide, paramètre répété dans une même URI,
+    /// Erreurs `BibliothequeInvalide` : espace de noms vide, `module=` vide, paramètre répété dans une même URI,
     /// pourcentage mal formé ou non UTF-8. Deux capacités du même (nom, révision) sont fusionnées ;
     /// deux révisions différentes d'un module donnent `RevisionEnConflit`.
     ///
@@ -284,6 +300,31 @@ impl JeuDeModules {
         unimplemented!()
     }
 
+    /// Remplace la liste des fonctionnalités de l'entrée (nom, révision) : API de M6 (réglages d'un
+    /// profil d'équipement). `revision: None` désigne l'entrée `Implemente` de ce nom, sinon
+    /// l'unique entrée de ce nom ; plusieurs candidates : `BibliothequeInvalide` (ambigu). La
+    /// liste est validée, triée, sans doublon. `identifiant_contenu` et `format_source` du jeu sont
+    /// **conservés**.
+    ///
+    /// Erreurs : entrée absente `ModuleIntrouvable { nom, revision }` ; liste non vide pour une
+    /// entrée `ImportSeulement` ou nom de fonctionnalité invalide `BibliothequeInvalide`. En cas
+    /// d'erreur le jeu est inchangé.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), nos_yang::erreurs::ErreurYang> {
+    /// # let mut jeu = nos_yang::bibliotheque::JeuDeModules::default();
+    /// jeu.definir_fonctionnalites("ex-biblio", None, &["option-a", "option-b"])?;
+    /// # Ok(()) }
+    /// ```
+    pub fn definir_fonctionnalites(
+        &mut self,
+        _nom: &str,
+        _revision: Option<&str>,
+        _fonctionnalites: &[&str],
+    ) -> Result<(), ErreurYang> {
+        unimplemented!()
+    }
+
     /// Ne garde que les entrées pour lesquelles `f` rend `true` (ordre conservé). Ne vérifie pas
     /// que les modules retirés sont encore référencés (déviations, imports) : `depuis_jeu` s'en
     /// charge.
@@ -297,9 +338,9 @@ impl JeuDeModules {
         unimplemented!()
     }
 
-    /// Empreinte du jeu : **même calcul** que `ContexteYang::empreinte`
-    /// (voir [`EmpreinteSchema`]). Un jeu et le contexte compilé à partir de lui ont la même
-    /// empreinte.
+    /// Empreinte du jeu : **même calcul** que `ContexteYang::empreinte` (voir [`EmpreinteSchema`]).
+    /// `jeu.empreinte() == ctx.bibliotheque().empreinte()` pour le contexte `ctx` construit depuis
+    /// ce jeu **sous les conditions** de `ConstructeurContexte::depuis_jeu` (jeu « fermé »).
     ///
     /// ```no_run
     /// # fn exemple(jeu: &nos_yang::bibliotheque::JeuDeModules) { println!("{}", jeu.empreinte()); }
@@ -357,7 +398,9 @@ impl IdentifiantBibliotheque {
     /// Cherche la capacité `yang-library` dans les capacités du `<hello>`.
     ///
     /// - `…:yang-library:1.1?…` donne `Rfc8525` ; `…:yang-library:1.0?…` donne `Rfc7895`. Si les deux
-    ///   sont annoncées, `Rfc8525` l'emporte. Une autre version (`:2.0`) est ignorée.
+    ///   sont annoncées, `Rfc8525` l'emporte. Une autre version (`:2.0`) est ignorée. Si la 1.1 est
+    ///   **invalide** (paramètre manquant), c'est une erreur même si la 1.0 est valide : pas de repli
+    ///   silencieux.
     /// - Aucune capacité `yang-library` : `Ok(None)`.
     /// - Paramètre obligatoire absent ou vide (`revision`, `module-set-id` en 1.0 ; `revision`,
     ///   `content-id` en 1.1) : `BibliothequeInvalide` dont la raison **nomme le paramètre**
@@ -423,7 +466,7 @@ pub trait SourceModules: Send + Sync {
 ///    (lue par un `analyser_module` sans compilation) vaut `r`.
 /// 3. `revision: None` : parmi les `nom@*.yang` / `nom@*.yin`, la plus grande révision (ordre
 ///    lexicographique ; YANG avant YIN à révision égale) ; sinon `nom.yang`, puis `nom.yin`.
-/// 4. Rien trouvé : `Ok(None)`. Répertoire illisible ou fichier illisible : `Err(Io { chemin })`.
+/// 4. Un texte YIN avec `<!DOCTYPE` : `Err(Syntaxe)`. Rien trouvé : `Ok(None)`. Répertoire illisible ou fichier illisible : `Err(Io { chemin })`.
 ///    Contenu non UTF-8 : `Err(Syntaxe)`.
 ///
 /// ```no_run
@@ -486,7 +529,31 @@ impl ConstructeurContexte {
     ///    sinon `BibliothequeInvalide` nommant le module et sa déviation.
     ///
     /// Aucune fonctionnalité ni déviation n'est devinée. Les erreurs de syntaxe ou de compilation
-    /// des textes sont rendues par `compiler()` (voir [`ConstructeurContexte`]).
+    /// des textes sont rendues par `compiler()` (voir [`ConstructeurContexte`]). Une entrée
+    /// `ImportSeulement` que personne n'importe (directement ou par fermeture) est ignorée avec un
+    /// événement `tracing` `warn` : le contexte ne la liste pas.
+    ///
+    /// # Réseau et `CacheSchemas::remplir` (M6)
+    ///
+    /// La source est **synchrone** et `depuis_jeu` n'accède jamais au réseau. Règle pour M6 :
+    /// `CacheSchemas::remplir` télécharge les textes des entrées retenues **puis** la fermeture de
+    /// leurs dépendances, en lisant chaque texte avec [`analyser_module`] et en téléchargeant ce que
+    /// ses `import` / `include` désignent hors du jeu ; un texte absent du cache donne `Ok(None)`
+    /// donc `ModuleIntrouvable` ici.
+    ///
+    /// # Quand `jeu.empreinte() == ctx.empreinte()`
+    ///
+    /// Le contexte compilé depuis `jeu` a la même empreinte que `jeu` si et seulement si le jeu est
+    /// **fermé** : (1) chaque `import` / `include` des modules est satisfait, avec la révision que
+    /// le contexte choisira, par une entrée du jeu (les modules obtenus seulement par la fermeture
+    /// de la source, hors jeu, s'ajoutent au contexte et changent l'empreinte) ; (2) la conformité
+    /// de chaque entrée est l'état final : aucune entrée `ImportSeulement` n'est que libyang doive
+    /// implémenter (cible d'`augment` ou de `deviation`, référence `leafref` / `when` / `must`) ;
+    /// (3) toute entrée `ImportSeulement` est importée ; (4) les fonctionnalités et déviations de
+    /// chaque entrée sont exactement celles que le contexte lira ; (5) les modules internes de
+    /// libyang importés sont dans le jeu avec leur révision. Sinon, la relation exacte est
+    /// `ctx.bibliotheque()` = le jeu **observé** du contexte (toujours vrai :
+    /// `ctx.bibliotheque().empreinte() == ctx.empreinte()`).
     ///
     /// ```no_run
     /// use std::path::PathBuf;
@@ -533,6 +600,7 @@ impl ContexteYang {
     ///     <module><name/><revision/><namespace/><submodule><name/><revision/></submodule>*
     ///             <feature/>* <deviation/>*</module>*      (modules implémentés)
     ///     <import-only-module><name/><revision/><namespace/><submodule/>*</import-only-module>*
+    ///                                                  (revision toujours présente, vide si absente)
     ///   </module-set>
     ///   <schema><name>nos</name><module-set>nos</module-set></schema>
     ///   <datastore><name xmlns:ds="urn:ietf:params:xml:ns:yang:ietf-datastores">ds:running</name>
@@ -542,7 +610,9 @@ impl ContexteYang {
     /// ```
     ///
     /// Modules triés par nom puis révision, fonctionnalités, déviations et sous-modules triés ;
-    /// `revision` omise si absente ; les textes sont échappés (`&`, `<`, `>`, `"`). Un seul
+    /// `revision` omise si absente pour un `module` ; pour un `import-only-module`, la révision
+    /// absente s'écrit `<revision/>` **vide** (clé de la RFC 8525) ; à la relecture, un `<revision/>`
+    /// vide donne `None` ; les textes sont échappés (`&`, `<`, `>`, `"`). Un seul
     /// datastore, `running`, est déclaré. Relu par
     /// [`JeuDeModules::depuis_bibliotheque_xml`] avec `ietf-datastores:running`, il redonne un jeu
     /// égal à [`ContexteYang::bibliotheque`].
