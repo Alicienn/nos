@@ -45,8 +45,14 @@ def lot(fichier, tues=0, manques=0, delais=0, non_viables=0):
     )
 
 
+RACINE = "/work/depot"
+
+
 def lancer(capsys, *args):
-    code = seuils.main(list(args))
+    args = list(args)
+    if args and args[0] in ("couverture", "mutation"):
+        args += ["--racine", RACINE]  # les chemins absolus du JSON de couverture sont sous cette racine
+    code = seuils.main(args)
     sortie = capsys.readouterr()
     return code, sortie.out, sortie.err
 
@@ -272,3 +278,59 @@ def test_usage(capsys):
     assert code == 2
     code, _, _ = lancer(capsys, "couverture")
     assert code == 2
+
+
+# exigence: BRIEF-TEST-9
+def test_couverture_ignore_les_fichiers_hors_du_depot(tmp_path, capsys):
+    f = couverture(
+        tmp_path,
+        {
+            "crates/nos-data/src/lib.rs": (1000, 900),
+        },
+    )
+    doc = json.loads(open(f, encoding="utf-8").read())
+    doc["data"][0]["files"] += [
+        {"filename": "/home/ci/.cargo/registry/src/index/crates/nos-data/src/lib.rs", "summary": {"lines": {"count": 1000, "covered": 0}}},
+        {"filename": "/work/autre-depot/crates/nos-data/src/lib.rs", "summary": {"lines": {"count": 1000, "covered": 0}}},
+        {"filename": "/work/depot/../x/crates/nos-data/src/lib.rs", "summary": {"lines": {"count": 1000, "covered": 0}}},
+    ]
+    open(f, "w", encoding="utf-8").write(json.dumps(doc))
+    code, out, _ = lancer(capsys, "couverture", f)
+    assert code == 0
+    assert "900 / 1000" in out
+
+
+# exigence: BRIEF-TEST-7
+def test_mutation_ignore_les_chemins_hors_du_depot_ou_non_ancres(tmp_path, capsys):
+    f = mutants(
+        tmp_path,
+        lot("crates/nos-data/src/a.rs", tues=80, manques=20)
+        + lot("/home/ci/.cargo/registry/src/index/crates/nos-data/src/b.rs", manques=50)
+        + lot("vendor/crates/nos-data/src/c.rs", manques=50),
+    )
+    code, out, _ = lancer(capsys, "mutation", f)
+    assert code == 0
+    assert "80 / 100" in out
+
+
+# exigence: BRIEF-TEST-7
+def test_mutation_avertit_d_un_resume_inconnu_ou_failure(tmp_path, capsys):
+    f = mutants(tmp_path, lot("crates/nos-data/src/a.rs", tues=80, manques=20) + [("crates/nos-data/src/a.rs", "Failure"), ("crates/nos-data/src/a.rs", "Inattendu")])
+    code, out, err = lancer(capsys, "mutation", f)
+    assert code == 0  # ignorés du calcul, mais signalés
+    assert "AVERTISSEMENT" in err and "Failure" in err and "Inattendu" in err
+    assert "80 / 100" in out
+
+
+# exigence: BRIEF-TEST-7
+def test_mutation_sans_avertissement_quand_tous_les_resumes_sont_connus(tmp_path, capsys):
+    f = mutants(tmp_path, lot("crates/nos-data/src/a.rs", tues=8, manques=2, delais=1, non_viables=3))
+    _, _, err = lancer(capsys, "mutation", f)
+    assert "AVERTISSEMENT" not in err
+
+
+# exigence: BRIEF-TEST-7
+def test_mutation_sans_mutant_du_tout_est_non_mesuree(tmp_path, capsys):
+    f = mutants(tmp_path, [])
+    code, out, _ = lancer(capsys, "mutation", f)
+    assert code == 0 and "OK" in out

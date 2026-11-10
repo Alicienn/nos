@@ -5,6 +5,8 @@ Usage :
   seuils.py couverture <llvm-cov.json> [--config <project.yaml>]
   seuils.py mutation <outcomes.json> [--config <project.yaml>]
   seuils.py seuil <couverture|mutation> <crate> [--config <project.yaml>]
+Option commune : --racine <dossier> (racine du dépôt, défaut : dossier courant). Seuls les fichiers
+`crates/<crate>/src/**` et `crates/<crate>/python/ncs/**` **sous cette racine** comptent ; le reste est ignoré.
 
 Les seuils viennent de la section `seuils` de agentwork/config/project.yaml (lue avec agentwork/awlib/config.py),
 jamais du code. Bibliothèque standard seulement.
@@ -39,7 +41,7 @@ FICHIERS_SENSIBLES = (
     "nos-store/src/replication/",
 )
 
-RE_FICHIER_CRATE = re.compile(r"(?:^|/)crates/([^/]+)/(src/.*|python/ncs/.*)$")
+RE_FICHIER_CRATE = re.compile(r"^crates/([^/]+)/(src/.*|python/ncs/.*)$")
 
 
 class ErreurEntree(Exception):
@@ -92,19 +94,33 @@ def seuil_de(seuils: Dict[str, Any], genre: str, crate: str) -> Fraction:
 # --------------------------------------------------------------------------- attribution
 
 
+def relatif(chemin: str, racine: str) -> Optional[str]:
+    """Chemin relatif à la racine du dépôt, ou None si le fichier est hors dépôt (`~/.cargo/...`, `/rustc/...`)."""
+    p = chemin.replace("\\", "/")
+    r = racine.replace("\\", "/").rstrip("/")
+    if p.startswith("/") or re.match(r"^[A-Za-z]:/", p):
+        if not p.startswith(r + "/"):
+            return None
+        p = p[len(r) + 1 :]
+    if p.startswith("./"):
+        p = p[2:]
+    return None if p.startswith("../") or "/../" in p else p
+
+
 def crate_du_fichier(chemin: str) -> Optional[str]:
-    m = RE_FICHIER_CRATE.search(chemin.replace("\\", "/"))
+    """Crate d'un chemin **relatif à la racine du dépôt** (ancré : `crates/<crate>/src/...`)."""
+    m = RE_FICHIER_CRATE.match(chemin)
     return m.group(1) if m else None
 
 
 def groupe_sensible(chemin: str) -> Optional[str]:
     """Nom du groupe sensible auquel appartient le fichier, ou None."""
-    p = chemin.replace("\\", "/")
+    p = chemin
     for motif in FICHIERS_SENSIBLES:
         if motif.endswith("/"):
-            if f"crates/{motif}" in p or p.startswith(f"crates/{motif}"):
+            if p.startswith(f"crates/{motif}"):
                 return motif.rstrip("/") + "/**"
-        elif p.endswith(f"crates/{motif}"):
+        elif p == f"crates/{motif}":
             return motif
     return None
 
@@ -122,7 +138,7 @@ def _lire_json(chemin: str) -> Any:
         raise ErreurEntree(f"JSON invalide : {chemin} ({e})") from e
 
 
-def lire_couverture(chemin: str) -> List[Tuple[str, int, int]]:
+def lire_couverture(chemin: str, racine: str) -> List[Tuple[str, int, int]]:
     """Liste (fichier, lignes, lignes couvertes) du JSON de `cargo llvm-cov --json --summary-only`."""
     doc = _lire_json(chemin)
     if not isinstance(doc, dict) or not isinstance(doc.get("data"), list):
@@ -135,13 +151,15 @@ def lire_couverture(chemin: str) -> List[Tuple[str, int, int]]:
         for f in fichiers:
             try:
                 lignes = f["summary"]["lines"]
-                sortie.append((str(f["filename"]), int(lignes["count"]), int(lignes["covered"])))
+                rel = relatif(str(f["filename"]), racine)
+                if rel is not None:
+                    sortie.append((rel, int(lignes["count"]), int(lignes["covered"])))
             except (KeyError, TypeError, ValueError) as e:
                 raise ErreurEntree(f"{chemin} : fichier sans résumé de lignes ({e})") from e
     return sortie
 
 
-def lire_mutants(chemin: str) -> List[Tuple[str, str]]:
+def lire_mutants(chemin: str, racine: str) -> List[Tuple[str, str]]:
     """Liste (fichier, résumé) des mutants de `outcomes.json` de cargo-mutants (le scénario `Baseline` est ignoré)."""
     doc = _lire_json(chemin)
     if not isinstance(doc, dict) or not isinstance(doc.get("outcomes"), list):
@@ -156,7 +174,9 @@ def lire_mutants(chemin: str) -> List[Tuple[str, str]]:
         mutant = scenario["Mutant"]
         if not isinstance(mutant, dict) or "file" not in mutant:
             raise ErreurEntree(f"{chemin} : mutant sans fichier")
-        sortie.append((str(mutant["file"]), str(o.get("summary", ""))))
+        rel = relatif(str(mutant["file"]), racine)
+        if rel is not None:
+            sortie.append((rel, str(o.get("summary", ""))))
     return sortie
 
 
@@ -212,6 +232,20 @@ def calculer_mutation(entrees: List[Tuple[str, str]], seuils: Dict[str, Any]) ->
     return lignes
 
 
+def avertir_mutants(entrees: List[Tuple[str, str]]) -> None:
+    """Avertit (sortie d'erreur) des mutants dont le résumé n'est ni tué, ni manqué, ni non viable : ils sont ignorés."""
+    inconnus: Dict[str, List[str]] = {}
+    for fichier, resume in entrees:
+        if resume not in ("CaughtMutant", "Timeout", "MissedMutant", "Unviable"):
+            inconnus.setdefault(resume or "(vide)", []).append(fichier)
+    for resume, fichiers in sorted(inconnus.items()):
+        exemples = ", ".join(sorted(set(fichiers))[:3])
+        print(
+            f"AVERTISSEMENT : {len(fichiers)} mutant(s) au résumé `{resume}` ignoré(s) du calcul (exemples : {exemples})",
+            file=sys.stderr,
+        )
+
+
 def _crates_vues_sans_mutant_viable(entrees: List[Tuple[str, str]], seuils: Dict[str, Any]) -> List[Ligne]:
     vues = {crate_du_fichier(f) for f, _ in entrees} - {None}
     return [(c, 0, 0, seuil_de(seuils, "mutation", c)) for c in sorted(vues)]  # type: ignore[arg-type]
@@ -254,6 +288,13 @@ def main(argv: List[str]) -> int:
             return _usage()
         config = args[i + 1]
         del args[i : i + 2]
+    racine = os.getcwd()
+    if "--racine" in args:
+        i = args.index("--racine")
+        if i + 1 >= len(args):
+            return _usage()
+        racine = args[i + 1]
+        del args[i : i + 2]
     if not args:
         return _usage()
     commande, reste = args[0], args[1:]
@@ -263,9 +304,10 @@ def main(argv: List[str]) -> int:
             print(f"{float(seuil_de(seuils, reste[0], reste[1]) * 100):g}")
             return 0
         if commande == "couverture" and len(reste) == 1:
-            lignes = calculer_couverture(lire_couverture(reste[0]), seuils)
+            lignes = calculer_couverture(lire_couverture(reste[0], racine), seuils)
         elif commande == "mutation" and len(reste) == 1:
-            entrees = lire_mutants(reste[0])
+            entrees = lire_mutants(reste[0], racine)
+            avertir_mutants(entrees)
             lignes = calculer_mutation(entrees, seuils)
             deja = {n for n, _, _, _ in lignes}
             lignes += [x for x in _crates_vues_sans_mutant_viable(entrees, seuils) if x[0] not in deja]
