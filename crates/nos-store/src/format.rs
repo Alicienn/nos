@@ -105,7 +105,7 @@ impl FournisseurSchemas for Arc<ContexteYang> {
 /// println!("{}", c.equipement());
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChangementEnregistre {
     /// Modification de config.
     Config {
@@ -155,7 +155,7 @@ impl ChangementEnregistre {
 /// println!("{} : {}", enregistre.auteur, enregistre.message);
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitEnregistre {
     /// Qui.
     pub auteur: String,
@@ -194,7 +194,7 @@ impl CommitEnregistre {
 /// # let _ = entree;
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EntreeJournal {
     /// Numéro du commit.
     pub index: u64,

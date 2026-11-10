@@ -74,7 +74,7 @@ pub struct ResumeCommit {
 /// }
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DetailCommit {
     /// Résumé.
     pub resume: ResumeCommit,
