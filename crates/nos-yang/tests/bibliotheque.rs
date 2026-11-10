@@ -398,11 +398,8 @@ fn b06_racine_modules_state_dans_un_rpc_reply() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn b07_espace_de_noms_verifie() {
-    let e = echec(jeu_depuis("yl-erreur-espace.xml", RUNNING));
-    assert!(
-        matches!(e, ErreurYang::BibliothequeInvalide { .. }),
-        "{e:?}"
-    );
+    let raison = raison_invalide(echec(jeu_depuis("yl-erreur-espace.xml", RUNNING)));
+    assert!(raison.contains("namespace"), "{raison}");
 }
 
 // exigence: BRIEF-TEST-3
@@ -445,11 +442,8 @@ fn b08_module_set_id_obligatoire_en_7895() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn b09_schema_inconnu() {
-    let e = echec(jeu_depuis("yl-erreur-schema.xml", RUNNING));
-    assert!(
-        matches!(e, ErreurYang::BibliothequeInvalide { .. }),
-        "{e:?}"
-    );
+    let raison = raison_invalide(echec(jeu_depuis("yl-erreur-schema.xml", RUNNING)));
+    assert!(raison.contains("sch-fantome"), "{raison}");
 }
 
 // exigence: RFC7950-5.6.5-MUST-1
@@ -480,6 +474,7 @@ fn b11_xml_mal_forme() {
 fn b11_doctype_refuse_sans_developper_l_entite() {
     let e = echec(jeu_depuis("yl-erreur-doctype.xml", RUNNING));
     let raison = raison_invalide(e);
+    assert!(raison.contains("DOCTYPE"), "{raison}");
     assert!(
         !raison.contains("entite-developpee-boum"),
         "l'entité ne doit jamais être développée : {raison}"
@@ -569,6 +564,18 @@ fn b12_revision_et_listes_vides() {
     assert!(e.fonctionnalites.is_empty());
     assert!(e.deviations.is_empty());
     assert_eq!(e.conformite, Conformite::Implemente);
+}
+
+// exigence: RFC6020-5.6.4-MUST-1
+#[test]
+fn b12_espace_de_noms_vide_refuse() {
+    for capacite in ["?module=ex-vide&revision=2024-01-01", "?module=ex-vide"] {
+        let e = echec(JeuDeModules::depuis_capacites(&texte(&[capacite])));
+        assert!(
+            matches!(e, ErreurYang::BibliothequeInvalide { .. }),
+            "{capacite} : {e:?}"
+        );
+    }
 }
 
 // exigence: RFC6020-5.6.4-MUST-1
@@ -968,7 +975,7 @@ fn b17_modules_yang_1_0_et_fonctionnalites() {
     assert!(!existe(&ctx, "/ex-biblio-v10:racine-v10/par-f2"));
 }
 
-// exigence: BRIEF-TEST-3
+// exigence: BRIEF-TEST-3, RFC7895-2.2-MUST-1
 #[test]
 fn b17_deviation_citee_mais_absente_du_jeu() {
     let caps = JeuDeModules::depuis_capacites(&lignes("hello-capacites.txt")).attendu();
@@ -1306,15 +1313,23 @@ fn b22_content_id_identique_pour_un_contexte_recompile() {
 // exigence: RFC8525-3-MUST-1
 #[test]
 fn b22_content_id_change_avec_une_deviation_en_moins() {
-    // Sans le module de déviation dans le jeu, la déviation n'est pas appliquée : un jeu qui
-    // retire la déviation de `ex-biblio` donne un contexte, donc un identifiant, différent.
+    // Jeu fermé `ex-biblio` + `ex-biblio-types` : la déviation et son module sont retirés
+    // ensemble (un module `Implemente` du jeu s'appliquerait même sans être cité).
     let mut entrees = jeu_simple().entrees().to_vec();
     entrees[0].deviations.clear();
+    entrees.retain(|e| e.nom != "ex-biblio-dev");
     let sans_deviation = JeuDeModules::depuis_entrees(entrees).attendu();
+    assert_eq!(noms(&sans_deviation), ["ex-biblio", "ex-biblio-types"]);
     let ctx_sans = compiler(&sans_deviation);
     let ctx_avec = compiler(&jeu_simple());
     assert!(existe(&ctx_sans, "/ex-biblio:racine/supprime"));
+    assert!(!existe(&ctx_avec, "/ex-biblio:racine/supprime"));
     assert_ne!(ctx_sans.empreinte(), ctx_avec.empreinte());
+    assert_ne!(
+        ctx_sans.bibliotheque().identifiant_contenu(),
+        ctx_avec.bibliotheque().identifiant_contenu()
+    );
+    assert_eq!(sans_deviation.empreinte(), ctx_sans.empreinte());
 }
 
 // exigence: BRIEF-TEST-3
@@ -1443,8 +1458,11 @@ fn b26_import_sans_revision_ecrit_une_revision_vide() {
     let jeu = jeu_import_sans_revision();
     let ctx = compiler(&jeu);
     let xml = ctx.bibliotheque_xml();
+    let position = xml.find("<name>ex-biblio-nu</name>").attendu();
+    let debut = xml[..position].rfind("<import-only-module>").attendu();
+    let fin = position + xml[position..].find("</import-only-module>").attendu();
     assert!(
-        xml.contains("<name>ex-biblio-nu</name><revision/>"),
+        xml[debut..fin].contains("<revision/>"),
         "révision vide attendue pour l'import-only-module : {xml}"
     );
     let relu = JeuDeModules::depuis_bibliotheque_xml(xml.as_bytes(), RUNNING).attendu();
