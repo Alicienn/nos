@@ -2062,3 +2062,256 @@ fn assembler_constructeur(fournis: Vec<Fourni>) -> Result<ConstructeurContexte, 
     }
     Ok(constructeur)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module(nom: &str, revision: Option<&str>, conformite: Conformite) -> EntreeModule {
+        EntreeModule::nouvelle(nom, revision, conformite)
+    }
+
+    // exigence: RFC6020-5.6.4-MUST-1
+    #[test]
+    fn separer_capacite_decoupe_base_et_parametres() {
+        let (base, params) = separer_capacite("urn:x?module=a&&revision=&features");
+        assert_eq!(base, "urn:x");
+        assert_eq!(
+            params,
+            vec![("module", "a"), ("revision", ""), ("features", "")]
+        );
+        let (base, params) = separer_capacite("urn:sans-requete");
+        assert_eq!(base, "urn:sans-requete");
+        assert!(params.is_empty());
+    }
+
+    // exigence: RFC6020-5.6.4-MUST-1
+    #[test]
+    fn pourcentage_decode_et_plus_litteral() {
+        assert_eq!(decoder_pourcentage("a%2Bb+c").unwrap(), "a+b+c");
+        assert_eq!(decoder_pourcentage("%C3%A9").unwrap(), "é");
+        assert_eq!(decoder_pourcentage("").unwrap(), "");
+        for mauvais in ["%", "%a", "%zz", "a%2", "%FF"] {
+            assert!(
+                matches!(
+                    decoder_pourcentage(mauvais),
+                    Err(ErreurYang::BibliothequeInvalide { .. })
+                ),
+                "{mauvais}"
+            );
+        }
+    }
+
+    // exigence: RFC6020-5.6.4-MUST-1
+    #[test]
+    fn parametre_repete_refuse_inconnu_ignore() {
+        let params = vec![("module", "a"), ("module", "b"), ("x", "1"), ("x", "2")];
+        assert!(parametre_unique(&params, "module").is_err());
+        assert_eq!(parametre_unique(&params, "absent").unwrap(), None);
+        let e = entree_de_capacite("urn:x?module=a&x=1&x=2").unwrap();
+        assert_eq!(e.map(|e| e.nom), Some("a".to_owned()));
+    }
+
+    // exigence: RFC6020-5.6.4-MUST-1
+    #[test]
+    fn liste_vide_virgules_et_separateur_non_decode() {
+        let params = vec![("features", "a,,b%2Dc,"), ("deviations", "")];
+        assert_eq!(
+            parametre_liste(&params, "features").unwrap(),
+            vec!["a".to_owned(), "b-c".to_owned()]
+        );
+        assert!(parametre_liste(&params, "deviations").unwrap().is_empty());
+        assert!(parametre_liste(&params, "absent").unwrap().is_empty());
+        let (_, p) = separer_capacite("urn:x?module=a%26b");
+        assert_eq!(p, vec![("module", "a%26b")]);
+        assert_eq!(decoder_pourcentage("a%26b").unwrap(), "a&b");
+    }
+
+    // exigence: RFC7950-5.6.4-MUST-3
+    #[test]
+    fn capacites_limites() {
+        let trop = vec!["x".to_owned(); CAPACITES_MAX + 1];
+        assert!(verifier_capacites(&trop).is_err());
+        assert!(verifier_capacites(&[format!("u:{}", "a".repeat(CAPACITE_MAX))]).is_err());
+        assert!(verifier_capacites(&[format!("u:{}", "a".repeat(CAPACITE_MAX - 2))]).is_ok());
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn fusion_reunit_et_trie() {
+        let a = module("m", Some("2024-01-01"), Conformite::ImportSeulement);
+        let mut b = module("m", Some("2024-01-01"), Conformite::Implemente);
+        b.espace_de_noms = Some("urn:m".to_owned());
+        b.fonctionnalites = vec!["z".to_owned(), "a".to_owned()];
+        let v = construire_entrees(vec![b, a], true).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].conformite, Conformite::Implemente);
+        assert_eq!(v[0].espace_de_noms.as_deref(), Some("urn:m"));
+        assert_eq!(v[0].fonctionnalites, vec!["a".to_owned(), "z".to_owned()]);
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn fusion_refuse_deux_espaces_de_noms() {
+        let mut a = module("m", None, Conformite::Implemente);
+        a.espace_de_noms = Some("urn:a".to_owned());
+        let mut b = module("m", None, Conformite::Implemente);
+        b.espace_de_noms = Some("urn:b".to_owned());
+        match construire_entrees(vec![a, b], true) {
+            Err(ErreurYang::BibliothequeInvalide { raison }) => {
+                assert!(raison.contains("namespace"), "{raison}");
+            }
+            autre => panic!("{autre:?}"),
+        }
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn revision_absente_triee_avant_les_autres() {
+        let v = construire_entrees(
+            vec![
+                module("m", Some("2024-01-01"), Conformite::ImportSeulement),
+                module("m", None, Conformite::ImportSeulement),
+                module("a", Some("2025-01-01"), Conformite::ImportSeulement),
+            ],
+            false,
+        )
+        .unwrap();
+        let ordre: Vec<(&str, Option<&str>)> = v
+            .iter()
+            .map(|e| (e.nom.as_str(), e.revision.as_deref()))
+            .collect();
+        assert_eq!(
+            ordre,
+            vec![
+                ("a", Some("2025-01-01")),
+                ("m", None),
+                ("m", Some("2024-01-01"))
+            ]
+        );
+    }
+
+    // exigence: RFC7950-5.6.5-MUST-1
+    #[test]
+    fn conflit_sans_revision_est_nomme() {
+        let e = construire_entrees(
+            vec![
+                module("m", None, Conformite::Implemente),
+                module("m", Some("2024-01-01"), Conformite::Implemente),
+            ],
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            e,
+            ErreurYang::RevisionEnConflit {
+                nom: "m".to_owned(),
+                revisions: vec!["2024-01-01".to_owned(), "sans-revision".to_owned()],
+            }
+        );
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn detection_de_la_racine() {
+        let yl = "xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-library\"";
+        let ok = format!("<modules-state {yl}><module-set-id>x</module-set-id></modules-state>");
+        let d = Document::analyser(&ok).unwrap();
+        assert_eq!(d.bibliotheques().unwrap(), (None, Some(0)));
+        let data = format!("<data><yang-library {yl}/><autre/></data>");
+        let d = Document::analyser(&data).unwrap();
+        assert_eq!(d.bibliotheques().unwrap(), (Some(1), None));
+        let reply = format!("<rpc-reply><ok/><data><x/><yang-library {yl}/></data></rpc-reply>");
+        let d = Document::analyser(&reply).unwrap();
+        assert!(matches!(d.bibliotheques().unwrap(), (Some(_), None)));
+        let sans_data = Document::analyser("<rpc-reply><ok/></rpc-reply>").unwrap();
+        assert!(sans_data.bibliotheques().is_err());
+        let autre = Document::analyser("<autre/>").unwrap();
+        assert!(autre.bibliotheques().is_err());
+        let vide = Document::analyser("<data><x/></data>").unwrap();
+        assert_eq!(vide.bibliotheques().unwrap(), (None, None));
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn xml_entites_et_prefixes() {
+        let d =
+            Document::analyser("<r xmlns:p=\"urn:p\"><p:a>x&amp;y&#65;<![CDATA[<z>]]></p:a></r>")
+                .unwrap();
+        assert_eq!(d.noeuds[1].texte, "x&yA<z>");
+        assert_eq!(d.noeuds[1].espace.as_deref(), Some("urn:p"));
+        for mauvais in [
+            "<r><p:a/></r>",
+            "<r>&inconnue;</r>",
+            "<r/><s/>",
+            "texte<r/>",
+            "<r><a></r>",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    Document::analyser(mauvais),
+                    Err(ErreurYang::BibliothequeInvalide { .. })
+                ),
+                "{mauvais}"
+            );
+        }
+        let profond = "<a>".repeat(PROFONDEUR_XML_MAX + 1);
+        assert!(Document::analyser(&profond).is_err());
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn identite_du_datastore() {
+        let d = Document::analyser(
+            "<r xmlns:ds=\"urn:ietf:params:xml:ns:yang:ietf-datastores\"><a>ds:running</a><b>ietf-datastores:running</b><c>x</c></r>",
+        )
+        .unwrap();
+        let attendu = ("ietf-datastores".to_owned(), "running".to_owned());
+        assert_eq!(d.identite(1), attendu);
+        assert_eq!(d.identite(2), attendu);
+        assert_eq!(d.identite(3), (String::new(), "x".to_owned()));
+    }
+
+    // exigence: RFC8525-3-MUST-1
+    #[test]
+    fn echappement_xml() {
+        assert_eq!(echapper("a&b<c>\"d"), "a&amp;b&lt;c&gt;&quot;d");
+        let mut e = module("m", None, Conformite::ImportSeulement);
+        e.espace_de_noms = Some("urn:a&b".to_owned());
+        let mut xml = String::new();
+        ecrire_module(&mut xml, &e);
+        assert_eq!(
+            xml,
+            "<import-only-module><name>m</name><revision/><namespace>urn:a&amp;b</namespace></import-only-module>"
+        );
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn chercher_fourni_prefere_l_implemente() {
+        let f = |nom: &str, rev: Option<&str>, implemente: bool| Fourni {
+            nom: nom.to_owned(),
+            revision: rev.map(str::to_owned),
+            texte: String::new(),
+            format: FormatSource::Yang,
+            dependances: Vec::new(),
+            sous_modules: Vec::new(),
+            fonctionnalites: Vec::new(),
+            du_jeu: true,
+            implemente,
+            utilise: false,
+            traite: false,
+        };
+        let v = vec![
+            f("m", Some("2024-01-01"), true),
+            f("m", Some("2025-01-01"), false),
+            f("n", None, false),
+        ];
+        assert_eq!(chercher_fourni(&v, "m", None), Some(0));
+        assert_eq!(chercher_fourni(&v, "m", Some("2025-01-01")), Some(1));
+        assert_eq!(chercher_fourni(&v, "m", Some("2000-01-01")), None);
+        assert_eq!(chercher_fourni(&v, "n", None), Some(2));
+        assert_eq!(chercher_fourni(&v, "z", None), None);
+    }
+}
