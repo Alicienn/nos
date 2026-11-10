@@ -30,9 +30,10 @@ use std::fmt;
 use std::str::FromStr;
 
 use nos_yang::contexte::ContexteYang;
-use nos_yang::schema::NoeudSchema;
+use nos_yang::schema::{GenreNoeud, NoeudSchema};
 
 use crate::erreurs::ErreurDonnees;
+use crate::valeur::Valeur;
 
 /// Prédicat d'un pas de chemin.
 ///
@@ -167,8 +168,13 @@ impl CheminDonnees {
     /// assert!(CheminDonnees::analyser("reseau").is_err());
     /// # Ok(()) }
     /// ```
-    pub fn analyser(_texte: &str) -> Result<CheminDonnees, ErreurDonnees> {
-        unimplemented!()
+    pub fn analyser(texte: &str) -> Result<CheminDonnees, ErreurDonnees> {
+        let mut analyseur = Analyseur {
+            texte,
+            octets: texte.as_bytes(),
+            pos: 0,
+        };
+        analyseur.chemin().map(CheminDonnees::depuis_etapes)
     }
 
     /// Vérifie le chemin contre le schéma et rend sa **forme normalisée** avec le nœud de schéma du
@@ -197,9 +203,19 @@ impl CheminDonnees {
     /// ```
     pub fn resoudre<'c>(
         &self,
-        _contexte: &'c ContexteYang,
+        contexte: &'c ContexteYang,
     ) -> Result<(CheminDonnees, NoeudSchema<'c>), ErreurDonnees> {
-        unimplemented!()
+        let pas = resoudre_depuis_contexte(&self.etapes, contexte)?;
+        match pas.last() {
+            Some(dernier) => Ok((
+                CheminDonnees::depuis_etapes(pas.iter().map(|p| p.etape.clone()).collect()),
+                dernier.noeud,
+            )),
+            None => Err(ErreurDonnees::GenreIncompatible {
+                chemin: CheminDonnees::racine(),
+                raison: "la racine n'est pas un nœud".to_owned(),
+            }),
+        }
     }
 
     /// Les pas, de la racine vers le nœud.
@@ -299,8 +315,23 @@ impl fmt::Display for CheminDonnees {
     /// (l'aller-retour avec `analyser` n'est garanti que pour les chemins normalisés). Les valeurs
     /// des prédicats sont entre apostrophes, ou entre guillemets (avec `\\` et `\"` échappés) si
     /// elles contiennent une apostrophe.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.etapes.is_empty() {
+            return f.write_str("/");
+        }
+        let mut courant: Option<&str> = None;
+        for etape in &self.etapes {
+            f.write_str("/")?;
+            if let Some(module) = etape.module.as_deref()
+                && courant != Some(module)
+            {
+                write!(f, "{module}:")?;
+                courant = Some(module);
+            }
+            f.write_str(&etape.nom)?;
+            ecrire_predicat(f, &etape.predicat)?;
+        }
+        Ok(())
     }
 }
 
@@ -308,7 +339,514 @@ impl FromStr for CheminDonnees {
     type Err = ErreurDonnees;
 
     /// Identique à [`CheminDonnees::analyser`].
-    fn from_str(_s: &str) -> Result<Self, Self::Err> {
-        unimplemented!()
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        CheminDonnees::analyser(s)
     }
+}
+
+/// Écrit une valeur de prédicat : entre apostrophes, ou entre guillemets (`\\` et `\"` échappés) si
+/// elle contient une apostrophe.
+fn ecrire_litteral(sortie: &mut impl fmt::Write, valeur: &str) -> fmt::Result {
+    if valeur.contains('\'') {
+        sortie.write_char('"')?;
+        for c in valeur.chars() {
+            if c == '\\' || c == '"' {
+                sortie.write_char('\\')?;
+            }
+            sortie.write_char(c)?;
+        }
+        sortie.write_char('"')
+    } else {
+        sortie.write_char('\'')?;
+        sortie.write_str(valeur)?;
+        sortie.write_char('\'')
+    }
+}
+
+/// Écrit les crochets d'un prédicat (rien pour `Aucun`).
+fn ecrire_predicat(sortie: &mut impl fmt::Write, predicat: &Predicat) -> fmt::Result {
+    match predicat {
+        Predicat::Aucun => Ok(()),
+        Predicat::Valeur(v) => {
+            sortie.write_str("[.=")?;
+            ecrire_litteral(sortie, v)?;
+            sortie.write_char(']')
+        }
+        Predicat::Cles(cles) => {
+            for (nom, valeur) in cles {
+                write!(sortie, "[{nom}=")?;
+                ecrire_litteral(sortie, valeur)?;
+                sortie.write_char(']')?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Forme texte d'un prédicat (`[k='v'][k2='v2']`, `[.='v']`, ou vide pour `Aucun`), la même que
+/// celle des chemins.
+pub(crate) fn texte_predicat(predicat: &Predicat) -> String {
+    let mut texte = String::new();
+    // L'écriture dans une `String` n'échoue jamais.
+    let _ = ecrire_predicat(&mut texte, predicat);
+    texte
+}
+
+fn est_debut_identifiant(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_'
+}
+
+fn est_suite_identifiant(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')
+}
+
+/// `true` si `texte` est un identifiant YANG (`[A-Za-z_][A-Za-z0-9_.-]*`).
+fn est_identifiant(texte: &str) -> bool {
+    match texte.as_bytes().split_first() {
+        Some((premier, suite)) => {
+            est_debut_identifiant(*premier) && suite.iter().all(|c| est_suite_identifiant(*c))
+        }
+        None => false,
+    }
+}
+
+/// Analyseur de la forme texte (voir la documentation du module).
+struct Analyseur<'t> {
+    texte: &'t str,
+    octets: &'t [u8],
+    pos: usize,
+}
+
+impl<'t> Analyseur<'t> {
+    fn erreur(&self, position: usize, raison: &str) -> ErreurDonnees {
+        ErreurDonnees::CheminSyntaxe {
+            texte: self.texte.to_owned(),
+            position,
+            raison: raison.to_owned(),
+        }
+    }
+
+    fn courant(&self) -> Option<u8> {
+        self.octets.get(self.pos).copied()
+    }
+
+    fn tranche(&self, debut: usize, fin: usize) -> &'t str {
+        self.texte.get(debut..fin).unwrap_or("")
+    }
+
+    fn sauter_espaces(&mut self) {
+        while self.courant().is_some_and(|c| c.is_ascii_whitespace()) {
+            self.pos += 1;
+        }
+    }
+
+    fn attendre(&mut self, attendu: u8) -> Result<(), ErreurDonnees> {
+        if self.courant() == Some(attendu) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(self.erreur(self.pos, &format!("« {} » attendu", char::from(attendu))))
+        }
+    }
+
+    fn identifiant(&mut self) -> Result<&'t str, ErreurDonnees> {
+        let debut = self.pos;
+        if !self.courant().is_some_and(est_debut_identifiant) {
+            return Err(self.erreur(debut, "identifiant attendu"));
+        }
+        while self.courant().is_some_and(est_suite_identifiant) {
+            self.pos += 1;
+        }
+        Ok(self.tranche(debut, self.pos))
+    }
+
+    /// `/` seul (la racine) ou `/pas/pas...`.
+    fn chemin(&mut self) -> Result<Vec<Etape>, ErreurDonnees> {
+        if self.courant() != Some(b'/') {
+            return Err(self.erreur(0, "le chemin doit commencer par « / »"));
+        }
+        self.pos = 1;
+        let mut etapes = Vec::new();
+        if self.pos == self.octets.len() {
+            return Ok(etapes);
+        }
+        let mut module_courant: Option<String> = None;
+        loop {
+            etapes.push(self.pas(&mut module_courant)?);
+            match self.courant() {
+                None => return Ok(etapes),
+                Some(b'/') => self.pos += 1,
+                Some(_) => return Err(self.erreur(self.pos, "caractère inattendu après un pas")),
+            }
+        }
+    }
+
+    /// `[module:]nom` suivi de zéro ou plusieurs prédicats.
+    fn pas(&mut self, module_courant: &mut Option<String>) -> Result<Etape, ErreurDonnees> {
+        let debut = self.pos;
+        let premier = self.identifiant()?;
+        let (module, nom) = if self.courant() == Some(b':') {
+            self.pos += 1;
+            (Some(premier), self.identifiant()?)
+        } else {
+            (None, premier)
+        };
+        let module = match module {
+            Some(m) => {
+                *module_courant = Some(m.to_owned());
+                m.to_owned()
+            }
+            None => match module_courant {
+                Some(m) => m.clone(),
+                None => {
+                    return Err(self.erreur(debut, "le premier pas doit porter son module"));
+                }
+            },
+        };
+        let predicat = self.predicats()?;
+        Ok(Etape {
+            module: Some(module),
+            nom: nom.to_owned(),
+            predicat,
+        })
+    }
+
+    /// Suite de `[cle='v']` (clés d'une liste) ou un seul `[.='v']` (liste de feuilles).
+    fn predicats(&mut self) -> Result<Predicat, ErreurDonnees> {
+        let mut cles: Vec<(String, String)> = Vec::new();
+        let mut valeur: Option<String> = None;
+        while self.courant() == Some(b'[') {
+            let debut = self.pos;
+            self.pos += 1;
+            self.sauter_espaces();
+            let nom_cle = if self.courant() == Some(b'.') {
+                self.pos += 1;
+                None
+            } else {
+                Some(self.nom_de_cle()?)
+            };
+            self.sauter_espaces();
+            self.attendre(b'=')?;
+            self.sauter_espaces();
+            let litteral = self.litteral()?;
+            self.sauter_espaces();
+            self.attendre(b']')?;
+            match nom_cle {
+                None if valeur.is_none() && cles.is_empty() => valeur = Some(litteral),
+                Some(nom) if valeur.is_none() => cles.push((nom.to_owned(), litteral)),
+                _ => {
+                    return Err(self.erreur(
+                        debut,
+                        "prédicats incompatibles (« . » ne se combine ni avec une clé ni avec lui-même)",
+                    ));
+                }
+            }
+        }
+        Ok(match valeur {
+            Some(v) => Predicat::Valeur(v),
+            None if cles.is_empty() => Predicat::Aucun,
+            None => Predicat::Cles(cles),
+        })
+    }
+
+    /// Nom d'une clé, avec un préfixe de module facultatif (RFC 7950 §9.13), ignoré : les clés sont
+    /// désignées par leur nom local.
+    fn nom_de_cle(&mut self) -> Result<&'t str, ErreurDonnees> {
+        let premier = self.identifiant()?;
+        if self.courant() == Some(b':') {
+            self.pos += 1;
+            self.identifiant()
+        } else {
+            Ok(premier)
+        }
+    }
+
+    /// Valeur entre apostrophes (sans échappement) ou entre guillemets (`\\`, `\"`, `\n`, `\t`).
+    fn litteral(&mut self) -> Result<String, ErreurDonnees> {
+        let debut = self.pos + 1;
+        match self.courant() {
+            Some(b'\'') => {
+                let reste = self.texte.get(debut..).unwrap_or("");
+                match reste.find('\'') {
+                    Some(longueur) => {
+                        self.pos = debut + longueur + 1;
+                        Ok(reste.get(..longueur).unwrap_or("").to_owned())
+                    }
+                    None => Err(self.erreur(self.octets.len(), "apostrophe fermante manquante")),
+                }
+            }
+            Some(b'"') => {
+                let mut valeur = String::new();
+                let mut caracteres = self.texte.get(debut..).unwrap_or("").char_indices();
+                while let Some((i, c)) = caracteres.next() {
+                    match c {
+                        '"' => {
+                            self.pos = debut + i + 1;
+                            return Ok(valeur);
+                        }
+                        '\\' => match caracteres.next() {
+                            Some((_, '\\')) => valeur.push('\\'),
+                            Some((_, '"')) => valeur.push('"'),
+                            Some((_, 'n')) => valeur.push('\n'),
+                            Some((_, 't')) => valeur.push('\t'),
+                            Some((j, _)) => {
+                                return Err(self.erreur(debut + j, "échappement inconnu"));
+                            }
+                            None => break,
+                        },
+                        autre => valeur.push(autre),
+                    }
+                }
+                Err(self.erreur(self.octets.len(), "guillemet fermant manquant"))
+            }
+            _ => Err(self.erreur(
+                self.pos,
+                "valeur entre apostrophes ou entre guillemets attendue",
+            )),
+        }
+    }
+}
+
+/// Un pas résolu contre le schéma : le nœud, le pas normalisé et les valeurs d'identification
+/// (valeurs des clés dans l'ordre de `key` pour une entrée de liste, valeur de l'entrée pour une
+/// liste de feuilles, vide sinon).
+pub(crate) struct PasResolu<'c> {
+    pub(crate) noeud: NoeudSchema<'c>,
+    pub(crate) etape: Etape,
+    pub(crate) cles: Vec<Valeur>,
+}
+
+/// Résout les pas contre le schéma du contexte (le premier pas est cherché par `ContexteYang::noeud`).
+pub(crate) fn resoudre_depuis_contexte<'c>(
+    etapes: &[Etape],
+    contexte: &'c ContexteYang,
+) -> Result<Vec<PasResolu<'c>>, ErreurDonnees> {
+    let racine = |module: &str, nom: &str| contexte.noeud(&format!("/{module}:{nom}")).ok();
+    resoudre_etapes(etapes, &racine)
+}
+
+/// Résout les pas ; `racine` retrouve un nœud de premier niveau par (module, nom).
+pub(crate) fn resoudre_etapes<'c>(
+    etapes: &[Etape],
+    racine: &dyn Fn(&str, &str) -> Option<NoeudSchema<'c>>,
+) -> Result<Vec<PasResolu<'c>>, ErreurDonnees> {
+    let mut resolus: Vec<PasResolu<'c>> = Vec::with_capacity(etapes.len());
+    for etape in etapes {
+        let parent = resolus.last().map(|p| p.noeud);
+        let pas = {
+            let prefixe = || {
+                resolus
+                    .iter()
+                    .map(|p| p.etape.clone())
+                    .collect::<Vec<Etape>>()
+            };
+            resoudre_pas(parent, etape, racine, &prefixe)?
+        };
+        resolus.push(pas);
+    }
+    Ok(resolus)
+}
+
+/// Chemin d'erreur : les pas déjà normalisés puis le pas fautif tel qu'écrit (module renseigné).
+fn chemin_d_erreur(
+    prefixe: &dyn Fn() -> Vec<Etape>,
+    module: Option<&str>,
+    etape: &Etape,
+    predicat: Predicat,
+) -> CheminDonnees {
+    let mut etapes = prefixe();
+    etapes.push(Etape {
+        module: module.map(str::to_owned),
+        nom: etape.nom.clone(),
+        predicat,
+    });
+    CheminDonnees::depuis_etapes(etapes)
+}
+
+/// Résout un pas sous `parent` (`None` : premier niveau). Ordre des contrôles : nœud, genre,
+/// prédicat, valeurs (voir `CheminDonnees::resoudre`).
+pub(crate) fn resoudre_pas<'c>(
+    parent: Option<NoeudSchema<'c>>,
+    etape: &Etape,
+    racine: &dyn Fn(&str, &str) -> Option<NoeudSchema<'c>>,
+    prefixe: &dyn Fn() -> Vec<Etape>,
+) -> Result<PasResolu<'c>, ErreurDonnees> {
+    let module = etape
+        .module
+        .as_deref()
+        .or_else(|| parent.map(|p| p.module()));
+    let inconnu = || ErreurDonnees::CheminInconnu {
+        chemin: chemin_d_erreur(prefixe, module, etape, etape.predicat.clone()),
+    };
+    let module = module.ok_or_else(inconnu)?;
+    if !est_identifiant(module) || !est_identifiant(&etape.nom) {
+        return Err(inconnu());
+    }
+    let noeud = match parent {
+        Some(p) => p.enfant(Some(module), &etape.nom),
+        None => racine(module, &etape.nom),
+    }
+    .ok_or_else(inconnu)?;
+    let ecrit = || chemin_d_erreur(prefixe, Some(module), etape, etape.predicat.clone());
+    let predicat_invalide = |raison: String| ErreurDonnees::PredicatInvalide {
+        chemin: ecrit(),
+        raison,
+    };
+    let (predicat, cles) = match noeud.genre() {
+        GenreNoeud::Conteneur { .. } | GenreNoeud::Feuille => {
+            if etape.predicat != Predicat::Aucun {
+                return Err(predicat_invalide(format!(
+                    "« {} » n'accepte aucun prédicat",
+                    etape.nom
+                )));
+            }
+            (Predicat::Aucun, Vec::new())
+        }
+        GenreNoeud::ListeFeuilles => resoudre_liste_de_feuilles(noeud, etape, &ecrit)?,
+        GenreNoeud::Liste => resoudre_liste(noeud, etape, module, prefixe, &ecrit)?,
+        GenreNoeud::Choix | GenreNoeud::Cas => return Err(inconnu()),
+        GenreNoeud::Anydata
+        | GenreNoeud::Anyxml
+        | GenreNoeud::Rpc
+        | GenreNoeud::Action
+        | GenreNoeud::Notification
+        | GenreNoeud::Entree
+        | GenreNoeud::Sortie => {
+            return Err(ErreurDonnees::GenreIncompatible {
+                chemin: ecrit(),
+                raison: format!("« {} » n'est pas une donnée représentable", etape.nom),
+            });
+        }
+    };
+    Ok(PasResolu {
+        noeud,
+        etape: Etape {
+            module: Some(noeud.module().to_owned()),
+            nom: etape.nom.clone(),
+            predicat,
+        },
+        cles,
+    })
+}
+
+/// Remplace le chemin d'une `ValeurInvalide` de `Valeur::depuis_lexical` par `chemin`.
+pub(crate) fn avec_chemin(erreur: ErreurDonnees, chemin: CheminDonnees) -> ErreurDonnees {
+    match erreur {
+        ErreurDonnees::ValeurInvalide {
+            valeur,
+            raison,
+            etiquette_app,
+            ..
+        } => ErreurDonnees::ValeurInvalide {
+            chemin,
+            valeur,
+            raison,
+            etiquette_app,
+        },
+        autre => autre,
+    }
+}
+
+fn resoudre_liste_de_feuilles(
+    noeud: NoeudSchema<'_>,
+    etape: &Etape,
+    ecrit: &dyn Fn() -> CheminDonnees,
+) -> Result<(Predicat, Vec<Valeur>), ErreurDonnees> {
+    match &etape.predicat {
+        Predicat::Aucun => Err(ErreurDonnees::ClesManquantes {
+            chemin: ecrit(),
+            cles: vec![".".to_owned()],
+        }),
+        Predicat::Cles(_) => Err(ErreurDonnees::PredicatInvalide {
+            chemin: ecrit(),
+            raison: format!(
+                "« {} » est une liste de feuilles : le prédicat est « [.='valeur'] »",
+                etape.nom
+            ),
+        }),
+        Predicat::Valeur(texte) => {
+            let valeur =
+                Valeur::depuis_lexical(noeud, texte).map_err(|e| avec_chemin(e, ecrit()))?;
+            Ok((Predicat::Valeur(valeur.canonique()), vec![valeur]))
+        }
+    }
+}
+
+fn resoudre_liste(
+    noeud: NoeudSchema<'_>,
+    etape: &Etape,
+    module: &str,
+    prefixe: &dyn Fn() -> Vec<Etape>,
+    ecrit: &dyn Fn() -> CheminDonnees,
+) -> Result<(Predicat, Vec<Valeur>), ErreurDonnees> {
+    let predicat_invalide = |raison: String| ErreurDonnees::PredicatInvalide {
+        chemin: ecrit(),
+        raison,
+    };
+    let cles = noeud.cles();
+    if cles.is_empty() {
+        return Err(ErreurDonnees::GenreIncompatible {
+            chemin: ecrit(),
+            raison: format!("la liste « {} » n'a pas de clé", etape.nom),
+        });
+    }
+    let couples = match &etape.predicat {
+        Predicat::Aucun => {
+            return Err(ErreurDonnees::ClesManquantes {
+                chemin: ecrit(),
+                cles: cles.iter().map(|c| c.nom().to_owned()).collect(),
+            });
+        }
+        Predicat::Valeur(_) => {
+            return Err(predicat_invalide(format!(
+                "« {} » est une liste : le prédicat donne ses clés",
+                etape.nom
+            )));
+        }
+        Predicat::Cles(couples) => couples,
+    };
+    for (i, (nom, _)) in couples.iter().enumerate() {
+        if !cles.iter().any(|c| c.nom() == nom) {
+            return Err(predicat_invalide(format!("« {nom} » n'est pas une clé")));
+        }
+        if couples.iter().take(i).any(|(autre, _)| autre == nom) {
+            return Err(predicat_invalide(format!("la clé « {nom} » est répétée")));
+        }
+    }
+    let mut ordonnees: Vec<(NoeudSchema<'_>, &str)> = Vec::with_capacity(cles.len());
+    let mut manquantes: Vec<String> = Vec::new();
+    for cle in &cles {
+        match couples.iter().find(|(nom, _)| nom == cle.nom()) {
+            Some((_, texte)) => ordonnees.push((*cle, texte.as_str())),
+            None => manquantes.push(cle.nom().to_owned()),
+        }
+    }
+    if !manquantes.is_empty() {
+        return Err(ErreurDonnees::ClesManquantes {
+            chemin: ecrit(),
+            cles: manquantes,
+        });
+    }
+    let mut canoniques: Vec<(String, String)> = Vec::with_capacity(ordonnees.len());
+    let mut valeurs: Vec<Valeur> = Vec::with_capacity(ordonnees.len());
+    for (i, (cle, texte)) in ordonnees.iter().enumerate() {
+        match Valeur::depuis_lexical(*cle, texte) {
+            Ok(valeur) => {
+                canoniques.push((cle.nom().to_owned(), valeur.canonique()));
+                valeurs.push(valeur);
+            }
+            Err(erreur) => {
+                let mut partiel = canoniques.clone();
+                partiel.extend(
+                    ordonnees
+                        .iter()
+                        .skip(i)
+                        .map(|(c, t)| (c.nom().to_owned(), (*t).to_owned())),
+                );
+                let chemin = chemin_d_erreur(prefixe, Some(module), etape, Predicat::Cles(partiel));
+                return Err(avec_chemin(erreur, chemin));
+            }
+        }
+    }
+    Ok((Predicat::Cles(canoniques), valeurs))
 }

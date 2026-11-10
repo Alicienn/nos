@@ -33,9 +33,10 @@
 //! | `Leafref`, `Union` | jamais (remplacés par le type effectif) |
 
 use nos_yang::contexte::Identite;
-use nos_yang::schema::{GenreType, NoeudSchema};
+use nos_yang::erreurs::ErreurYang;
+use nos_yang::schema::{GenreType, NoeudSchema, ValeurCanonique};
 
-use crate::chemin::CheminDonnees;
+use crate::chemin::{CheminDonnees, Etape, Predicat, resoudre_etapes};
 use crate::erreurs::ErreurDonnees;
 
 /// Valeur d'une feuille ou d'une entrée de liste de feuilles, en forme canonique.
@@ -118,8 +119,11 @@ impl Valeur {
     /// assert!(Valeur::depuis_lexical(mtu, "9217").is_err());
     /// # Ok(()) }
     /// ```
-    pub fn depuis_lexical(_noeud: NoeudSchema<'_>, _texte: &str) -> Result<Valeur, ErreurDonnees> {
-        unimplemented!()
+    pub fn depuis_lexical(noeud: NoeudSchema<'_>, texte: &str) -> Result<Valeur, ErreurDonnees> {
+        let canonique = noeud
+            .canoniser(texte)
+            .map_err(|e| convertir_erreur(noeud, texte, e))?;
+        Valeur::depuis_canonique(noeud, &canonique)
     }
 
     /// Forme canonique texte (la même que `ValeurCanonique::texte` de M1) :
@@ -137,7 +141,24 @@ impl Valeur {
     /// assert_eq!(Valeur::Bits(vec!["a".to_owned(), "b".to_owned()]).canonique(), "a b");
     /// ```
     pub fn canonique(&self) -> String {
-        unimplemented!()
+        match self {
+            Valeur::Int8(v) => v.to_string(),
+            Valeur::Int16(v) => v.to_string(),
+            Valeur::Int32(v) => v.to_string(),
+            Valeur::Int64(v) => v.to_string(),
+            Valeur::Uint8(v) => v.to_string(),
+            Valeur::Uint16(v) => v.to_string(),
+            Valeur::Uint32(v) => v.to_string(),
+            Valeur::Uint64(v) => v.to_string(),
+            Valeur::Decimal64 { mantisse, chiffres } => formater_decimal(*mantisse, *chiffres),
+            Valeur::Chaine(s) | Valeur::Enumeration(s) => s.clone(),
+            Valeur::Booleen(b) => b.to_string(),
+            Valeur::Bits(noms) => noms.join(" "),
+            Valeur::Binaire(octets) => encoder_base64(octets),
+            Valeur::Identityref(identite) => identite.to_string(),
+            Valeur::Vide => String::new(),
+            Valeur::InstanceIdentifier(chemin) => chemin.to_string(),
+        }
     }
 
     /// Genre de type que cette valeur représente (`Decimal64` garde ses `chiffres`).
@@ -149,7 +170,27 @@ impl Valeur {
     /// assert_eq!(Valeur::Uint16(1).genre(), GenreType::Uint16);
     /// ```
     pub fn genre(&self) -> GenreType {
-        unimplemented!()
+        match self {
+            Valeur::Int8(_) => GenreType::Int8,
+            Valeur::Int16(_) => GenreType::Int16,
+            Valeur::Int32(_) => GenreType::Int32,
+            Valeur::Int64(_) => GenreType::Int64,
+            Valeur::Uint8(_) => GenreType::Uint8,
+            Valeur::Uint16(_) => GenreType::Uint16,
+            Valeur::Uint32(_) => GenreType::Uint32,
+            Valeur::Uint64(_) => GenreType::Uint64,
+            Valeur::Decimal64 { chiffres, .. } => GenreType::Decimal64 {
+                chiffres: *chiffres,
+            },
+            Valeur::Chaine(_) => GenreType::Chaine,
+            Valeur::Booleen(_) => GenreType::Booleen,
+            Valeur::Enumeration(_) => GenreType::Enumeration,
+            Valeur::Bits(_) => GenreType::Bits,
+            Valeur::Binaire(_) => GenreType::Binaire,
+            Valeur::Identityref(_) => GenreType::Identityref,
+            Valeur::Vide => GenreType::Vide,
+            Valeur::InstanceIdentifier(_) => GenreType::InstanceIdentifier,
+        }
     }
 
     /// Vérifie que la valeur est valide pour la feuille `noeud` **et** sous sa forme canonique :
@@ -168,7 +209,278 @@ impl Valeur {
     /// assert!(Valeur::Chaine("x".to_owned()).conforme_a(mtu).is_err());
     /// # Ok(()) }
     /// ```
-    pub fn conforme_a(&self, _noeud: NoeudSchema<'_>) -> Result<(), ErreurDonnees> {
-        unimplemented!()
+    pub fn conforme_a(&self, noeud: NoeudSchema<'_>) -> Result<(), ErreurDonnees> {
+        let texte = self.canonique();
+        let canonique = noeud
+            .canoniser(&texte)
+            .map_err(|e| convertir_erreur(noeud, &texte, e))?;
+        if canonique.texte != texte {
+            return Err(invalide(
+                noeud,
+                &texte,
+                format!(
+                    "la valeur n'est pas sous sa forme canonique (« {} »)",
+                    canonique.texte
+                ),
+            ));
+        }
+        let relue = Valeur::depuis_canonique(noeud, &canonique)?;
+        if relue != *self {
+            return Err(invalide(
+                noeud,
+                &texte,
+                format!(
+                    "la variante {:?} n'est pas celle du type effectif de la feuille ({:?})",
+                    self.genre(),
+                    relue.genre()
+                ),
+            ));
+        }
+        Ok(())
     }
+
+    /// Construit la valeur à partir du résultat de `NoeudSchema::canoniser` : la variante suit
+    /// `ValeurCanonique::genre`, le contenu est lu dans `ValeurCanonique::texte`.
+    pub(crate) fn depuis_canonique(
+        noeud: NoeudSchema<'_>,
+        canonique: &ValeurCanonique,
+    ) -> Result<Valeur, ErreurDonnees> {
+        let t = canonique.texte.as_str();
+        let inattendue = || invalide(noeud, t, "forme canonique inattendue");
+        match canonique.genre {
+            GenreType::Int8 => t.parse().map(Valeur::Int8).map_err(|_| inattendue()),
+            GenreType::Int16 => t.parse().map(Valeur::Int16).map_err(|_| inattendue()),
+            GenreType::Int32 => t.parse().map(Valeur::Int32).map_err(|_| inattendue()),
+            GenreType::Int64 => t.parse().map(Valeur::Int64).map_err(|_| inattendue()),
+            GenreType::Uint8 => t.parse().map(Valeur::Uint8).map_err(|_| inattendue()),
+            GenreType::Uint16 => t.parse().map(Valeur::Uint16).map_err(|_| inattendue()),
+            GenreType::Uint32 => t.parse().map(Valeur::Uint32).map_err(|_| inattendue()),
+            GenreType::Uint64 => t.parse().map(Valeur::Uint64).map_err(|_| inattendue()),
+            GenreType::Decimal64 { chiffres } => lire_decimal(t, chiffres)
+                .map(|mantisse| Valeur::Decimal64 { mantisse, chiffres })
+                .ok_or_else(inattendue),
+            GenreType::Chaine => Ok(Valeur::Chaine(t.to_owned())),
+            GenreType::Booleen => match t {
+                "true" => Ok(Valeur::Booleen(true)),
+                "false" => Ok(Valeur::Booleen(false)),
+                _ => Err(inattendue()),
+            },
+            GenreType::Enumeration => Ok(Valeur::Enumeration(t.to_owned())),
+            GenreType::Bits => Ok(Valeur::Bits(
+                t.split(' ')
+                    .filter(|nom| !nom.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            )),
+            GenreType::Binaire => decoder_base64(t)
+                .map(Valeur::Binaire)
+                .ok_or_else(inattendue),
+            GenreType::Identityref => t
+                .split_once(':')
+                .map(|(module, nom)| Valeur::Identityref(Identite::nouvelle(module, nom)))
+                .ok_or_else(inattendue),
+            GenreType::Vide if t.is_empty() => Ok(Valeur::Vide),
+            GenreType::InstanceIdentifier => lire_instance(noeud, t),
+            GenreType::Vide | GenreType::Leafref | GenreType::Union => Err(inattendue()),
+        }
+    }
+}
+
+/// Chemin de schéma d'un nœud, sous forme de `CheminDonnees` sans prédicat (le `chemin` des erreurs
+/// `ValeurInvalide` de `depuis_lexical`).
+pub(crate) fn chemin_noeud(noeud: NoeudSchema<'_>) -> CheminDonnees {
+    let mut etapes = Vec::new();
+    let mut courant = if noeud.genre().est_noeud_de_donnees() {
+        Some(noeud)
+    } else {
+        noeud.parent_donnees()
+    };
+    while let Some(n) = courant {
+        etapes.push(Etape::simple(Some(n.module()), n.nom()));
+        courant = n.parent_donnees();
+    }
+    etapes.reverse();
+    CheminDonnees::depuis_etapes(etapes)
+}
+
+/// Erreur `ValeurInvalide` d'une feuille du schéma (sans `etiquette_app`, voir le contrat).
+pub(crate) fn invalide(
+    noeud: NoeudSchema<'_>,
+    texte: &str,
+    raison: impl Into<String>,
+) -> ErreurDonnees {
+    ErreurDonnees::ValeurInvalide {
+        chemin: chemin_noeud(noeud),
+        valeur: texte.to_owned(),
+        raison: raison.into(),
+        etiquette_app: None,
+    }
+}
+
+/// Convertit une erreur de M1 : `ValeurInvalide` devient celle de `nos-data`, le reste est enveloppé.
+fn convertir_erreur(noeud: NoeudSchema<'_>, texte: &str, erreur: ErreurYang) -> ErreurDonnees {
+    match erreur {
+        ErreurYang::ValeurInvalide { raison, .. } => invalide(noeud, texte, raison),
+        autre => ErreurDonnees::Schema(autre),
+    }
+}
+
+/// Lit une mantisse dans la forme canonique `[-]entier.décimales` d'un `decimal64`.
+fn lire_decimal(texte: &str, chiffres: u8) -> Option<i64> {
+    let (negatif, reste) = match texte.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, texte),
+    };
+    let (entier, fraction) = reste.split_once('.')?;
+    let chiffres = usize::from(chiffres);
+    let sont_chiffres = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+    if entier.is_empty()
+        || fraction.is_empty()
+        || fraction.len() > chiffres
+        || !sont_chiffres(entier)
+        || !sont_chiffres(fraction)
+    {
+        return None;
+    }
+    let mut tout = String::with_capacity(entier.len() + chiffres);
+    tout.push_str(entier);
+    tout.push_str(fraction);
+    tout.extend(std::iter::repeat_n('0', chiffres - fraction.len()));
+    let absolue: i128 = tout.parse().ok()?;
+    i64::try_from(if negatif { -absolue } else { absolue }).ok()
+}
+
+/// Forme canonique d'un `decimal64` : au moins un chiffre de chaque côté de la virgule, pas de zéro
+/// final superflu.
+fn formater_decimal(mantisse: i64, chiffres: u8) -> String {
+    let signe = if mantisse < 0 { "-" } else { "" };
+    let mut absolue = mantisse.unsigned_abs().to_string();
+    let c = usize::from(chiffres);
+    if absolue.len() <= c {
+        absolue.insert_str(0, &"0".repeat(c + 1 - absolue.len()));
+    }
+    let (entier, fraction) = absolue.split_at(absolue.len() - c);
+    let fraction = fraction.trim_end_matches('0');
+    let fraction = if fraction.is_empty() { "0" } else { fraction };
+    format!("{signe}{entier}.{fraction}")
+}
+
+const ALPHABET_BASE64: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Base64 standard (RFC 4648 §4) avec remplissage.
+fn encoder_base64(octets: &[u8]) -> String {
+    let mut sortie = String::with_capacity(octets.len().div_ceil(3) * 4);
+    for bloc in octets.chunks(3) {
+        let mut v: u32 = 0;
+        for (i, octet) in bloc.iter().enumerate() {
+            v |= u32::from(*octet) << (16 - 8 * i);
+        }
+        for k in 0..4 {
+            if k <= bloc.len() {
+                let rang = usize::try_from((v >> (18 - 6 * k)) & 0x3f).unwrap_or(0);
+                sortie.push(char::from(
+                    ALPHABET_BASE64.get(rang).copied().unwrap_or(b'='),
+                ));
+            } else {
+                sortie.push('=');
+            }
+        }
+    }
+    sortie
+}
+
+fn valeur_base64(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Décode du base64 standard avec remplissage (la forme canonique de M1 : sans espace).
+fn decoder_base64(texte: &str) -> Option<Vec<u8>> {
+    let octets = texte.as_bytes();
+    if !octets.len().is_multiple_of(4) {
+        return None;
+    }
+    let nombre_blocs = octets.len() / 4;
+    let mut sortie = Vec::with_capacity(nombre_blocs * 3);
+    for (i, bloc) in octets.chunks(4).enumerate() {
+        let remplissage = bloc.iter().rev().take_while(|&&c| c == b'=').count();
+        if remplissage > 2 || (remplissage > 0 && i + 1 != nombre_blocs) {
+            return None;
+        }
+        let utiles = 4 - remplissage;
+        let mut v: u32 = 0;
+        for (k, &c) in bloc.iter().take(utiles).enumerate() {
+            v |= u32::from(valeur_base64(c)?) << (18 - 6 * k);
+        }
+        for j in 0..utiles - 1 {
+            sortie.push(u8::try_from((v >> (16 - 8 * j)) & 0xff).ok()?);
+        }
+    }
+    Some(sortie)
+}
+
+/// Nœud de premier niveau qui contient `noeud` (le nœud lui-même s'il est de premier niveau).
+fn sommet(noeud: NoeudSchema<'_>) -> NoeudSchema<'_> {
+    let mut courant = noeud;
+    while let Some(parent) = courant.parent_donnees() {
+        courant = parent;
+    }
+    courant
+}
+
+/// Lit un `instance-identifier` canonisé par M1 : analyse, normalisation (voir `normaliser_instance`)
+/// et refus des valeurs de clé qui mêlent apostrophe et guillemet.
+fn lire_instance(noeud: NoeudSchema<'_>, texte: &str) -> Result<Valeur, ErreurDonnees> {
+    let refus = |raison: String| invalide(noeud, texte, raison);
+    let chemin = CheminDonnees::analyser(texte).map_err(|e| refus(e.to_string()))?;
+    let normalise = normaliser_instance(noeud, chemin).map_err(|e| refus(e.to_string()))?;
+    let melange = normalise.etapes().iter().any(|e| match &e.predicat {
+        Predicat::Aucun => false,
+        Predicat::Valeur(v) => mele_les_guillemets(v),
+        Predicat::Cles(cles) => cles.iter().any(|(_, v)| mele_les_guillemets(v)),
+    });
+    if melange {
+        return Err(refus(
+            "une valeur de clé mêle apostrophe et guillemet (non représentable en XML)".to_owned(),
+        ));
+    }
+    Ok(Valeur::InstanceIdentifier(normalise))
+}
+
+fn mele_les_guillemets(v: &str) -> bool {
+    v.contains('\'') && v.contains('"')
+}
+
+/// Normalise le chemin d'un `instance-identifier` (modules à chaque pas, clés dans l'ordre de `key`,
+/// valeurs canoniques) **quand il part du même nœud de premier niveau que la feuille**.
+///
+/// Limite : `NoeudSchema` ne donne pas accès au `ContexteYang`, donc les autres nœuds de premier
+/// niveau sont hors d'atteinte. Un chemin qui en désigne un autre est gardé tel que M1 l'a vérifié
+/// (nœuds existants), avec le module de chaque pas renseigné : ni l'ordre des clés ni la forme
+/// canonique des valeurs ne sont contrôlés (voir la question du rapport de WP112).
+fn normaliser_instance(
+    noeud: NoeudSchema<'_>,
+    chemin: CheminDonnees,
+) -> Result<CheminDonnees, ErreurDonnees> {
+    let haut = sommet(noeud);
+    let concerne = chemin
+        .etapes()
+        .first()
+        .is_some_and(|e| e.module.as_deref() == Some(haut.module()) && e.nom == haut.nom());
+    if !concerne {
+        return Ok(chemin);
+    }
+    let racine =
+        |module: &str, nom: &str| (module == haut.module() && nom == haut.nom()).then_some(haut);
+    let pas = resoudre_etapes(chemin.etapes(), &racine)?;
+    Ok(CheminDonnees::depuis_etapes(
+        pas.into_iter().map(|p| p.etape).collect(),
+    ))
 }
