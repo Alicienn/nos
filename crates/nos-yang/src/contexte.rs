@@ -1,7 +1,8 @@
 //! Contexte YANG : construction, compilation et interrogation des modules (contrat de WP101).
 //!
-//! Tous les corps sont `unimplemented!()` (sauf quelques accesseurs triviaux) : l'implémentation
-//! est le travail de WP110. Aucun type de `yang3` n'apparaît dans une signature publique.
+//! Le constructeur ne fait que **mémoriser** les demandes ; `compiler()` charge tout dans libyang
+//! (voir `liaison.rs`, seul fichier qui contient du code `unsafe`) puis copie le schéma dans une
+//! arène de données Rust. Aucun type de `yang3` n'apparaît dans une signature publique.
 //!
 //! # Vue d'ensemble
 //!
@@ -58,12 +59,21 @@
 //! (elle rend `Self`) : un répertoire inexistant ou illisible est signalé par
 //! [`ErreurYang::Io`] au plus tard par `compiler()`, même s'il ne sert à rien.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 
 use crate::bibliotheque::JeuDeModules;
 use crate::erreurs::ErreurYang;
-use crate::schema::{NoeudSchema, TypeFeuille, ValeurCanonique};
+use crate::liaison::{self, Liaison};
+use crate::schema::{NoeudSchema, Schema, TypeFeuille, ValeurCanonique, est_identifiant};
+
+/// Taille maximale du texte d'un module : 16 Mio.
+pub(crate) const TAILLE_MAX_MODULE: usize = 16 * 1024 * 1024;
+/// Longueur maximale d'un nom de module, de fonctionnalité ou de déviation.
+pub(crate) const LONGUEUR_MAX_NOM: usize = 255;
 
 /// Format d'écriture d'un module.
 ///
@@ -178,12 +188,14 @@ impl fmt::Display for EmpreinteSchema {
 ///
 /// L'ordre `Ord` est celui des rangs.
 ///
-/// ```
+/// ```no_run
 /// use std::collections::BTreeSet;
 /// use nos_yang::contexte::IdNoeudSchema;
+/// # fn exemple(ctx: &nos_yang::contexte::ContexteYang) -> Result<(), nos_yang::erreurs::ErreurYang> {
 /// let mut ensemble: BTreeSet<IdNoeudSchema> = BTreeSet::new();
-/// ensemble.insert(IdNoeudSchema::nouveau(3));
-/// assert_eq!(ensemble.iter().next().map(IdNoeudSchema::rang), Some(3));
+/// ensemble.insert(ctx.noeud("/ex-reseau:reseau")?.id());
+/// assert!(ensemble.iter().next().is_some());
+/// # Ok(()) }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IdNoeudSchema {
@@ -191,17 +203,17 @@ pub struct IdNoeudSchema {
 }
 
 impl IdNoeudSchema {
-    /// Construit un identifiant à partir d'un rang (réservé à l'implémentation de la crate).
-    #[doc(hidden)]
-    pub fn nouveau(rang: u32) -> IdNoeudSchema {
+    /// Construit un identifiant à partir d'un rang.
+    pub(crate) fn nouveau(rang: u32) -> IdNoeudSchema {
         IdNoeudSchema { rang }
     }
 
     /// Rang du nœud dans l'ordre canonique du schéma.
     ///
-    /// ```
-    /// use nos_yang::contexte::IdNoeudSchema;
-    /// assert_eq!(IdNoeudSchema::nouveau(7).rang(), 7);
+    /// ```no_run
+    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// let _rang: u32 = n.id().rang();
+    /// # }
     /// ```
     pub fn rang(&self) -> u32 {
         self.rang
@@ -302,7 +314,256 @@ pub struct InfoModule {
 /// ```
 #[derive(Debug, Default)]
 pub struct ConstructeurContexte {
-    _prive: (),
+    /// Répertoires de recherche, dans l'ordre des appels.
+    chemins: Vec<PathBuf>,
+    /// Textes disponibles pour les `import` / `include` (sans doublon).
+    textes: Vec<TexteModule>,
+    /// Modules à implémenter, dans l'ordre des appels.
+    demandes: Vec<Demande>,
+    /// Fonctionnalités demandées, par module.
+    fonctions: Vec<(String, Fonctions)>,
+}
+
+/// Texte d'un module ou d'un sous-module mis à disposition de libyang.
+#[derive(Debug, Clone)]
+pub(crate) struct TexteModule {
+    pub nom: String,
+    pub revision: Option<String>,
+    pub texte: String,
+    pub format: FormatSource,
+}
+
+/// Un module à implémenter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Demande {
+    pub nom: String,
+    pub revision: Option<String>,
+    /// Vrai pour `charger_module(nom, None)` : « la révision la plus récente », sans conflit
+    /// possible avec une révision précise demandée par ailleurs (libyang tranche).
+    pub joker: bool,
+}
+
+/// Fonctionnalités demandées pour un module.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Fonctions {
+    pub toutes: bool,
+    pub noms: Vec<String>,
+}
+
+impl ConstructeurContexte {
+    pub(crate) fn chemins(&self) -> &[PathBuf] {
+        &self.chemins
+    }
+
+    pub(crate) fn textes(&self) -> &[TexteModule] {
+        &self.textes
+    }
+
+    pub(crate) fn demandes(&self) -> &[Demande] {
+        &self.demandes
+    }
+
+    pub(crate) fn fonctions(&self) -> &[(String, Fonctions)] {
+        &self.fonctions
+    }
+
+    fn fonctions_de(&mut self, module: &str) -> &mut Fonctions {
+        let position = match self.fonctions.iter().position(|(m, _)| m == module) {
+            Some(p) => p,
+            None => {
+                self.fonctions
+                    .push((module.to_owned(), Fonctions::default()));
+                self.fonctions.len() - 1
+            }
+        };
+        &mut self.fonctions[position].1
+    }
+
+    /// Ajoute un texte (module ou sous-module) ; `implemente` demande aussi son implémentation.
+    fn ajouter_texte(
+        mut self,
+        texte: &str,
+        format: FormatSource,
+        implemente: bool,
+    ) -> Result<ConstructeurContexte, ErreurYang> {
+        verifier_texte_module(texte)?;
+        let (analyse, sous_module) = analyser_interne(texte, format)?;
+        if sous_module && implemente {
+            return Err(ErreurYang::Compilation {
+                module: analyse.nom,
+                chemin: None,
+                message: "ce texte est celui d'un sous-module : il ne peut pas être chargé comme un module (RFC 7950 §7.2)".to_owned(),
+            });
+        }
+        let existant = self
+            .textes
+            .iter()
+            .find(|t| t.nom == analyse.nom && t.revision == analyse.revision);
+        match existant {
+            Some(t) if t.texte != texte => {
+                return Err(ErreurYang::Compilation {
+                    module: analyse.nom.clone(),
+                    chemin: None,
+                    message: format!(
+                        "deux textes différents pour {}",
+                        nom_revision(&analyse.nom, analyse.revision.as_deref())
+                    ),
+                });
+            }
+            Some(_) => {}
+            None => self.textes.push(TexteModule {
+                nom: analyse.nom.clone(),
+                revision: analyse.revision.clone(),
+                texte: texte.to_owned(),
+                format,
+            }),
+        }
+        if implemente {
+            let demande = Demande {
+                nom: analyse.nom,
+                revision: analyse.revision,
+                joker: false,
+            };
+            if !self.demandes.contains(&demande) {
+                self.demandes.push(demande);
+            }
+        }
+        Ok(self)
+    }
+
+    /// Chaque répertoire de recherche existe et se lit.
+    fn verifier_chemins(&self) -> Result<(), ErreurYang> {
+        for chemin in &self.chemins {
+            let io = |e: std::io::Error| ErreurYang::Io {
+                chemin: chemin.clone(),
+                message: e.to_string(),
+            };
+            let meta = std::fs::metadata(chemin).map_err(io)?;
+            if !meta.is_dir() {
+                return Err(ErreurYang::Io {
+                    chemin: chemin.clone(),
+                    message: "ce n'est pas un répertoire".to_owned(),
+                });
+            }
+            std::fs::read_dir(chemin).map_err(io)?;
+        }
+        Ok(())
+    }
+
+    /// Deux révisions différentes à implémenter pour un même module.
+    fn verifier_revisions(&self) -> Result<(), ErreurYang> {
+        for (i, d) in self.demandes.iter().enumerate() {
+            let premier = self.demandes.iter().position(|a| a.nom == d.nom);
+            if premier != Some(i) {
+                continue;
+            }
+            let mut revisions: Vec<String> = Vec::new();
+            for autre in self.demandes.iter().filter(|a| a.nom == d.nom && !a.joker) {
+                let r = autre
+                    .revision
+                    .clone()
+                    .unwrap_or_else(|| "sans-revision".to_owned());
+                if !revisions.contains(&r) {
+                    revisions.push(r);
+                }
+            }
+            if revisions.len() > 1 {
+                revisions.sort();
+                return Err(ErreurYang::RevisionEnConflit {
+                    nom: d.nom.clone(),
+                    revisions,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `nom@révision` ou `nom`.
+pub(crate) fn nom_revision(nom: &str, revision: Option<&str>) -> String {
+    match revision {
+        Some(r) => format!("{nom}@{r}"),
+        None => nom.to_owned(),
+    }
+}
+
+/// Identifiant de module acceptable : identifiant YANG de 255 octets au plus.
+pub(crate) fn identifiant_valide(nom: &str) -> bool {
+    nom.len() <= LONGUEUR_MAX_NOM && est_identifiant(nom)
+}
+
+/// Révision `AAAA-MM-JJ`.
+pub(crate) fn revision_valide(revision: &str) -> bool {
+    let b = revision.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+/// Nom de module quand le texte ne permet pas de le lire.
+const INCONNU: &str = "(inconnu)";
+
+/// Contrôles faits avant tout appel à libyang : taille, caractères interdits en XML 1.0 (dont NUL).
+fn verifier_texte_module(texte: &str) -> Result<(), ErreurYang> {
+    if texte.len() > TAILLE_MAX_MODULE {
+        return Err(ErreurYang::Syntaxe {
+            module: INCONNU.to_owned(),
+            ligne: None,
+            message: format!("le texte dépasse la taille maximale de {TAILLE_MAX_MODULE} octets"),
+        });
+    }
+    if let Some((i, c)) = texte
+        .char_indices()
+        .find(|&(_, c)| !crate::schema::caractere_xml_valide(c))
+    {
+        let ligne = texte[..i].matches('\n').count() as u32 + 1;
+        return Err(ErreurYang::Syntaxe {
+            module: INCONNU.to_owned(),
+            ligne: Some(ligne),
+            message: format!("caractère interdit en XML 1.0 (U+{:04X})", u32::from(c)),
+        });
+    }
+    Ok(())
+}
+
+/// Lit un fichier de module : format d'après l'extension, UTF-8.
+fn lire_fichier_module(chemin: &Path) -> Result<(String, FormatSource), ErreurYang> {
+    let io = |e: std::io::Error| ErreurYang::Io {
+        chemin: chemin.to_path_buf(),
+        message: e.to_string(),
+    };
+    let module = chemin
+        .file_stem()
+        .map_or_else(|| INCONNU.to_owned(), |s| s.to_string_lossy().into_owned());
+    let syntaxe = |message: String| ErreurYang::Syntaxe {
+        module: module.clone(),
+        ligne: None,
+        message,
+    };
+    let extension = chemin
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    let format = match extension.as_deref() {
+        Some("yang") => FormatSource::Yang,
+        Some("yin") => FormatSource::Yin,
+        _ => {
+            return Err(syntaxe(
+                "extension de fichier inconnue (attendu .yang ou .yin)".to_owned(),
+            ));
+        }
+    };
+    let meta = std::fs::metadata(chemin).map_err(io)?;
+    if meta.len() > TAILLE_MAX_MODULE as u64 {
+        return Err(syntaxe(format!(
+            "le fichier dépasse la taille maximale de {TAILLE_MAX_MODULE} octets"
+        )));
+    }
+    let octets = std::fs::read(chemin).map_err(io)?;
+    let texte = String::from_utf8(octets)
+        .map_err(|_| syntaxe("le contenu du fichier n'est pas de l'UTF-8".to_owned()))?;
+    Ok((texte, format))
 }
 
 impl ConstructeurContexte {
@@ -313,7 +574,7 @@ impl ConstructeurContexte {
     /// let _c = ConstructeurContexte::nouveau();
     /// ```
     pub fn nouveau() -> ConstructeurContexte {
-        unimplemented!()
+        ConstructeurContexte::default()
     }
 
     /// Ajoute un répertoire de recherche (après les précédents). Ne lit rien.
@@ -326,8 +587,9 @@ impl ConstructeurContexte {
     /// use nos_yang::contexte::ConstructeurContexte;
     /// let _c = ConstructeurContexte::nouveau().chemin_recherche(Path::new("/modeles"));
     /// ```
-    pub fn chemin_recherche(self, _chemin: &Path) -> ConstructeurContexte {
-        unimplemented!()
+    pub fn chemin_recherche(mut self, chemin: &Path) -> ConstructeurContexte {
+        self.chemins.push(chemin.to_path_buf());
+        self
     }
 
     /// Ajoute et **implémente** un module donné par son texte.
@@ -347,10 +609,10 @@ impl ConstructeurContexte {
     /// ```
     pub fn ajouter_module_texte(
         self,
-        _texte: &str,
-        _format: FormatSource,
+        texte: &str,
+        format: FormatSource,
     ) -> Result<ConstructeurContexte, ErreurYang> {
-        unimplemented!()
+        self.ajouter_texte(texte, format, true)
     }
 
     /// Ajoute et **implémente** un module lu dans un fichier.
@@ -367,8 +629,9 @@ impl ConstructeurContexte {
     ///     .ajouter_fichier(Path::new("/modeles/ex-types@2024-01-10.yang"))?;
     /// # Ok(()) }
     /// ```
-    pub fn ajouter_fichier(self, _chemin: &Path) -> Result<ConstructeurContexte, ErreurYang> {
-        unimplemented!()
+    pub fn ajouter_fichier(self, chemin: &Path) -> Result<ConstructeurContexte, ErreurYang> {
+        let (texte, format) = lire_fichier_module(chemin)?;
+        self.ajouter_texte(&texte, format, true)
     }
 
     /// Charge et **implémente** un module depuis les chemins de recherche.
@@ -386,11 +649,26 @@ impl ConstructeurContexte {
     /// # Ok(()) }
     /// ```
     pub fn charger_module(
-        self,
-        _nom: &str,
-        _revision: Option<&str>,
+        mut self,
+        nom: &str,
+        revision: Option<&str>,
     ) -> Result<ConstructeurContexte, ErreurYang> {
-        unimplemented!()
+        let revision = revision.filter(|r| !r.is_empty());
+        if !identifiant_valide(nom) || revision.is_some_and(|r| !revision_valide(r)) {
+            return Err(ErreurYang::ModuleIntrouvable {
+                nom: nom.to_owned(),
+                revision: revision.map(str::to_owned),
+            });
+        }
+        let demande = Demande {
+            nom: nom.to_owned(),
+            revision: revision.map(str::to_owned),
+            joker: revision.is_none(),
+        };
+        if !self.demandes.contains(&demande) {
+            self.demandes.push(demande);
+        }
+        Ok(self)
     }
 
     /// Demande l'activation de fonctionnalités d'un module (cumulatif, sans doublon).
@@ -405,11 +683,17 @@ impl ConstructeurContexte {
     /// let _c = ConstructeurContexte::nouveau().activer_fonctionnalites("ex-option", &["chiffrement"]);
     /// ```
     pub fn activer_fonctionnalites(
-        self,
-        _module: &str,
-        _fonctionnalites: &[&str],
+        mut self,
+        module: &str,
+        fonctionnalites: &[&str],
     ) -> ConstructeurContexte {
-        unimplemented!()
+        let f = self.fonctions_de(module);
+        for nom in fonctionnalites {
+            if !f.noms.iter().any(|n| n == nom) {
+                f.noms.push((*nom).to_owned());
+            }
+        }
+        self
     }
 
     /// Demande l'activation de **toutes** les fonctionnalités du module (l'emporte sur
@@ -419,8 +703,9 @@ impl ConstructeurContexte {
     /// use nos_yang::contexte::ConstructeurContexte;
     /// let _c = ConstructeurContexte::nouveau().toutes_fonctionnalites("ex-option");
     /// ```
-    pub fn toutes_fonctionnalites(self, _module: &str) -> ConstructeurContexte {
-        unimplemented!()
+    pub fn toutes_fonctionnalites(mut self, module: &str) -> ConstructeurContexte {
+        self.fonctions_de(module).toutes = true;
+        self
     }
 
     /// Compile l'ensemble et rend le contexte immuable.
@@ -441,7 +726,10 @@ impl ConstructeurContexte {
     /// # Ok(()) }
     /// ```
     pub fn compiler(self) -> Result<ContexteYang, ErreurYang> {
-        unimplemented!()
+        self.verifier_chemins()?;
+        self.verifier_revisions()?;
+        let compile = liaison::compiler(&self)?;
+        Ok(ContexteYang::assembler(compile))
     }
 }
 
@@ -458,9 +746,87 @@ impl ConstructeurContexte {
 /// std::thread::spawn(move || ctx2.modules().len());
 /// # Ok(()) }
 /// ```
-#[derive(Debug)]
 pub struct ContexteYang {
-    _prive: (),
+    /// Modules listés, triés par nom puis révision.
+    modules: Vec<InfoModule>,
+    /// Nom vers le module retenu par `module()`.
+    par_nom: HashMap<String, usize>,
+    /// Espace de noms vers le module retenu.
+    par_espace: HashMap<String, usize>,
+    /// Empreinte, calculée à la compilation.
+    empreinte: EmpreinteSchema,
+    /// Schéma copié hors de libyang.
+    schema: Schema,
+    /// Contexte libyang (gardé pour la vérification des motifs).
+    liaison: Liaison,
+}
+
+impl fmt::Debug for ContexteYang {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContexteYang")
+            .field("modules", &self.modules.len())
+            .field("noeuds", &self.schema.noeuds.len())
+            .field("empreinte", &self.empreinte)
+            .finish()
+    }
+}
+
+impl ContexteYang {
+    /// Assemble le contexte à partir du résultat de la liaison.
+    fn assembler(compile: liaison::Compile) -> ContexteYang {
+        let liaison::Compile {
+            modules,
+            schema,
+            liaison,
+        } = compile;
+        let lignes: Vec<ModuleEmpreinte<'_>> = modules
+            .iter()
+            .map(|m| ModuleEmpreinte {
+                nom: &m.nom,
+                revision: m.revision.as_deref(),
+                implemente: m.implemente,
+                fonctionnalites: &m.fonctionnalites_actives,
+                deviations: &m.deviations,
+            })
+            .collect();
+        let empreinte = calculer_empreinte(&lignes);
+        let par_nom = choisir(&modules, |m| m.nom.as_str());
+        let par_espace = choisir(&modules, |m| m.espace_de_noms.as_str());
+        ContexteYang {
+            modules,
+            par_nom,
+            par_espace,
+            empreinte,
+            schema,
+            liaison,
+        }
+    }
+
+    pub(crate) fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    pub(crate) fn liaison(&self) -> &Liaison {
+        &self.liaison
+    }
+}
+
+/// Pour chaque clé, le module implémenté, sinon le plus récent (`modules` est trié).
+fn choisir<'a>(
+    modules: &'a [InfoModule],
+    cle: impl Fn(&'a InfoModule) -> &'a str,
+) -> HashMap<String, usize> {
+    let mut choix: HashMap<String, usize> = HashMap::new();
+    for (i, m) in modules.iter().enumerate() {
+        let k = cle(m).to_owned();
+        match choix.get(&k) {
+            Some(&j) if modules[j].implemente && !m.implemente => {}
+            _ => {
+                choix.insert(k, i);
+            }
+        }
+    }
+    choix
 }
 
 impl ContexteYang {
@@ -472,7 +838,7 @@ impl ContexteYang {
     /// # let _ = noms; }
     /// ```
     pub fn modules(&self) -> Vec<InfoModule> {
-        unimplemented!()
+        self.modules.clone()
     }
 
     /// Les mêmes modules que [`ContexteYang::modules`], **par référence** (aucune copie), pour
@@ -484,7 +850,7 @@ impl ContexteYang {
     /// # let _ = n; }
     /// ```
     pub fn modules_ref(&self) -> &[InfoModule] {
-        unimplemented!()
+        &self.modules
     }
 
     /// Comme [`ContexteYang::module`], par référence ; temps constant ou logarithmique.
@@ -494,8 +860,8 @@ impl ContexteYang {
     /// let _m = ctx.module_ref("ex-reseau");
     /// # }
     /// ```
-    pub fn module_ref(&self, _nom: &str) -> Option<&InfoModule> {
-        unimplemented!()
+    pub fn module_ref(&self, nom: &str) -> Option<&InfoModule> {
+        self.par_nom.get(nom).map(|&i| &self.modules[i])
     }
 
     /// Le module de ce nom : sa révision **implémentée** si elle existe, sinon la plus récente.
@@ -505,8 +871,8 @@ impl ContexteYang {
     /// let _m = ctx.module("ex-reseau");
     /// # }
     /// ```
-    pub fn module(&self, _nom: &str) -> Option<InfoModule> {
-        unimplemented!()
+    pub fn module(&self, nom: &str) -> Option<InfoModule> {
+        self.module_ref(nom).cloned()
     }
 
     /// Le module d'un espace de noms XML (même règle de choix que [`ContexteYang::module`]).
@@ -516,8 +882,10 @@ impl ContexteYang {
     /// let _m = ctx.module_par_espace_de_noms("urn:ex:reseau");
     /// # }
     /// ```
-    pub fn module_par_espace_de_noms(&self, _espace_de_noms: &str) -> Option<InfoModule> {
-        unimplemented!()
+    pub fn module_par_espace_de_noms(&self, espace_de_noms: &str) -> Option<InfoModule> {
+        self.par_espace
+            .get(espace_de_noms)
+            .map(|&i| self.modules[i].clone())
     }
 
     /// Nœud désigné par un chemin de schéma texte.
@@ -550,8 +918,9 @@ impl ContexteYang {
     /// let cout = ctx.noeud("/ex-reseau:reseau/interface/ex-augment:cout")?;
     /// # let _ = (mtu, cout); Ok(()) }
     /// ```
-    pub fn noeud(&self, _chemin_schema: &str) -> Result<NoeudSchema<'_>, ErreurYang> {
-        unimplemented!()
+    pub fn noeud(&self, chemin_schema: &str) -> Result<NoeudSchema<'_>, ErreurYang> {
+        let idx = self.schema.resoudre(chemin_schema)?;
+        Ok(NoeudSchema::nouveau(self, idx))
     }
 
     /// Nœud d'un identifiant (voir [`IdNoeudSchema`] pour la validité). Un identifiant produit par un
@@ -565,8 +934,12 @@ impl ContexteYang {
     /// assert_eq!(ctx.noeud_par_id(n.id()), Some(n));
     /// # Ok(()) }
     /// ```
-    pub fn noeud_par_id(&self, _id: IdNoeudSchema) -> Option<NoeudSchema<'_>> {
-        unimplemented!()
+    pub fn noeud_par_id(&self, id: IdNoeudSchema) -> Option<NoeudSchema<'_>> {
+        if (id.rang() as usize) < self.schema.noeuds.len() {
+            Some(NoeudSchema::nouveau(self, id.rang()))
+        } else {
+            None
+        }
     }
 
     /// Nœuds de données de premier niveau des modules **implémentés**.
@@ -581,7 +954,11 @@ impl ContexteYang {
     /// # }
     /// ```
     pub fn racines(&self) -> Vec<NoeudSchema<'_>> {
-        unimplemented!()
+        self.schema
+            .racines
+            .iter()
+            .map(|&r| NoeudSchema::nouveau(self, r))
+            .collect()
     }
 
     /// L'identité `module:nom` (nom du module qui la définit), ou `None` si elle n'existe pas.
@@ -591,8 +968,13 @@ impl ContexteYang {
     /// let _i = ctx.identite("ex-types", "ethernet");
     /// # }
     /// ```
-    pub fn identite(&self, _module: &str, _nom: &str) -> Option<Identite> {
-        unimplemented!()
+    pub fn identite(&self, module: &str, nom: &str) -> Option<Identite> {
+        let id = Identite::nouvelle(module, nom);
+        if self.schema.identite_existe(&id) {
+            Some(id)
+        } else {
+            None
+        }
     }
 
     /// Identités dérivées de `base`, directement ou non : fermeture transitive, triée (ordre de
@@ -604,8 +986,8 @@ impl ContexteYang {
     /// let derivees = ctx.identites_derivees(&Identite::nouvelle("ex-types", "type-interface"));
     /// # let _ = derivees; }
     /// ```
-    pub fn identites_derivees(&self, _base: &Identite) -> Vec<Identite> {
-        unimplemented!()
+    pub fn identites_derivees(&self, base: &Identite) -> Vec<Identite> {
+        self.schema.derivees(base)
     }
 
     /// Empreinte du jeu de modules (voir [`EmpreinteSchema`] pour le calcul). Calculée à la
@@ -621,22 +1003,18 @@ impl ContexteYang {
     /// # }
     /// ```
     pub fn empreinte(&self) -> EmpreinteSchema {
-        unimplemented!()
+        self.empreinte
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Aides partagées avec `bibliotheque.rs` (WP111). Celles qui restent `doc(hidden)`
-// (`ModuleEmpreinte`, `calculer_empreinte`, `ajouter_import_texte`, `IdNoeudSchema::nouveau`) sont
-// `pub` et non `pub(crate)` pour éviter les avertissements `dead_code` du squelette sans
-// `#[allow]` ; WP110 les restreint à `pub(crate)` une fois utilisées. `analyser_module` et ses
-// types sont, eux, des API publiques documentées (consommateurs M6).
+// Aides partagées avec `bibliotheque.rs` (WP111), restreintes à `pub(crate)`. `analyser_module`
+// et ses types sont, eux, des API publiques documentées (consommateurs M6).
 // ---------------------------------------------------------------------------------------------
 
-/// Une ligne du calcul d'empreinte (réservé à l'implémentation de la crate).
-#[doc(hidden)]
+/// Une ligne du calcul d'empreinte.
 #[derive(Debug, Clone, Copy)]
-pub struct ModuleEmpreinte<'a> {
+pub(crate) struct ModuleEmpreinte<'a> {
     /// Nom du module.
     pub nom: &'a str,
     /// Révision, si connue.
@@ -655,16 +1033,28 @@ pub struct ModuleEmpreinte<'a> {
 /// les constructeurs de `JeuDeModules` et par `ContexteYang`). La fonction ne valide rien. Calcul : trie une copie, construit le texte
 /// décrit sur [`EmpreinteSchema`] puis le hache en SHA-256. Partagé par
 /// [`ContexteYang::empreinte`] et `JeuDeModules::empreinte` pour garantir l'égalité des deux.
-///
-/// ```no_run
-/// use nos_yang::contexte::{calculer_empreinte, ModuleEmpreinte};
-/// let m = ModuleEmpreinte { nom: "ex", revision: Some("2024-01-01"), implemente: true,
-///                           fonctionnalites: &[], deviations: &[] };
-/// let _e = calculer_empreinte(&[m]);
-/// ```
-#[doc(hidden)]
-pub fn calculer_empreinte(_modules: &[ModuleEmpreinte<'_>]) -> EmpreinteSchema {
-    unimplemented!()
+pub(crate) fn calculer_empreinte(modules: &[ModuleEmpreinte<'_>]) -> EmpreinteSchema {
+    let mut tri: Vec<&ModuleEmpreinte<'_>> = modules.iter().collect();
+    tri.sort_by(|a, b| {
+        (a.nom, a.revision.unwrap_or_default()).cmp(&(b.nom, b.revision.unwrap_or_default()))
+    });
+    let mut texte = String::from("nos-yang-empreinte-v1\n");
+    for m in tri {
+        let revision = m.revision.filter(|r| !r.is_empty()).unwrap_or("-");
+        let etat = if m.implemente { "implemente" } else { "import" };
+        texte.push_str(&format!("module {} {revision} {etat}\n", m.nom));
+        let mut fonctionnalites: Vec<&String> = m.fonctionnalites.iter().collect();
+        fonctionnalites.sort();
+        for f in fonctionnalites {
+            texte.push_str(&format!("feature {f}\n"));
+        }
+        let mut deviations: Vec<&String> = m.deviations.iter().collect();
+        deviations.sort();
+        for d in deviations {
+            texte.push_str(&format!("deviation {d}\n"));
+        }
+    }
+    EmpreinteSchema(Sha256::digest(texte.as_bytes()).into())
 }
 
 /// Nature d'une dépendance d'un module.
@@ -716,28 +1106,19 @@ pub struct AnalyseModule {
 /// assert_eq!(a.nom, "m");
 /// # Ok(()) }
 /// ```
-pub fn analyser_module(_texte: &str, _format: FormatSource) -> Result<AnalyseModule, ErreurYang> {
-    unimplemented!()
+pub fn analyser_module(texte: &str, format: FormatSource) -> Result<AnalyseModule, ErreurYang> {
+    analyser_interne(texte, format).map(|(analyse, _)| analyse)
 }
 
 impl ConstructeurContexte {
     /// Met un module à disposition des `import`/`include` **sans l'implémenter** (réservé à
     /// `depuis_jeu`). Nom et révision viennent du texte. Même erreurs que `ajouter_module_texte`.
-    ///
-    /// ```no_run
-    /// use nos_yang::contexte::{ConstructeurContexte, FormatSource};
-    /// # fn main() -> Result<(), nos_yang::erreurs::ErreurYang> {
-    /// let _c = ConstructeurContexte::nouveau()
-    ///     .ajouter_import_texte("module t { namespace \"urn:t\"; prefix t; }", FormatSource::Yang)?;
-    /// # Ok(()) }
-    /// ```
-    #[doc(hidden)]
-    pub fn ajouter_import_texte(
+    pub(crate) fn ajouter_import_texte(
         self,
-        _texte: &str,
-        _format: FormatSource,
+        texte: &str,
+        format: FormatSource,
     ) -> Result<ConstructeurContexte, ErreurYang> {
-        unimplemented!()
+        self.ajouter_texte(texte, format, false)
     }
 }
 
@@ -750,3 +1131,993 @@ const _: () = exige_send_sync::<JeuDeModules>();
 const _: () = exige_send_sync::<InfoModule>();
 const _: () = exige_send_sync::<TypeFeuille<'static>>();
 const _: () = exige_send_sync::<ValeurCanonique>();
+
+// ---------------------------------------------------------------------------------------------
+// Analyse d'en-tête (sans compilation) : YANG par un petit lexeur, YIN par `quick-xml`.
+// ---------------------------------------------------------------------------------------------
+
+/// Profondeur maximale d'imbrication acceptée par l'analyse d'en-tête.
+const PROFONDEUR_MAX: usize = 512;
+
+/// Numéro de ligne (à partir de 1) d'un décalage en octets.
+fn ligne_de(texte: &str, decalage: usize) -> u32 {
+    let fin = decalage.min(texte.len());
+    let n = texte.as_bytes()[..fin]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count();
+    u32::try_from(n + 1).unwrap_or(u32::MAX)
+}
+
+/// Un énoncé YANG gardé par l'analyse (les niveaux profonds sont jetés).
+struct Enonce {
+    mot_cle: String,
+    argument: Option<String>,
+    enfants: Vec<Enonce>,
+}
+
+/// Jeton YANG.
+#[derive(Debug, PartialEq, Eq)]
+enum Jeton {
+    /// Chaîne (le booléen vaut `true` si elle était entre guillemets).
+    Mot(String, bool),
+    AccoladeOuvrante,
+    AccoladeFermante,
+    PointVirgule,
+}
+
+/// Lexeur YANG (RFC 7950 §6.1).
+struct Lexeur<'a> {
+    texte: &'a str,
+    pos: usize,
+    /// Dernier décalage dont les fins de ligne ont été comptées, et le numéro de ligne trouvé.
+    compte_pos: usize,
+    compte_ligne: u32,
+}
+
+impl<'a> Lexeur<'a> {
+    fn reste(&self) -> &'a str {
+        &self.texte[self.pos..]
+    }
+
+    /// Numéro de ligne (à partir de 1) de la position courante. Le décalage ne recule jamais :
+    /// le comptage est incrémental (temps linéaire sur tout le texte).
+    fn ligne(&mut self) -> u32 {
+        let n = self.texte.as_bytes()[self.compte_pos..self.pos]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        self.compte_pos = self.pos;
+        self.compte_ligne = self
+            .compte_ligne
+            .saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+        self.compte_ligne
+    }
+
+    /// Saute espaces et commentaires. Rend une erreur si un commentaire n'est pas fermé.
+    fn sauter_blancs(&mut self) -> Result<(), (u32, String)> {
+        loop {
+            let reste = self.reste();
+            let trimmed = reste.trim_start_matches([' ', '\t', '\r', '\n']);
+            self.pos += reste.len() - trimmed.len();
+            if trimmed.starts_with("//") {
+                match trimmed.find('\n') {
+                    Some(fin) => self.pos += fin + 1,
+                    None => self.pos = self.texte.len(),
+                }
+            } else if let Some(apres) = trimmed.strip_prefix("/*") {
+                match apres.find("*/") {
+                    Some(fin) => self.pos += fin + 4,
+                    None => {
+                        return Err((self.ligne(), "commentaire non fermé".to_owned()));
+                    }
+                }
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Jeton suivant avec la ligne où il commence ; `None` à la fin du texte.
+    fn suivant(&mut self) -> Result<Option<(Jeton, u32)>, (u32, String)> {
+        self.sauter_blancs()?;
+        let ligne = self.ligne();
+        let reste = self.reste();
+        let Some(c) = reste.chars().next() else {
+            return Ok(None);
+        };
+        let jeton = match c {
+            '{' => {
+                self.pos += 1;
+                Jeton::AccoladeOuvrante
+            }
+            '}' => {
+                self.pos += 1;
+                Jeton::AccoladeFermante
+            }
+            ';' => {
+                self.pos += 1;
+                Jeton::PointVirgule
+            }
+            '\'' => {
+                let Some(fin) = reste[1..].find('\'') else {
+                    return Err((ligne, "chaîne entre apostrophes non fermée".to_owned()));
+                };
+                self.pos += fin + 2;
+                Jeton::Mot(reste[1..=fin].to_owned(), true)
+            }
+            '"' => {
+                let mut valeur = String::new();
+                let mut it = reste[1..].char_indices();
+                let mut fin = None;
+                while let Some((i, ch)) = it.next() {
+                    match ch {
+                        '"' => {
+                            fin = Some(i);
+                            break;
+                        }
+                        '\\' => match it.next() {
+                            Some((_, 'n')) => valeur.push('\n'),
+                            Some((_, 't')) => valeur.push('\t'),
+                            Some((_, '"')) => valeur.push('"'),
+                            Some((_, '\\')) => valeur.push('\\'),
+                            Some((_, autre)) => {
+                                valeur.push('\\');
+                                valeur.push(autre);
+                            }
+                            None => break,
+                        },
+                        autre => valeur.push(autre),
+                    }
+                }
+                let Some(fin) = fin else {
+                    return Err((ligne, "chaîne entre guillemets non fermée".to_owned()));
+                };
+                self.pos += fin + 2;
+                Jeton::Mot(valeur, true)
+            }
+            _ => {
+                let mut fin = 0;
+                for (i, ch) in reste.char_indices() {
+                    let debut_commentaire =
+                        reste[i..].starts_with("//") || reste[i..].starts_with("/*");
+                    if matches!(ch, ' ' | '\t' | '\r' | '\n' | ';' | '{' | '}') || debut_commentaire
+                    {
+                        break;
+                    }
+                    fin = i + ch.len_utf8();
+                }
+                self.pos += fin;
+                Jeton::Mot(reste[..fin].to_owned(), false)
+            }
+        };
+        Ok(Some((jeton, ligne)))
+    }
+}
+
+/// Analyseur d'énoncés YANG.
+struct AnalyseurYang<'a> {
+    lexeur: Lexeur<'a>,
+    /// Jeton lu d'avance.
+    pris: Option<(Jeton, u32)>,
+    /// Nom du module, dès qu'il est lu.
+    nom: Option<String>,
+}
+
+type ErreurLigne = (Option<u32>, String);
+
+impl AnalyseurYang<'_> {
+    fn prochain(&mut self) -> Result<Option<(Jeton, u32)>, ErreurLigne> {
+        match self.pris.take() {
+            Some(j) => Ok(Some(j)),
+            None => self.lexeur.suivant().map_err(|(l, m)| (Some(l), m)),
+        }
+    }
+
+    fn regarder(&mut self) -> Result<Option<&(Jeton, u32)>, ErreurLigne> {
+        if self.pris.is_none() {
+            self.pris = self.lexeur.suivant().map_err(|(l, m)| (Some(l), m))?;
+        }
+        Ok(self.pris.as_ref())
+    }
+
+    fn enonce(&mut self, profondeur: usize) -> Result<Enonce, ErreurLigne> {
+        if profondeur > PROFONDEUR_MAX {
+            return Err((
+                Some(self.lexeur.ligne()),
+                "imbrication trop profonde".to_owned(),
+            ));
+        }
+        let (mot_cle, ligne) = match self.prochain()? {
+            Some((Jeton::Mot(m, _), l)) => (m, l),
+            Some((_, l)) => return Err((Some(l), "mot-clé attendu".to_owned())),
+            None => return Err((None, "énoncé attendu en fin de texte".to_owned())),
+        };
+        // Argument éventuel, avec concaténation par « + ».
+        let mut argument: Option<String> = None;
+        if let Some((Jeton::Mot(..), _)) = self.regarder()? {
+            if let Some((Jeton::Mot(a, _), _)) = self.prochain()? {
+                argument = Some(a);
+            }
+            loop {
+                let plus = matches!(self.regarder()?, Some((Jeton::Mot(p, false), _)) if p == "+");
+                if !plus {
+                    break;
+                }
+                self.prochain()?;
+                match self.prochain()? {
+                    Some((Jeton::Mot(suite, _), _)) => {
+                        argument.get_or_insert_with(String::new).push_str(&suite);
+                    }
+                    Some((_, l)) => {
+                        return Err((Some(l), "chaîne attendue après « + »".to_owned()));
+                    }
+                    None => return Err((None, "chaîne attendue après « + »".to_owned())),
+                }
+            }
+        }
+        if profondeur == 0 && self.nom.is_none() {
+            self.nom = argument.clone();
+        }
+        let mut enfants = Vec::new();
+        match self.prochain()? {
+            Some((Jeton::PointVirgule, _)) => {}
+            Some((Jeton::AccoladeOuvrante, _)) => loop {
+                match self.regarder()? {
+                    Some((Jeton::AccoladeFermante, _)) => {
+                        self.prochain()?;
+                        break;
+                    }
+                    Some(_) => {
+                        let enfant = self.enonce(profondeur + 1)?;
+                        if profondeur <= 1 {
+                            enfants.push(enfant);
+                        }
+                    }
+                    None => {
+                        return Err((
+                            Some(ligne),
+                            format!("accolade non fermée pour l'énoncé « {mot_cle} »"),
+                        ));
+                    }
+                }
+            },
+            Some((_, l)) => {
+                return Err((
+                    Some(l),
+                    format!("« ; » ou « {{ » attendu après « {mot_cle} »"),
+                ));
+            }
+            None => {
+                return Err((
+                    None,
+                    format!("fin de texte inattendue dans l'énoncé « {mot_cle} »"),
+                ));
+            }
+        }
+        Ok(Enonce {
+            mot_cle,
+            argument,
+            enfants,
+        })
+    }
+}
+
+fn syntaxe(module: Option<&str>, ligne: Option<u32>, message: String) -> ErreurYang {
+    ErreurYang::Syntaxe {
+        module: module.unwrap_or(INCONNU).to_owned(),
+        ligne,
+        message,
+    }
+}
+
+/// Date la plus récente parmi des révisions `AAAA-MM-JJ`.
+fn plus_recente(revisions: impl Iterator<Item = String>) -> Option<String> {
+    revisions.max()
+}
+
+fn analyser_yang(texte: &str) -> Result<(AnalyseModule, bool), ErreurYang> {
+    let mut analyseur = AnalyseurYang {
+        lexeur: Lexeur {
+            texte,
+            pos: 0,
+            compte_pos: 0,
+            compte_ligne: 1,
+        },
+        pris: None,
+        nom: None,
+    };
+    if analyseur
+        .regarder()
+        .map_err(|(l, m)| syntaxe(None, l, m))?
+        .is_none()
+    {
+        return Err(syntaxe(None, None, "texte vide".to_owned()));
+    }
+    let racine = analyseur
+        .enonce(0)
+        .map_err(|(l, m)| syntaxe(analyseur.nom.as_deref(), l, m))?;
+    let nom_connu = analyseur.nom.clone();
+    // Rien ne doit suivre l'énoncé racine.
+    if let Some((_, l)) = analyseur
+        .prochain()
+        .map_err(|(l, m)| syntaxe(nom_connu.as_deref(), l, m))?
+    {
+        return Err(syntaxe(
+            nom_connu.as_deref(),
+            Some(l),
+            "contenu inattendu après la fin du module".to_owned(),
+        ));
+    }
+    let sous_module = match racine.mot_cle.as_str() {
+        "module" => false,
+        "submodule" => true,
+        autre => {
+            return Err(syntaxe(
+                nom_connu.as_deref(),
+                Some(1),
+                format!("« module » ou « submodule » attendu, « {autre} » trouvé"),
+            ));
+        }
+    };
+    let Some(nom) = racine.argument.clone() else {
+        return Err(syntaxe(None, Some(1), "nom du module absent".to_owned()));
+    };
+    if !identifiant_valide(&nom) {
+        return Err(syntaxe(
+            Some(&nom),
+            Some(1),
+            "nom de module invalide".to_owned(),
+        ));
+    }
+    let revision = plus_recente(
+        racine
+            .enfants
+            .iter()
+            .filter(|e| e.mot_cle == "revision")
+            .filter_map(|e| e.argument.clone()),
+    );
+    if let Some(r) = &revision
+        && !revision_valide(r)
+    {
+        return Err(syntaxe(
+            Some(&nom),
+            None,
+            format!("révision invalide « {r} »"),
+        ));
+    }
+    let mut dependances: Vec<DependanceModule> = Vec::new();
+    for e in &racine.enfants {
+        let genre = match e.mot_cle.as_str() {
+            "import" => GenreDependance::Import,
+            "include" => GenreDependance::Inclusion,
+            _ => continue,
+        };
+        let Some(cible) = e.argument.clone() else {
+            return Err(syntaxe(
+                Some(&nom),
+                None,
+                format!("« {} » sans nom de module", e.mot_cle),
+            ));
+        };
+        let revision = e
+            .enfants
+            .iter()
+            .find(|x| x.mot_cle == "revision-date")
+            .and_then(|x| x.argument.clone());
+        let dep = DependanceModule {
+            nom: cible,
+            revision,
+            genre,
+        };
+        if !dependances.contains(&dep) {
+            dependances.push(dep);
+        }
+    }
+    Ok((
+        AnalyseModule {
+            nom,
+            revision,
+            dependances,
+        },
+        sous_module,
+    ))
+}
+
+fn valeur_attribut(
+    e: &quick_xml::events::BytesStart<'_>,
+    attribut: &str,
+) -> Result<Option<String>, String> {
+    for a in e.attributes() {
+        let a = a.map_err(|x| x.to_string())?;
+        if a.key.local_name().as_ref() == attribut {
+            return Ok(Some(a.value.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+fn analyser_yin(texte: &str) -> Result<(AnalyseModule, bool), ErreurYang> {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let mut lecteur = Reader::from_str(texte);
+    let mut pile: Vec<String> = Vec::new();
+    let mut nom: Option<String> = None;
+    let mut sous_module = false;
+    let mut revisions: Vec<String> = Vec::new();
+    let mut dependances: Vec<DependanceModule> = Vec::new();
+    let mut dependance_ouverte = false;
+    loop {
+        let evenement = lecteur.read_event();
+        let position = usize::try_from(lecteur.error_position()).unwrap_or(usize::MAX);
+        let ligne = Some(ligne_de(texte, position));
+        let (debut, vide) = match evenement {
+            Err(e) => return Err(syntaxe(nom.as_deref(), ligne, e.to_string())),
+            Ok(Event::Eof) => break,
+            Ok(Event::DocType(_)) => {
+                return Err(syntaxe(
+                    nom.as_deref(),
+                    ligne,
+                    "déclaration <!DOCTYPE refusée (aucune entité n'est développée)".to_owned(),
+                ));
+            }
+            Ok(Event::End(_)) => {
+                pile.pop();
+                if pile.len() <= 1 {
+                    dependance_ouverte = false;
+                }
+                continue;
+            }
+            Ok(Event::Start(e)) => (e, false),
+            Ok(Event::Empty(e)) => (e, true),
+            Ok(_) => continue,
+        };
+        let element = debut.local_name().as_ref().to_owned();
+        let attribut =
+            |a: &str| valeur_attribut(&debut, a).map_err(|m| syntaxe(nom.as_deref(), ligne, m));
+        match pile.len() {
+            0 => {
+                sous_module = match element.as_str() {
+                    "module" => false,
+                    "submodule" => true,
+                    autre => {
+                        return Err(syntaxe(
+                            None,
+                            ligne,
+                            format!("élément racine « {autre} » inattendu"),
+                        ));
+                    }
+                };
+                nom = attribut("name")?;
+            }
+            1 => match element.as_str() {
+                "revision" => {
+                    if let Some(d) = attribut("date")? {
+                        revisions.push(d);
+                    }
+                }
+                "import" | "include" => {
+                    let genre = if element == "import" {
+                        GenreDependance::Import
+                    } else {
+                        GenreDependance::Inclusion
+                    };
+                    if let Some(cible) = attribut("module")? {
+                        let dep = DependanceModule {
+                            nom: cible,
+                            revision: None,
+                            genre,
+                        };
+                        if !dependances.contains(&dep) {
+                            dependances.push(dep);
+                            dependance_ouverte = !vide;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            2 if element == "revision-date" && dependance_ouverte => {
+                if let (Some(d), Some(derniere)) = (attribut("date")?, dependances.last_mut()) {
+                    derniere.revision = Some(d);
+                }
+            }
+            _ => {}
+        }
+        if !vide {
+            pile.push(element);
+        }
+    }
+    if !pile.is_empty() {
+        return Err(syntaxe(
+            nom.as_deref(),
+            Some(ligne_de(texte, texte.len())),
+            "document XML non terminé".to_owned(),
+        ));
+    }
+    let Some(nom) = nom else {
+        return Err(syntaxe(
+            None,
+            None,
+            "élément racine module ou submodule absent".to_owned(),
+        ));
+    };
+    if !identifiant_valide(&nom) {
+        return Err(syntaxe(
+            Some(&nom),
+            None,
+            "nom de module invalide".to_owned(),
+        ));
+    }
+    let revision = plus_recente(revisions.into_iter());
+    Ok((
+        AnalyseModule {
+            nom,
+            revision,
+            dependances,
+        },
+        sous_module,
+    ))
+}
+
+/// Analyse d'en-tête qui dit aussi si le texte est celui d'un sous-module.
+pub(crate) fn analyser_interne(
+    texte: &str,
+    format: FormatSource,
+) -> Result<(AnalyseModule, bool), ErreurYang> {
+    if texte.trim().is_empty() {
+        return Err(syntaxe(None, None, "texte vide".to_owned()));
+    }
+    match format {
+        FormatSource::Yang => analyser_yang(texte),
+        FormatSource::Yin => analyser_yin(texte),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn yang(texte: &str) -> Result<(AnalyseModule, bool), ErreurYang> {
+        analyser_interne(texte, FormatSource::Yang)
+    }
+
+    #[test]
+    fn empreinte_sans_module() {
+        assert_eq!(
+            calculer_empreinte(&[]).to_string(),
+            "5d39eb8d52a500ad5ddf9cd0cb0a0e24d0065a3126743c9e4cea47e21e91e038"
+        );
+    }
+
+    #[test]
+    fn empreinte_vecteur_du_contrat() {
+        let fonctions = vec!["option-a".to_owned()];
+        let deviations = vec!["ex-biblio-dev".to_owned()];
+        let vide: Vec<String> = Vec::new();
+        let a = ModuleEmpreinte {
+            nom: "ex-biblio",
+            revision: Some("2024-04-01"),
+            implemente: true,
+            fonctionnalites: &fonctions,
+            deviations: &deviations,
+        };
+        let b = ModuleEmpreinte {
+            nom: "ex-biblio-types",
+            revision: Some("2024-01-01"),
+            implemente: false,
+            fonctionnalites: &vide,
+            deviations: &vide,
+        };
+        let attendu = "d93567a414d89dd6f2e15a6896a58bf3cacae23b750a55633b50f108bdf3be6e";
+        assert_eq!(calculer_empreinte(&[a, b]).to_string(), attendu);
+        // L'ordre des entrées ne compte pas.
+        assert_eq!(calculer_empreinte(&[b, a]).to_string(), attendu);
+    }
+
+    #[test]
+    fn empreinte_sensible_a_chaque_champ() {
+        let vide: Vec<String> = Vec::new();
+        let un = vec!["x".to_owned()];
+        let base = ModuleEmpreinte {
+            nom: "m",
+            revision: Some("2024-01-01"),
+            implemente: true,
+            fonctionnalites: &vide,
+            deviations: &vide,
+        };
+        let e0 = calculer_empreinte(&[base]);
+        let variantes = [
+            ModuleEmpreinte { nom: "n", ..base },
+            ModuleEmpreinte {
+                revision: Some("2024-01-02"),
+                ..base
+            },
+            ModuleEmpreinte {
+                revision: None,
+                ..base
+            },
+            ModuleEmpreinte {
+                implemente: false,
+                ..base
+            },
+            ModuleEmpreinte {
+                fonctionnalites: &un,
+                ..base
+            },
+            ModuleEmpreinte {
+                deviations: &un,
+                ..base
+            },
+        ];
+        let mut vues = vec![e0];
+        for v in variantes {
+            let e = calculer_empreinte(&[v]);
+            assert!(!vues.contains(&e));
+            vues.push(e);
+        }
+        // `Some("")` vaut `None`.
+        let sans = ModuleEmpreinte {
+            revision: None,
+            ..base
+        };
+        let vide_rev = ModuleEmpreinte {
+            revision: Some(""),
+            ..base
+        };
+        assert_eq!(calculer_empreinte(&[sans]), calculer_empreinte(&[vide_rev]));
+        // Les fonctionnalités sont triées.
+        let ab = vec!["a".to_owned(), "b".to_owned()];
+        let ba = vec!["b".to_owned(), "a".to_owned()];
+        assert_eq!(
+            calculer_empreinte(&[ModuleEmpreinte {
+                fonctionnalites: &ab,
+                ..base
+            }]),
+            calculer_empreinte(&[ModuleEmpreinte {
+                fonctionnalites: &ba,
+                ..base
+            }])
+        );
+    }
+
+    #[test]
+    fn analyse_yang_simple() {
+        let (a, sous) = yang(
+            "module m { // commentaire\n  namespace \"urn:m\"; prefix m;\n  import t { prefix t; revision-date 2024-01-10; }\n  import u { prefix u; }\n  include s;\n  /* bloc */ revision 2023-01-01; revision 2024-02-03 { description \"x\"; }\n  container c { leaf f { type string; } }\n}\n",
+        )
+        .unwrap();
+        assert!(!sous);
+        assert_eq!(a.nom, "m");
+        assert_eq!(a.revision.as_deref(), Some("2024-02-03"));
+        assert_eq!(
+            a.dependances,
+            [
+                DependanceModule {
+                    nom: "t".to_owned(),
+                    revision: Some("2024-01-10".to_owned()),
+                    genre: GenreDependance::Import
+                },
+                DependanceModule {
+                    nom: "u".to_owned(),
+                    revision: None,
+                    genre: GenreDependance::Import
+                },
+                DependanceModule {
+                    nom: "s".to_owned(),
+                    revision: None,
+                    genre: GenreDependance::Inclusion
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn analyse_yang_chaines_et_commentaires() {
+        let (a, _) = yang(
+            "module \"m\" + \"x\" { namespace 'urn:m'; prefix m; description \"import fake { prefix f; } // pas un commentaire\"; revision \"2024-\" + \"01-01\"; }",
+        )
+        .unwrap();
+        assert_eq!(a.nom, "mx");
+        assert_eq!(a.revision.as_deref(), Some("2024-01-01"));
+        assert!(a.dependances.is_empty());
+        let (b, sous) = yang("submodule s { belongs-to m { prefix m; } }").unwrap();
+        assert!(sous);
+        assert_eq!(b.nom, "s");
+        assert_eq!(b.revision, None);
+    }
+
+    #[test]
+    fn analyse_yang_doublons_exacts() {
+        let (a, _) =
+            yang("module m { import t { prefix a; } import t { prefix b; } include s; }").unwrap();
+        assert_eq!(a.dependances.len(), 2);
+    }
+
+    #[test]
+    fn analyse_yang_erreurs_localisees() {
+        let ligne = |t: &str| match yang(t) {
+            Err(ErreurYang::Syntaxe { ligne, .. }) => ligne,
+            autre => panic!("Syntaxe attendue : {autre:?}"),
+        };
+        assert_eq!(ligne(""), None);
+        assert_eq!(ligne("  \n // seulement un commentaire\n"), None);
+        assert_eq!(
+            ligne("module m {\n  namespace \"urn:m\";\n  prefix m;\n}\n}\n"),
+            Some(5)
+        );
+        assert_eq!(ligne("module m {\n  prefix m;\n"), Some(1));
+        assert_eq!(ligne("module m {\n  prefix \"m;\n}\n"), Some(2));
+        assert_eq!(ligne("module m {\n  /* ouvert\n}\n"), Some(2));
+        assert_eq!(ligne("module m {\n  prefix 'm;\n}\n"), Some(2));
+        assert_eq!(ligne("container c { }\n"), Some(1));
+        assert_eq!(ligne("module m { } module n { }"), Some(1));
+        assert_eq!(ligne("module { }"), Some(1));
+        assert_eq!(ligne("module 1m { }"), Some(1));
+        assert_eq!(ligne("module m { revision 2024-1-1; }"), None);
+        assert_eq!(ligne("module m {\n prefix a +;\n}"), Some(2));
+        assert_eq!(
+            ligne(&format!(
+                "module m {}{}",
+                "{ a ".repeat(600),
+                "}".repeat(600)
+            )),
+            Some(1)
+        );
+        assert_eq!(ligne("module m { import ; }"), None);
+    }
+
+    #[test]
+    fn analyse_yang_nom_dans_l_erreur() {
+        match yang("module ex-cassee {\n  prefix c;\n  bad bad bad }\n") {
+            Err(ErreurYang::Syntaxe { module, .. }) => assert_eq!(module, "ex-cassee"),
+            autre => panic!("{autre:?}"),
+        }
+    }
+
+    #[test]
+    fn analyse_yin() {
+        let texte = "<?xml version=\"1.0\"?>\n<module name=\"m\" xmlns=\"urn:ietf:params:xml:ns:yang:yin:1\">\n <namespace uri=\"urn:m\"/>\n <prefix value=\"m\"/>\n <import module=\"t\"><prefix value=\"t\"/><revision-date date=\"2024-01-10\"/></import>\n <include module=\"s\"/>\n <revision date=\"2023-01-01\"/><revision date=\"2024-02-03\"><description><text>x</text></description></revision>\n</module>\n";
+        let (a, sous) = analyser_interne(texte, FormatSource::Yin).unwrap();
+        assert!(!sous);
+        assert_eq!(a.nom, "m");
+        assert_eq!(a.revision.as_deref(), Some("2024-02-03"));
+        assert_eq!(
+            a.dependances,
+            [
+                DependanceModule {
+                    nom: "t".to_owned(),
+                    revision: Some("2024-01-10".to_owned()),
+                    genre: GenreDependance::Import
+                },
+                DependanceModule {
+                    nom: "s".to_owned(),
+                    revision: None,
+                    genre: GenreDependance::Inclusion
+                },
+            ]
+        );
+        let (b, sous) = analyser_interne(
+            "<submodule name=\"s\" xmlns=\"urn:ietf:params:xml:ns:yang:yin:1\"/>",
+            FormatSource::Yin,
+        )
+        .unwrap();
+        assert!(sous);
+        assert_eq!(b.nom, "s");
+    }
+
+    #[test]
+    fn analyse_yin_erreurs() {
+        for mauvais in [
+            "",
+            "<module name=\"x\"",
+            "<module name=\"x\"><prefix value=\"x\"/>",
+            "<!DOCTYPE module [<!ENTITY a \"b\">]><module name=\"x\"/>",
+            "<autre name=\"x\"/>",
+            "<module/>",
+            "<module name=\"1x\"/>",
+            "pas du xml",
+        ] {
+            assert!(
+                matches!(
+                    analyser_interne(mauvais, FormatSource::Yin),
+                    Err(ErreurYang::Syntaxe { .. })
+                ),
+                "{mauvais:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn numero_de_ligne() {
+        assert_eq!(ligne_de("a\nb\nc", 0), 1);
+        assert_eq!(ligne_de("a\nb\nc", 2), 2);
+        assert_eq!(ligne_de("a\nb\nc", 4), 3);
+        assert_eq!(ligne_de("a\nb\nc", 100), 3);
+    }
+
+    #[test]
+    fn constructeur_valide_les_textes() {
+        let texte = "module m { namespace \"urn:m\"; prefix m; revision 2024-01-01; }";
+        let c = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(texte, FormatSource::Yang)
+            .unwrap();
+        assert_eq!(c.textes().len(), 1);
+        assert_eq!(
+            c.demandes(),
+            [Demande {
+                nom: "m".to_owned(),
+                revision: Some("2024-01-01".to_owned()),
+                joker: false
+            }]
+        );
+        // Même texte : idempotent.
+        let c = c.ajouter_module_texte(texte, FormatSource::Yang).unwrap();
+        assert_eq!(c.textes().len(), 1);
+        assert_eq!(c.demandes().len(), 1);
+        // Texte différent pour le même nom@révision.
+        let autre = format!("{texte} // variante");
+        match c.ajouter_module_texte(&autre, FormatSource::Yang) {
+            Err(ErreurYang::Compilation {
+                module, message, ..
+            }) => {
+                assert_eq!(module, "m");
+                assert!(message.contains("m@2024-01-01"));
+            }
+            autre => panic!("{autre:?}"),
+        }
+    }
+
+    #[test]
+    fn constructeur_refuse_nul_taille_et_sous_module() {
+        let r = ConstructeurContexte::nouveau()
+            .ajouter_module_texte("module a\0b { }", FormatSource::Yang);
+        assert!(matches!(r, Err(ErreurYang::Syntaxe { .. })));
+        let enorme = " ".repeat(TAILLE_MAX_MODULE + 1);
+        let r = ConstructeurContexte::nouveau().ajouter_module_texte(&enorme, FormatSource::Yang);
+        assert!(matches!(r, Err(ErreurYang::Syntaxe { ligne: None, .. })));
+        let sous = "submodule s { belongs-to m { prefix m; } }";
+        let r = ConstructeurContexte::nouveau().ajouter_module_texte(sous, FormatSource::Yang);
+        assert!(matches!(r, Err(ErreurYang::Compilation { .. })));
+        // Mais un sous-module peut être mis à disposition d'un `include`.
+        let c = ConstructeurContexte::nouveau()
+            .ajouter_import_texte(sous, FormatSource::Yang)
+            .unwrap();
+        assert_eq!(c.textes().len(), 1);
+        assert!(c.demandes().is_empty());
+    }
+
+    #[test]
+    fn charger_module_valide_les_arguments() {
+        let c = ConstructeurContexte::nouveau()
+            .charger_module("m", Some("2024-01-01"))
+            .unwrap()
+            .charger_module("m", Some("2024-01-01"))
+            .unwrap()
+            .charger_module("n", Some(""))
+            .unwrap();
+        assert_eq!(c.demandes().len(), 2);
+        assert_eq!(c.demandes()[1].revision, None);
+        for (nom, rev) in [
+            ("1m", None),
+            ("m n", None),
+            ("m", Some("2024-1-1")),
+            ("", None),
+        ] {
+            assert!(
+                matches!(
+                    ConstructeurContexte::nouveau().charger_module(nom, rev),
+                    Err(ErreurYang::ModuleIntrouvable { .. })
+                ),
+                "{nom:?} {rev:?}"
+            );
+        }
+        let long = "a".repeat(LONGUEUR_MAX_NOM + 1);
+        assert!(
+            ConstructeurContexte::nouveau()
+                .charger_module(&long, None)
+                .is_err()
+        );
+        assert!(
+            ConstructeurContexte::nouveau()
+                .charger_module(&"a".repeat(LONGUEUR_MAX_NOM), None)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn fonctionnalites_cumulatives() {
+        let c = ConstructeurContexte::nouveau()
+            .activer_fonctionnalites("m", &["a", "b"])
+            .activer_fonctionnalites("m", &["b", "c"])
+            .activer_fonctionnalites("n", &[])
+            .toutes_fonctionnalites("n");
+        assert_eq!(c.fonctions().len(), 2);
+        assert_eq!(c.fonctions()[0].0, "m");
+        assert_eq!(c.fonctions()[0].1.noms, ["a", "b", "c"]);
+        assert!(!c.fonctions()[0].1.toutes);
+        assert!(c.fonctions()[1].1.toutes);
+    }
+
+    #[test]
+    fn revisions_en_conflit() {
+        let m =
+            |rev: &str| format!("module m {{ namespace \"urn:m\"; prefix m; revision {rev}; }}");
+        let c = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(&m("2024-02-01"), FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(&m("2023-01-01"), FormatSource::Yang)
+            .unwrap();
+        assert_eq!(
+            c.verifier_revisions(),
+            Err(ErreurYang::RevisionEnConflit {
+                nom: "m".to_owned(),
+                revisions: vec!["2023-01-01".to_owned(), "2024-02-01".to_owned()],
+            })
+        );
+        let c = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(&m("2024-02-01"), FormatSource::Yang)
+            .unwrap()
+            .ajouter_import_texte(&m("2023-01-01"), FormatSource::Yang)
+            .unwrap();
+        assert_eq!(c.verifier_revisions(), Ok(()));
+    }
+
+    #[test]
+    fn chemins_de_recherche_verifies() {
+        let c =
+            ConstructeurContexte::nouveau().chemin_recherche(Path::new("/chemin/qui/n/existe/pas"));
+        match c.verifier_chemins() {
+            Err(ErreurYang::Io { chemin, message }) => {
+                assert_eq!(chemin, Path::new("/chemin/qui/n/existe/pas"));
+                assert!(!message.is_empty());
+            }
+            autre => panic!("{autre:?}"),
+        }
+        let c = ConstructeurContexte::nouveau().chemin_recherche(&std::env::temp_dir());
+        assert_eq!(c.verifier_chemins(), Ok(()));
+        let fichier = ConstructeurContexte::nouveau().chemin_recherche(Path::new(file!()));
+        assert!(fichier.verifier_chemins().is_err());
+    }
+
+    #[test]
+    fn fichiers_de_module() {
+        assert!(matches!(
+            lire_fichier_module(Path::new("/x/y/absent.yang")),
+            Err(ErreurYang::Io { .. })
+        ));
+        assert!(matches!(
+            lire_fichier_module(Path::new("/x/y/autre.txt")),
+            Err(ErreurYang::Syntaxe { .. })
+        ));
+        assert!(matches!(
+            lire_fichier_module(Path::new("/x/y/sans-extension")),
+            Err(ErreurYang::Syntaxe { .. })
+        ));
+    }
+
+    #[test]
+    fn identifiants_et_revisions() {
+        assert!(identifiant_valide("ex-types"));
+        assert!(!identifiant_valide("ex types"));
+        assert!(!identifiant_valide(""));
+        assert!(revision_valide("2024-01-10"));
+        assert!(!revision_valide("2024-1-10"));
+        assert!(!revision_valide("2024/01/10"));
+        assert!(!revision_valide("20240110aa"));
+        assert!(!revision_valide(""));
+        assert_eq!(nom_revision("m", Some("2024-01-01")), "m@2024-01-01");
+        assert_eq!(nom_revision("m", None), "m");
+    }
+
+    #[test]
+    fn identite_et_empreinte_publiques() {
+        let id = IdNoeudSchema::nouveau(5);
+        assert_eq!(id.rang(), 5);
+        assert!(IdNoeudSchema::nouveau(1) < IdNoeudSchema::nouveau(2));
+        let e = EmpreinteSchema::depuis_octets([0xAB; 32]);
+        assert_eq!(e.to_string(), "ab".repeat(32));
+        assert_eq!(e.octets(), [0xAB; 32]);
+        assert_eq!(Identite::nouvelle("m", "n").to_string(), "m:n");
+    }
+}
