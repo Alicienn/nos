@@ -121,6 +121,12 @@ fn preparer_arbres_user_10k() -> (ArbreDonnees, ArbreDonnees) {
 
 fn identiques_50k(c: &mut Criterion) {
     let (a, b) = preparer_arbres_50k(false);
+    // Vérification hors de la boucle mesurée.
+    let d = ok_ou_panique(diff(&a, &b), "diff de configs identiques");
+    assert!(
+        d.est_vide(),
+        "deux arbres égaux doivent donner une différence vide"
+    );
     c.bench_function("identiques_50k", |bencher| {
         bencher.iter(|| {
             let d = ok_ou_panique(
@@ -134,6 +140,10 @@ fn identiques_50k(c: &mut Criterion) {
 
 fn modifie_1pc_50k(c: &mut Criterion) {
     let (a, b) = preparer_arbres_50k(true);
+    // Vérification hors de la boucle mesurée : 500 feuilles modifiées, rien d'autre.
+    let d = ok_ou_panique(diff(&a, &b), "diff de configs modifiées de 1%");
+    assert_eq!(d.resume().modifies, 500);
+    assert_eq!(d.changements().len(), 500);
     c.bench_function("modifie_1pc_50k", |bencher| {
         bencher.iter(|| {
             let d = ok_ou_panique(
@@ -148,6 +158,10 @@ fn modifie_1pc_50k(c: &mut Criterion) {
 fn appliquer_50k(c: &mut Criterion) {
     let (a, b) = preparer_arbres_50k(true);
     let d = ok_ou_panique(diff(&a, &b), "calcul du diff de 1%");
+    // Vérification hors de la boucle mesurée : appliquer la différence à A donne B (I7).
+    let mut verifie = a.clone();
+    ok_ou_panique(appliquer(&mut verifie, &d), "appliquer doit rendre Ok");
+    assert_eq!(verifie, b, "l'application du diff doit donner b");
     c.bench_function("appliquer_50k", |bencher| {
         bencher.iter_batched(
             || a.clone(),
@@ -156,7 +170,7 @@ fn appliquer_50k(c: &mut Criterion) {
                     appliquer(&mut arbre, black_box(&d)),
                     "appliquer doit rendre Ok",
                 );
-                debug_assert_eq!(&arbre, &b, "l'application du diff doit donner b");
+                black_box(arbre);
             },
             BatchSize::SmallInput,
         );
@@ -165,6 +179,16 @@ fn appliquer_50k(c: &mut Criterion) {
 
 fn ordre_utilisateur_10k(c: &mut Criterion) {
     let (a, b) = preparer_arbres_user_10k();
+    // Vérification hors de la boucle mesurée : 10 entrées déplacées (I10), et I7.
+    let d = ok_ou_panique(diff(&a, &b), "diff sur liste utilisateur");
+    assert_eq!(d.resume().deplaces, 10);
+    assert_eq!(d.changements().len(), 10);
+    let mut verifie = a.clone();
+    ok_ou_panique(
+        appliquer(&mut verifie, &d),
+        "appliquer sur liste utilisateur",
+    );
+    assert_eq!(verifie, b);
     c.bench_function("ordre_utilisateur_10k", |bencher| {
         bencher.iter(|| {
             let d = ok_ou_panique(
