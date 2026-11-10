@@ -1,0 +1,39 @@
+<yang-library xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
+  <module-set>
+    <name>commun</name>
+    <module>
+      <name>ex-biblio</name>
+      <revision>2024-04-01</revision>
+      <namespace>urn:ex:biblio</namespace>
+      <submodule>
+        <name>ex-biblio-sous</name>
+        <revision>2024-04-01</revision>
+      </submodule>
+      <feature>option-a</feature>
+      <deviation>ex-biblio-dev</deviation>
+    </module>
+    <module>
+      <name>ex-biblio-dev</name>
+      <revision>2024-04-02</revision>
+      <namespace>urn:ex:biblio-dev</namespace>
+    </module>
+    <import-only-module>
+      <name>ex-biblio-types</name>
+      <revision>2024-01-01</revision>
+      <namespace>urn:ex:biblio-types</namespace>
+    </import-only-module>
+  </module-set>
+  <schema>
+    <name>sch</name>
+    <module-set>commun</module-set>
+  </schema>
+  <datastore>
+    <name xmlns:ds="urn:ietf:params:xml:ns:yang:ietf-datastores">ds:running</name>
+    <schema>sch</schema>
+  </datastore>
+  <datastore>
+    <name xmlns:ds="urn:ietf:params:xml:ns:yang:ietf-datastores">ds:candidate</name>
+    <schema>sch</schema>
+  </datastore>
+  <content-id>c-001</content-id>
+</yang-library>

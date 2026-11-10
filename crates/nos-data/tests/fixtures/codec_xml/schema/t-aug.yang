@@ -1,0 +1,6 @@
+module t-aug {
+  yang-version 1.1; namespace "urn:nos:test:aug"; prefix ta;
+  import t-donnees { prefix td; }
+  identity rapide { base td:type-if; }
+  augment "/td:racine/td:interface" { leaf cout { type uint32; } }
+}
