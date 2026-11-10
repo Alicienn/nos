@@ -262,6 +262,8 @@ mod tests {
         Corps(String),
         /// Contenu du `<rpc-reply>` et `message-id` à y mettre à la place de celui de la requête.
         AutreId(String, String),
+        /// Contenu d'un `<rpc-reply>` sans aucun attribut `message-id`.
+        SansId(String),
         /// Aucune réponse.
         Muet,
     }
@@ -374,6 +376,13 @@ mod tests {
                         .map(|(_, r)| r);
                     let (corps, id_reponse) = match regle {
                         Some(Regle::Muet) => continue,
+                        Some(Regle::SansId(c)) => {
+                            let reponse = format!("<rpc-reply xmlns=\"{NS_NC}\">{c}</rpc-reply>");
+                            if !ecrire(&mut flux, &reponse).await {
+                                return;
+                            }
+                            continue;
+                        }
                         Some(Regle::Corps(c)) => (c.clone(), id),
                         Some(Regle::AutreId(c, autre)) => (c.clone(), autre.clone()),
                         None => ("<ok/>".to_owned(), id),
@@ -1443,6 +1452,134 @@ mod tests {
         );
         assert!(vus.iter().all(|m| !m.contains("close-session")));
         assert!(obs.flux_ferme.load(Ordering::SeqCst), "transport fermé");
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[tokio::test]
+    async fn rpc_annulation_rend_session_inutilisable() {
+        let mut pair = pair_standard(&[CAP_BASE_1_0], vec![("<get-config", Regle::Muet)]);
+        let mut client = pair
+            .ouvrir(Duration::from_secs(5), &caps_1_0())
+            .await
+            .expect("session");
+        let attente = tokio::time::timeout(
+            Duration::from_millis(100),
+            client.get_config(IdDatastore::Running, None),
+        )
+        .await;
+        assert!(attente.is_err(), "le pair muet ne répond jamais");
+        assert!(!client.est_utilisable(), "futur abandonné après l'envoi");
+        let suite = erreur(client.get_config(IdDatastore::Running, None).await);
+        assert!(
+            matches!(suite.cause(), ErreurConnexion::SessionFermee),
+            "{suite}"
+        );
+        let fermeture = client.close_session().await;
+        assert!(
+            fermeture.is_ok(),
+            "close_session d'une session inutilisable rend Ok(())"
+        );
+        let obs = pair.terminer().await;
+        let vus = messages_vus(&obs);
+        let requetes = vus.iter().filter(|m| m.contains("<rpc")).count();
+        assert_eq!(requetes, 1, "le pair n'a reçu qu'une requête : {vus:?}");
+        assert!(vus.iter().all(|m| !m.contains("close-session")));
+    }
+
+    // exigence: NSO-DEVICE-SYNCFROM-01
+    #[tokio::test]
+    async fn get_config_recopie_xmlns_herites() {
+        let corps =
+            "<data xmlns:ex=\"urn:example:conf\"><ex:conf><ex:nom>a</ex:nom></ex:conf></data>";
+        let mut pair = pair_standard(
+            &[CAP_BASE_1_0],
+            vec![("<get-config", Regle::Corps(corps.to_owned()))],
+        );
+        let mut client = pair
+            .ouvrir(Duration::from_secs(5), &caps_1_0())
+            .await
+            .expect("session");
+        let octets = client
+            .get_config(IdDatastore::Running, None)
+            .await
+            .expect("get-config");
+        let texte = String::from_utf8(octets).expect("UTF-8");
+        let ouverture = texte.split('>').next().unwrap_or_default().to_owned();
+        assert!(texte.starts_with("<ex:conf "), "{texte}");
+        assert!(texte.ends_with("</ex:conf>"), "{texte}");
+        assert!(
+            ouverture.contains("xmlns:ex=\"urn:example:conf\""),
+            "{texte}"
+        );
+        assert!(
+            ouverture.contains("xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\""),
+            "{texte}"
+        );
+        // Le fragment s'analyse seul, sans enveloppe.
+        let racine = xml(&texte);
+        assert_eq!(racine.nom, "conf");
+        assert_eq!(racine.espace_noms.as_deref(), Some(NS_CONF));
+        assert_eq!(racine.enfants.len(), 1);
+        assert_eq!(racine.enfants[0].texte.as_deref(), Some("a"));
+    }
+
+    // exigence: RFC6241-4.1-MUST-2
+    #[tokio::test]
+    async fn rpc_reponse_inattendue_garde_les_rpc_error() {
+        let erreur_xml = concat!(
+            "<rpc-error><error-type>rpc</error-type><error-tag>missing-attribute</error-tag>",
+            "<error-severity>error</error-severity><error-message>message-id illisible</error-message></rpc-error>"
+        );
+        // 1. Mauvais message-id, avec une rpc-error.
+        let mut pair = pair_standard(
+            &[CAP_BASE_1_0],
+            vec![(
+                "<get-config",
+                Regle::AutreId(erreur_xml.to_owned(), "99".to_owned()),
+            )],
+        );
+        let mut client = pair
+            .ouvrir(Duration::from_secs(5), &caps_1_0())
+            .await
+            .expect("session");
+        let e = erreur(client.get_config(IdDatastore::Running, None).await);
+        match e.cause() {
+            ErreurConnexion::ReponseInattendue { recu, erreurs, .. } => {
+                assert_eq!(recu.as_deref(), Some("99"));
+                assert_eq!(erreurs.len(), 1, "{e}");
+                assert_eq!(erreurs[0].etiquette, EtiquetteRpc::MissingAttribute);
+                assert_eq!(erreurs[0].message.as_deref(), Some("message-id illisible"));
+            }
+            autre => panic!("ReponseInattendue attendu, reçu {autre:?}"),
+        }
+        assert!(!client.est_utilisable());
+        abandonner(client);
+        pair.terminer().await;
+
+        // 2. Réponse sans message-id qui porte une rpc-error.
+        let mut pair = pair_standard(
+            &[CAP_BASE_1_0],
+            vec![("<get-config", Regle::SansId(erreur_xml.to_owned()))],
+        );
+        let mut client = pair
+            .ouvrir(Duration::from_secs(5), &caps_1_0())
+            .await
+            .expect("session");
+        let e = erreur(client.get_config(IdDatastore::Running, None).await);
+        match e.cause() {
+            ErreurConnexion::ReponseInattendue {
+                attendu,
+                recu,
+                erreurs,
+            } => {
+                assert_eq!(attendu, "1");
+                assert_eq!(recu, &None);
+                assert_eq!(erreurs.len(), 1, "{e}");
+                assert_eq!(erreurs[0].etiquette, EtiquetteRpc::MissingAttribute);
+            }
+            autre => panic!("ReponseInattendue attendu, reçu {autre:?}"),
+        }
+        assert!(!client.est_utilisable());
     }
 
     // ================================================================== erreurs

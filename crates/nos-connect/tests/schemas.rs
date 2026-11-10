@@ -58,7 +58,7 @@ mod tests {
     /// Module YANG minimal valide, avec un texte qui contient `<` et `&` (échappés en XML).
     fn module_yang(nom: &str, ns: &str, revision: &str, liens: &str) -> String {
         format!(
-            "module {nom} {{\n  yang-version 1.1;\n  namespace \"{ns}\";\n  prefix p;\n{liens}  revision {revision};\n  description \"a < b & c\";\n}}\n"
+            "module {nom} {{\n  yang-version 1.1;\n  namespace \"{ns}\";\n  prefix p;\n{liens}  description \"a < b & c\";\n  revision {revision};\n}}\n"
         )
     }
 
@@ -621,21 +621,26 @@ mod tests {
     // exigence: BRIEF-JUR-5
     #[tokio::test]
     async fn schemas_cache_hors_depot() {
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("cache-wp119t-interdit");
-        let _ = std::fs::remove_dir_all(&base);
-        let profond = base.join("modeles").join("pe1");
-        let resultat = CacheSchemas::nouveau(profond.clone());
-        let e = erreur(resultat);
-        let existe = base.exists();
-        let _ = std::fs::remove_dir_all(&base);
+        // Faux dépôt hermétique : un dossier temporaire avec `.git/` et `crates/`.
+        let depot = Dossier::nouveau();
+        std::fs::create_dir_all(depot.0.join(".git")).expect("faux .git");
+        std::fs::create_dir_all(depot.0.join("crates")).expect("faux crates");
+        let x = depot.0.join("crates").join("x");
+        let cache = x.join("modeles").join("pe1");
+        let e = erreur(CacheSchemas::nouveau(cache));
         assert!(
-            matches!(&e, ErreurConnexion::CacheDansLeDepot { chemin } if chemin.starts_with(&base)),
+            matches!(&e, ErreurConnexion::CacheDansLeDepot { chemin } if chemin.starts_with(&x)),
             "{e}"
         );
         assert!(
-            !existe,
+            !x.exists(),
             "aucun fichier ni dossier ne doit être créé dans le dépôt"
         );
+
+        // Contrôle inverse : hors de tout dépôt, le même type de chemin est accepté.
+        let libre = Dossier::nouveau();
+        let accepte = CacheSchemas::nouveau(libre.0.join("modeles").join("pe1"));
+        assert!(accepte.is_ok(), "un cache hors dépôt doit être accepté");
     }
 
     // exigence: NSO-DEVICE-SCHEMAS-04
