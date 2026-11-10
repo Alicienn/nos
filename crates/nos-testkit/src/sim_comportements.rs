@@ -70,7 +70,9 @@ pub struct Latence {
 impl Latence {
     /// Calcule le délai pour une réponse de `taille_octets` octets.
     ///
-    /// Résultat : `fixe` + gigue tirée avec `alea` + `par_kio` pour chaque Kio entamé.
+    /// Résultat : `fixe` + gigue tirée avec `alea` + `par_kio` pour chaque Kio entamé. La
+    /// gigue est tirée dans `[0, gigue]` (en nanosecondes) ; sans gigue, `alea` n'est pas
+    /// consommé. Le calcul **sature** à `Duration::MAX` au lieu de déborder.
     ///
     /// ```no_run
     /// use nos_testkit::sim_comportements::{Alea, Latence};
@@ -86,9 +88,11 @@ impl Latence {
 /// Quand une panne se déclenche.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Declencheur {
-    /// À chaque occasion.
+    /// À chaque occasion : à chaque RPC reçu, sauf si l'effet est `RefuserConnexion`
+    /// (alors à chaque connexion).
     Toujours,
-    /// Après `n` RPC normaux : le `n+1`-ième déclenche.
+    /// Après `n` RPC normaux : le `n+1`-ième déclenche. Le compteur est **par simulateur**
+    /// (toutes sessions confondues), pas par connexion.
     ApresMessages(u64),
     /// Sur une opération choisie, désignée par son nom local (`commit`, `edit-config`...).
     ///
@@ -96,7 +100,8 @@ pub enum Declencheur {
     /// précises d'une opération (« après réception du `commit`, avant la réponse ») arrivent
     /// en J2 (WP203, WP223).
     Operation(String),
-    /// Après `n` connexions acceptées.
+    /// Après `n` connexions acceptées (compteur par simulateur) : la `n+1`-ième déclenche,
+    /// au moment de la connexion.
     ApresConnexions(u64),
 }
 
@@ -107,7 +112,8 @@ pub enum Effet {
     CouperConnexion,
     /// Ne répond pas, mais garde la connexion ouverte.
     Muet,
-    /// Répond par une `<rpc-error>`.
+    /// Répond par une `<rpc-error>` de `error-type` `protocol`, de sévérité `error`, avec
+    /// ce `tag` et ce `message`, au lieu du traitement normal (le magasin n'est pas modifié).
     ErreurRpc {
         /// Code `error-tag` renvoyé.
         tag: TagErreur,
@@ -159,8 +165,9 @@ impl EtatPannes {
         unimplemented!()
     }
 
-    /// À appeler à chaque connexion : renvoie l'effet à appliquer, s'il y en a un
-    /// (`ApresConnexions`, ou `Toujours` avec un effet de connexion).
+    /// À appeler à chaque connexion : renvoie l'effet à appliquer, s'il y en a un. Les pannes
+    /// concernées sont celles de déclencheur `ApresConnexions` et celles de déclencheur
+    /// `Toujours` avec l'effet `RefuserConnexion`. Compte la connexion.
     ///
     /// ```no_run
     /// use nos_testkit::sim_comportements::EtatPannes;
@@ -172,7 +179,10 @@ impl EtatPannes {
     }
 
     /// À appeler à chaque RPC reçu, avec le nom local de l'opération : renvoie l'effet à
-    /// appliquer, s'il y en a un.
+    /// appliquer, s'il y en a un. Les pannes concernées sont celles de déclencheur
+    /// `ApresMessages`, `Operation` et `Toujours` (hors `RefuserConnexion`). Compte le
+    /// message. Si plusieurs pannes se déclenchent, la première de la liste l'emporte ; une
+    /// panne `UneFois` est épuisée dès qu'elle est renvoyée.
     ///
     /// ```no_run
     /// use nos_testkit::sim_comportements::EtatPannes;
@@ -289,6 +299,9 @@ pub struct GenerateurConfig {
 
 impl GenerateurConfig {
     /// Génère une configuration et son schéma léger.
+    ///
+    /// La configuration est un élément `<data>` (espace de noms de base NETCONF) prêt pour
+    /// `ConfigSimulateur.config_initiale` (après `Arc::new`).
     ///
     /// Espace de noms : `urn:nosopensource:testkit:synthetique`. Le nombre de lignes de
     /// `serialiser_indente` est compris entre `lignes_cible` et `lignes_cible + 9`.

@@ -7,7 +7,27 @@
 //! - `plan/<equipement>.xml` : contenu `<config>` qui sera ou a été envoyé (par exemple
 //!   tiré du dry-run `native` de NSO) ;
 //! - `echanges/<equipement>.yaml` : journal au format de
-//!   [`crate::sim_netconf::journal_vers_yaml`].
+//!   [`crate::sim_netconf::journal_vers_yaml`] (vue **équipement** : `recu` = reçu par
+//!   l'équipement).
+//!
+//! `config/` contient des éléments `<data>`, `plan/` des éléments `<config>` (voir
+//! `crate::sim_store`).
+//!
+//! # Chemins des différences et appariement des frères (convention fixée)
+//!
+//! - Le `chemin` d'une [`Difference`] est la suite des noms locaux depuis la racine,
+//!   séparés par `/`, **sans nommer la racine** (`<data>` ou `<config>`) :
+//!   `/interfaces/interface[name='e2']/mtu`. C'est la syntaxe de
+//!   [`Selecteur`](crate::sim_store::Selecteur), donc une règle `ignorer` s'écrit en copiant
+//!   le chemin d'une différence. Une règle couvre aussi toute la sous-arborescence du nœud.
+//! - Quand plusieurs frères portent le même nom, ils sont **appariés** entre `a` et `b` par
+//!   la valeur de leur premier enfant feuille (identifiant présumé, comme la clé d'une liste
+//!   YANG) ; le prédicat est `[<nom de ce premier enfant>='<valeur>']`. Sans enfant feuille,
+//!   ils sont appariés par leur rang après tri canonique, et le prédicat est `[n]` (rang à
+//!   partir de 1).
+//! - Pour les échanges, le `chemin` commence par `#<rang du message>` (à partir de 1, parmi
+//!   les messages comparés), par exemple `#3/get-config`.
+//! - Un équipement présent d'un seul côté donne une différence au chemin `/`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -202,7 +222,7 @@ impl Capture {
     ///
     /// # Erreurs
     ///
-    /// [`ErreurComparaison::Lecture`] si un fichier ne peut pas être écrit.
+    /// [`ErreurComparaison::Ecriture`] si un dossier ou un fichier ne peut pas être écrit.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -276,7 +296,16 @@ impl RapportComparaison {
         unimplemented!()
     }
 
-    /// Rapport en YAML.
+    /// Rapport en YAML. Clés fixées :
+    ///
+    /// - `identique` : booléen (`est_identique()`) ;
+    /// - `aspects` : liste de `config` | `echanges` | `plan` ;
+    /// - `differences` : liste de `{aspect, equipement, chemin, nature, ...}` ;
+    /// - `ignorees` : même forme plus `raison`.
+    ///
+    /// `nature` vaut `absent_dans_a`, `absent_dans_b`, `valeur_differente` (avec les clés
+    /// `a` et `b`), `ordre_different` ou `message_en_trop` (avec `cote` : `a` | `b`, et
+    /// `index`).
     ///
     /// ```no_run
     /// # fn f(rapport: &nos_testkit::comparaison::RapportComparaison) {
@@ -291,9 +320,17 @@ impl RapportComparaison {
 /// Erreur de comparaison.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ErreurComparaison {
-    /// Un fichier ou un dossier n'a pas pu être lu ou écrit.
+    /// Un fichier ou un dossier n'a pas pu être lu.
     #[error("lecture de {chemin:?} impossible : {raison}")]
     Lecture {
+        /// Le chemin concerné.
+        chemin: PathBuf,
+        /// Cause.
+        raison: String,
+    },
+    /// Un fichier ou un dossier n'a pas pu être écrit.
+    #[error("écriture de {chemin:?} impossible : {raison}")]
+    Ecriture {
         /// Le chemin concerné.
         chemin: PathBuf,
         /// Cause.

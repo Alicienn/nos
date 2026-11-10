@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -146,6 +146,10 @@ impl fmt::Debug for Authentification {
 }
 
 /// Module YANG servi par `<get-schema>` (RFC 6022 §3.1) et listé dans la YANG library.
+///
+/// Dans les listes calculées (`/netconf-state/schemas`, `/yang-library`, `/modules-state`),
+/// chaque module a `conformance-type` = `implement` ; ses `feature` et ses `deviation`
+/// sont **vides**. Le format de schéma servi est `yang` seulement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleYang {
     /// Nom du module.
@@ -158,8 +162,69 @@ pub struct ModuleYang {
     pub texte: String,
 }
 
+/// Clé d'hôte SSH partageable entre plusieurs simulateurs (une flotte n'en génère qu'une).
+#[derive(Debug)]
+pub struct CleHotePartagee {
+    _prive: (),
+}
+
+impl CleHotePartagee {
+    /// Génère une nouvelle clé d'hôte (Ed25519).
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurSimulateur::CleHote`] si la génération échoue.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_netconf::CleHotePartagee;
+    /// assert!(CleHotePartagee::generer().is_ok());
+    /// ```
+    pub fn generer() -> Result<CleHotePartagee, ErreurSimulateur> {
+        unimplemented!()
+    }
+
+    /// Lit une clé d'hôte au format OpenSSH.
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurSimulateur::CleHote`] si le fichier est illisible ou invalide.
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    /// use nos_testkit::sim_netconf::CleHotePartagee;
+    /// assert!(CleHotePartagee::charger(Path::new("cle_hote")).is_ok());
+    /// ```
+    pub fn charger(_chemin: &Path) -> Result<CleHotePartagee, ErreurSimulateur> {
+        unimplemented!()
+    }
+
+    /// Empreinte de la clé, au format OpenSSH : `SHA256:<base64 sans =>`.
+    ///
+    /// ```no_run
+    /// # fn f(cle: &nos_testkit::sim_netconf::CleHotePartagee) {
+    /// assert!(cle.empreinte().starts_with("SHA256:"));
+    /// # }
+    /// ```
+    pub fn empreinte(&self) -> String {
+        unimplemented!()
+    }
+}
+
+/// Origine de la clé d'hôte d'un simulateur.
+#[derive(Debug, Clone)]
+pub enum CleHote {
+    /// Clé lue dans un fichier au format OpenSSH.
+    Fichier(PathBuf),
+    /// Clé générée au démarrage, propre à ce simulateur.
+    Generee,
+    /// Clé déjà chargée, partagée (une flotte n'en génère qu'une pour tous ses équipements).
+    Partagee(Arc<CleHotePartagee>),
+}
+
 /// Configuration d'un simulateur NETCONF.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Pas de `PartialEq` : la clé d'hôte partagée est opaque.
+#[derive(Debug, Clone)]
 pub struct ConfigSimulateur {
     /// Nom du simulateur (utilisé dans les journaux et les flottes).
     pub nom: String,
@@ -167,8 +232,8 @@ pub struct ConfigSimulateur {
     pub ecoute: SocketAddr,
     /// Identifiants acceptés.
     pub authentification: Authentification,
-    /// Fichier de la clé d'hôte SSH ; `None` : clé générée au démarrage.
-    pub cle_hote: Option<PathBuf>,
+    /// Origine de la clé d'hôte.
+    pub cle_hote: CleHote,
     /// Versions de base annoncées dans le `<hello>`.
     pub versions_base: Vec<VersionBase>,
     /// Annonce et gère `:candidate`.
@@ -179,8 +244,9 @@ pub struct ConfigSimulateur {
     pub capacites_supplementaires: Vec<String>,
     /// Schéma léger du magasin.
     pub schema: SchemaLeger,
-    /// Configuration initiale (contenu de `<data>`).
-    pub config_initiale: Option<NoeudXml>,
+    /// Configuration initiale : élément `<data>`, partagée par `Arc` (copiée à la première
+    /// modification d'un datastore seulement).
+    pub config_initiale: Option<Arc<NoeudXml>>,
     /// Réglages de latence, de pannes et de particularités.
     pub comportements: Comportements,
     /// Garde un journal des messages.
@@ -196,9 +262,9 @@ pub struct ConfigSimulateur {
 impl ConfigSimulateur {
     /// Crée une configuration avec les valeurs par défaut.
     ///
-    /// Valeurs : écoute `127.0.0.1:0`, les deux versions de base, `candidate` et `running`
-    /// modifiables, journal actif, `delai_hello` de 30 s, 64 Mio, aucun module, aucune
-    /// capacité supplémentaire, comportements neutres.
+    /// Valeurs : écoute `127.0.0.1:0`, clé d'hôte `Generee`, les deux versions de base,
+    /// `candidate` et `running` modifiables, journal actif, `delai_hello` de 30 s, 64 Mio,
+    /// aucun module, aucune capacité supplémentaire, comportements neutres.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur};
@@ -249,21 +315,39 @@ pub struct ProcesseurNetconf {
 }
 
 impl ProcesseurNetconf {
-    /// Crée un processeur au-dessus d'un magasin partagé.
+    /// Crée un processeur au-dessus d'un magasin partagé et d'une configuration.
     ///
-    /// Entrées : le magasin, les capacités annoncées (hors base) et `:writable-running`.
+    /// Le processeur lit dans `config` : `versions_base`, `capacites_supplementaires`,
+    /// `running_modifiable`, `modules` et, dans `comportements.particularites`,
+    /// `prefixe_reponse` et `attributs_reponse`. Il **n'applique pas** lui-même
+    /// `Particularites::appliquer` : `Simulateur::demarrer` l'a déjà fait, et un test qui
+    /// construit le processeur seul passe une configuration déjà ajustée. `nom`, `ecoute`,
+    /// `authentification` et `cle_hote` sont ignorés.
+    ///
+    /// Capacités annoncées dans `hello_serveur` :
+    /// - une capacité de base par version de `versions_base` ;
+    /// - `urn:ietf:params:netconf:capability:candidate:1.0` si le magasin possède
+    ///   `candidate` (`MagasinSimule::possede_candidate`), et `...:validate`/`confirmed-commit`
+    ///   jamais ;
+    /// - `urn:ietf:params:netconf:capability:writable-running:1.0` si `running_modifiable` ;
+    /// - la capacité `ietf-netconf-monitoring` (RFC 6022 §2) **dès que `modules` est non
+    ///   vide** ;
+    /// - puis `capacites_supplementaires`, dans l'ordre.
     ///
     /// ```no_run
     /// use std::sync::{Arc, Mutex};
-    /// use nos_testkit::sim_netconf::ProcesseurNetconf;
+    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, ProcesseurNetconf};
     /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let config = ConfigSimulateur::nouvelle(
+    ///     "sim-00001",
+    ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
+    /// );
     /// let magasin = Arc::new(Mutex::new(MagasinSimule::nouveau(SchemaLeger::vide(), None, true)));
-    /// let _p = ProcesseurNetconf::nouveau(magasin, vec![], true);
+    /// let _p = ProcesseurNetconf::nouveau(magasin, &config);
     /// ```
     pub fn nouveau(
         _magasin: Arc<Mutex<MagasinSimule>>,
-        _capacites: Vec<String>,
-        _running_modifiable: bool,
+        _config: &ConfigSimulateur,
     ) -> ProcesseurNetconf {
         unimplemented!()
     }
@@ -271,12 +355,9 @@ impl ProcesseurNetconf {
     /// Texte du `<hello>` du serveur pour une session (RFC 6241 §8.1).
     ///
     /// ```no_run
-    /// use std::sync::{Arc, Mutex};
-    /// use nos_testkit::sim_netconf::ProcesseurNetconf;
-    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let magasin = Arc::new(Mutex::new(MagasinSimule::nouveau(SchemaLeger::vide(), None, true)));
-    /// let p = ProcesseurNetconf::nouveau(magasin, vec![], true);
+    /// # fn f(p: &nos_testkit::sim_netconf::ProcesseurNetconf) {
     /// assert!(p.hello_serveur(1).contains("session-id"));
+    /// # }
     /// ```
     pub fn hello_serveur(&self, _session_id: u32) -> String {
         unimplemented!()
@@ -284,19 +365,17 @@ impl ProcesseurNetconf {
 
     /// Lit le `<hello>` du client et renvoie la version de base à utiliser.
     ///
-    /// La version est la plus haute annoncée par les deux côtés (RFC 6242 §4.1).
+    /// La version est la plus haute annoncée par les deux côtés (RFC 6242 §4.1) ; les
+    /// versions du serveur sont celles de `versions_base`.
     ///
     /// # Erreurs
     ///
     /// [`ErreurHello`] : XML invalide, aucune version commune, `<session-id>` présent.
     ///
     /// ```no_run
-    /// use std::sync::{Arc, Mutex};
-    /// use nos_testkit::sim_netconf::ProcesseurNetconf;
-    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let magasin = Arc::new(Mutex::new(MagasinSimule::nouveau(SchemaLeger::vide(), None, true)));
-    /// let p = ProcesseurNetconf::nouveau(magasin, vec![], true);
+    /// # fn f(p: &nos_testkit::sim_netconf::ProcesseurNetconf) {
     /// assert!(p.traiter_hello_client("<hello/>").is_err());
+    /// # }
     /// ```
     pub fn traiter_hello_client(&self, _xml: &str) -> Result<VersionBase, ErreurHello> {
         unimplemented!()
@@ -306,18 +385,28 @@ impl ProcesseurNetconf {
     ///
     /// Gère les opérations de RFC 6241 §7.1 à §7.9 (`get-config`, `edit-config`,
     /// `copy-config`, `delete-config`, `lock`, `unlock`, `get`, `close-session`,
-    /// `kill-session`) et `commit`, `discard-changes` (§8.3), `get-schema` (RFC 6022 §3.1).
-    /// Les attributs du `<rpc>` sont renvoyés dans le `<rpc-reply>` (§4.2). Un `message-id`
+    /// `kill-session`) et `commit`, `discard-changes` (§8.3).
+    ///
+    /// Les attributs du `<rpc>` sont renvoyés dans le `<rpc-reply>` (§4.2) ; un `message-id`
     /// absent donne `missing-attribute` (§4.1), un message illisible `malformed-message`.
+    /// `prefixe_reponse` et `attributs_reponse` des particularités s'appliquent à chaque
+    /// `<rpc-reply>`.
+    ///
+    /// Supervision et schémas (seulement si `modules` est non vide ; sinon ces opérations
+    /// et ces données sont absentes et donnent `operation-not-supported` / un `<data/>`
+    /// sans ces sous-arbres) :
+    /// - `<get-schema>` (RFC 6022 §3.1, format `yang`) renvoie le texte du module ; module
+    ///   inconnu ou format autre que `yang` → `invalid-value` ; `version` omise alors que
+    ///   le module existe en plusieurs révisions → `operation-failed` avec
+    ///   `error-app-tag` = `data-not-unique` ;
+    /// - `<get>` renvoie en plus `/netconf-state/schemas` (RFC 6022 §2), `/yang-library`
+    ///   (RFC 8525 §3) et `/modules-state` (RFC 7895 §2), calculés depuis `modules`.
     ///
     /// ```no_run
-    /// use std::sync::{Arc, Mutex};
-    /// use nos_testkit::sim_netconf::ProcesseurNetconf;
-    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let magasin = Arc::new(Mutex::new(MagasinSimule::nouveau(SchemaLeger::vide(), None, true)));
-    /// let p = ProcesseurNetconf::nouveau(magasin, vec![], true);
+    /// # fn f(p: &nos_testkit::sim_netconf::ProcesseurNetconf) {
     /// let r = p.traiter(1, "<rpc message-id=\"1\"><get/></rpc>");
     /// assert!(r.xml.is_some());
+    /// # }
     /// ```
     pub fn traiter(&self, _session_id: u32, _message: &str) -> ReponseProcesseur {
         unimplemented!()
@@ -331,12 +420,15 @@ pub struct Simulateur;
 impl Simulateur {
     /// Démarre un simulateur : serveur SSH (`russh`) avec le sous-système `netconf`.
     ///
-    /// Sortie : la poignée qui permet de l'interroger et de l'arrêter.
+    /// Applique d'abord `config.comportements.particularites` à la configuration
+    /// (`Particularites::appliquer`). Sortie : la poignée qui permet de l'interroger et de
+    /// l'arrêter.
     ///
     /// # Erreurs
     ///
     /// [`ErreurSimulateur`] : écoute impossible, clé d'hôte illisible, configuration
-    /// incohérente, erreur interne.
+    /// incohérente (par exemple `config_initiale` dont la racine n'est pas `<data>`),
+    /// erreur interne.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, Simulateur};
@@ -411,7 +503,8 @@ impl PoigneeSimulateur {
         unimplemented!()
     }
 
-    /// Copie du contenu d'un datastore (élément `<data>`).
+    /// Copie du contenu d'un datastore : élément `<data>`. Si le datastore est absent
+    /// (`candidate` sans `avec_candidate`), un `<data/>` vide.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::Datastore;
@@ -423,7 +516,9 @@ impl PoigneeSimulateur {
         unimplemented!()
     }
 
-    /// Remplace le contenu d'un datastore sans passer par une session.
+    /// Remplace le contenu d'un datastore sans passer par une session ; `config` est un
+    /// élément `<data>`. Sans effet si le datastore est absent ou si la racine n'est pas
+    /// `<data>`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, NoeudXml};
@@ -436,6 +531,8 @@ impl PoigneeSimulateur {
     }
 
     /// Messages journalisés depuis le démarrage (ou le dernier `vider_journal`).
+    ///
+    /// **Sens du point de vue de l'équipement** : `Sens::Recu` = reçu par le simulateur.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
@@ -480,34 +577,43 @@ impl PoigneeSimulateur {
     }
 }
 
-/// Sens d'un message journalisé, du point de vue de l'équipement.
+/// Sens d'un message journalisé, **du point de vue de l'équipement** (le simulateur ou
+/// l'cible externe capturé).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Sens {
-    /// Message reçu par l'équipement.
+    /// Message **reçu par l'équipement**.
     Recu,
-    /// Message envoyé par l'équipement.
+    /// Message **envoyé par l'équipement**.
     Envoye,
 }
 
 /// Message du journal d'échanges.
+///
+/// **Le sens est celui de l'équipement** : `Sens::Recu` = reçu par l'équipement. Le journal
+/// du simulateur (`PoigneeSimulateur::journal`) et celui produit par l'action de scénario
+/// `capturer: journal` ont cette même vue, même quand le journal vient du client de test
+/// (le moteur inverse alors les sens).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageJournal {
     /// Session NETCONF concernée.
     pub session_id: u32,
-    /// Sens du message.
+    /// Sens du message, du point de vue de l'équipement.
     pub sens: Sens,
     /// Instant, en millisecondes depuis le démarrage du journal.
     pub instant_ms: u64,
     /// Texte du message, sans les trames.
     pub xml: String,
     /// Octets reçus ou envoyés tels quels, trames comprises : le journal des octets reçus
-    /// sert à comparer exactement ce que l'outil envoie. Non écrit dans le YAML.
+    /// sert à comparer exactement ce que l'outil envoie.
     pub octets: Vec<u8>,
 }
 
-/// Écrit un journal en YAML : liste de `{session_id, sens (recu | envoye), instant_ms, xml}`.
+/// Écrit un journal en YAML : liste de `{session_id, sens, instant_ms, xml, octets}`.
 ///
-/// Les `octets` ne sont pas écrits.
+/// **Le sens est celui de l'équipement** : `sens` vaut `recu` (reçu par l'équipement) ou
+/// `envoye`. `octets` est écrit en hexadécimal minuscule, sans séparateur (deux chiffres par
+/// octet ; chaîne vide pour aucun octet), de sorte que
+/// `journal_depuis_yaml(&journal_vers_yaml(j)) == Ok(j)` pour tout journal.
 ///
 /// ```no_run
 /// use nos_testkit::sim_netconf::journal_vers_yaml;
@@ -518,11 +624,16 @@ pub fn journal_vers_yaml(_journal: &[MessageJournal]) -> String {
     unimplemented!()
 }
 
-/// Lit un journal écrit par [`journal_vers_yaml`] (`octets` vides).
+/// Lit un journal écrit par [`journal_vers_yaml`].
+///
+/// La clé `octets` est facultative à la lecture (absente : vide), ce qui permet de lire des
+/// journaux écrits à la main ; si elle est présente, elle doit être de l'hexadécimal de
+/// longueur paire.
 ///
 /// # Erreurs
 ///
-/// [`ErreurJournal::Yaml`] si le YAML est invalide ou ne respecte pas le format.
+/// [`ErreurJournal::Yaml`] si le YAML est invalide ou ne respecte pas le format (clé
+/// manquante, `sens` inconnu, hexadécimal invalide).
 ///
 /// ```no_run
 /// use nos_testkit::sim_netconf::journal_depuis_yaml;

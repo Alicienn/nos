@@ -71,7 +71,11 @@ pub struct OptionsEdition {
 pub struct ReponseRpc {
     /// `message-id` de la réponse.
     pub message_id: String,
-    /// `true` si la réponse contient `<ok/>` ou des `<data>` sans erreur.
+    /// `true` si et seulement si la réponse ne contient **aucune** `<rpc-error>` de sévérité
+    /// `error` : `<ok/>` seul, `<data>` seul, ou même une réponse vide (ni `<ok/>` ni
+    /// `<data>`, par exemple un `<rpc-reply>` à contenu propre à une opération) donnent
+    /// `true`. Une `<rpc-error>` de sévérité `warning` ne rend pas `ok` faux (elle reste
+    /// dans `erreurs`).
     pub ok: bool,
     /// Les `<rpc-error>` de la réponse (une erreur de protocole n'est pas une erreur du client).
     pub erreurs: Vec<ErreurRpc>,
@@ -383,8 +387,11 @@ impl SessionNetconf {
         unimplemented!()
     }
 
-    /// Journal des messages échangés par cette session (`Sens::Recu` et `Sens::Envoye` sont
-    /// du point de vue du client).
+    /// Journal des messages échangés par cette session, **du point de vue du client** :
+    /// `Sens::Envoye` = envoyé par le client, `Sens::Recu` = reçu par le client. C'est
+    /// l'inverse de la vue « équipement » des journaux de simulateur ; l'action de scénario
+    /// `capturer: journal` inverse les sens pour écrire la vue **équipement**
+    /// (`Sens::Recu` = reçu par l'équipement).
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {

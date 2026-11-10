@@ -12,11 +12,23 @@
 //!   une référence `${VAR}` lue dans l'environnement), `empreinte`, `delai_s` ;
 //! - cible `type: simulateur` : `config_initiale`, `schema`, `capacites`, `comportements`
 //!   (chemins relatifs au fichier de scénario) ;
-//! - étape : `nom` (unique), `cible`, `session` (défaut `principale`), une seule clé
-//!   d'action, `attendu`, `capturer_sous`, `delai_s`.
+//! - étape : `nom` (unique), `cible` (obligatoire pour les actions réseau seulement),
+//!   `session` (défaut `principale`), une seule clé d'action, `attendu`, `capturer_sous`,
+//!   `delai_s`.
 //!
-//! `${NOM}` est remplacé par `variables`, puis par l'environnement. Partout où un fichier est
-//! attendu, un chemin qui commence par `capture:` est lu dans le dossier de captures.
+//! `${NOM}` est remplacé par `variables`, puis par l'environnement. Les nombres (`port`,
+//! `delai_s`, `secondes`) peuvent être une référence `${VAR}` ([`ValeurOuReference`]),
+//! résolue à l'exécution. Partout où un fichier est attendu, un chemin qui commence par
+//! `capture:` est lu dans le dossier de captures.
+//!
+//! # Qui contrôle quoi
+//!
+//! - [`Scenario::analyser`] / [`Scenario::charger`] : contrôles **structurels** (YAML,
+//!   `version != 1`, `nom` mal formé, `exigences` vide, étape sans clé d'action, avec
+//!   plusieurs clés d'action ou avec une action inconnue, cible d'un type inconnu). Un
+//!   échec est `Err(ErreurScenario::Invalide { problemes })`.
+//! - [`Scenario::verifier`] : contrôles **sémantiques** sur un scénario déjà valide, sans
+//!   réseau ni environnement.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,28 +39,40 @@ use thiserror::Error;
 use crate::comparaison::Aspect;
 use crate::sim_store::{Datastore, OperationDefaut, OptionErreur, TagErreur, TypeErreur};
 
+/// Valeur littérale, ou référence `${VAR}` résolue à l'exécution (variables du scénario,
+/// puis environnement ; sinon [`ErreurScenario::VariableManquante`]).
+///
+/// En YAML : `port: 830` (valeur) ou `port: "${PORT_NSO}"` (référence).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValeurOuReference<T> {
+    /// Valeur littérale.
+    Valeur(T),
+    /// Référence : le texte `${VAR}` tel qu'écrit.
+    Reference(String),
+}
+
 /// Cible `type: netconf` : un cible externe ou un simulateur déjà lancé.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CibleNetconf {
-    /// Hôte.
+    /// Hôte (peut être une référence `${VAR}`).
     pub hote: String,
-    /// Port.
-    pub port: u16,
+    /// Port, ou référence `${VAR}`.
+    pub port: ValeurOuReference<u16>,
     /// Nom d'utilisateur (peut être une référence `${VAR}`).
     pub utilisateur: String,
-    /// Référence `${VAR}` du mot de passe ; un littéral est invalide.
+    /// Référence `${VAR}` du mot de passe ; un littéral est invalide (`verifier`).
     pub mot_de_passe: String,
     /// Empreinte attendue de la clé d'hôte (`SHA256:...`) ; `None` : tout accepter.
     pub empreinte: Option<String>,
-    /// Délai maximal, en secondes.
-    pub delai_s: u64,
+    /// Délai maximal, en secondes (`None` : 30).
+    pub delai_s: Option<ValeurOuReference<u64>>,
 }
 
 /// Cible `type: simulateur` : un simulateur lancé dans le processus par le moteur, avec des
 /// identifiants aléatoires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CibleSimulateur {
-    /// Fichier XML de la configuration initiale, relatif au scénario.
+    /// Fichier XML de la configuration initiale (élément `<data>`), relatif au scénario.
     pub config_initiale: Option<String>,
     /// Fichier YAML du schéma léger, relatif au scénario.
     pub schema: Option<String>,
@@ -73,7 +97,12 @@ impl fmt::Debug for Cible {
     }
 }
 
-/// Contenu XML donné en ligne ou par fichier.
+/// Contenu XML donné en ligne ou par fichier. Utilisé partout où le format YAML accepte du
+/// XML : `xml` / `fichier` d'un `rpc`, `config`, `filtre`, `source` d'un `copy-config`,
+/// `contient_xml`, `egal_xml`.
+///
+/// En YAML : une chaîne qui commence par `<` est du XML en ligne ; toute autre chaîne est
+/// un chemin de fichier (relatif au scénario, ou `capture:...`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceXml {
     /// XML en ligne.
@@ -90,7 +119,7 @@ pub enum CaptureDemandee {
         /// Datastore à lire.
         datastore: Datastore,
         /// Filtre de sous-arbre facultatif.
-        filtre: Option<String>,
+        filtre: Option<SourceXml>,
     },
     /// Une partie de la réponse d'une étape précédente.
     Reponse {
@@ -101,7 +130,9 @@ pub enum CaptureDemandee {
         /// Capturer le texte XML (`true`) plutôt que le texte des nœuds.
         texte_xml: bool,
     },
-    /// Le journal des échanges de la session.
+    /// Le journal des échanges de la session de l'étape, en vue **équipement**
+    /// (`Sens::Recu` = reçu par l'équipement ; le moteur inverse les sens du journal du
+    /// client de test, qui est en vue client).
     Journal,
 }
 
@@ -121,7 +152,7 @@ pub enum Action {
         /// Datastore source.
         source: Datastore,
         /// Filtre de sous-arbre facultatif.
-        filtre: Option<String>,
+        filtre: Option<SourceXml>,
     },
     /// `<edit-config>`.
     EditConfig {
@@ -138,8 +169,8 @@ pub enum Action {
     CopyConfig {
         /// Datastore cible.
         cible: Datastore,
-        /// Contenu de `<source>`.
-        source: String,
+        /// Contenu de `<source>` (par exemple `<running/>` ou `<config>...</config>`).
+        source: SourceXml,
     },
     /// `<delete-config>`.
     DeleteConfig {
@@ -159,7 +190,7 @@ pub enum Action {
     /// `<get>`.
     Get {
         /// Filtre de sous-arbre facultatif.
-        filtre: Option<String>,
+        filtre: Option<SourceXml>,
     },
     /// `<commit>`.
     Commit,
@@ -192,8 +223,8 @@ pub enum Action {
     },
     /// Attend un nombre de secondes.
     Attendre {
-        /// Durée, en secondes.
-        secondes: u64,
+        /// Durée, en secondes (ou référence `${VAR}`).
+        secondes: ValeurOuReference<u64>,
     },
     /// Lance un binaire `nos-*` du workspace.
     Programme {
@@ -214,16 +245,25 @@ pub struct ErreurAttendue {
 }
 
 /// Résultat attendu d'une étape. `Default` (dérivé) : aucune attente.
+///
+/// **Sémantique des comparaisons XML.** Le XML « observé » est le contenu de `<data>`
+/// (sans l'élément `<data>` lui-même) pour `get` et `get-config`, et le contenu de
+/// `<rpc-reply>` (sans l'élément lui-même) pour toute autre action.
+/// - `contient_xml` : le XML attendu est inclus dans le XML observé, par **inclusion de
+///   sous-arbre** après canonicalisation (chaque nœud attendu existe dans l'observé, avec
+///   ses attributs et son texte ; l'observé peut avoir des nœuds en plus) ;
+/// - `egal_xml` : égalité après canonicalisation (règles par défaut de
+///   `canonicaliser`) des deux contenus.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Attendu {
-    /// La réponse est `<ok/>` ou des données sans erreur.
+    /// La réponse est `<ok/>` ou des données sans `<rpc-error>` de sévérité `error`.
     pub ok: bool,
     /// La réponse contient cette `<rpc-error>`.
     pub erreur: Option<ErreurAttendue>,
-    /// La réponse contient ce XML.
-    pub contient_xml: Option<String>,
-    /// La réponse est égale à ce XML (comparaison canonique).
-    pub egal_xml: Option<String>,
+    /// Le XML observé contient ce XML (inclusion de sous-arbre).
+    pub contient_xml: Option<SourceXml>,
+    /// Le XML observé est égal à ce XML (après canonicalisation).
+    pub egal_xml: Option<SourceXml>,
     /// Les capacités du serveur contiennent toutes ces chaînes.
     pub capacites_contiennent: Vec<String>,
     /// La connexion doit échouer.
@@ -232,17 +272,20 @@ pub struct Attendu {
     pub identique: Option<bool>,
     /// Code de sortie attendu d'une étape `programme`.
     pub code_sortie: Option<i32>,
-    /// La sortie d'une étape `programme` contient ce texte.
-    pub sortie_contient: Option<String>,
+    /// La sortie d'une étape `programme` contient chacun de ces textes.
+    pub sortie_contient: Vec<String>,
 }
 
 /// Une étape d'un scénario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Etape {
-    /// Nom, unique dans le scénario.
+    /// Nom, unique dans le scénario (`verifier`).
     pub nom: String,
-    /// Nom de la cible.
-    pub cible: String,
+    /// Nom de la cible. Obligatoire pour les actions réseau (`connecter`, `rpc`,
+    /// `get-config`, `edit-config`, `copy-config`, `delete-config`, `lock`, `unlock`, `get`,
+    /// `commit`, `discard-changes`, `close-session`, `kill-session`, `capturer`
+    /// de type `config`) : `verifier` l'exige seulement pour elles.
+    pub cible: Option<String>,
     /// Nom de la session (défaut `principale`).
     pub session: String,
     /// Action.
@@ -251,8 +294,8 @@ pub struct Etape {
     pub attendu: Option<Attendu>,
     /// Chemin de capture automatique de la réponse (facultatif).
     pub capturer_sous: Option<String>,
-    /// Délai maximal de l'étape, en secondes.
-    pub delai_s: Option<u64>,
+    /// Délai maximal de l'étape, en secondes (ou référence `${VAR}`).
+    pub delai_s: Option<ValeurOuReference<u64>>,
 }
 
 /// Un scénario chargé.
@@ -278,11 +321,11 @@ pub struct Scenario {
     pub dossier: PathBuf,
 }
 
-/// Problème trouvé par `Scenario::verifier`.
+/// Problème trouvé dans un scénario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probleme {
-    /// Fichier concerné.
-    pub chemin: PathBuf,
+    /// Fichier concerné (`None` quand le texte vient de `Scenario::analyser`, sans fichier).
+    pub chemin: Option<PathBuf>,
     /// Étape concernée, s'il y en a une.
     pub etape: Option<String>,
     /// Description du problème.
@@ -290,12 +333,16 @@ pub struct Probleme {
 }
 
 impl Scenario {
-    /// Charge un scénario depuis un fichier.
+    /// Charge un scénario depuis un fichier : lit le fichier, puis appelle
+    /// [`Scenario::analyser`] avec le dossier du fichier.
+    ///
+    /// Les contrôles sont **structurels** seulement ; appeler [`Scenario::verifier`] pour
+    /// les contrôles sémantiques. Les erreurs de `analyser` reçoivent le `chemin` du fichier.
     ///
     /// # Erreurs
     ///
     /// [`ErreurScenario::Lecture`], [`ErreurScenario::Yaml`] ou
-    /// [`ErreurScenario::Invalide`] (voir [`Scenario::verifier`]).
+    /// [`ErreurScenario::Invalide`] (avec `chemin: Some(fichier)`).
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -309,9 +356,16 @@ impl Scenario {
 
     /// Analyse le texte d'un scénario ; `dossier` sert de base aux chemins relatifs.
     ///
+    /// Contrôles **structurels** : YAML valide ; `version == 1` ; `nom` conforme à
+    /// `[a-z0-9_]+` ; `exigences` non vide ; chaque étape a exactement **une** clé d'action,
+    /// connue ; chaque cible a un `type` connu. Aucun accès au disque, au réseau ni à
+    /// l'environnement.
+    ///
     /// # Erreurs
     ///
-    /// [`ErreurScenario::Yaml`] ou [`ErreurScenario::Invalide`].
+    /// [`ErreurScenario::Yaml`] pour du YAML illisible (`chemin: None`), ou
+    /// [`ErreurScenario::Invalide`] avec `chemin: None` et la liste complète des problèmes
+    /// structurels.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -323,11 +377,14 @@ impl Scenario {
         unimplemented!()
     }
 
-    /// Contrôle statique, sans réseau ni environnement.
+    /// Contrôle **sémantique** d'un scénario structurellement valide, sans réseau ni
+    /// environnement.
     ///
-    /// Vérifie : noms d'étapes uniques, cibles connues, captures utilisées après leur
-    /// création (`capture:...`), fichiers présents, identifiants d'exigence bien formés, mots
-    /// de passe en `${...}`, programme `nos-*`.
+    /// Vérifie : noms d'étapes uniques ; `cible` présente et connue pour les actions
+    /// réseau ; sessions utilisées après leur `connecter` ; captures (`capture:...`)
+    /// utilisées après l'étape qui les écrit ; fichiers référencés présents (hors
+    /// `capture:`) ; identifiants d'exigence bien formés ; mots de passe en `${...}` ;
+    /// programme `nos-*`. Un scénario sans problème donne une liste vide.
     ///
     /// ```no_run
     /// # fn f(scenario: &nos_testkit::scenario::Scenario) {
@@ -364,8 +421,9 @@ impl Scenario {
     /// # Erreurs
     ///
     /// [`ErreurScenario::VariableManquante`] (variable absente de `variables` et de
-    /// l'environnement) ou [`ErreurScenario::Execution`] (cible injoignable...). Une attente
-    /// non satisfaite n'est pas une erreur : elle est dans le rapport.
+    /// `options.environnement`), [`ErreurScenario::Execution`] (cible injoignable...) ou
+    /// [`ErreurScenario::Ecriture`] (capture impossible à écrire). Une attente non
+    /// satisfaite n'est pas une erreur : elle est dans le rapport.
     ///
     /// ```no_run
     /// use nos_testkit::scenario::{OptionsExecution, Scenario};
@@ -397,13 +455,13 @@ pub struct OptionsExecution {
 impl OptionsExecution {
     /// Options construites depuis l'environnement du processus.
     ///
-    /// `environnement` reçoit les variables du processus, `dossier_captures` vaut
-    /// `NOS_CAPTURES` ou, à défaut, `target/captures`.
+    /// `environnement` reçoit toutes les variables du processus, `dossier_captures` vaut
+    /// `NOS_CAPTURES` ou, à défaut, `target/captures`, `dossier_binaires` vaut `None`.
     ///
     /// ```no_run
     /// use nos_testkit::scenario::OptionsExecution;
     /// let options = OptionsExecution::depuis_environnement();
-    /// assert!(options.dossier_binaires.is_none() || options.dossier_binaires.is_some());
+    /// assert!(options.environnement.contains_key("PATH"));
     /// ```
     pub fn depuis_environnement() -> OptionsExecution {
         unimplemented!()
@@ -444,7 +502,9 @@ pub struct RapportScenario {
 }
 
 impl RapportScenario {
-    /// Rapport en YAML.
+    /// Rapport en YAML. Clés fixées : `nom`, `reussi` (booléen) et `etapes`, liste de
+    /// `{nom, statut, duree_ms}` avec `statut` = `reussie` | `echouee` | `non_executee` ;
+    /// une étape `echouee` a en plus la clé `message` (le texte de l'échec).
     ///
     /// ```no_run
     /// # fn f(rapport: &nos_testkit::scenario::RapportScenario) {
@@ -458,9 +518,16 @@ impl RapportScenario {
 
 /// Code de sortie de `nos-scenario` pour un ensemble de résultats.
 ///
-/// 0 : tout a réussi ; 1 : au moins une attente non satisfaite ; 2 : au moins un fichier
-/// invalide ; 3 : au moins une erreur d'exécution (cible injoignable, variable manquante).
-/// Le plus grand code l'emporte.
+/// Code de chaque résultat, le plus grand l'emporte :
+///
+/// | Résultat | Code |
+/// |---|---|
+/// | `Ok(rapport)` avec `reussi == true` | 0 |
+/// | `Ok(rapport)` avec `reussi == false` (attente non satisfaite) | 1 |
+/// | `Err(Lecture)`, `Err(Yaml)`, `Err(Invalide)` (fichier invalide) | 2 |
+/// | `Err(VariableManquante)`, `Err(Execution)`, `Err(Ecriture)` | 3 |
+///
+/// Une liste vide donne 0.
 ///
 /// ```no_run
 /// use nos_testkit::scenario::code_sortie;
@@ -481,19 +548,27 @@ pub enum ErreurScenario {
         /// Cause.
         raison: String,
     },
-    /// Le YAML est invalide.
-    #[error("YAML invalide dans {chemin:?} : {message}")]
-    Yaml {
-        /// Le fichier concerné.
+    /// Un fichier ou un dossier n'a pas pu être écrit (captures).
+    #[error("écriture de {chemin:?} impossible : {raison}")]
+    Ecriture {
+        /// Le chemin concerné.
         chemin: PathBuf,
+        /// Cause.
+        raison: String,
+    },
+    /// Le YAML est invalide.
+    #[error("YAML invalide (fichier {chemin:?}) : {message}")]
+    Yaml {
+        /// Le fichier concerné (`None` : texte sans fichier).
+        chemin: Option<PathBuf>,
         /// Message de l'analyseur YAML.
         message: String,
     },
     /// Le scénario est lisible mais invalide.
-    #[error("scénario invalide : {chemin:?} ({} problème(s))", .problemes.len())]
+    #[error("scénario invalide (fichier {chemin:?}) : {} problème(s)", .problemes.len())]
     Invalide {
-        /// Le fichier concerné.
-        chemin: PathBuf,
+        /// Le fichier concerné (`None` : texte sans fichier).
+        chemin: Option<PathBuf>,
         /// Les problèmes trouvés.
         problemes: Vec<Probleme>,
     },

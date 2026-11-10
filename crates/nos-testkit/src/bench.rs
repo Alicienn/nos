@@ -65,7 +65,8 @@ pub fn charger_objectifs(_chemin: &Path) -> Result<Vec<Objectif>, ErreurBench> {
 /// Une mesure : plusieurs échantillons d'une même grandeur.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesure {
-    /// Identifiant de la mesure.
+    /// Identifiant de la mesure, **unique** dans un fichier de résultats (c'est la clé de
+    /// `detecter_reculs`, `etat_objectifs` et du tri de `ecrire`).
     pub id: String,
     /// Unité.
     pub unite: String,
@@ -98,9 +99,12 @@ impl Mesure {
 pub struct ResultatsMesures {
     /// Profil mesuré.
     pub profil: Profil,
-    /// Identifiant de la machine.
+    /// Identifiant de la machine : fourni par `nos-bench` (option `--machine`, sinon le nom
+    /// d'hôte lu dans `/etc/hostname`, sinon `inconnue`). Deux résultats ne sont
+    /// comparables que si ce texte est identique.
     pub machine: String,
-    /// Commit mesuré.
+    /// Commit mesuré : fourni par `nos-bench` (option `--commit`, sinon la sortie de
+    /// `git rev-parse HEAD`, sinon `inconnu`). Informatif, jamais comparé.
     pub commit: String,
     /// Mesures.
     pub mesures: Vec<Mesure>,
@@ -127,7 +131,7 @@ impl ResultatsMesures {
     ///
     /// # Erreurs
     ///
-    /// [`ErreurBench::Lecture`] si le fichier ne peut pas être écrit.
+    /// [`ErreurBench::Ecriture`] si le fichier ne peut pas être écrit.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -145,6 +149,11 @@ impl ResultatsMesures {
 /// Positif = moins bien. `(nouvelle - reference) / reference` pour `PlusPetitMeilleur`,
 /// `(reference - nouvelle) / reference` pour `PlusGrandMeilleur`.
 ///
+/// Quand `reference` vaut 0, le quotient n'est pas défini : le résultat est `+infini` si la
+/// nouvelle valeur est moins bonne que 0, `0.0` si elle est égale, `-infini` si elle est
+/// meilleure. Un argument `NaN` donne `NaN`. Dans `detecter_reculs`, un écart `NaN` n'est
+/// jamais un recul (la comparaison `> seuil` est fausse).
+///
 /// ```no_run
 /// use nos_testkit::bench::{ecart_relatif, SensMesure};
 /// let ecart = ecart_relatif(100.0, 110.0, SensMesure::PlusPetitMeilleur);
@@ -157,7 +166,7 @@ pub fn ecart_relatif(_reference: f64, _nouvelle: f64, _sens: SensMesure) -> f64 
 /// Un recul détecté.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recul {
-    /// Identifiant de la mesure.
+    /// `id` de la mesure (identifiant unique de [`Mesure`]).
     pub mesure: String,
     /// Médiane de la référence.
     pub reference: f64,
@@ -275,7 +284,10 @@ pub enum EtatObjectif {
 
 /// État de chaque objectif d'après des résultats, dans l'ordre des objectifs.
 ///
-/// Sortie : paires (`id` de l'objectif, état).
+/// Sortie : paires (`id` de l'objectif, état). La mesure d'un objectif est la [`Mesure`]
+/// dont l'`id` (identifiant unique) vaut `Objectif.mesure` ; son état se juge sur la
+/// médiane : `Atteint` si elle respecte `seuil` selon `Objectif.sens` (égalité comprise),
+/// `NonAtteint` sinon, `NonMesure` si la mesure est absente ou sans échantillon.
 ///
 /// ```no_run
 /// use nos_testkit::bench::{etat_objectifs, Objectif, ResultatsMesures};
@@ -293,9 +305,17 @@ pub fn etat_objectifs(
 /// Erreur du module de mesures.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ErreurBench {
-    /// Un fichier n'a pas pu être lu ou écrit.
+    /// Un fichier n'a pas pu être lu.
     #[error("lecture de {chemin:?} impossible : {raison}")]
     Lecture {
+        /// Le chemin concerné.
+        chemin: PathBuf,
+        /// Cause.
+        raison: String,
+    },
+    /// Un fichier n'a pas pu être écrit.
+    #[error("écriture de {chemin:?} impossible : {raison}")]
+    Ecriture {
         /// Le chemin concerné.
         chemin: PathBuf,
         /// Cause.

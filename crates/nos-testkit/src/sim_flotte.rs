@@ -13,7 +13,9 @@ use crate::sim_netconf::{ConfigSimulateur, ErreurSimulateur, PoigneeSimulateur};
 /// Les équipements s'appellent `<prefixe_nom><index sur 5 chiffres>`, l'index commençant à 1
 /// (`sim-00001`). Avec `port_base` à 0, le système choisit les ports ; sinon l'équipement
 /// d'index `i` écoute sur `port_base + i - 1`.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Pas de `PartialEq` : le gabarit contient une clé d'hôte opaque.
+#[derive(Debug, Clone)]
 pub struct ConfigFlotte {
     /// Début du nom de chaque équipement.
     pub prefixe_nom: String,
@@ -37,13 +39,17 @@ pub struct Flotte;
 impl Flotte {
     /// Démarre tous les équipements d'une flotte.
     ///
-    /// Règle de mémoire : une seule clé d'hôte et une seule configuration initiale sont
-    /// partagées par toute la flotte, copiées seulement quand un équipement la modifie.
+    /// Règle de mémoire : une seule clé d'hôte (`CleHote::Partagee`, générée ou chargée une
+    /// fois si le gabarit dit `Generee` ou `Fichier`) et une seule configuration initiale
+    /// (`Arc<NoeudXml>` du gabarit, partagée par tous les magasins) sont communes à toute la
+    /// flotte ; la configuration n'est copiée que lorsqu'un équipement la modifie.
     ///
     /// # Erreurs
     ///
-    /// [`ErreurSimulateur`] dès qu'un équipement ne démarre pas ; ceux déjà démarrés sont
-    /// arrêtés.
+    /// - [`ErreurSimulateur::Configuration`] si `nombre == 0` ou si `port_base != 0` et que
+    ///   `port_base + nombre - 1` dépasse 65535 (rien n'est démarré) ;
+    /// - l'[`ErreurSimulateur`] du premier équipement qui ne démarre pas (port occupé...) ;
+    ///   ceux déjà démarrés sont arrêtés.
     ///
     /// ```no_run
     /// use std::collections::BTreeMap;
