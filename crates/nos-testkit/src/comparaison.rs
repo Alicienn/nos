@@ -1,5 +1,5 @@
 //!
-//! Contrat de WP018. Tous les corps sont `unimplemented!()` ici.
+//! Implémentation de WP018 (contrat WP014, précisions du §14).
 //!
 //! Dossier de capture (format fixé) :
 //!
@@ -28,14 +28,26 @@
 //! - Pour les échanges, le `chemin` commence par `#<rang du message>` (à partir de 1, parmi
 //!   les messages comparés), par exemple `#3/get-config`.
 //! - Un équipement présent d'un seul côté donne une différence au chemin `/`.
+//!
+//! # Choix de mise en oeuvre
+//!
+//! - Un attribut qui diffère a pour chemin celui de son élément suivi de `/@nom`.
+//! - Pour les échanges, une règle `ignorer` s'applique au chemin **sans** le segment
+//!   `#<rang>` (donc `/edit-config/...`).
+//! - Sous une liste ordonnée, seuls les enfants directs du nœud désigné gardent leur ordre.
+//! - Un message d'échange dont le XML est illisible est comparé comme un texte brut (aucune
+//!   erreur, aucun `panic!`).
 
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use thiserror::Error;
+use yaml_serde::{Mapping, Value};
 
-use crate::sim_netconf::MessageJournal;
-use crate::sim_store::{ErreurXml, NoeudXml};
+use crate::sim_netconf::{MessageJournal, Sens, journal_depuis_yaml, journal_vers_yaml};
+use crate::sim_store::{ErreurXml, EtapeSelecteur, NoeudXml, Selecteur};
 
 /// Aspect comparé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -81,12 +93,41 @@ impl Default for ReglesComparaison {
     /// assert_eq!(regles.attributs_ignores, vec!["message-id".to_string()]);
     /// ```
     fn default() -> ReglesComparaison {
-        unimplemented!()
+        ReglesComparaison {
+            ignorer: Vec::new(),
+            listes_ordonnees: Vec::new(),
+            attributs_ignores: vec!["message-id".to_string()],
+            operations_ignorees: Vec::new(),
+        }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegleBrute {
+    chemin: String,
+    #[serde(default)]
+    raison: String,
+    #[serde(default)]
+    decision: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReglesBrutes {
+    #[serde(default)]
+    ignorer: Vec<RegleBrute>,
+    #[serde(default)]
+    listes_ordonnees: Vec<String>,
+    attributs_ignores: Option<Vec<String>>,
+    #[serde(default)]
+    operations_ignorees: Vec<String>,
 }
 
 impl ReglesComparaison {
     /// Lit des règles au format YAML.
+    ///
+    /// Une clé absente prend sa valeur par défaut (`attributs_ignores` : `message-id`).
     ///
     /// # Erreurs
     ///
@@ -98,9 +139,205 @@ impl ReglesComparaison {
     /// let yaml = "ignorer:\n  - chemin: /data/horodatage\n    raison: varie\n    decision: accepte\n";
     /// assert!(ReglesComparaison::depuis_yaml(yaml).is_ok());
     /// ```
-    pub fn depuis_yaml(_texte: &str) -> Result<ReglesComparaison, ErreurComparaison> {
-        unimplemented!()
+    pub fn depuis_yaml(texte: &str) -> Result<ReglesComparaison, ErreurComparaison> {
+        let erreur = |message: String| ErreurComparaison::Regles { message };
+        let brutes: Option<ReglesBrutes> =
+            yaml_serde::from_str(texte).map_err(|e| erreur(e.to_string()))?;
+        let Some(brutes) = brutes else {
+            return Ok(ReglesComparaison::default());
+        };
+        let mut ignorer = Vec::with_capacity(brutes.ignorer.len());
+        for regle in brutes.ignorer {
+            if let Err(e) = Selecteur::analyser(&regle.chemin) {
+                return Err(erreur(format!(
+                    "chemin « {} » invalide : {e}",
+                    regle.chemin
+                )));
+            }
+            if regle.raison.trim().is_empty() {
+                return Err(erreur(format!(
+                    "la règle « {} » n'a pas de raison",
+                    regle.chemin
+                )));
+            }
+            if regle.decision.trim().is_empty() {
+                return Err(erreur(format!(
+                    "la règle « {} » n'a pas de décision",
+                    regle.chemin
+                )));
+            }
+            ignorer.push(RegleIgnorer {
+                chemin: regle.chemin,
+                raison: regle.raison,
+                decision: regle.decision,
+            });
+        }
+        for chemin in &brutes.listes_ordonnees {
+            if let Err(e) = Selecteur::analyser(chemin) {
+                return Err(erreur(format!(
+                    "liste ordonnée « {chemin} » invalide : {e}"
+                )));
+            }
+        }
+        Ok(ReglesComparaison {
+            ignorer,
+            listes_ordonnees: brutes.listes_ordonnees,
+            attributs_ignores: brutes
+                .attributs_ignores
+                .unwrap_or_else(|| ReglesComparaison::default().attributs_ignores),
+            operations_ignorees: brutes.operations_ignorees,
+        })
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Règles préparées et canonicalisation
+// ---------------------------------------------------------------------------------------
+
+/// Règles analysées une fois pour toutes (les sélecteurs invalides sont écartés).
+struct Compilees {
+    ignorer: Vec<(Selecteur, String)>,
+    ordonnees: Vec<Selecteur>,
+    attributs: Vec<String>,
+    operations: Vec<String>,
+}
+
+impl Compilees {
+    fn depuis(regles: &ReglesComparaison) -> Compilees {
+        Compilees {
+            ignorer: regles
+                .ignorer
+                .iter()
+                .filter_map(|r| {
+                    Selecteur::analyser(&r.chemin)
+                        .ok()
+                        .map(|s| (s, r.raison.clone()))
+                })
+                .collect(),
+            ordonnees: regles
+                .listes_ordonnees
+                .iter()
+                .filter_map(|c| Selecteur::analyser(c).ok())
+                .collect(),
+            attributs: regles.attributs_ignores.clone(),
+            operations: regles.operations_ignorees.clone(),
+        }
+    }
+
+    /// Normalise sans trier les frères (l'ordre du document est gardé).
+    fn normaliser(&self, noeud: &NoeudXml) -> NoeudXml {
+        let actifs: Vec<usize> = (0..self.ordonnees.len()).collect();
+        canoniser(noeud, self, &actifs, 0, false)
+    }
+
+    fn etapes_actives(
+        &self,
+        actifs: &[usize],
+        profondeur: usize,
+        enfants: &[&NoeudXml],
+    ) -> Vec<usize> {
+        actifs
+            .iter()
+            .copied()
+            .filter(|&i| {
+                self.ordonnees
+                    .get(i)
+                    .and_then(|s| s.etapes.get(profondeur))
+                    .is_some_and(|etape| enfants.iter().any(|c| correspond(etape, c)))
+            })
+            .collect()
+    }
+
+    fn est_ordonnee(&self, actifs: &[usize], profondeur: usize) -> bool {
+        actifs.iter().any(|&i| {
+            self.ordonnees
+                .get(i)
+                .is_some_and(|s| s.etapes.len() == profondeur)
+        })
+    }
+}
+
+/// Une étape de sélecteur désigne-t-elle ce nœud ?
+fn correspond(etape: &EtapeSelecteur, noeud: &NoeudXml) -> bool {
+    noeud.nom == etape.nom
+        && etape.predicat.as_ref().is_none_or(|(cle, valeur)| {
+            noeud.enfants.iter().any(|c| {
+                c.nom == *cle && c.texte.as_deref().map(str::trim) == Some(valeur.as_str())
+            })
+        })
+}
+
+fn canoniser(
+    noeud: &NoeudXml,
+    regles: &Compilees,
+    actifs: &[usize],
+    profondeur: usize,
+    trier: bool,
+) -> NoeudXml {
+    let ordonnee = regles.est_ordonnee(actifs, profondeur);
+    let mut enfants: Vec<NoeudXml> = noeud
+        .enfants
+        .iter()
+        .map(|c| {
+            let suivants = regles.etapes_actives(actifs, profondeur, &[c]);
+            canoniser(c, regles, &suivants, profondeur + 1, trier)
+        })
+        .collect();
+    if trier && !ordonnee {
+        enfants.sort_by(comparer_noeuds);
+    }
+    let mut attributs: Vec<_> = noeud
+        .attributs
+        .iter()
+        .filter(|a| !regles.attributs.contains(&a.nom))
+        .cloned()
+        .collect();
+    attributs.sort_by(|x, y| {
+        (&x.espace_noms, &x.nom, &x.valeur).cmp(&(&y.espace_noms, &y.nom, &y.valeur))
+    });
+    NoeudXml {
+        espace_noms: noeud.espace_noms.clone(),
+        nom: noeud.nom.clone(),
+        attributs,
+        enfants,
+        texte: texte_propre(noeud),
+    }
+}
+
+fn texte_propre(noeud: &NoeudXml) -> Option<String> {
+    noeud
+        .texte
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// Ordre total sur des nœuds déjà canoniques.
+fn comparer_noeuds(a: &NoeudXml, b: &NoeudXml) -> Ordering {
+    a.espace_noms
+        .cmp(&b.espace_noms)
+        .then_with(|| a.nom.cmp(&b.nom))
+        .then_with(|| {
+            a.attributs
+                .iter()
+                .map(|x| (&x.espace_noms, &x.nom, &x.valeur))
+                .cmp(
+                    b.attributs
+                        .iter()
+                        .map(|x| (&x.espace_noms, &x.nom, &x.valeur)),
+                )
+        })
+        .then_with(|| a.texte.cmp(&b.texte))
+        .then_with(|| {
+            for (x, y) in a.enfants.iter().zip(&b.enfants) {
+                let ordre = comparer_noeuds(x, y);
+                if ordre != Ordering::Equal {
+                    return ordre;
+                }
+            }
+            a.enfants.len().cmp(&b.enfants.len())
+        })
 }
 
 /// Met un arbre sous forme canonique, pour comparer sans faux écarts.
@@ -115,9 +352,15 @@ impl ReglesComparaison {
 /// let canonique = canonicaliser(&NoeudXml::element(None, "a"), &ReglesComparaison::default());
 /// assert_eq!(canonique.nom, "a");
 /// ```
-pub fn canonicaliser(_noeud: &NoeudXml, _regles: &ReglesComparaison) -> NoeudXml {
-    unimplemented!()
+pub fn canonicaliser(noeud: &NoeudXml, regles: &ReglesComparaison) -> NoeudXml {
+    let compilees = Compilees::depuis(regles);
+    let actifs: Vec<usize> = (0..compilees.ordonnees.len()).collect();
+    canoniser(noeud, &compilees, &actifs, 0, true)
 }
+
+// ---------------------------------------------------------------------------------------
+// Différences
+// ---------------------------------------------------------------------------------------
 
 /// Côté d'une comparaison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +409,407 @@ pub struct Difference {
     pub nature: Nature,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Predicat {
+    Cle(String, String),
+    Rang(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Segment {
+    nom: String,
+    predicat: Option<Predicat>,
+}
+
+fn formater_chemin(prefixe: &str, segments: &[Segment]) -> String {
+    if segments.is_empty() {
+        return if prefixe.is_empty() {
+            "/".to_string()
+        } else {
+            prefixe.to_string()
+        };
+    }
+    let mut sortie = prefixe.to_string();
+    for segment in segments {
+        sortie.push('/');
+        sortie.push_str(&segment.nom);
+        match &segment.predicat {
+            None => {}
+            Some(Predicat::Cle(cle, valeur)) => {
+                sortie.push_str(&format!("[{cle}='{valeur}']"));
+            }
+            Some(Predicat::Rang(rang)) => sortie.push_str(&format!("[{rang}]")),
+        }
+    }
+    sortie
+}
+
+/// Un sélecteur de règle couvre-t-il ce chemin (lui-même ou un ancêtre) ?
+fn couvre(selecteur: &Selecteur, segments: &[Segment]) -> bool {
+    selecteur.etapes.len() <= segments.len()
+        && selecteur
+            .etapes
+            .iter()
+            .zip(segments)
+            .all(|(etape, segment)| {
+                etape.nom == segment.nom
+                    && match (&etape.predicat, &segment.predicat) {
+                        (None, _) => true,
+                        (Some((cle, valeur)), Some(Predicat::Cle(c, v))) => cle == c && valeur == v,
+                        (Some(_), _) => false,
+                    }
+            })
+}
+
+fn nom_qualifie(noeud: &NoeudXml) -> String {
+    match &noeud.espace_noms {
+        Some(espace) => format!("{{{espace}}}{}", noeud.nom),
+        None => noeud.nom.clone(),
+    }
+}
+
+/// Moteur de comparaison de deux arbres déjà normalisés.
+struct Moteur<'a> {
+    aspect: Aspect,
+    equipement: &'a str,
+    regles: &'a Compilees,
+    prefixe: String,
+    chemin: Vec<Segment>,
+    differences: Vec<Difference>,
+    ignorees: Vec<(Difference, String)>,
+}
+
+type Entree<'x> = (usize, &'x NoeudXml);
+type Cle<'x> = (&'x str, &'x str);
+
+/// Entrées appariées par rang, regroupées par clé.
+#[derive(Default)]
+struct RangGroupes<'x> {
+    index: HashMap<Option<Cle<'x>>, usize>,
+    groupes: Vec<(Vec<Entree<'x>>, Vec<Entree<'x>>)>,
+}
+
+impl<'x> RangGroupes<'x> {
+    fn ajouter(&mut self, cle: Option<Cle<'x>>, entree: Entree<'x>, cote_a: bool) {
+        let i = match self.index.get(&cle) {
+            Some(&i) => i,
+            None => {
+                self.groupes.push((Vec::new(), Vec::new()));
+                self.index.insert(cle, self.groupes.len() - 1);
+                self.groupes.len() - 1
+            }
+        };
+        if let Some((ga, gb)) = self.groupes.get_mut(i) {
+            if cote_a {
+                ga.push(entree);
+            } else {
+                gb.push(entree);
+            }
+        }
+    }
+}
+
+struct Groupe<'x> {
+    nom: &'x str,
+    a: Vec<Entree<'x>>,
+    b: Vec<Entree<'x>>,
+}
+
+fn cle_de(noeud: &NoeudXml) -> Option<Cle<'_>> {
+    noeud
+        .enfants
+        .iter()
+        .find(|c| c.enfants.is_empty())
+        .map(|c| (c.nom.as_str(), c.texte.as_deref().unwrap_or("")))
+}
+
+impl<'a> Moteur<'a> {
+    fn nouveau(aspect: Aspect, equipement: &'a str, regles: &'a Compilees) -> Moteur<'a> {
+        Moteur {
+            aspect,
+            equipement,
+            regles,
+            prefixe: String::new(),
+            chemin: Vec::new(),
+            differences: Vec::new(),
+            ignorees: Vec::new(),
+        }
+    }
+
+    fn emettre(&mut self, nature: Nature) {
+        let difference = Difference {
+            aspect: self.aspect,
+            equipement: self.equipement.to_string(),
+            chemin: formater_chemin(&self.prefixe, &self.chemin),
+            nature,
+        };
+        let raison = self
+            .regles
+            .ignorer
+            .iter()
+            .find(|(selecteur, _)| couvre(selecteur, &self.chemin))
+            .map(|(_, raison)| raison.clone());
+        match raison {
+            Some(raison) => self.ignorees.push((difference, raison)),
+            None => self.differences.push(difference),
+        }
+    }
+
+    fn avec_segment(&mut self, nom: &str, predicat: Option<Predicat>, nature: Nature) {
+        self.chemin.push(Segment {
+            nom: nom.to_string(),
+            predicat,
+        });
+        self.emettre(nature);
+        self.chemin.pop();
+    }
+
+    fn racine(&mut self, a: &NoeudXml, b: &NoeudXml) {
+        if a.nom != b.nom || a.espace_noms != b.espace_noms {
+            self.emettre(Nature::ValeurDifferente {
+                a: nom_qualifie(a),
+                b: nom_qualifie(b),
+            });
+            return;
+        }
+        let actifs: Vec<usize> = (0..self.regles.ordonnees.len()).collect();
+        self.noeud(a, b, &actifs, 0);
+    }
+
+    fn noeud(&mut self, a: &NoeudXml, b: &NoeudXml, actifs: &[usize], profondeur: usize) {
+        self.attributs(a, b);
+        let (ta, tb) = (
+            a.texte.as_deref().unwrap_or(""),
+            b.texte.as_deref().unwrap_or(""),
+        );
+        if ta != tb {
+            self.emettre(Nature::ValeurDifferente {
+                a: ta.to_string(),
+                b: tb.to_string(),
+            });
+        }
+        self.enfants(a, b, actifs, profondeur);
+    }
+
+    fn attributs(&mut self, a: &NoeudXml, b: &NoeudXml) {
+        for x in &a.attributs {
+            let autre = b
+                .attributs
+                .iter()
+                .find(|y| y.nom == x.nom && y.espace_noms == x.espace_noms);
+            let nom = format!("@{}", x.nom);
+            match autre {
+                Some(y) if y.valeur == x.valeur => {}
+                Some(y) => self.avec_segment(
+                    &nom,
+                    None,
+                    Nature::ValeurDifferente {
+                        a: x.valeur.clone(),
+                        b: y.valeur.clone(),
+                    },
+                ),
+                None => self.avec_segment(&nom, None, Nature::AbsentDansB),
+            }
+        }
+        for y in &b.attributs {
+            if !a
+                .attributs
+                .iter()
+                .any(|x| x.nom == y.nom && x.espace_noms == y.espace_noms)
+            {
+                self.avec_segment(&format!("@{}", y.nom), None, Nature::AbsentDansA);
+            }
+        }
+    }
+
+    fn enfants(&mut self, a: &NoeudXml, b: &NoeudXml, actifs: &[usize], profondeur: usize) {
+        let mut index: HashMap<(Option<&str>, &str), usize> = HashMap::new();
+        let mut groupes: Vec<Groupe<'_>> = Vec::new();
+        for (cote_a, enfants) in [(true, &a.enfants), (false, &b.enfants)] {
+            for (i, enfant) in enfants.iter().enumerate() {
+                let cle = (enfant.espace_noms.as_deref(), enfant.nom.as_str());
+                let rang = *index.entry(cle).or_insert_with(|| {
+                    groupes.push(Groupe {
+                        nom: enfant.nom.as_str(),
+                        a: Vec::new(),
+                        b: Vec::new(),
+                    });
+                    groupes.len() - 1
+                });
+                if let Some(groupe) = groupes.get_mut(rang) {
+                    if cote_a {
+                        groupe.a.push((i, enfant));
+                    } else {
+                        groupe.b.push((i, enfant));
+                    }
+                }
+            }
+        }
+        let mut paires: Vec<(usize, usize)> = Vec::new();
+        for groupe in &groupes {
+            self.groupe(groupe, actifs, profondeur, &mut paires);
+        }
+        if self.regles.est_ordonnee(actifs, profondeur) && !ordre_conserve(&mut paires) {
+            self.emettre(Nature::OrdreDifferent);
+        }
+    }
+
+    fn groupe(
+        &mut self,
+        groupe: &Groupe<'_>,
+        actifs: &[usize],
+        profondeur: usize,
+        paires: &mut Vec<(usize, usize)>,
+    ) {
+        let nom = groupe.nom;
+        if groupe.a.len() < 2 && groupe.b.len() < 2 {
+            self.traiter(
+                nom,
+                None,
+                groupe.a.first(),
+                groupe.b.first(),
+                actifs,
+                profondeur,
+                paires,
+            );
+            return;
+        }
+        // Clés dupliquées d'un côté ou de l'autre : appariées par rang.
+        let mut comptes: HashMap<Cle<'_>, (usize, usize)> = HashMap::new();
+        for (_, x) in &groupe.a {
+            if let Some(cle) = cle_de(x) {
+                comptes.entry(cle).or_default().0 += 1;
+            }
+        }
+        for (_, y) in &groupe.b {
+            if let Some(cle) = cle_de(y) {
+                comptes.entry(cle).or_default().1 += 1;
+            }
+        }
+        let unique = |cle: &Cle<'_>| comptes.get(cle).is_some_and(|&(ca, cb)| ca <= 1 && cb <= 1);
+        let mut b_par_cle: HashMap<Cle<'_>, Entree<'_>> = HashMap::new();
+        for entree in &groupe.b {
+            if let Some(cle) = cle_de(entree.1).filter(|c| unique(c)) {
+                b_par_cle.insert(cle, *entree);
+            }
+        }
+        let mut utilisees: HashSet<Cle<'_>> = HashSet::new();
+        let mut rangs = RangGroupes::default();
+        for entree in &groupe.a {
+            match cle_de(entree.1) {
+                Some(cle) if unique(&cle) => {
+                    let predicat = Some(Predicat::Cle(cle.0.to_string(), cle.1.to_string()));
+                    let autre = b_par_cle.get(&cle);
+                    if autre.is_some() {
+                        utilisees.insert(cle);
+                    }
+                    self.traiter(
+                        nom,
+                        predicat,
+                        Some(entree),
+                        autre,
+                        actifs,
+                        profondeur,
+                        paires,
+                    );
+                }
+                cle => rangs.ajouter(cle, *entree, true),
+            }
+        }
+        for entree in &groupe.b {
+            match cle_de(entree.1) {
+                Some(cle) if unique(&cle) => {
+                    if !utilisees.contains(&cle) {
+                        let predicat = Some(Predicat::Cle(cle.0.to_string(), cle.1.to_string()));
+                        self.traiter(
+                            nom,
+                            predicat,
+                            None,
+                            Some(entree),
+                            actifs,
+                            profondeur,
+                            paires,
+                        );
+                    }
+                }
+                cle => rangs.ajouter(cle, *entree, false),
+            }
+        }
+        for (mut ga, mut gb) in rangs.groupes {
+            trier_canonique(&mut ga);
+            trier_canonique(&mut gb);
+            for rang in 0..ga.len().max(gb.len()) {
+                let predicat = Some(Predicat::Rang(rang + 1));
+                self.traiter(
+                    nom,
+                    predicat,
+                    ga.get(rang),
+                    gb.get(rang),
+                    actifs,
+                    profondeur,
+                    paires,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn traiter(
+        &mut self,
+        nom: &str,
+        predicat: Option<Predicat>,
+        a: Option<&Entree<'_>>,
+        b: Option<&Entree<'_>>,
+        actifs: &[usize],
+        profondeur: usize,
+        paires: &mut Vec<(usize, usize)>,
+    ) {
+        match (a, b) {
+            (Some(&(ia, x)), Some(&(ib, y))) => {
+                paires.push((ia, ib));
+                self.chemin.push(Segment {
+                    nom: nom.to_string(),
+                    predicat,
+                });
+                let suivants = self.regles.etapes_actives(actifs, profondeur, &[x, y]);
+                self.noeud(x, y, &suivants, profondeur + 1);
+                self.chemin.pop();
+            }
+            (Some(_), None) => self.avec_segment(nom, predicat, Nature::AbsentDansB),
+            (None, Some(_)) => self.avec_segment(nom, predicat, Nature::AbsentDansA),
+            (None, None) => {}
+        }
+    }
+}
+
+/// Trie des entrées par la forme canonique de leur sous-arbre.
+fn trier_canonique(entrees: &mut Vec<Entree<'_>>) {
+    if entrees.len() < 2 {
+        return;
+    }
+    let vide = Compilees {
+        ignorer: Vec::new(),
+        ordonnees: Vec::new(),
+        attributs: Vec::new(),
+        operations: Vec::new(),
+    };
+    let mut avec_forme: Vec<(NoeudXml, Entree<'_>)> = entrees
+        .iter()
+        .map(|e| (canoniser(e.1, &vide, &[], 0, true), *e))
+        .collect();
+    avec_forme.sort_by(|x, y| comparer_noeuds(&x.0, &y.0));
+    *entrees = avec_forme.into_iter().map(|(_, e)| e).collect();
+}
+
+/// Les paires gardent-elles le même ordre des deux côtés ?
+fn ordre_conserve(paires: &mut [(usize, usize)]) -> bool {
+    paires.sort_unstable();
+    paires.windows(2).all(|w| match w {
+        [x, y] => x.1 < y.1,
+        _ => true,
+    })
+}
+
 /// Compare deux arbres XML et liste les différences.
 ///
 /// Les deux arbres sont canonicalisés avec `regles` ; les différences couvertes par une
@@ -180,14 +824,22 @@ pub struct Difference {
 /// assert!(comparer_xml(Aspect::Config, "sim-00001", &a, &b, &regles).is_empty());
 /// ```
 pub fn comparer_xml(
-    _aspect: Aspect,
-    _equipement: &str,
-    _a: &NoeudXml,
-    _b: &NoeudXml,
-    _regles: &ReglesComparaison,
+    aspect: Aspect,
+    equipement: &str,
+    a: &NoeudXml,
+    b: &NoeudXml,
+    regles: &ReglesComparaison,
 ) -> Vec<Difference> {
-    unimplemented!()
+    let compilees = Compilees::depuis(regles);
+    let mut moteur = Moteur::nouveau(aspect, equipement, &compilees);
+    let (na, nb) = (compilees.normaliser(a), compilees.normaliser(b));
+    moteur.racine(&na, &nb);
+    moteur.differences
 }
+
+// ---------------------------------------------------------------------------------------
+// Captures
+// ---------------------------------------------------------------------------------------
 
 /// Dossier de capture lu en mémoire.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -198,6 +850,86 @@ pub struct Capture {
     pub plan: BTreeMap<String, NoeudXml>,
     /// Échanges, par équipement.
     pub echanges: BTreeMap<String, Vec<MessageJournal>>,
+}
+
+fn lecture(chemin: &Path, e: &std::io::Error) -> ErreurComparaison {
+    ErreurComparaison::Lecture {
+        chemin: chemin.to_path_buf(),
+        raison: e.to_string(),
+    }
+}
+
+fn ecriture(chemin: &Path, e: &std::io::Error) -> ErreurComparaison {
+    ErreurComparaison::Ecriture {
+        chemin: chemin.to_path_buf(),
+        raison: e.to_string(),
+    }
+}
+
+/// Fichiers `*.<extension>` d'un sous-dossier facultatif, triés, avec leur nom d'équipement.
+fn fichiers_de(
+    dossier: &Path,
+    extension: &str,
+) -> Result<Vec<(String, PathBuf)>, ErreurComparaison> {
+    if !dossier.exists() {
+        return Ok(Vec::new());
+    }
+    let entrees = std::fs::read_dir(dossier).map_err(|e| lecture(dossier, &e))?;
+    let mut trouves = Vec::new();
+    for entree in entrees {
+        let entree = entree.map_err(|e| lecture(dossier, &e))?;
+        let chemin = entree.path();
+        if chemin.extension().and_then(|x| x.to_str()) != Some(extension) || !chemin.is_file() {
+            continue;
+        }
+        if let Some(nom) = chemin.file_stem() {
+            trouves.push((nom.to_string_lossy().into_owned(), chemin));
+        }
+    }
+    trouves.sort();
+    Ok(trouves)
+}
+
+fn lire_texte(fichier: &Path) -> Result<String, ErreurComparaison> {
+    std::fs::read_to_string(fichier).map_err(|e| lecture(fichier, &e))
+}
+
+fn lire_xml(fichier: &Path) -> Result<NoeudXml, ErreurComparaison> {
+    let texte = lire_texte(fichier)?;
+    NoeudXml::analyser(&texte).map_err(|erreur| ErreurComparaison::Xml {
+        chemin: fichier.to_path_buf(),
+        erreur,
+    })
+}
+
+fn creer_dossier(dossier: &Path) -> Result<(), ErreurComparaison> {
+    std::fs::create_dir_all(dossier).map_err(|e| ecriture(dossier, &e))
+}
+
+/// Chemin d'un fichier de capture ; refuse un nom d'équipement qui sortirait du dossier.
+fn fichier_de(
+    dossier: &Path,
+    sous_dossier: &str,
+    equipement: &str,
+    extension: &str,
+) -> Result<PathBuf, ErreurComparaison> {
+    let sous = dossier.join(sous_dossier);
+    let sur = !equipement.is_empty()
+        && equipement != "."
+        && equipement != ".."
+        && !equipement.contains(['/', '\\', ':', '\0']);
+    if !sur {
+        return Err(ErreurComparaison::Ecriture {
+            chemin: sous,
+            raison: format!("nom d'équipement refusé : {equipement:?}"),
+        });
+    }
+    creer_dossier(&sous)?;
+    Ok(sous.join(format!("{equipement}.{extension}")))
+}
+
+fn ecrire_texte(fichier: &Path, texte: &str) -> Result<(), ErreurComparaison> {
+    std::fs::write(fichier, texte).map_err(|e| ecriture(fichier, &e))
 }
 
 impl Capture {
@@ -214,8 +946,29 @@ impl Capture {
     /// let capture = Capture::charger(Path::new("captures/nso"));
     /// assert!(capture.is_ok());
     /// ```
-    pub fn charger(_dossier: &Path) -> Result<Capture, ErreurComparaison> {
-        unimplemented!()
+    pub fn charger(dossier: &Path) -> Result<Capture, ErreurComparaison> {
+        if !dossier.is_dir() {
+            return Err(ErreurComparaison::Lecture {
+                chemin: dossier.to_path_buf(),
+                raison: "dossier introuvable ou illisible".to_string(),
+            });
+        }
+        let mut capture = Capture::default();
+        for (nom, fichier) in fichiers_de(&dossier.join("config"), "xml")? {
+            capture.config.insert(nom, lire_xml(&fichier)?);
+        }
+        for (nom, fichier) in fichiers_de(&dossier.join("plan"), "xml")? {
+            capture.plan.insert(nom, lire_xml(&fichier)?);
+        }
+        for (nom, fichier) in fichiers_de(&dossier.join("echanges"), "yaml")? {
+            let texte = lire_texte(&fichier)?;
+            let journal = journal_depuis_yaml(&texte).map_err(|e| ErreurComparaison::Journal {
+                chemin: fichier.clone(),
+                message: e.to_string(),
+            })?;
+            capture.echanges.insert(nom, journal);
+        }
+        Ok(capture)
     }
 
     /// Écrit la capture dans un dossier (créé si besoin), au format décrit en tête de module.
@@ -230,8 +983,140 @@ impl Capture {
     /// let r = Capture::default().ecrire(Path::new("captures/vide"));
     /// assert!(r.is_ok());
     /// ```
-    pub fn ecrire(&self, _dossier: &Path) -> Result<(), ErreurComparaison> {
-        unimplemented!()
+    pub fn ecrire(&self, dossier: &Path) -> Result<(), ErreurComparaison> {
+        creer_dossier(dossier)?;
+        for (sous_dossier, arbres) in [("config", &self.config), ("plan", &self.plan)] {
+            for (nom, arbre) in arbres {
+                let fichier = fichier_de(dossier, sous_dossier, nom, "xml")?;
+                ecrire_texte(&fichier, &arbre.serialiser_indente())?;
+            }
+        }
+        for (nom, journal) in &self.echanges {
+            let fichier = fichier_de(dossier, "echanges", nom, "yaml")?;
+            ecrire_texte(&fichier, &journal_vers_yaml(journal))?;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Comparaison de captures
+// ---------------------------------------------------------------------------------------
+
+fn un_seul_cote(equipement: &str, aspect: Aspect, nature: Nature) -> Difference {
+    Difference {
+        aspect,
+        equipement: equipement.to_string(),
+        chemin: "/".to_string(),
+        nature,
+    }
+}
+
+fn comparer_arbres(
+    rapport: &mut RapportComparaison,
+    regles: &Compilees,
+    aspect: Aspect,
+    a: &BTreeMap<String, NoeudXml>,
+    b: &BTreeMap<String, NoeudXml>,
+) {
+    let noms: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    for nom in noms {
+        match (a.get(nom), b.get(nom)) {
+            (Some(x), Some(y)) => {
+                let mut moteur = Moteur::nouveau(aspect, nom, regles);
+                moteur.racine(&regles.normaliser(x), &regles.normaliser(y));
+                rapport.differences.extend(moteur.differences);
+                rapport.ignorees.extend(moteur.ignorees);
+            }
+            (Some(_), None) => {
+                rapport
+                    .differences
+                    .push(un_seul_cote(nom, aspect, Nature::AbsentDansB))
+            }
+            (None, Some(_)) => {
+                rapport
+                    .differences
+                    .push(un_seul_cote(nom, aspect, Nature::AbsentDansA))
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// Messages reçus par l'équipement, sans `<hello>` ni opérations ignorées, normalisés.
+fn messages_comparables(journal: &[MessageJournal], regles: &Compilees) -> Vec<NoeudXml> {
+    let mut messages = Vec::new();
+    for message in journal.iter().filter(|m| m.sens == Sens::Recu) {
+        let noeud = match NoeudXml::analyser(&message.xml) {
+            Ok(noeud) => noeud,
+            Err(_) => NoeudXml::element(None, "message-illisible").avec_texte(&message.xml),
+        };
+        if noeud.nom == "hello" {
+            continue;
+        }
+        let operation_ignoree = noeud.nom == "rpc"
+            && noeud
+                .enfants
+                .first()
+                .is_some_and(|o| regles.operations.contains(&o.nom));
+        if operation_ignoree {
+            continue;
+        }
+        messages.push(regles.normaliser(&noeud));
+    }
+    messages
+}
+
+fn comparer_echanges(
+    rapport: &mut RapportComparaison,
+    regles: &Compilees,
+    a: &Capture,
+    b: &Capture,
+) {
+    let aspect = Aspect::Echanges;
+    let noms: BTreeSet<&String> = a.echanges.keys().chain(b.echanges.keys()).collect();
+    for nom in noms {
+        let (ja, jb) = match (a.echanges.get(nom), b.echanges.get(nom)) {
+            (Some(x), Some(y)) => (x, y),
+            (Some(_), None) => {
+                rapport
+                    .differences
+                    .push(un_seul_cote(nom, aspect, Nature::AbsentDansB));
+                continue;
+            }
+            (None, Some(_)) => {
+                rapport
+                    .differences
+                    .push(un_seul_cote(nom, aspect, Nature::AbsentDansA));
+                continue;
+            }
+            (None, None) => continue,
+        };
+        let (ma, mb) = (
+            messages_comparables(ja, regles),
+            messages_comparables(jb, regles),
+        );
+        let mut moteur = Moteur::nouveau(aspect, nom, regles);
+        for (i, (x, y)) in ma.iter().zip(&mb).enumerate() {
+            moteur.prefixe = format!("#{}", i + 1);
+            moteur.racine(x, y);
+        }
+        let commun = ma.len().min(mb.len());
+        if ma.len() != mb.len() {
+            let cote = if ma.len() > mb.len() {
+                Cote::A
+            } else {
+                Cote::B
+            };
+            moteur.prefixe = format!("#{}", commun + 1);
+            moteur.chemin.clear();
+            moteur.emettre(Nature::MessageEnTrop {
+                cote,
+                index: commun,
+            });
+        }
+        rapport.differences.extend(moteur.differences);
+        rapport.ignorees.extend(moteur.ignorees);
     }
 }
 
@@ -254,13 +1139,38 @@ impl Capture {
 /// assert!(rapport.est_identique());
 /// ```
 pub fn comparer_captures(
-    _a: &Capture,
-    _b: &Capture,
-    _regles: &ReglesComparaison,
-    _aspects: &[Aspect],
+    a: &Capture,
+    b: &Capture,
+    regles: &ReglesComparaison,
+    aspects: &[Aspect],
 ) -> RapportComparaison {
-    unimplemented!()
+    let compilees = Compilees::depuis(regles);
+    let mut demandes: Vec<Aspect> = Vec::new();
+    for aspect in aspects {
+        if !demandes.contains(aspect) {
+            demandes.push(*aspect);
+        }
+    }
+    let mut rapport = RapportComparaison {
+        aspects: demandes.clone(),
+        differences: Vec::new(),
+        ignorees: Vec::new(),
+    };
+    for aspect in demandes {
+        match aspect {
+            Aspect::Config => {
+                comparer_arbres(&mut rapport, &compilees, aspect, &a.config, &b.config);
+            }
+            Aspect::Plan => comparer_arbres(&mut rapport, &compilees, aspect, &a.plan, &b.plan),
+            Aspect::Echanges => comparer_echanges(&mut rapport, &compilees, a, b),
+        }
+    }
+    rapport
 }
+
+// ---------------------------------------------------------------------------------------
+// Rapport
+// ---------------------------------------------------------------------------------------
 
 /// Résultat d'une comparaison de captures.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,6 +1181,80 @@ pub struct RapportComparaison {
     pub differences: Vec<Difference>,
     /// Différences écartées, avec la raison de la règle qui les écarte.
     pub ignorees: Vec<(Difference, String)>,
+}
+
+fn nom_aspect(aspect: Aspect) -> &'static str {
+    match aspect {
+        Aspect::Config => "config",
+        Aspect::Echanges => "echanges",
+        Aspect::Plan => "plan",
+    }
+}
+
+fn nom_cote(cote: Cote) -> &'static str {
+    match cote {
+        Cote::A => "a",
+        Cote::B => "b",
+    }
+}
+
+fn ligne(difference: &Difference) -> String {
+    let detail = match &difference.nature {
+        Nature::AbsentDansA => "présent dans b seulement".to_string(),
+        Nature::AbsentDansB => "présent dans a seulement".to_string(),
+        Nature::ValeurDifferente { a, b } => {
+            format!("valeur différente : a = « {a} », b = « {b} »")
+        }
+        Nature::OrdreDifferent => "ordre différent".to_string(),
+        Nature::MessageEnTrop { cote, index } => {
+            format!("message en trop côté {} (index {index})", nom_cote(*cote))
+        }
+    };
+    format!(
+        "[{}] {} {} : {detail}",
+        nom_aspect(difference.aspect),
+        difference.equipement,
+        difference.chemin
+    )
+}
+
+fn cle(nom: &str) -> Value {
+    Value::String(nom.to_string())
+}
+
+fn difference_yaml(difference: &Difference, raison: Option<&str>) -> Value {
+    let mut table = Mapping::new();
+    table.insert(cle("aspect"), cle(nom_aspect(difference.aspect)));
+    table.insert(
+        cle("equipement"),
+        Value::String(difference.equipement.clone()),
+    );
+    table.insert(cle("chemin"), Value::String(difference.chemin.clone()));
+    match &difference.nature {
+        Nature::AbsentDansA => {
+            table.insert(cle("nature"), cle("absent_dans_a"));
+        }
+        Nature::AbsentDansB => {
+            table.insert(cle("nature"), cle("absent_dans_b"));
+        }
+        Nature::ValeurDifferente { a, b } => {
+            table.insert(cle("nature"), cle("valeur_differente"));
+            table.insert(cle("a"), Value::String(a.clone()));
+            table.insert(cle("b"), Value::String(b.clone()));
+        }
+        Nature::OrdreDifferent => {
+            table.insert(cle("nature"), cle("ordre_different"));
+        }
+        Nature::MessageEnTrop { cote, index } => {
+            table.insert(cle("nature"), cle("message_en_trop"));
+            table.insert(cle("cote"), cle(nom_cote(*cote)));
+            table.insert(cle("index"), Value::Number((*index).into()));
+        }
+    }
+    if let Some(raison) = raison {
+        table.insert(cle("raison"), Value::String(raison.to_string()));
+    }
+    Value::Mapping(table)
 }
 
 impl RapportComparaison {
@@ -284,7 +1268,7 @@ impl RapportComparaison {
     /// # }
     /// ```
     pub fn est_identique(&self) -> bool {
-        unimplemented!()
+        self.differences.is_empty()
     }
 
     /// Texte lisible : une ligne par différence, puis les différences ignorées avec leur raison.
@@ -295,7 +1279,26 @@ impl RapportComparaison {
     /// # }
     /// ```
     pub fn texte(&self) -> String {
-        unimplemented!()
+        let aspects: Vec<&str> = self.aspects.iter().map(|a| nom_aspect(*a)).collect();
+        let mut sortie = format!("Aspects comparés : {}\n", aspects.join(", "));
+        if self.differences.is_empty() {
+            sortie.push_str("Aucune différence.\n");
+        } else {
+            sortie.push_str(&format!("Différences ({}) :\n", self.differences.len()));
+            for difference in &self.differences {
+                sortie.push_str(&format!("  {}\n", ligne(difference)));
+            }
+        }
+        if !self.ignorees.is_empty() {
+            sortie.push_str(&format!(
+                "Différences ignorées ({}) :\n",
+                self.ignorees.len()
+            ));
+            for (difference, raison) in &self.ignorees {
+                sortie.push_str(&format!("  {} -- raison : {raison}\n", ligne(difference)));
+            }
+        }
+        sortie
     }
 
     /// Rapport en YAML. Clés fixées :
@@ -315,7 +1318,31 @@ impl RapportComparaison {
     /// # }
     /// ```
     pub fn vers_yaml(&self) -> String {
-        unimplemented!()
+        let mut racine = Mapping::new();
+        racine.insert(cle("identique"), Value::Bool(self.est_identique()));
+        racine.insert(
+            cle("aspects"),
+            Value::Sequence(self.aspects.iter().map(|a| cle(nom_aspect(*a))).collect()),
+        );
+        racine.insert(
+            cle("differences"),
+            Value::Sequence(
+                self.differences
+                    .iter()
+                    .map(|d| difference_yaml(d, None))
+                    .collect(),
+            ),
+        );
+        racine.insert(
+            cle("ignorees"),
+            Value::Sequence(
+                self.ignorees
+                    .iter()
+                    .map(|(d, raison)| difference_yaml(d, Some(raison)))
+                    .collect(),
+            ),
+        );
+        yaml_serde::to_string(&Value::Mapping(racine)).unwrap_or_default()
     }
 }
 
