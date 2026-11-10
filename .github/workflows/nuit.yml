@@ -1,0 +1,167 @@
+# Contrôles de nuit (WP020) : mutation complète, fuzzing long, mesures gros volume, tests du banc.
+# Contrôlé par outils/ci/verifier_workflows.py. Voir outils/ci/README.md.
+name: nuit
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuit-${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  mutation-complete:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-nuit-mut-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-nuit-mut-${{ runner.os }}-
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.nos-outils
+          key: outils-nuit-mut-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/nuit.yml') }}
+      - name: Outils (versions fixes)
+        run: |
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
+          cargo install --locked --root "$HOME/.nos-outils" cargo-mutants --version 25.0.1
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Mutation complète du workspace
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          filtre="$(python3 outils/ci/filtre_nextest.py)"
+          # cargo mutants rend 2 (mutants manqués) ou 3 (délais) : c'est seuils.py qui juge, par crate.
+          cargo mutants --workspace --test-tool=nextest --output target/mutants -- --no-tests=pass ${filtre:+-E "$filtre"} || statut=$?
+          case "${statut:-0}" in 0|2|3) ;; *) echo "cargo mutants a échoué (code ${statut})"; exit 1 ;; esac
+          python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mutation-complete
+          path: target/mutants/mutants.out
+          if-no-files-found: ignore
+
+  fuzz-long:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler
+      - name: Chaîne Rust datée (cette tâche seulement)
+        run: rustup toolchain install nightly-2026-10-01 --profile minimal
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.nos-outils
+          key: outils-nuit-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/nuit.yml') }}
+      - name: Outils (versions fixes)
+        run: |
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          cargo +nightly-2026-10-01 install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.12.0
+      - name: Compilation des cibles
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          cargo +nightly-2026-10-01 fuzz build
+      - name: 10 minutes par cible (corpus dans target/fuzz-corpus)
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          statut=0
+          for f in fuzz/fuzz_targets/*.rs; do
+            cible="$(basename "$f" .rs)"
+            mkdir -p "target/fuzz-corpus/$cible"
+            cargo +nightly-2026-10-01 fuzz run "$cible" "target/fuzz-corpus/$cible" -- -max_total_time=600 || { echo "ECHEC fuzz : $cible"; statut=1; }
+          done
+          exit "$statut"
+      - uses: actions/upload-artifact@v4.6.2
+        if: failure()
+        with:
+          name: fuzz-plantages
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
+  mesures-gros:
+    # Exécuteur dédié et stable, le même que pour les mesures de chaque fusion.
+    runs-on: [self-hosted, linux, mesures]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Construction de nos-bench
+        run: cargo build --release -p nos-testkit --bin nos-bench
+      - name: Mesures gros volume
+        run: |
+          export PATH="$PWD/target/release:$PATH"
+          nos-bench --gros --machine nos-mesures-1
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mesures-gros
+          path: bench/resultats/local
+          if-no-files-found: ignore
+
+  banc:
+    # Exécuteur avec Docker, containerlab et les images du banc (actions humaines).
+    # Les identifiants du banc ne passent que par le `env:` des deux étapes avec-banc.sh ; les scripts du banc ne les affichent jamais.
+    runs-on: [self-hosted, linux, banc]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Outils (versions fixes)
+        run: cargo install --locked cargo-nextest --version 0.9.97
+      - name: Construction des binaires et de l'image nos-sim:local
+        run: |
+          cargo build --release -p nos-testkit
+          banc/scripts/construire-images.sh
+      - name: Tests du profil banc (équipements simulés)
+        env:
+          NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}
+          NOS_SIM_MOT_DE_PASSE: ${{ secrets.NOS_SIM_MOT_DE_PASSE }}
+        run: |
+          export PATH="$PWD/target/release:$PATH"
+          banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace
+      - name: Scénarios de bout en bout sur le banc
+        env:
+          NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}
+          NOS_SIM_MOT_DE_PASSE: ${{ secrets.NOS_SIM_MOT_DE_PASSE }}
+        run: |
+          export PATH="$PWD/target/release:$PATH"
+          banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: banc-captures
+          path: target/nos-scenario
+          if-no-files-found: ignore
