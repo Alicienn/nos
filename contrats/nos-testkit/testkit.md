@@ -260,3 +260,28 @@ ne changent aucune signature.
    de même nom (décision prise sur l'union des deux côtés). Les frères sans enfant feuille, ou dont la clé est dupliquée,
    sont appariés par rang à l'intérieur de leur groupe (le k-ième avec le k-ième), avec le chemin `[k]`. Cette règle rend
    `comparer_xml(a, b)` symétrique de `comparer_xml(b, a)`.
+
+## 15. Précisions après la relecture des tests de WP017T (2026-11-10)
+
+Ajoutées par l'orchestrateur à partir de la relecture indépendante des tests verrouillés de WP017T, à la place d'une
+validation humaine. Elles **priment** sur le reste du contrat et ne changent aucune signature.
+
+1. **`capturer: reponse`.** La racine du sélecteur est l'élément `<rpc-reply>` entier (la première étape désigne un de
+   ses enfants, ex. `/data/note`). Avec `texte_xml: true`, le **texte** du nœud sélectionné est lu comme du XML et écrit
+   tel quel (désérialisé) dans la capture.
+2. **Reprise d'une capture de config.** Une capture de config a pour racine `<data>`. Quand elle sert de contenu à un
+   `edit-config` ou un `copy-config`, ce sont **les enfants** de `<data>` qui sont placés dans `<config>`. Un fichier
+   dont la racine est `<config>` est repris de la même façon (enfants de `<config>`).
+3. **Action `programme`.** Le programme reçoit un environnement **minimal** : `PATH`, `HOME`, puis les variables
+   d'`OptionsExecution::environnement` et les variables résolues du scénario. Il n'hérite pas du reste de
+   l'environnement du processus (résultat reproductible). `sortie_contient` porte sur la sortie standard puis sur la
+   sortie d'erreur, concaténées.
+4. **Refus de `nos-sim` sans identifiants** (§11, WP015). Le message d'erreur, sur la sortie d'erreur, cite le nom de
+   la variable attendue, `NOS_SIM_MOT_DE_PASSE` ; code de sortie 2.
+5. **Erreur sur une valeur de cible** (port non convertible, cible injoignable). Elle est rattachée à l'étape qui ouvre
+   la connexion vers cette cible (`Probleme.etape` / `ResultatEtape` de cette étape).
+6. **Clés facultatives du format de scénario et défauts** : `capacites: []`, `banc: false`, `variables: {}`,
+   `session: principale`, `operation_defaut: merge`, `option_erreur: stop-on-error`, `delai_s` : celui de la cible,
+   sinon 30.
+7. **Délai du client** (`ParametresConnexion`). Le délai s'applique **séparément** à l'établissement de la connexion
+   (SSH + `<hello>`) et à chaque échange ultérieur.
