@@ -1,5 +1,5 @@
 module ex-inclusion-fausse {
-  yang-version 1.1;
+  yang-version 1;
   namespace "urn:exemple:inclusion-fausse";
   prefix inf;
 

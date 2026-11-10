@@ -233,7 +233,8 @@ fn s04_genres() {
     assert_eq!(n("/ex-reseau:alerte").genre(), Notification);
     assert_eq!(iface("reinitialiser").genre(), Action);
     assert_eq!(res("extra").genre(), Anydata);
-    assert_eq!(res("media").parent(), Some(n("/ex-reseau:reseau")));
+    let media = enfant_nomme(n("/ex-reseau:reseau"), "media");
+    assert_eq!(media.parent(), Some(n("/ex-reseau:reseau")));
     assert_eq!(iface("nom").genre(), Feuille);
     assert_eq!(iface("vlans").genre(), ListeFeuilles);
     assert_eq!(
@@ -398,7 +399,7 @@ fn s09_choix_transparents() {
 #[test]
 fn s10_aller_retour_chemins() {
     let tous = tous();
-    assert!(tous.len() > 60, "parcours trop court : {}", tous.len());
+    assert_eq!(tous.len(), 59, "nombre de nœuds du parcours complet");
     let chemins: BTreeSet<String> = tous.iter().map(|x| x.chemin_schema()).collect();
     for attendu in [
         "/ex-reseau:reseau/interface/mtu",

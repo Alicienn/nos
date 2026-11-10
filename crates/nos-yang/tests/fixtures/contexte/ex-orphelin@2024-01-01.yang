@@ -1,7 +1,9 @@
+// Sous-module d'un module existant (ex-types) que ce module n'inclut pas : un autre module
+// qui l'inclut doit être refusé pour cette seule raison (même version YANG, 1, partout).
 submodule ex-orphelin {
-  yang-version 1.1;
-  belongs-to ex-autre-parent {
-    prefix ap;
+  yang-version 1;
+  belongs-to ex-types {
+    prefix et;
   }
 
   revision 2024-01-01;
