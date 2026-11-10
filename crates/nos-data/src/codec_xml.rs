@@ -97,15 +97,25 @@
 //!
 //! Exemples chiffrés : proposition de contrat, §« codec XML ».
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use nos_yang::contexte::ContexteYang;
+use nos_yang::contexte::{ContexteYang, IdNoeudSchema};
+use nos_yang::schema::{GenreNoeud, GenreType, NoeudSchema};
+use quick_xml::events::Event;
+use quick_xml::{Reader, XmlVersion};
 
-use crate::arbre::ArbreDonnees;
-use crate::chemin::CheminDonnees;
+use crate::arbre::{ArbreDonnees, Position, VueNoeud};
+use crate::chemin::{CheminDonnees, Etape, Predicat};
 use crate::erreurs::ErreurDonnees;
-use crate::fusion::Edition;
+use crate::fusion::{Edition, GenreOperation, Insertion, NoeudEdition};
+use crate::valeur::Valeur;
 use crate::validation::Portee;
+
+const NS_NETCONF_BASE: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
+const NS_YANG_1: &str = "urn:ietf:params:xml:ns:yang:1";
+const NS_WITH_DEFAULTS: &str = "urn:ietf:params:xml:ns:netconf:default:1.0";
+const RESERVED_PREFIXES: &[&str] = &["nc", "yang", "wd", "xml", "xmlns"];
 
 /// Que faire des éléments et attributs inconnus du schéma.
 ///
@@ -224,6 +234,1925 @@ pub struct ElementIgnore {
     pub est_attribut: bool,
 }
 
+// -------------------------------------------------------------------------------------------------
+// Gestion des espaces de noms XML et préfixes
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Default, Clone)]
+struct PorteeEspace {
+    par_defaut: Option<String>,
+    liaisons: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct SuiviEspaces {
+    piles: Vec<PorteeEspace>,
+}
+
+impl SuiviEspaces {
+    fn ouvrir(&mut self) {
+        self.piles.push(PorteeEspace::default());
+    }
+
+    fn fermer(&mut self) {
+        self.piles.pop();
+    }
+
+    fn fixer_par_defaut(&mut self, uri: String) {
+        if let Some(derniere) = self.piles.last_mut() {
+            derniere.par_defaut = Some(uri);
+        }
+    }
+
+    fn lier_prefixe(&mut self, prefixe: String, uri: String) {
+        if let Some(derniere) = self.piles.last_mut() {
+            derniere.liaisons.push((prefixe, uri));
+        }
+    }
+
+    fn espace_par_defaut(&self) -> &str {
+        for portee in self.piles.iter().rev() {
+            if let Some(ref d) = portee.par_defaut {
+                return d.as_str();
+            }
+        }
+        ""
+    }
+
+    fn resoudre_prefixe(&self, prefixe: &str) -> Option<&str> {
+        if prefixe == "xml" {
+            return Some("http://www.w3.org/XML/1998/namespace");
+        }
+        for portee in self.piles.iter().rev() {
+            for (p, u) in portee.liaisons.iter().rev() {
+                if p == prefixe {
+                    return Some(u.as_str());
+                }
+            }
+        }
+        None
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Échappements et allocations de préfixes
+// -------------------------------------------------------------------------------------------------
+
+fn echapper_texte(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => out.push_str("&#13;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn echapper_attribut(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '"' => out.push_str("&quot;"),
+            '\r' => out.push_str("&#13;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn position_dans_texte(octets: &[u8], offset: usize) -> (u32, u32) {
+    let offset = offset.min(octets.len());
+    let mut ligne = 1u32;
+    let mut debut_ligne = 0usize;
+    for (i, &b) in octets[..offset].iter().enumerate() {
+        if b == b'\n' {
+            ligne += 1;
+            debut_ligne = i + 1;
+        }
+    }
+    let colonne = (offset - debut_ligne + 1) as u32;
+    (ligne, colonne)
+}
+
+fn allouer_prefixes(
+    modules: &[&str],
+    ctx: &ContexteYang,
+) -> (Vec<(String, String)>, BTreeMap<String, String>) {
+    let mut module_vers_prefixe = BTreeMap::new();
+    let mut prefixes_pris = HashSet::new();
+
+    for &m in modules {
+        if module_vers_prefixe.contains_key(m) {
+            continue;
+        }
+        let base_pref = match ctx.module_ref(m) {
+            Some(info) => info.prefixe.as_str(),
+            None => m,
+        };
+
+        let est_reserve = RESERVED_PREFIXES.contains(&base_pref);
+        let mut candidat = if est_reserve {
+            format!("{base_pref}2")
+        } else {
+            base_pref.to_owned()
+        };
+
+        let mut compteur = if est_reserve { 2 } else { 1 };
+        while prefixes_pris.contains(&candidat) {
+            compteur += 1;
+            candidat = format!("{base_pref}{compteur}");
+        }
+
+        prefixes_pris.insert(candidat.clone());
+        module_vers_prefixe.insert(m.to_owned(), candidat);
+    }
+
+    let mut declarations = Vec::new();
+    for (m, pref) in &module_vers_prefixe {
+        let uri = match ctx.module_ref(m) {
+            Some(info) => info.espace_de_noms.clone(),
+            None => String::new(),
+        };
+        declarations.push((pref.clone(), uri));
+    }
+    declarations.sort_by(|a, b| a.0.cmp(&b.0));
+
+    (declarations, module_vers_prefixe)
+}
+
+fn resoudre_valeur_texte(
+    schema: NoeudSchema<'_>,
+    texte: &str,
+    espaces: &SuiviEspaces,
+    chemin_noeud: &CheminDonnees,
+    ctx: &ContexteYang,
+) -> Result<String, ErreurDonnees> {
+    let Some(tf) = schema.type_feuille() else {
+        return Ok(texte.to_owned());
+    };
+
+    match tf.genre() {
+        GenreType::Identityref => traduire_identityref_lexical(texte, espaces, chemin_noeud, ctx),
+        GenreType::InstanceIdentifier => {
+            traduire_instance_identifier_lexical(texte, espaces, chemin_noeud, ctx)
+        }
+        GenreType::Union => {
+            let a_identity = tf
+                .membres_union()
+                .iter()
+                .any(|m| m.genre() == GenreType::Identityref);
+            if let Some(trad) = a_identity
+                .then(|| {
+                    traduire_identityref_lexical(texte, espaces, chemin_noeud, ctx)
+                        .ok()
+                        .filter(|t| Valeur::depuis_lexical(schema, t).is_ok())
+                })
+                .flatten()
+            {
+                return Ok(trad);
+            }
+            let a_instance = tf
+                .membres_union()
+                .iter()
+                .any(|m| m.genre() == GenreType::InstanceIdentifier);
+            if let Some(trad) = a_instance
+                .then(|| {
+                    traduire_instance_identifier_lexical(texte, espaces, chemin_noeud, ctx)
+                        .ok()
+                        .filter(|t| Valeur::depuis_lexical(schema, t).is_ok())
+                })
+                .flatten()
+            {
+                return Ok(trad);
+            }
+            Ok(texte.to_owned())
+        }
+        _ => Ok(texte.to_owned()),
+    }
+}
+
+fn traduire_identityref_lexical(
+    texte: &str,
+    espaces: &SuiviEspaces,
+    chemin_noeud: &CheminDonnees,
+    ctx: &ContexteYang,
+) -> Result<String, ErreurDonnees> {
+    let (prefixe_opt, nom) = match texte.split_once(':') {
+        Some((p, n)) => (Some(p), n),
+        None => (None, texte),
+    };
+
+    let espace = match prefixe_opt {
+        Some(p) => match espaces.resoudre_prefixe(p) {
+            Some(uri) => uri,
+            None => {
+                return Err(ErreurDonnees::ValeurInvalide {
+                    chemin: chemin_noeud.clone(),
+                    valeur: texte.to_owned(),
+                    raison: format!("préfixe XML « {p} » non déclaré"),
+                    etiquette_app: None,
+                });
+            }
+        },
+        None => {
+            let def = espaces.espace_par_defaut();
+            if def.is_empty() {
+                return Err(ErreurDonnees::ValeurInvalide {
+                    chemin: chemin_noeud.clone(),
+                    valeur: texte.to_owned(),
+                    raison: "aucun espace de noms par défaut pour l'identité".to_owned(),
+                    etiquette_app: None,
+                });
+            }
+            def
+        }
+    };
+
+    let Some(info) = ctx.module_par_espace_de_noms(espace) else {
+        return Err(ErreurDonnees::ValeurInvalide {
+            chemin: chemin_noeud.clone(),
+            valeur: texte.to_owned(),
+            raison: format!("aucun module pour l'espace de noms « {espace} »"),
+            etiquette_app: None,
+        });
+    };
+
+    Ok(format!("{}:{}", info.nom, nom))
+}
+
+fn traduire_instance_identifier_lexical(
+    texte: &str,
+    espaces: &SuiviEspaces,
+    chemin_noeud: &CheminDonnees,
+    ctx: &ContexteYang,
+) -> Result<String, ErreurDonnees> {
+    if !texte.starts_with('/') {
+        return Err(ErreurDonnees::ValeurInvalide {
+            chemin: chemin_noeud.clone(),
+            valeur: texte.to_owned(),
+            raison: "un instance-identifier doit commencer par « / »".to_owned(),
+            etiquette_app: None,
+        });
+    }
+
+    let mut out = String::with_capacity(texte.len() + 16);
+    let mut reste = texte;
+
+    while let Some(apres_slash) = reste.strip_prefix('/') {
+        out.push('/');
+        let fin_pas = apres_slash
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ':')))
+            .unwrap_or(apres_slash.len());
+        let (pas_str, suite) = apres_slash.split_at(fin_pas);
+
+        let (prefix_opt, local_nom) = match pas_str.split_once(':') {
+            Some((p, n)) => (Some(p), n),
+            None => (None, pas_str),
+        };
+
+        if let Some(p) = prefix_opt {
+            let Some(uri) = espaces.resoudre_prefixe(p) else {
+                return Err(ErreurDonnees::ValeurInvalide {
+                    chemin: chemin_noeud.clone(),
+                    valeur: texte.to_owned(),
+                    raison: format!("préfixe XML « {p} » non déclaré dans l'instance-identifier"),
+                    etiquette_app: None,
+                });
+            };
+            let Some(info) = ctx.module_par_espace_de_noms(uri) else {
+                return Err(ErreurDonnees::ValeurInvalide {
+                    chemin: chemin_noeud.clone(),
+                    valeur: texte.to_owned(),
+                    raison: format!("module introuvable pour « {uri} »"),
+                    etiquette_app: None,
+                });
+            };
+            out.push_str(&info.nom);
+            out.push(':');
+            out.push_str(local_nom);
+        } else {
+            let def = espaces.espace_par_defaut();
+            if let Some(info) = (!def.is_empty())
+                .then(|| ctx.module_par_espace_de_noms(def))
+                .flatten()
+            {
+                out.push_str(&info.nom);
+                out.push(':');
+            }
+            out.push_str(local_nom);
+        }
+
+        let mut apres_pas = suite;
+        while apres_pas.starts_with('[') {
+            let Some(fin_crochet) = apres_pas.find(']') else {
+                return Err(ErreurDonnees::ValeurInvalide {
+                    chemin: chemin_noeud.clone(),
+                    valeur: texte.to_owned(),
+                    raison: "prédicat non fermé dans l'instance-identifier".to_owned(),
+                    etiquette_app: None,
+                });
+            };
+            let predicat_corps = &apres_pas[1..fin_crochet];
+            out.push('[');
+
+            if let Some((gauche, droite)) = predicat_corps.split_once('=') {
+                let gauche_trim = gauche.trim();
+                let droite_trim = droite.trim();
+                if let Some((p, n)) = gauche_trim.split_once(':') {
+                    let Some(uri) = espaces.resoudre_prefixe(p) else {
+                        return Err(ErreurDonnees::ValeurInvalide {
+                            chemin: chemin_noeud.clone(),
+                            valeur: texte.to_owned(),
+                            raison: format!("préfixe XML « {p} » non déclaré"),
+                            etiquette_app: None,
+                        });
+                    };
+                    let Some(info) = ctx.module_par_espace_de_noms(uri) else {
+                        return Err(ErreurDonnees::ValeurInvalide {
+                            chemin: chemin_noeud.clone(),
+                            valeur: texte.to_owned(),
+                            raison: format!("module introuvable pour « {uri} »"),
+                            etiquette_app: None,
+                        });
+                    };
+                    out.push_str(&info.nom);
+                    out.push(':');
+                    out.push_str(n);
+                } else {
+                    out.push_str(gauche_trim);
+                }
+                out.push('=');
+                out.push_str(droite_trim);
+            } else {
+                out.push_str(predicat_corps.trim());
+            }
+
+            out.push(']');
+            apres_pas = &apres_pas[fin_crochet + 1..];
+        }
+
+        reste = apres_pas;
+    }
+
+    Ok(out)
+}
+
+fn analyser_yang_key(
+    valeur_attr: &str,
+    list_schema: NoeudSchema<'_>,
+    espaces: &SuiviEspaces,
+    chemin_elem: &CheminDonnees,
+    ctx: &ContexteYang,
+) -> Result<Predicat, ErreurDonnees> {
+    let err_invalide = || ErreurDonnees::AttributInvalide {
+        chemin: chemin_elem.clone(),
+        attribut: "key".to_owned(),
+        valeur: valeur_attr.to_owned(),
+    };
+
+    let cles_schema = list_schema.cles();
+    let mut reste = valeur_attr.trim();
+    let mut cles_parsed = Vec::new();
+
+    while !reste.is_empty() {
+        if !reste.starts_with('[') {
+            return Err(err_invalide());
+        }
+        let bytes = reste.as_bytes();
+        let mut i = 1;
+
+        let mut eq_pos = None;
+        while i < bytes.len() {
+            if bytes[i] == b'=' {
+                eq_pos = Some(i);
+                i += 1;
+                break;
+            } else if bytes[i] == b']' {
+                return Err(err_invalide());
+            }
+            i += 1;
+        }
+        let Some(eq) = eq_pos else {
+            return Err(err_invalide());
+        };
+        let nom_cle_brut = reste[1..eq].trim();
+
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return Err(err_invalide());
+        }
+        let delim = bytes[i];
+        if delim != b'\'' && delim != b'"' {
+            return Err(err_invalide());
+        }
+        let val_debut = i + 1;
+        i += 1;
+
+        while i < bytes.len() && bytes[i] != delim {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return Err(err_invalide());
+        }
+        let val_fin = i;
+        i += 1;
+
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b']' {
+            return Err(err_invalide());
+        }
+        i += 1;
+
+        let val_str = &reste[val_debut..val_fin];
+
+        let (prefix_opt, local_nom) = match nom_cle_brut.split_once(':') {
+            Some((p, n)) => (Some(p), n),
+            None => (None, nom_cle_brut),
+        };
+        if let Some(p) = prefix_opt {
+            let est_module_courant = p == list_schema.module()
+                || espaces
+                    .resoudre_prefixe(p)
+                    .is_some_and(|ns| ns == list_schema.espace_de_noms());
+            if !est_module_courant {
+                return Err(err_invalide());
+            }
+        }
+
+        cles_parsed.push((local_nom.to_owned(), val_str.to_owned()));
+        reste = reste[i..].trim();
+    }
+
+    if cles_parsed.len() != cles_schema.len() {
+        return Err(err_invalide());
+    }
+
+    let mut result_cles = Vec::new();
+    for (schema_cle, (nom_cle, val_str)) in cles_schema.iter().zip(cles_parsed) {
+        if schema_cle.nom() != nom_cle {
+            return Err(err_invalide());
+        }
+        let val_resolue = resoudre_valeur_texte(*schema_cle, &val_str, espaces, chemin_elem, ctx)
+            .map_err(|_| err_invalide())?;
+        let canonique = match Valeur::depuis_lexical(*schema_cle, &val_resolue) {
+            Ok(v) => v.canonique(),
+            Err(_) => return Err(err_invalide()),
+        };
+        result_cles.push((nom_cle, canonique));
+    }
+
+    Ok(Predicat::Cles(result_cles))
+}
+
+// -------------------------------------------------------------------------------------------------
+// Arbre intermédiaire pour le décodage
+// -------------------------------------------------------------------------------------------------
+
+enum DonneeLue<'s> {
+    Feuille {
+        schema: NoeudSchema<'s>,
+        nom: String,
+        module: String,
+        valeur: Valeur,
+        est_defaut: bool,
+    },
+    ListeFeuilles {
+        schema: NoeudSchema<'s>,
+        nom: String,
+        module: String,
+        valeur: Valeur,
+        est_defaut: bool,
+    },
+    Conteneur {
+        schema: NoeudSchema<'s>,
+        nom: String,
+        module: String,
+        est_presence: bool,
+        enfants: Vec<DonneeLue<'s>>,
+    },
+    EntreeListe {
+        schema: NoeudSchema<'s>,
+        nom: String,
+        module: String,
+        cles: Vec<(String, Valeur)>,
+        enfants: Vec<DonneeLue<'s>>,
+    },
+}
+
+impl<'s> DonneeLue<'s> {
+    fn nom(&self) -> &str {
+        match self {
+            DonneeLue::Feuille { nom, .. }
+            | DonneeLue::ListeFeuilles { nom, .. }
+            | DonneeLue::Conteneur { nom, .. }
+            | DonneeLue::EntreeListe { nom, .. } => nom.as_str(),
+        }
+    }
+
+    fn module(&self) -> &str {
+        match self {
+            DonneeLue::Feuille { module, .. }
+            | DonneeLue::ListeFeuilles { module, .. }
+            | DonneeLue::Conteneur { module, .. }
+            | DonneeLue::EntreeListe { module, .. } => module.as_str(),
+        }
+    }
+}
+
+struct CadreElem<'s> {
+    schema_noeud: Option<NoeudSchema<'s>>,
+    nom: String,
+    module: String,
+    chemin: CheminDonnees,
+    est_enveloppe: bool,
+    est_ignore: bool,
+    texte_acc: String,
+    a_texte: bool,
+    enfants_vus: HashSet<CheminDonnees>,
+    choix_vus: HashMap<IdNoeudSchema, IdNoeudSchema>,
+    enfants: Vec<DonneeLue<'s>>,
+    cles_recoltees: Vec<(String, Valeur)>,
+    est_defaut: bool,
+    operation: Option<GenreOperation>,
+    insertion: Option<Insertion>,
+    edition_enfants: Vec<NoeudEdition>,
+    attr_insert: Option<String>,
+    attr_key: Option<String>,
+    attr_val: Option<String>,
+}
+
+fn maj_chemins_edition(
+    noeuds: &mut [NoeudEdition],
+    ancienne: &CheminDonnees,
+    nouvelle: &CheminDonnees,
+) {
+    for ed in noeuds {
+        if ancienne.est_prefixe_de(&ed.chemin) {
+            let reste = &ed.chemin.etapes()[ancienne.profondeur()..];
+            let mut n_etapes = nouvelle.etapes().to_vec();
+            n_etapes.extend_from_slice(reste);
+            ed.chemin = CheminDonnees::depuis_etapes(n_etapes);
+        }
+        maj_chemins_edition(&mut ed.enfants, ancienne, nouvelle);
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Décodeur principal
+// -------------------------------------------------------------------------------------------------
+
+struct Decodeur<'s> {
+    schema: &'s Arc<ContexteYang>,
+    options: &'s OptionsDecodage,
+    espaces: SuiviEspaces,
+    pile: Vec<CadreElem<'s>>,
+    ignores: Vec<ElementIgnore>,
+    profondeur: usize,
+    profondeur_ignoree: usize,
+    enveloppe_vue: bool,
+    enveloppe_fermee: bool,
+    premier_element_vu: bool,
+    mode_edition: bool,
+    racines_arbres: Vec<DonneeLue<'s>>,
+    racines_edition: Vec<NoeudEdition>,
+}
+
+impl<'s> Decodeur<'s> {
+    fn nouveau(
+        schema: &'s Arc<ContexteYang>,
+        options: &'s OptionsDecodage,
+        mode_edition: bool,
+    ) -> Self {
+        Decodeur {
+            schema,
+            options,
+            espaces: SuiviEspaces::default(),
+            pile: Vec::new(),
+            ignores: Vec::new(),
+            profondeur: 0,
+            profondeur_ignoree: 0,
+            enveloppe_vue: false,
+            enveloppe_fermee: false,
+            premier_element_vu: false,
+            mode_edition,
+            racines_arbres: Vec::new(),
+            racines_edition: Vec::new(),
+        }
+    }
+
+    fn chemin_parent_courant(&self) -> CheminDonnees {
+        for cadre in self.pile.iter().rev() {
+            if !cadre.est_enveloppe && !cadre.est_ignore {
+                return cadre.chemin.clone();
+            }
+        }
+        CheminDonnees::racine()
+    }
+
+    fn parent_schema_courant(&self) -> Option<NoeudSchema<'s>> {
+        for cadre in self.pile.iter().rev() {
+            if !cadre.est_enveloppe && !cadre.est_ignore {
+                return cadre.schema_noeud;
+            }
+        }
+        None
+    }
+
+    fn ouvrir_element(
+        &mut self,
+        e: &quick_xml::events::BytesStart<'_>,
+        octets: &[u8],
+        pos: usize,
+    ) -> Result<(), ErreurDonnees> {
+        let err_mal_forme = |raison: String| {
+            let (ligne, colonne) = position_dans_texte(octets, pos);
+            ErreurDonnees::XmlMalForme {
+                ligne,
+                colonne,
+                raison,
+            }
+        };
+
+        if self.enveloppe_fermee {
+            return Err(err_mal_forme(
+                "élément après la fermeture de l'enveloppe NETCONF".to_owned(),
+            ));
+        }
+
+        self.espaces.ouvrir();
+
+        let mut attributs_bruts = Vec::new();
+        for a_res in e.attributes() {
+            let a = a_res.map_err(|err| err_mal_forme(err.to_string()))?;
+            let k_str = a.key.as_ref();
+            let v_str = a
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|err| err_mal_forme(err.to_string()))?;
+
+            if k_str == "xmlns" {
+                self.espaces.fixer_par_defaut(v_str.into_owned());
+            } else if let Some(pref) = k_str.strip_prefix("xmlns:") {
+                self.espaces
+                    .lier_prefixe(pref.to_owned(), v_str.into_owned());
+            } else {
+                attributs_bruts.push((k_str.to_owned(), v_str.into_owned()));
+            }
+        }
+
+        let qname = e.name();
+        let raw_tag = qname.as_ref();
+        let (pref_elem, local_tag) = match raw_tag.split_once(':') {
+            Some((p, n)) => (Some(p), n),
+            None => (None, raw_tag),
+        };
+
+        let uri_elem = match pref_elem {
+            Some(p) => match self.espaces.resoudre_prefixe(p) {
+                Some(u) => u.to_owned(),
+                None => {
+                    return Err(err_mal_forme(format!("préfixe XML « {p} » non déclaré")));
+                }
+            },
+            None => self.espaces.espace_par_defaut().to_owned(),
+        };
+
+        let est_premier = !self.premier_element_vu;
+        self.premier_element_vu = true;
+
+        let est_enveloppe = est_premier
+            && uri_elem == NS_NETCONF_BASE
+            && (local_tag == "config" || local_tag == "data");
+
+        if est_enveloppe {
+            self.enveloppe_vue = true;
+            if let Some((attr_k, _)) = attributs_bruts.into_iter().next() {
+                return Err(ErreurDonnees::AttributInconnu {
+                    chemin: CheminDonnees::racine(),
+                    attribut: attr_k,
+                });
+            }
+            self.pile.push(CadreElem {
+                schema_noeud: None,
+                nom: local_tag.to_owned(),
+                module: String::new(),
+                chemin: CheminDonnees::racine(),
+                est_enveloppe: true,
+                est_ignore: false,
+                texte_acc: String::new(),
+                a_texte: false,
+                enfants_vus: HashSet::new(),
+                choix_vus: HashMap::new(),
+                enfants: Vec::new(),
+                cles_recoltees: Vec::new(),
+                est_defaut: false,
+                operation: None,
+                insertion: None,
+                edition_enfants: Vec::new(),
+                attr_insert: None,
+                attr_key: None,
+                attr_val: None,
+            });
+            return Ok(());
+        }
+
+        self.profondeur += 1;
+        if self.profondeur > self.options.profondeur_max {
+            return Err(ErreurDonnees::ProfondeurExcessive {
+                limite: self.options.profondeur_max,
+            });
+        }
+
+        if self.profondeur_ignoree > 0 {
+            self.profondeur_ignoree += 1;
+            self.pile.push(CadreElem {
+                schema_noeud: None,
+                nom: local_tag.to_owned(),
+                module: String::new(),
+                chemin: self.chemin_parent_courant(),
+                est_enveloppe: false,
+                est_ignore: true,
+                texte_acc: String::new(),
+                a_texte: false,
+                enfants_vus: HashSet::new(),
+                choix_vus: HashMap::new(),
+                enfants: Vec::new(),
+                cles_recoltees: Vec::new(),
+                est_defaut: false,
+                operation: None,
+                insertion: None,
+                edition_enfants: Vec::new(),
+                attr_insert: None,
+                attr_key: None,
+                attr_val: None,
+            });
+            return Ok(());
+        }
+
+        let parent_chemin = self.chemin_parent_courant();
+        let module_info = self.schema.module_par_espace_de_noms(&uri_elem);
+
+        let Some(mod_info) = module_info else {
+            if self.options.inconnus == Inconnus::Rejeter {
+                return Err(ErreurDonnees::EspaceDeNomsInconnu { espace: uri_elem });
+            } else {
+                self.profondeur_ignoree = 1;
+                self.ignores.push(ElementIgnore {
+                    parent: parent_chemin.clone(),
+                    espace: uri_elem,
+                    nom: local_tag.to_owned(),
+                    est_attribut: false,
+                });
+                self.pile.push(CadreElem {
+                    schema_noeud: None,
+                    nom: local_tag.to_owned(),
+                    module: String::new(),
+                    chemin: parent_chemin,
+                    est_enveloppe: false,
+                    est_ignore: true,
+                    texte_acc: String::new(),
+                    a_texte: false,
+                    enfants_vus: HashSet::new(),
+                    choix_vus: HashMap::new(),
+                    enfants: Vec::new(),
+                    cles_recoltees: Vec::new(),
+                    est_defaut: false,
+                    operation: None,
+                    insertion: None,
+                    edition_enfants: Vec::new(),
+                    attr_insert: None,
+                    attr_key: None,
+                    attr_val: None,
+                });
+                return Ok(());
+            }
+        };
+
+        let schema_noeud = match self.parent_schema_courant() {
+            None => self
+                .schema
+                .racines()
+                .into_iter()
+                .find(|r| r.module() == mod_info.nom && r.nom() == local_tag),
+            Some(parent_s) => parent_s.enfant(Some(&mod_info.nom), local_tag),
+        };
+
+        let Some(s_noeud) = schema_noeud else {
+            let chemin_inconnu =
+                parent_chemin.joindre(Etape::simple(Some(&mod_info.nom), local_tag));
+            if self.options.inconnus == Inconnus::Rejeter {
+                return Err(ErreurDonnees::CheminInconnu {
+                    chemin: chemin_inconnu,
+                });
+            } else {
+                self.profondeur_ignoree = 1;
+                self.ignores.push(ElementIgnore {
+                    parent: parent_chemin.clone(),
+                    espace: uri_elem,
+                    nom: local_tag.to_owned(),
+                    est_attribut: false,
+                });
+                self.pile.push(CadreElem {
+                    schema_noeud: None,
+                    nom: local_tag.to_owned(),
+                    module: mod_info.nom,
+                    chemin: parent_chemin,
+                    est_enveloppe: false,
+                    est_ignore: true,
+                    texte_acc: String::new(),
+                    a_texte: false,
+                    enfants_vus: HashSet::new(),
+                    choix_vus: HashMap::new(),
+                    enfants: Vec::new(),
+                    cles_recoltees: Vec::new(),
+                    est_defaut: false,
+                    operation: None,
+                    insertion: None,
+                    edition_enfants: Vec::new(),
+                    attr_insert: None,
+                    attr_key: None,
+                    attr_val: None,
+                });
+                return Ok(());
+            }
+        };
+
+        let chemin_elem_base =
+            parent_chemin.joindre(Etape::simple(Some(s_noeud.module()), s_noeud.nom()));
+
+        if self.options.portee == Portee::Config && !s_noeud.est_config() {
+            return Err(ErreurDonnees::NoeudNonConfig {
+                chemin: chemin_elem_base,
+            });
+        }
+
+        let genre = s_noeud.genre();
+        let est_valide = match genre {
+            GenreNoeud::Feuille | GenreNoeud::ListeFeuilles | GenreNoeud::Conteneur { .. } => true,
+            GenreNoeud::Liste => !s_noeud.cles().is_empty(),
+            _ => false,
+        };
+
+        if !est_valide {
+            if self.options.inconnus == Inconnus::Rejeter {
+                return Err(ErreurDonnees::GenreIncompatible {
+                    chemin: chemin_elem_base,
+                    raison: "genre non pris en charge en J1".to_owned(),
+                });
+            } else {
+                self.profondeur_ignoree = 1;
+                self.ignores.push(ElementIgnore {
+                    parent: parent_chemin.clone(),
+                    espace: uri_elem,
+                    nom: local_tag.to_owned(),
+                    est_attribut: false,
+                });
+                self.pile.push(CadreElem {
+                    schema_noeud: None,
+                    nom: local_tag.to_owned(),
+                    module: s_noeud.module().to_owned(),
+                    chemin: parent_chemin,
+                    est_enveloppe: false,
+                    est_ignore: true,
+                    texte_acc: String::new(),
+                    a_texte: false,
+                    enfants_vus: HashSet::new(),
+                    choix_vus: HashMap::new(),
+                    enfants: Vec::new(),
+                    cles_recoltees: Vec::new(),
+                    est_defaut: false,
+                    operation: None,
+                    insertion: None,
+                    edition_enfants: Vec::new(),
+                    attr_insert: None,
+                    attr_key: None,
+                    attr_val: None,
+                });
+                return Ok(());
+            }
+        }
+
+        let mut est_defaut = false;
+        let mut op_opt = None;
+        let mut ins_opt = None;
+        let mut key_attr = None;
+        let mut val_attr = None;
+
+        for (k_str, v_str) in attributs_bruts {
+            let (a_pref, a_local) = match k_str.split_once(':') {
+                Some((p, n)) => (Some(p), n),
+                None => (None, k_str.as_str()),
+            };
+            let a_uri = match a_pref {
+                Some(p) => match self.espaces.resoudre_prefixe(p) {
+                    Some(u) => u,
+                    None => {
+                        return Err(err_mal_forme(format!("préfixe XML « {p} » non déclaré")));
+                    }
+                },
+                None => "",
+            };
+
+            if !self.mode_edition {
+                if a_uri == NS_WITH_DEFAULTS && a_local == "default" {
+                    if self.options.attribut_defaut {
+                        match v_str.as_str() {
+                            "true" | "1" => est_defaut = true,
+                            "false" | "0" => est_defaut = false,
+                            _ => {
+                                return Err(ErreurDonnees::AttributInvalide {
+                                    chemin: chemin_elem_base,
+                                    attribut: "default".to_owned(),
+                                    valeur: v_str,
+                                });
+                            }
+                        }
+                    } else if self.options.inconnus == Inconnus::Rejeter {
+                        return Err(ErreurDonnees::AttributInconnu {
+                            chemin: chemin_elem_base,
+                            attribut: "default".to_owned(),
+                        });
+                    } else {
+                        self.ignores.push(ElementIgnore {
+                            parent: chemin_elem_base.clone(),
+                            espace: NS_WITH_DEFAULTS.to_owned(),
+                            nom: "default".to_owned(),
+                            est_attribut: true,
+                        });
+                    }
+                } else if self.options.inconnus == Inconnus::Rejeter {
+                    return Err(ErreurDonnees::AttributInconnu {
+                        chemin: chemin_elem_base,
+                        attribut: a_local.to_owned(),
+                    });
+                } else {
+                    self.ignores.push(ElementIgnore {
+                        parent: chemin_elem_base.clone(),
+                        espace: a_uri.to_owned(),
+                        nom: a_local.to_owned(),
+                        est_attribut: true,
+                    });
+                }
+            } else {
+                if a_local == "default" {
+                    return Err(ErreurDonnees::AttributInconnu {
+                        chemin: chemin_elem_base,
+                        attribut: "default".to_owned(),
+                    });
+                } else if a_uri == NS_NETCONF_BASE && a_local == "operation" {
+                    let genre_op = GenreOperation::depuis_xml(&v_str);
+                    let Some(g) = genre_op else {
+                        return Err(ErreurDonnees::AttributInvalide {
+                            chemin: chemin_elem_base,
+                            attribut: "operation".to_owned(),
+                            valeur: v_str,
+                        });
+                    };
+                    op_opt = Some(g);
+                } else if a_uri == NS_YANG_1 && a_local == "insert" {
+                    ins_opt = Some(v_str);
+                } else if a_uri == NS_YANG_1 && a_local == "key" {
+                    key_attr = Some(v_str);
+                } else if a_uri == NS_YANG_1 && a_local == "value" {
+                    val_attr = Some(v_str);
+                } else if self.options.inconnus == Inconnus::Rejeter {
+                    return Err(ErreurDonnees::AttributInconnu {
+                        chemin: chemin_elem_base,
+                        attribut: a_local.to_owned(),
+                    });
+                } else {
+                    self.ignores.push(ElementIgnore {
+                        parent: chemin_elem_base.clone(),
+                        espace: a_uri.to_owned(),
+                        nom: a_local.to_owned(),
+                        est_attribut: true,
+                    });
+                }
+            }
+        }
+
+        let insertion_finale = if self.mode_edition {
+            if s_noeud.genre() == GenreNoeud::Feuille
+                || matches!(s_noeud.genre(), GenreNoeud::Conteneur { .. })
+            {
+                if ins_opt.is_some() {
+                    return Err(ErreurDonnees::AttributInconnu {
+                        chemin: chemin_elem_base,
+                        attribut: "insert".to_owned(),
+                    });
+                }
+                if key_attr.is_some() {
+                    return Err(ErreurDonnees::AttributInconnu {
+                        chemin: chemin_elem_base,
+                        attribut: "key".to_owned(),
+                    });
+                }
+                if val_attr.is_some() {
+                    return Err(ErreurDonnees::AttributInconnu {
+                        chemin: chemin_elem_base,
+                        attribut: "value".to_owned(),
+                    });
+                }
+                None
+            } else {
+                // Pour Liste et ListeFeuilles, validé dans fermer_element
+                None
+            }
+        } else {
+            None
+        };
+
+        self.pile.push(CadreElem {
+            schema_noeud: Some(s_noeud),
+            nom: local_tag.to_owned(),
+            module: s_noeud.module().to_owned(),
+            chemin: chemin_elem_base,
+            est_enveloppe: false,
+            est_ignore: false,
+            texte_acc: String::new(),
+            a_texte: false,
+            enfants_vus: HashSet::new(),
+            choix_vus: HashMap::new(),
+            enfants: Vec::new(),
+            cles_recoltees: Vec::new(),
+            est_defaut,
+            operation: op_opt,
+            insertion: insertion_finale,
+            edition_enfants: Vec::new(),
+            attr_insert: ins_opt,
+            attr_key: key_attr,
+            attr_val: val_attr,
+        });
+
+        Ok(())
+    }
+
+    fn ajouter_texte(&mut self, s: &str) -> Result<(), ErreurDonnees> {
+        let Some(cadre) = self.pile.last_mut() else {
+            return Ok(());
+        };
+
+        if cadre.est_ignore || cadre.est_enveloppe {
+            return Ok(());
+        }
+
+        let Some(s_noeud) = cadre.schema_noeud else {
+            return Ok(());
+        };
+
+        match s_noeud.genre() {
+            GenreNoeud::Conteneur { .. } | GenreNoeud::Liste => {
+                if !s.trim().is_empty() {
+                    return Err(ErreurDonnees::GenreIncompatible {
+                        chemin: cadre.chemin.clone(),
+                        raison: "texte dans un conteneur ou une liste".to_owned(),
+                    });
+                }
+            }
+            GenreNoeud::Feuille | GenreNoeud::ListeFeuilles => {
+                cadre.a_texte = true;
+                cadre.texte_acc.push_str(s);
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn fermer_element(&mut self) -> Result<(), ErreurDonnees> {
+        let Some(mut cadre) = self.pile.pop() else {
+            return Ok(());
+        };
+
+        if cadre.est_enveloppe {
+            self.espaces.fermer();
+            self.enveloppe_fermee = true;
+            return Ok(());
+        }
+
+        self.profondeur = self.profondeur.saturating_sub(1);
+
+        if cadre.est_ignore {
+            self.espaces.fermer();
+            if self.profondeur_ignoree > 0 {
+                self.profondeur_ignoree -= 1;
+            }
+            return Ok(());
+        }
+
+        let s_noeud = match cadre.schema_noeud {
+            Some(s) => s,
+            None => {
+                self.espaces.fermer();
+                return Ok(());
+            }
+        };
+
+        let est_vide_type = s_noeud
+            .type_feuille()
+            .is_some_and(|tf| tf.genre() == GenreType::Vide);
+
+        match s_noeud.genre() {
+            GenreNoeud::Feuille => {
+                let valeur = if est_vide_type {
+                    if !cadre.texte_acc.is_empty() {
+                        return Err(ErreurDonnees::ValeurInvalide {
+                            chemin: cadre.chemin.clone(),
+                            valeur: cadre.texte_acc,
+                            raison: "le type empty ne doit contenir aucun texte".to_owned(),
+                            etiquette_app: None,
+                        });
+                    }
+                    Valeur::Vide
+                } else if self.mode_edition
+                    && (cadre.operation == Some(GenreOperation::Effacement)
+                        || cadre.operation == Some(GenreOperation::Retrait))
+                    && !cadre.a_texte
+                {
+                    Valeur::Chaine(String::new())
+                } else {
+                    let resolu = resoudre_valeur_texte(
+                        s_noeud,
+                        &cadre.texte_acc,
+                        &self.espaces,
+                        &cadre.chemin,
+                        self.schema,
+                    )?;
+                    match Valeur::depuis_lexical(s_noeud, &resolu) {
+                        Ok(v) => v,
+                        Err(ErreurDonnees::ValeurInvalide {
+                            valeur,
+                            raison,
+                            etiquette_app,
+                            ..
+                        }) => {
+                            return Err(ErreurDonnees::ValeurInvalide {
+                                chemin: cadre.chemin.clone(),
+                                valeur,
+                                raison,
+                                etiquette_app,
+                            });
+                        }
+                        Err(autre) => return Err(autre),
+                    }
+                };
+
+                let ch_feuille = cadre.chemin.clone();
+
+                if let Some(parent) = self
+                    .pile
+                    .last_mut()
+                    .filter(|p| !p.est_enveloppe && !p.est_ignore)
+                {
+                    verifier_choix_et_doublon(parent, s_noeud, &ch_feuille)?;
+
+                    if s_noeud.est_cle() {
+                        parent
+                            .cles_recoltees
+                            .push((cadre.nom.clone(), valeur.clone()));
+                    }
+
+                    if self.mode_edition {
+                        let effacement_sans_texte = !cadre.a_texte
+                            && (cadre.operation == Some(GenreOperation::Effacement)
+                                || cadre.operation == Some(GenreOperation::Retrait));
+                        let val_ed = if effacement_sans_texte {
+                            None
+                        } else {
+                            Some(valeur)
+                        };
+
+                        parent.edition_enfants.push(NoeudEdition {
+                            chemin: ch_feuille,
+                            valeur: val_ed,
+                            operation: cadre.operation,
+                            insertion: cadre.insertion,
+                            enfants: Vec::new(),
+                        });
+                    } else {
+                        parent.enfants.push(DonneeLue::Feuille {
+                            schema: s_noeud,
+                            nom: cadre.nom,
+                            module: cadre.module,
+                            valeur,
+                            est_defaut: cadre.est_defaut,
+                        });
+                    }
+
+                    if s_noeud.est_cle() {
+                        let cles_attendues = parent
+                            .schema_noeud
+                            .filter(|p| p.genre() == GenreNoeud::Liste)
+                            .map(|p| p.cles());
+                        if let Some(cles_attendues) = cles_attendues {
+                            let toutes = cles_attendues
+                                .iter()
+                                .all(|k| parent.cles_recoltees.iter().any(|(n, _)| n == k.nom()));
+                            if toutes {
+                                let cles_predicat: Vec<(String, String)> = cles_attendues
+                                    .iter()
+                                    .filter_map(|k| {
+                                        parent
+                                            .cles_recoltees
+                                            .iter()
+                                            .find(|(n, _)| n == k.nom())
+                                            .map(|(n, v)| (n.clone(), v.canonique()))
+                                    })
+                                    .collect();
+                                let mut etapes = parent.chemin.etapes().to_vec();
+                                if let Some(derniere) = etapes.last_mut() {
+                                    derniere.predicat = Predicat::Cles(cles_predicat);
+                                }
+                                let ancienne_ch = parent.chemin.clone();
+                                let nouvelle_ch = CheminDonnees::depuis_etapes(etapes);
+                                maj_chemins_edition(
+                                    &mut parent.edition_enfants,
+                                    &ancienne_ch,
+                                    &nouvelle_ch,
+                                );
+                                parent.chemin = nouvelle_ch;
+                            }
+                        }
+                    }
+                } else if self.mode_edition {
+                    let effacement_sans_texte = !cadre.a_texte
+                        && (cadre.operation == Some(GenreOperation::Effacement)
+                            || cadre.operation == Some(GenreOperation::Retrait));
+                    let val_ed = if effacement_sans_texte {
+                        None
+                    } else {
+                        Some(valeur)
+                    };
+
+                    self.racines_edition.push(NoeudEdition {
+                        chemin: ch_feuille,
+                        valeur: val_ed,
+                        operation: cadre.operation,
+                        insertion: cadre.insertion,
+                        enfants: Vec::new(),
+                    });
+                } else {
+                    self.racines_arbres.push(DonneeLue::Feuille {
+                        schema: s_noeud,
+                        nom: cadre.nom,
+                        module: cadre.module,
+                        valeur,
+                        est_defaut: cadre.est_defaut,
+                    });
+                }
+            }
+
+            GenreNoeud::ListeFeuilles => {
+                let resolu = resoudre_valeur_texte(
+                    s_noeud,
+                    &cadre.texte_acc,
+                    &self.espaces,
+                    &cadre.chemin,
+                    self.schema,
+                )?;
+                let valeur = match Valeur::depuis_lexical(s_noeud, &resolu) {
+                    Ok(v) => v,
+                    Err(ErreurDonnees::ValeurInvalide {
+                        valeur,
+                        raison,
+                        etiquette_app,
+                        ..
+                    }) => {
+                        return Err(ErreurDonnees::ValeurInvalide {
+                            chemin: cadre.chemin.clone(),
+                            valeur,
+                            raison,
+                            etiquette_app,
+                        });
+                    }
+                    Err(autre) => return Err(autre),
+                };
+
+                let ch_item = self.chemin_parent_courant().joindre(Etape::nouvelle(
+                    Some(s_noeud.module()),
+                    s_noeud.nom(),
+                    Predicat::Valeur(valeur.canonique()),
+                ));
+
+                if self.mode_edition {
+                    if cadre.attr_key.is_some() {
+                        return Err(ErreurDonnees::AttributInconnu {
+                            chemin: ch_item.clone(),
+                            attribut: "key".to_owned(),
+                        });
+                    }
+                    if let Some(ref ins) = cadre.attr_insert {
+                        if !s_noeud.ordonne_par_utilisateur() {
+                            return Err(ErreurDonnees::AttributInconnu {
+                                chemin: ch_item.clone(),
+                                attribut: "insert".to_owned(),
+                            });
+                        }
+                        match ins.as_str() {
+                            "first" => {
+                                if cadre.attr_val.is_some() {
+                                    return Err(ErreurDonnees::AttributInconnu {
+                                        chemin: ch_item.clone(),
+                                        attribut: "value".to_owned(),
+                                    });
+                                }
+                                cadre.insertion = Some(Insertion {
+                                    position: Position::Premier,
+                                });
+                            }
+                            "last" => {
+                                if cadre.attr_val.is_some() {
+                                    return Err(ErreurDonnees::AttributInconnu {
+                                        chemin: ch_item.clone(),
+                                        attribut: "value".to_owned(),
+                                    });
+                                }
+                                cadre.insertion = Some(Insertion {
+                                    position: Position::Dernier,
+                                });
+                            }
+                            "before" | "after" => {
+                                let Some(ref v_val) = cadre.attr_val else {
+                                    return Err(ErreurDonnees::AttributManquant {
+                                        chemin: ch_item.clone(),
+                                        attribut: "value".to_owned(),
+                                    });
+                                };
+                                let pred = Predicat::Valeur(v_val.clone());
+                                let pos = if ins == "before" {
+                                    Position::Avant(pred)
+                                } else {
+                                    Position::Apres(pred)
+                                };
+                                cadre.insertion = Some(Insertion { position: pos });
+                            }
+                            autre => {
+                                return Err(ErreurDonnees::AttributInvalide {
+                                    chemin: ch_item.clone(),
+                                    attribut: "insert".to_owned(),
+                                    valeur: autre.to_owned(),
+                                });
+                            }
+                        }
+                    } else if cadre.attr_val.is_some() {
+                        return Err(ErreurDonnees::AttributInconnu {
+                            chemin: ch_item.clone(),
+                            attribut: "value".to_owned(),
+                        });
+                    }
+                }
+
+                if let Some(parent) = self
+                    .pile
+                    .last_mut()
+                    .filter(|p| !p.est_enveloppe && !p.est_ignore)
+                {
+                    verifier_choix_et_doublon(parent, s_noeud, &ch_item)?;
+
+                    if self.mode_edition {
+                        parent.edition_enfants.push(NoeudEdition {
+                            chemin: ch_item,
+                            valeur: Some(valeur),
+                            operation: cadre.operation,
+                            insertion: cadre.insertion,
+                            enfants: Vec::new(),
+                        });
+                    } else {
+                        parent.enfants.push(DonneeLue::ListeFeuilles {
+                            schema: s_noeud,
+                            nom: cadre.nom,
+                            module: cadre.module,
+                            valeur,
+                            est_defaut: cadre.est_defaut,
+                        });
+                    }
+                } else if self.mode_edition {
+                    self.racines_edition.push(NoeudEdition {
+                        chemin: ch_item,
+                        valeur: Some(valeur),
+                        operation: cadre.operation,
+                        insertion: cadre.insertion,
+                        enfants: Vec::new(),
+                    });
+                } else {
+                    self.racines_arbres.push(DonneeLue::ListeFeuilles {
+                        schema: s_noeud,
+                        nom: cadre.nom,
+                        module: cadre.module,
+                        valeur,
+                        est_defaut: cadre.est_defaut,
+                    });
+                }
+            }
+
+            GenreNoeud::Conteneur { presence } => {
+                let ch_cont = cadre.chemin.clone();
+                if let Some(parent) = self
+                    .pile
+                    .last_mut()
+                    .filter(|p| !p.est_enveloppe && !p.est_ignore)
+                {
+                    verifier_choix_et_doublon(parent, s_noeud, &ch_cont)?;
+
+                    if self.mode_edition {
+                        parent.edition_enfants.push(NoeudEdition {
+                            chemin: ch_cont,
+                            valeur: None,
+                            operation: cadre.operation,
+                            insertion: cadre.insertion,
+                            enfants: cadre.edition_enfants,
+                        });
+                    } else {
+                        parent.enfants.push(DonneeLue::Conteneur {
+                            schema: s_noeud,
+                            nom: cadre.nom,
+                            module: cadre.module,
+                            est_presence: presence,
+                            enfants: cadre.enfants,
+                        });
+                    }
+                } else if self.mode_edition {
+                    self.racines_edition.push(NoeudEdition {
+                        chemin: ch_cont,
+                        valeur: None,
+                        operation: cadre.operation,
+                        insertion: cadre.insertion,
+                        enfants: cadre.edition_enfants,
+                    });
+                } else {
+                    self.racines_arbres.push(DonneeLue::Conteneur {
+                        schema: s_noeud,
+                        nom: cadre.nom,
+                        module: cadre.module,
+                        est_presence: presence,
+                        enfants: cadre.enfants,
+                    });
+                }
+            }
+
+            GenreNoeud::Liste => {
+                let cles_attendues = s_noeud.cles();
+                let mut manquantes = Vec::new();
+                let mut cles_triees = Vec::new();
+
+                for cle_schema in &cles_attendues {
+                    let nom_k = cle_schema.nom();
+                    if let Some((_, v)) = cadre.cles_recoltees.iter().find(|(k, _)| k == nom_k) {
+                        cles_triees.push((nom_k.to_owned(), v.clone()));
+                    } else {
+                        manquantes.push(nom_k.to_owned());
+                    }
+                }
+
+                if !manquantes.is_empty() {
+                    return Err(ErreurDonnees::ClesManquantes {
+                        chemin: cadre.chemin,
+                        cles: manquantes,
+                    });
+                }
+
+                let cles_predicat = cles_triees
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.canonique()))
+                    .collect();
+
+                let ch_entree = self.chemin_parent_courant().joindre(Etape::nouvelle(
+                    Some(s_noeud.module()),
+                    s_noeud.nom(),
+                    Predicat::Cles(cles_predicat),
+                ));
+
+                if self.mode_edition {
+                    if let Some(ref ins) = cadre.attr_insert {
+                        if !s_noeud.ordonne_par_utilisateur() {
+                            return Err(ErreurDonnees::AttributInconnu {
+                                chemin: ch_entree.clone(),
+                                attribut: "insert".to_owned(),
+                            });
+                        }
+                        if cadre.attr_val.is_some() {
+                            return Err(ErreurDonnees::AttributInconnu {
+                                chemin: ch_entree.clone(),
+                                attribut: "value".to_owned(),
+                            });
+                        }
+                        match ins.as_str() {
+                            "first" => {
+                                if cadre.attr_key.is_some() {
+                                    return Err(ErreurDonnees::AttributInconnu {
+                                        chemin: ch_entree.clone(),
+                                        attribut: "key".to_owned(),
+                                    });
+                                }
+                                cadre.insertion = Some(Insertion {
+                                    position: Position::Premier,
+                                });
+                            }
+                            "last" => {
+                                if cadre.attr_key.is_some() {
+                                    return Err(ErreurDonnees::AttributInconnu {
+                                        chemin: ch_entree.clone(),
+                                        attribut: "key".to_owned(),
+                                    });
+                                }
+                                cadre.insertion = Some(Insertion {
+                                    position: Position::Dernier,
+                                });
+                            }
+                            "before" | "after" => {
+                                let Some(ref k_val) = cadre.attr_key else {
+                                    return Err(ErreurDonnees::AttributManquant {
+                                        chemin: ch_entree.clone(),
+                                        attribut: "key".to_owned(),
+                                    });
+                                };
+                                let pred = analyser_yang_key(
+                                    k_val,
+                                    s_noeud,
+                                    &self.espaces,
+                                    &ch_entree,
+                                    self.schema,
+                                )?;
+                                let pos = if ins == "before" {
+                                    Position::Avant(pred)
+                                } else {
+                                    Position::Apres(pred)
+                                };
+                                cadre.insertion = Some(Insertion { position: pos });
+                            }
+                            autre => {
+                                return Err(ErreurDonnees::AttributInvalide {
+                                    chemin: ch_entree.clone(),
+                                    attribut: "insert".to_owned(),
+                                    valeur: autre.to_owned(),
+                                });
+                            }
+                        }
+                    } else {
+                        if cadre.attr_key.is_some() {
+                            return Err(ErreurDonnees::AttributInconnu {
+                                chemin: ch_entree.clone(),
+                                attribut: "key".to_owned(),
+                            });
+                        }
+                        if cadre.attr_val.is_some() {
+                            return Err(ErreurDonnees::AttributInconnu {
+                                chemin: ch_entree.clone(),
+                                attribut: "value".to_owned(),
+                            });
+                        }
+                    }
+
+                    if cadre.chemin != ch_entree {
+                        maj_chemins_edition(&mut cadre.edition_enfants, &cadre.chemin, &ch_entree);
+                    }
+                }
+
+                if let Some(parent) = self
+                    .pile
+                    .last_mut()
+                    .filter(|p| !p.est_enveloppe && !p.est_ignore)
+                {
+                    verifier_choix_et_doublon(parent, s_noeud, &ch_entree)?;
+
+                    if self.mode_edition {
+                        let mut enfants_ordonnes = Vec::with_capacity(cadre.edition_enfants.len());
+                        for (nom_k, val_k) in &cles_triees {
+                            let ch_k =
+                                ch_entree.joindre(Etape::simple(Some(s_noeud.module()), nom_k));
+                            enfants_ordonnes.push(NoeudEdition {
+                                chemin: ch_k,
+                                valeur: Some(val_k.clone()),
+                                operation: None,
+                                insertion: None,
+                                enfants: Vec::new(),
+                            });
+                        }
+
+                        for enfant in cadre.edition_enfants {
+                            let est_cle = cles_attendues.iter().any(|k| {
+                                k.nom()
+                                    == enfant
+                                        .chemin
+                                        .derniere_etape()
+                                        .map(|e| e.nom.as_str())
+                                        .unwrap_or("")
+                            });
+                            if !est_cle {
+                                enfants_ordonnes.push(enfant);
+                            }
+                        }
+
+                        parent.edition_enfants.push(NoeudEdition {
+                            chemin: ch_entree,
+                            valeur: None,
+                            operation: cadre.operation,
+                            insertion: cadre.insertion,
+                            enfants: enfants_ordonnes,
+                        });
+                    } else {
+                        parent.enfants.push(DonneeLue::EntreeListe {
+                            schema: s_noeud,
+                            nom: cadre.nom,
+                            module: cadre.module,
+                            cles: cles_triees,
+                            enfants: cadre.enfants,
+                        });
+                    }
+                } else if self.mode_edition {
+                    let mut enfants_ordonnes = Vec::with_capacity(cadre.edition_enfants.len());
+                    for (nom_k, val_k) in &cles_triees {
+                        let ch_k = ch_entree.joindre(Etape::simple(Some(s_noeud.module()), nom_k));
+                        enfants_ordonnes.push(NoeudEdition {
+                            chemin: ch_k,
+                            valeur: Some(val_k.clone()),
+                            operation: None,
+                            insertion: None,
+                            enfants: Vec::new(),
+                        });
+                    }
+                    for enfant in cadre.edition_enfants {
+                        let est_cle = cles_attendues.iter().any(|k| {
+                            k.nom()
+                                == enfant
+                                    .chemin
+                                    .derniere_etape()
+                                    .map(|e| e.nom.as_str())
+                                    .unwrap_or("")
+                        });
+                        if !est_cle {
+                            enfants_ordonnes.push(enfant);
+                        }
+                    }
+
+                    self.racines_edition.push(NoeudEdition {
+                        chemin: ch_entree,
+                        valeur: None,
+                        operation: cadre.operation,
+                        insertion: cadre.insertion,
+                        enfants: enfants_ordonnes,
+                    });
+                } else {
+                    self.racines_arbres.push(DonneeLue::EntreeListe {
+                        schema: s_noeud,
+                        nom: cadre.nom,
+                        module: cadre.module,
+                        cles: cles_triees,
+                        enfants: cadre.enfants,
+                    });
+                }
+            }
+
+            _ => {}
+        }
+
+        self.espaces.fermer();
+        Ok(())
+    }
+}
+
+fn verifier_choix_et_doublon(
+    parent: &mut CadreElem<'_>,
+    s_noeud: NoeudSchema<'_>,
+    ch_enfant: &CheminDonnees,
+) -> Result<(), ErreurDonnees> {
+    if let Some((choix, cas)) = s_noeud.choix_parent() {
+        if let Some(&cas_deja) = parent.choix_vus.get(&choix.id()) {
+            if cas_deja != cas.id() {
+                return Err(ErreurDonnees::CasMultiples {
+                    chemin: parent.chemin.clone(),
+                });
+            }
+        } else {
+            parent.choix_vus.insert(choix.id(), cas.id());
+        }
+    }
+
+    if parent.enfants_vus.contains(ch_enfant) {
+        return Err(ErreurDonnees::ElementDuplique {
+            chemin: ch_enfant.clone(),
+        });
+    }
+    parent.enfants_vus.insert(ch_enfant.clone());
+    Ok(())
+}
+
+fn inserer_donnee_dans_arbre(
+    arbre: &mut ArbreDonnees,
+    parent_ch: &CheminDonnees,
+    d: DonneeLue<'_>,
+) -> Result<(), ErreurDonnees> {
+    match d {
+        DonneeLue::Feuille {
+            schema,
+            valeur,
+            est_defaut,
+            ..
+        } => {
+            let ch = parent_ch.joindre(Etape::simple(Some(schema.module()), schema.nom()));
+            if est_defaut {
+                arbre.definir_defaut(&ch, valeur)?;
+            } else {
+                arbre.definir_feuille(&ch, valeur)?;
+            }
+        }
+        DonneeLue::ListeFeuilles {
+            schema,
+            valeur,
+            est_defaut,
+            ..
+        } => {
+            let ch = parent_ch.joindre(Etape::nouvelle(
+                Some(schema.module()),
+                schema.nom(),
+                Predicat::Valeur(valeur.canonique()),
+            ));
+            if est_defaut {
+                arbre.definir_defaut(&ch, valeur)?;
+            } else {
+                arbre.definir_feuille(&ch, valeur)?;
+            }
+        }
+        DonneeLue::Conteneur {
+            schema,
+            est_presence,
+            enfants,
+            ..
+        } => {
+            let ch = parent_ch.joindre(Etape::simple(Some(schema.module()), schema.nom()));
+            if est_presence {
+                arbre.creer(&ch)?;
+            }
+            for enfant in enfants {
+                inserer_donnee_dans_arbre(arbre, &ch, enfant)?;
+            }
+        }
+        DonneeLue::EntreeListe {
+            schema,
+            cles,
+            enfants,
+            ..
+        } => {
+            let pred_cles = cles
+                .iter()
+                .map(|(k, v)| (k.clone(), v.canonique()))
+                .collect();
+            let ch = parent_ch.joindre(Etape::nouvelle(
+                Some(schema.module()),
+                schema.nom(),
+                Predicat::Cles(pred_cles),
+            ));
+
+            for (cle_nom, cle_val) in cles {
+                let ch_cle = ch.joindre(Etape::simple(Some(schema.module()), &cle_nom));
+                arbre.definir_feuille(&ch_cle, cle_val)?;
+            }
+
+            for enfant in enfants {
+                let est_cle = schema
+                    .cles()
+                    .iter()
+                    .any(|k| k.nom() == enfant.nom() && k.module() == enfant.module());
+                if !est_cle {
+                    inserer_donnee_dans_arbre(arbre, &ch, enfant)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parser_flux_xml<'s>(
+    schema: &'s Arc<ContexteYang>,
+    octets: &[u8],
+    options: &'s OptionsDecodage,
+    mode_edition: bool,
+) -> Result<Decodeur<'s>, ErreurDonnees> {
+    let (octets_sans_bom, _has_bom) = if octets.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        (&octets[3..], true)
+    } else {
+        (octets, false)
+    };
+
+    if std::str::from_utf8(octets_sans_bom).is_err() {
+        return Err(ErreurDonnees::XmlMalForme {
+            ligne: 0,
+            colonne: 0,
+            raison: "flux non UTF-8".to_owned(),
+        });
+    }
+
+    if octets_sans_bom.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(Decodeur::nouveau(schema, options, mode_edition));
+    }
+
+    let mut dec = Decodeur::nouveau(schema, options, mode_edition);
+    let mut reader = Reader::from_reader(octets_sans_bom);
+    reader.config_mut().trim_text(false);
+
+    let mut buf = Vec::new();
+    loop {
+        let pos = reader.buffer_position() as usize;
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Decl(decl)) => match decl.encoding() {
+                Some(Ok(enc)) => {
+                    if !enc.as_bytes().eq_ignore_ascii_case(b"UTF-8") {
+                        let (ligne, colonne) = position_dans_texte(octets_sans_bom, pos);
+                        return Err(ErreurDonnees::XmlMalForme {
+                            ligne,
+                            colonne,
+                            raison: format!("encodage XML non supporté : {enc}"),
+                        });
+                    }
+                }
+                Some(Err(e)) => {
+                    let (ligne, colonne) = position_dans_texte(octets_sans_bom, pos);
+                    return Err(ErreurDonnees::XmlMalForme {
+                        ligne,
+                        colonne,
+                        raison: e.to_string(),
+                    });
+                }
+                None => {}
+            },
+            Ok(Event::DocType(_)) => {
+                return Err(ErreurDonnees::DoctypeInterdit);
+            }
+            Ok(Event::Start(ref e)) => {
+                dec.ouvrir_element(e, octets_sans_bom, pos)?;
+            }
+            Ok(Event::Empty(ref e)) => {
+                dec.ouvrir_element(e, octets_sans_bom, pos)?;
+                dec.fermer_element()?;
+            }
+            Ok(Event::Text(ref t)) => {
+                let s = quick_xml::escape::unescape(t).map_err(|e| {
+                    let (ligne, colonne) = position_dans_texte(octets_sans_bom, pos);
+                    ErreurDonnees::XmlMalForme {
+                        ligne,
+                        colonne,
+                        raison: e.to_string(),
+                    }
+                })?;
+                dec.ajouter_texte(s.as_ref())?;
+            }
+            Ok(Event::CData(ref c)) => {
+                dec.ajouter_texte(c)?;
+            }
+            Ok(Event::GeneralRef(ref r)) => {
+                let ref_str = format!("&{};", r.as_ref());
+                let s = quick_xml::escape::unescape(&ref_str).map_err(|e| {
+                    let (ligne, colonne) = position_dans_texte(octets_sans_bom, pos);
+                    ErreurDonnees::XmlMalForme {
+                        ligne,
+                        colonne,
+                        raison: e.to_string(),
+                    }
+                })?;
+                dec.ajouter_texte(s.as_ref())?;
+            }
+            Ok(Event::End(_)) => {
+                dec.fermer_element()?;
+            }
+            Ok(Event::Comment(_)) | Ok(Event::PI(_)) => {}
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                let (ligne, colonne) = position_dans_texte(octets_sans_bom, pos);
+                return Err(ErreurDonnees::XmlMalForme {
+                    ligne,
+                    colonne,
+                    raison: e.to_string(),
+                });
+            }
+        }
+        buf.clear();
+    }
+
+    if !dec.pile.is_empty() {
+        let (ligne, colonne) = position_dans_texte(octets_sans_bom, octets_sans_bom.len());
+        return Err(ErreurDonnees::XmlMalForme {
+            ligne,
+            colonne,
+            raison: "balises non fermées à la fin du document".to_owned(),
+        });
+    }
+
+    Ok(dec)
+}
+
+// -------------------------------------------------------------------------------------------------
+// Fonctions publiques de décodage
+// -------------------------------------------------------------------------------------------------
+
 /// Décode des données XML en arbre (règles d'entrée dans la documentation du module).
 ///
 /// Ordre des contrôles pour chaque élément : espace de noms (`EspaceDeNomsInconnu`), nom
@@ -248,11 +2177,12 @@ pub struct ElementIgnore {
 /// # Ok(()) }
 /// ```
 pub fn decoder_xml(
-    _schema: &Arc<ContexteYang>,
-    _octets: &[u8],
-    _options: &OptionsDecodage,
+    schema: &Arc<ContexteYang>,
+    octets: &[u8],
+    options: &OptionsDecodage,
 ) -> Result<ArbreDonnees, ErreurDonnees> {
-    unimplemented!()
+    let (arbre, _) = decoder_xml_detaille(schema, octets, options)?;
+    Ok(arbre)
 }
 
 /// Comme [`decoder_xml`], et rend en plus la liste des éléments et attributs ignorés (toujours vide
@@ -267,26 +2197,25 @@ pub fn decoder_xml(
 /// # Ok(()) }
 /// ```
 pub fn decoder_xml_detaille(
-    _schema: &Arc<ContexteYang>,
-    _octets: &[u8],
-    _options: &OptionsDecodage,
+    schema: &Arc<ContexteYang>,
+    octets: &[u8],
+    options: &OptionsDecodage,
 ) -> Result<(ArbreDonnees, Vec<ElementIgnore>), ErreurDonnees> {
-    unimplemented!()
-}
+    let dec = parser_flux_xml(schema, octets, options, false)?;
+    let mut arbre = ArbreDonnees::nouveau(schema.clone());
 
-/// Encode un arbre en XML canonique (règles de sortie dans la documentation du module). Ne peut pas
-/// échouer (précondition : I1, voir le module). Déterministe. Complexité O(n).
-///
-/// ```no_run
-/// use nos_data::codec_xml::{encoder_xml, OptionsEncodage};
-/// # fn exemple(a: &nos_data::arbre::ArbreDonnees) {
-/// let compact = encoder_xml(a, &OptionsEncodage::default());
-/// let indente = encoder_xml(a, &OptionsEncodage { indentation: Some(2), ..OptionsEncodage::default() });
-/// assert!(indente.len() >= compact.len());
-/// # }
-/// ```
-pub fn encoder_xml(_arbre: &ArbreDonnees, _options: &OptionsEncodage) -> String {
-    unimplemented!()
+    let mut racines_vues = HashSet::new();
+    for racine in dec.racines_arbres {
+        let ch =
+            CheminDonnees::racine().joindre(Etape::simple(Some(racine.module()), racine.nom()));
+        if racines_vues.contains(&ch) {
+            return Err(ErreurDonnees::ElementDuplique { chemin: ch });
+        }
+        racines_vues.insert(ch);
+        inserer_donnee_dans_arbre(&mut arbre, &CheminDonnees::racine(), racine)?;
+    }
+
+    Ok((arbre, dec.ignores))
 }
 
 /// Décode une édition `<edit-config>` (contenu d'un `<config>`). Mêmes règles d'entrée que
@@ -324,11 +2253,12 @@ pub fn encoder_xml(_arbre: &ArbreDonnees, _options: &OptionsEncodage) -> String 
 /// # Ok(()) }
 /// ```
 pub fn decoder_edition_xml(
-    _schema: &Arc<ContexteYang>,
-    _octets: &[u8],
-    _options: &OptionsDecodage,
+    schema: &Arc<ContexteYang>,
+    octets: &[u8],
+    options: &OptionsDecodage,
 ) -> Result<Edition, ErreurDonnees> {
-    unimplemented!()
+    let (ed, _) = decoder_edition_xml_detaille(schema, octets, options)?;
+    Ok(ed)
 }
 
 /// Comme [`decoder_edition_xml`], et rend en plus les éléments et attributs ignorés.
@@ -341,11 +2271,488 @@ pub fn decoder_edition_xml(
 /// # Ok(()) }
 /// ```
 pub fn decoder_edition_xml_detaille(
-    _schema: &Arc<ContexteYang>,
-    _octets: &[u8],
-    _options: &OptionsDecodage,
+    schema: &Arc<ContexteYang>,
+    octets: &[u8],
+    options: &OptionsDecodage,
 ) -> Result<(Edition, Vec<ElementIgnore>), ErreurDonnees> {
-    unimplemented!()
+    let dec = parser_flux_xml(schema, octets, options, true)?;
+    let ed = Edition {
+        schema: schema.clone(),
+        racines: dec.racines_edition,
+    };
+    Ok((ed, dec.ignores))
+}
+
+// -------------------------------------------------------------------------------------------------
+// Fonctions d'encodage
+// -------------------------------------------------------------------------------------------------
+
+fn vue_a_besoin_de_wd(vue: &VueNoeud<'_>) -> bool {
+    if vue.est_defaut() {
+        return true;
+    }
+    for enfant in vue.enfants() {
+        if vue_a_besoin_de_wd(&enfant) {
+            return true;
+        }
+    }
+    false
+}
+
+fn noeud_edition_a_besoin_de_nc(n: &NoeudEdition) -> bool {
+    if n.operation.is_some() {
+        return true;
+    }
+    for enfant in &n.enfants {
+        if noeud_edition_a_besoin_de_nc(enfant) {
+            return true;
+        }
+    }
+    false
+}
+
+fn noeud_edition_a_besoin_de_yang(n: &NoeudEdition) -> bool {
+    if n.insertion.is_some() {
+        return true;
+    }
+    for enfant in &n.enfants {
+        if noeud_edition_a_besoin_de_yang(enfant) {
+            return true;
+        }
+    }
+    false
+}
+
+fn extraire_modules_valeur(val: &Valeur) -> Vec<&str> {
+    match val {
+        Valeur::Identityref(id) => vec![id.module.as_str()],
+        Valeur::InstanceIdentifier(chemin) => {
+            let mut mods = Vec::new();
+            for etape in chemin.etapes() {
+                if let Some(ref m) = etape.module {
+                    mods.push(m.as_str());
+                }
+            }
+            mods
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn formater_valeur_avec_prefixes(
+    val: &Valeur,
+    prefixes: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    match val {
+        Valeur::Identityref(id) => {
+            let pref = prefixes
+                .get(&id.module)
+                .cloned()
+                .unwrap_or_else(|| id.module.clone());
+            Ok(format!("{pref}:{}", id.nom))
+        }
+        Valeur::InstanceIdentifier(chemin) => {
+            let mut out = String::new();
+            for etape in chemin.etapes() {
+                out.push('/');
+                if let Some(ref m) = etape.module {
+                    let pref = prefixes.get(m).cloned().unwrap_or_else(|| m.clone());
+                    out.push_str(&pref);
+                    out.push(':');
+                }
+                out.push_str(&etape.nom);
+
+                match &etape.predicat {
+                    Predicat::Aucun => {}
+                    Predicat::Valeur(v) => {
+                        out.push_str("[.='");
+                        out.push_str(v);
+                        out.push_str("']");
+                    }
+                    Predicat::Cles(cles) => {
+                        for (k, v) in cles {
+                            let a_apostrophe = v.contains('\'');
+                            let a_guillemet = v.contains('"');
+                            if a_apostrophe && a_guillemet {
+                                return Err(format!("clé mêlant les deux guillemets : {v}"));
+                            }
+                            out.push('[');
+                            if let Some(ref m) = etape.module {
+                                let pref = prefixes.get(m).cloned().unwrap_or_else(|| m.clone());
+                                out.push_str(&pref);
+                                out.push(':');
+                            }
+                            out.push_str(k);
+                            out.push('=');
+                            if a_apostrophe {
+                                out.push('"');
+                                out.push_str(v);
+                                out.push('"');
+                            } else {
+                                out.push('\'');
+                                out.push_str(v);
+                                out.push('\'');
+                            }
+                            out.push(']');
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        }
+        _ => Ok(val.canonique()),
+    }
+}
+
+fn formater_yang_key(
+    cles: &[(String, String)],
+    chemin: &CheminDonnees,
+) -> Result<String, ErreurDonnees> {
+    let mut out = String::new();
+    for (k, v) in cles {
+        let a_apostrophe = v.contains('\'');
+        let a_guillemet = v.contains('"');
+        if a_apostrophe && a_guillemet {
+            return Err(ErreurDonnees::AttributInvalide {
+                chemin: chemin.clone(),
+                attribut: "key".to_owned(),
+                valeur: v.clone(),
+            });
+        }
+        out.push('[');
+        out.push_str(k);
+        out.push('=');
+        if a_apostrophe {
+            out.push_str("&quot;");
+            out.push_str(v);
+            out.push_str("&quot;");
+        } else {
+            out.push('\'');
+            out.push_str(&echapper_attribut(v));
+            out.push('\'');
+        }
+        out.push(']');
+    }
+    Ok(out)
+}
+
+fn ecrire_arbre_noeud(
+    vue: &VueNoeud<'_>,
+    parent_module: Option<&str>,
+    est_racine: bool,
+    niveau: usize,
+    options: &OptionsEncodage,
+    ctx: &ContexteYang,
+    out: &mut String,
+) {
+    let indent_spaces = options.indentation;
+    if let Some(sp) = indent_spaces {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&" ".repeat(niveau * sp as usize));
+    }
+
+    let nom = vue.nom();
+    let module = vue.module();
+
+    out.push('<');
+    out.push_str(nom);
+
+    let besoin_xmlns = est_racine || parent_module != Some(module);
+    if let Some(info) = ctx.module_ref(module).filter(|_| besoin_xmlns) {
+        out.push_str(" xmlns=\"");
+        out.push_str(&info.espace_de_noms);
+        out.push('"');
+    }
+
+    if est_racine && options.marquer_defauts && vue_a_besoin_de_wd(vue) {
+        out.push_str(" xmlns:wd=\"");
+        out.push_str(NS_WITH_DEFAULTS);
+        out.push('"');
+    }
+
+    let mut decls_prefixe = Vec::new();
+    let mut prefixes_map = BTreeMap::new();
+    if let Some(val) = vue.valeur() {
+        let mods = extraire_modules_valeur(val);
+        if !mods.is_empty() {
+            let (decls, map) = allouer_prefixes(&mods, ctx);
+            decls_prefixe = decls;
+            prefixes_map = map;
+        }
+    }
+
+    for (pref, uri) in decls_prefixe {
+        out.push_str(" xmlns:");
+        out.push_str(&pref);
+        out.push_str("=\"");
+        out.push_str(&uri);
+        out.push('"');
+    }
+
+    if options.marquer_defauts && vue.est_defaut() {
+        out.push_str(" wd:default=\"true\"");
+    }
+
+    let enfants = vue.enfants();
+    let val_opt = vue.valeur();
+
+    if let Some(val) = val_opt {
+        let texte_brut = formater_valeur_avec_prefixes(val, &prefixes_map).unwrap_or_default();
+        if texte_brut.is_empty() {
+            out.push_str("/>");
+        } else {
+            out.push('>');
+            out.push_str(&echapper_texte(&texte_brut));
+            out.push_str("</");
+            out.push_str(nom);
+            out.push('>');
+        }
+    } else if enfants.is_empty() {
+        out.push_str("/>");
+    } else {
+        out.push('>');
+        for enfant in enfants {
+            ecrire_arbre_noeud(&enfant, Some(module), false, niveau + 1, options, ctx, out);
+        }
+        if let Some(sp) = indent_spaces {
+            out.push('\n');
+            out.push_str(&" ".repeat(niveau * sp as usize));
+        }
+        out.push_str("</");
+        out.push_str(nom);
+        out.push('>');
+    }
+}
+
+/// Encode un arbre en XML canonique (règles de sortie dans la documentation du module). Ne peut pas
+/// échouer (précondition : I1, voir le module). Déterministe. Complexité O(n).
+///
+/// ```no_run
+/// use nos_data::codec_xml::{encoder_xml, OptionsEncodage};
+/// # fn exemple(a: &nos_data::arbre::ArbreDonnees) {
+/// let compact = encoder_xml(a, &OptionsEncodage::default());
+/// let indente = encoder_xml(a, &OptionsEncodage { indentation: Some(2), ..OptionsEncodage::default() });
+/// assert!(indente.len() >= compact.len());
+/// # }
+/// ```
+pub fn encoder_xml(arbre: &ArbreDonnees, options: &OptionsEncodage) -> String {
+    let racines = arbre.racines();
+    if racines.is_empty() {
+        return match options.enveloppe {
+            Some(Enveloppe::Config) => {
+                format!("<config xmlns=\"{NS_NETCONF_BASE}\"/>")
+            }
+            Some(Enveloppe::Data) => {
+                format!("<data xmlns=\"{NS_NETCONF_BASE}\"/>")
+            }
+            None => String::new(),
+        };
+    }
+
+    let mut out = String::new();
+    let ctx = arbre.schema();
+
+    let niveau_racine = match options.enveloppe {
+        Some(Enveloppe::Config) => {
+            out.push_str("<config xmlns=\"");
+            out.push_str(NS_NETCONF_BASE);
+            out.push_str("\">");
+            1
+        }
+        Some(Enveloppe::Data) => {
+            out.push_str("<data xmlns=\"");
+            out.push_str(NS_NETCONF_BASE);
+            out.push_str("\">");
+            1
+        }
+        None => 0,
+    };
+
+    for r in &racines {
+        ecrire_arbre_noeud(r, None, true, niveau_racine, options, ctx, &mut out);
+    }
+
+    if let Some(env) = options.enveloppe {
+        let tag = match env {
+            Enveloppe::Config => "config",
+            Enveloppe::Data => "data",
+        };
+        if let Some(sp) = options.indentation {
+            out.push('\n');
+            let _ = sp;
+        }
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+    }
+
+    out
+}
+
+fn ecrire_edition_noeud(
+    n: &NoeudEdition,
+    parent_module: Option<&str>,
+    est_racine: bool,
+    niveau: usize,
+    options: &OptionsEncodage,
+    ctx: &ContexteYang,
+    out: &mut String,
+) -> Result<(), ErreurDonnees> {
+    let indent_spaces = options.indentation;
+    if let Some(sp) = indent_spaces {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&" ".repeat(niveau * sp as usize));
+    }
+
+    let derniere = n
+        .chemin
+        .derniere_etape()
+        .ok_or_else(|| ErreurDonnees::GenreIncompatible {
+            chemin: n.chemin.clone(),
+            raison: "chemin d'édition vide".to_owned(),
+        })?;
+
+    let nom = &derniere.nom;
+    let module = derniere.module.as_deref().unwrap_or("");
+
+    out.push('<');
+    out.push_str(nom);
+
+    let besoin_xmlns = est_racine || parent_module != Some(module);
+    if let Some(info) = ctx.module_ref(module).filter(|_| besoin_xmlns) {
+        out.push_str(" xmlns=\"");
+        out.push_str(&info.espace_de_noms);
+        out.push('"');
+    }
+
+    let mut decls_prefixe = Vec::new();
+    let mut prefixes_map = BTreeMap::new();
+    if let Some(ref val) = n.valeur {
+        let mods = extraire_modules_valeur(val);
+        if !mods.is_empty() {
+            let (decls, map) = allouer_prefixes(&mods, ctx);
+            decls_prefixe = decls;
+            prefixes_map = map;
+        }
+    }
+
+    if est_racine {
+        let mut prefixes_racine = Vec::new();
+        if noeud_edition_a_besoin_de_nc(n) {
+            prefixes_racine.push(("nc", NS_NETCONF_BASE));
+        }
+        if noeud_edition_a_besoin_de_yang(n) {
+            prefixes_racine.push(("yang", NS_YANG_1));
+        }
+        prefixes_racine.sort_by(|a, b| a.0.cmp(b.0));
+        for (pref, uri) in prefixes_racine {
+            out.push_str(" xmlns:");
+            out.push_str(pref);
+            out.push_str("=\"");
+            out.push_str(uri);
+            out.push('"');
+        }
+    }
+
+    for (pref, uri) in decls_prefixe {
+        out.push_str(" xmlns:");
+        out.push_str(&pref);
+        out.push_str("=\"");
+        out.push_str(&uri);
+        out.push('"');
+    }
+
+    if let Some(op) = n.operation {
+        out.push_str(" nc:operation=\"");
+        out.push_str(op.nom_xml());
+        out.push('"');
+    }
+
+    if let Some(ref ins) = n.insertion {
+        match &ins.position {
+            Position::Premier => {
+                out.push_str(" yang:insert=\"first\"");
+            }
+            Position::Dernier => {
+                out.push_str(" yang:insert=\"last\"");
+            }
+            Position::Avant(pred) => {
+                out.push_str(" yang:insert=\"before\"");
+                match pred {
+                    Predicat::Cles(cles) => {
+                        let k_str = formater_yang_key(cles, &n.chemin)?;
+                        out.push_str(" yang:key=\"");
+                        out.push_str(&k_str);
+                        out.push('"');
+                    }
+                    Predicat::Valeur(v) => {
+                        out.push_str(" yang:value=\"");
+                        out.push_str(&echapper_attribut(v));
+                        out.push('"');
+                    }
+                    Predicat::Aucun => {}
+                }
+            }
+            Position::Apres(pred) => {
+                out.push_str(" yang:insert=\"after\"");
+                match pred {
+                    Predicat::Cles(cles) => {
+                        let k_str = formater_yang_key(cles, &n.chemin)?;
+                        out.push_str(" yang:key=\"");
+                        out.push_str(&k_str);
+                        out.push('"');
+                    }
+                    Predicat::Valeur(v) => {
+                        out.push_str(" yang:value=\"");
+                        out.push_str(&echapper_attribut(v));
+                        out.push('"');
+                    }
+                    Predicat::Aucun => {}
+                }
+            }
+        }
+    }
+
+    if let Some(ref val) = n.valeur {
+        let texte_brut = formater_valeur_avec_prefixes(val, &prefixes_map).map_err(|raison| {
+            ErreurDonnees::ValeurInvalide {
+                chemin: n.chemin.clone(),
+                valeur: val.canonique(),
+                raison,
+                etiquette_app: None,
+            }
+        })?;
+
+        if texte_brut.is_empty() {
+            out.push_str("/>");
+        } else {
+            out.push('>');
+            out.push_str(&echapper_texte(&texte_brut));
+            out.push_str("</");
+            out.push_str(nom);
+            out.push('>');
+        }
+    } else if n.enfants.is_empty() {
+        out.push_str("/>");
+    } else {
+        out.push('>');
+        for enfant in &n.enfants {
+            ecrire_edition_noeud(enfant, Some(module), false, niveau + 1, options, ctx, out)?;
+        }
+        if let Some(sp) = indent_spaces {
+            out.push('\n');
+            out.push_str(&" ".repeat(niveau * sp as usize));
+        }
+        out.push_str("</");
+        out.push_str(nom);
+        out.push('>');
+    }
+
+    Ok(())
 }
 
 /// Encode une édition en XML canonique : mêmes règles que [`encoder_xml`], plus `nc:operation`
@@ -370,8 +2777,444 @@ pub fn decoder_edition_xml_detaille(
 /// # let _ = xml; Ok(()) }
 /// ```
 pub fn encoder_edition_xml(
-    _edition: &Edition,
-    _options: &OptionsEncodage,
+    edition: &Edition,
+    options: &OptionsEncodage,
 ) -> Result<String, ErreurDonnees> {
-    unimplemented!()
+    if edition.racines.is_empty() {
+        return Ok(match options.enveloppe {
+            Some(Enveloppe::Config) => {
+                format!("<config xmlns=\"{NS_NETCONF_BASE}\"/>")
+            }
+            Some(Enveloppe::Data) => {
+                format!("<data xmlns=\"{NS_NETCONF_BASE}\"/>")
+            }
+            None => String::new(),
+        });
+    }
+
+    let mut out = String::new();
+    let ctx = &edition.schema;
+
+    let niveau_racine = match options.enveloppe {
+        Some(Enveloppe::Config) => {
+            out.push_str("<config xmlns=\"");
+            out.push_str(NS_NETCONF_BASE);
+            out.push_str("\">");
+            1
+        }
+        Some(Enveloppe::Data) => {
+            out.push_str("<data xmlns=\"");
+            out.push_str(NS_NETCONF_BASE);
+            out.push_str("\">");
+            1
+        }
+        None => 0,
+    };
+
+    for r in &edition.racines {
+        ecrire_edition_noeud(r, None, true, niveau_racine, options, ctx, &mut out)?;
+    }
+
+    if let Some(env) = options.enveloppe {
+        let tag = match env {
+            Enveloppe::Config => "config",
+            Enveloppe::Data => "data",
+        };
+        if let Some(sp) = options.indentation {
+            out.push('\n');
+            let _ = sp;
+        }
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+    }
+
+    Ok(out)
+}
+
+// -------------------------------------------------------------------------------------------------
+// Tests unitaires du module
+// -------------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_table_prefixes_portee() {
+        let mut s = SuiviEspaces::default();
+        assert_eq!(s.espace_par_defaut(), "");
+        assert_eq!(s.resoudre_prefixe("p"), None);
+
+        s.ouvrir();
+        s.fixer_par_defaut("urn:test:racine".to_owned());
+        s.lier_prefixe("p".to_owned(), "urn:test:p1".to_owned());
+        assert_eq!(s.espace_par_defaut(), "urn:test:racine");
+        assert_eq!(s.resoudre_prefixe("p"), Some("urn:test:p1"));
+
+        // Masquage dans une portée imbriquée
+        s.ouvrir();
+        s.lier_prefixe("p".to_owned(), "urn:test:p2".to_owned());
+        s.fixer_par_defaut("urn:test:imbrique".to_owned());
+        assert_eq!(s.espace_par_defaut(), "urn:test:imbrique");
+        assert_eq!(s.resoudre_prefixe("p"), Some("urn:test:p2"));
+
+        // Dépilement : restauration de la portée parent
+        s.fermer();
+        assert_eq!(s.espace_par_defaut(), "urn:test:racine");
+        assert_eq!(s.resoudre_prefixe("p"), Some("urn:test:p1"));
+
+        s.fermer();
+        assert_eq!(s.espace_par_defaut(), "");
+        assert_eq!(s.resoudre_prefixe("p"), None);
+    }
+
+    #[test]
+    fn test_echappement_texte_et_attribut() {
+        let brut = "a & b < c > d \" e ' f \r\n";
+        let texte_ech = echapper_texte(brut);
+        assert_eq!(texte_ech, "a &amp; b &lt; c &gt; d \" e ' f &#13;\n");
+
+        let attr_ech = echapper_attribut(brut);
+        assert_eq!(attr_ech, "a &amp; b &lt; c > d &quot; e ' f &#13;\n");
+    }
+
+    #[test]
+    fn test_allocation_prefixes_reserves() {
+        let m1_txt = r#"module m1 { yang-version 1.1; namespace "urn:m1"; prefix nc; }"#;
+        let m2_txt = r#"module m2 { yang-version 1.1; namespace "urn:m2"; prefix yang; }"#;
+        let ctx = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(m1_txt, nos_yang::contexte::FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(m2_txt, nos_yang::contexte::FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+
+        let (decls, map) = allouer_prefixes(&["m1", "m2"], &ctx);
+        assert_eq!(map.get("m1"), Some(&"nc2".to_owned()));
+        assert_eq!(map.get("m2"), Some(&"yang2".to_owned()));
+        assert_eq!(decls.len(), 2);
+        assert_eq!(decls[0].0, "nc2");
+        assert_eq!(decls[1].0, "yang2");
+    }
+
+    #[test]
+    fn test_analyse_yang_key() {
+        let yang = r#"module test-key {
+            yang-version 1.1;
+            namespace "urn:test:key";
+            prefix tk;
+            list table {
+                key "nom id";
+                leaf nom { type string; }
+                leaf id { type uint32; }
+            }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let list_schema = ctx.noeud("/test-key:table").unwrap();
+        let ch = CheminDonnees::racine();
+        let mut espaces = SuiviEspaces::default();
+        espaces.ouvrir();
+        espaces.lier_prefixe("tk".to_owned(), "urn:test:key".to_owned());
+
+        // Clés valides avec apostrophes et guillemets
+        let k1 =
+            analyser_yang_key("[nom='alpha'][id='12']", list_schema, &espaces, &ch, &ctx).unwrap();
+        assert_eq!(
+            k1,
+            Predicat::Cles(vec![
+                ("nom".to_owned(), "alpha".to_owned()),
+                ("id".to_owned(), "12".to_owned())
+            ])
+        );
+
+        let k2 = analyser_yang_key(r#"[nom="l'un"][id="42"]"#, list_schema, &espaces, &ch, &ctx)
+            .unwrap();
+        match k2 {
+            Predicat::Cles(cles) => assert_eq!(cles[0].1, "l'un"),
+            _ => panic!("attendu Cles"),
+        }
+
+        let k3 =
+            analyser_yang_key("[tk:nom='x'][tk:id='1']", list_schema, &espaces, &ch, &ctx).unwrap();
+        match k3 {
+            Predicat::Cles(cles) => assert_eq!(cles[0].0, "nom"),
+            _ => panic!("attendu Cles"),
+        }
+
+        // Clé invalide : séparateur manquant
+        assert!(analyser_yang_key("[nom]", list_schema, &espaces, &ch, &ctx).is_err());
+        // Clé invalide : pas de délimiteur de chaîne
+        assert!(analyser_yang_key("[nom=alpha]", list_schema, &espaces, &ch, &ctx).is_err());
+        // Clé invalide : guillemet non fermé
+        assert!(analyser_yang_key("[nom='alpha]", list_schema, &espaces, &ch, &ctx).is_err());
+        // Clé invalide : crochet non fermé
+        assert!(analyser_yang_key("[nom='alpha'", list_schema, &espaces, &ch, &ctx).is_err());
+        // Clé invalide : mauvais préfixe
+        assert!(
+            analyser_yang_key(
+                "[inconnu:nom='a'][id='1']",
+                list_schema,
+                &espaces,
+                &ch,
+                &ctx
+            )
+            .is_err()
+        );
+        // Clé invalide : nombre de clés incorrect
+        assert!(analyser_yang_key("[nom='a']", list_schema, &espaces, &ch, &ctx).is_err());
+    }
+
+    #[test]
+    fn test_formater_chemin_xml_predicats() {
+        let mut prefixes = BTreeMap::new();
+        prefixes.insert("m".to_owned(), "p".to_owned());
+
+        let ch = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("m"),
+            "items",
+            Predicat::Valeur("val1".to_owned()),
+        ));
+        let xml_path =
+            formater_valeur_avec_prefixes(&Valeur::InstanceIdentifier(ch), &prefixes).unwrap();
+        assert_eq!(xml_path, "/p:items[.='val1']");
+
+        let cles = vec![("k".to_owned(), "val'quote".to_owned())];
+        let ch2 = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("m"),
+            "table",
+            Predicat::Cles(cles),
+        ));
+        let xml_path2 =
+            formater_valeur_avec_prefixes(&Valeur::InstanceIdentifier(ch2), &prefixes).unwrap();
+        assert_eq!(xml_path2, r#"/p:table[p:k="val'quote"]"#);
+
+        let cles3 = vec![("k".to_owned(), "val'quote\"double".to_owned())];
+        let ch3 = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("m"),
+            "table",
+            Predicat::Cles(cles3),
+        ));
+        assert!(
+            formater_valeur_avec_prefixes(&Valeur::InstanceIdentifier(ch3), &prefixes).is_err()
+        );
+    }
+
+    #[test]
+    fn test_traduire_instance_identifier_lexical_cas_limites() {
+        let yang = r#"module test-iid {
+            yang-version 1.1;
+            namespace "urn:test:iid";
+            prefix ti;
+            leaf cible { type string; }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let s_leaf = ctx.noeud("/test-iid:cible").unwrap();
+        let ch = CheminDonnees::racine();
+        let mut espaces = SuiviEspaces::default();
+        espaces.ouvrir();
+        espaces.lier_prefixe("ti".to_owned(), "urn:test:iid".to_owned());
+        espaces.fixer_par_defaut("urn:test:iid".to_owned());
+
+        // Doit commencer par /
+        assert!(traduire_instance_identifier_lexical("sans-slash", &espaces, &ch, &ctx).is_err());
+        // Prédicat non fermé
+        assert!(
+            traduire_instance_identifier_lexical("/ti:cible[k='v'", &espaces, &ch, &ctx).is_err()
+        );
+        // Préfixe non déclaré
+        assert!(
+            traduire_instance_identifier_lexical("/inconnu:cible", &espaces, &ch, &ctx).is_err()
+        );
+        // Prédicat avec préfixe non déclaré
+        assert!(
+            traduire_instance_identifier_lexical("/ti:cible[inc:k='v']", &espaces, &ch, &ctx)
+                .is_err()
+        );
+        // Résolution valide sans préfixe d'étape (utilise namespace par défaut)
+        let trad =
+            traduire_instance_identifier_lexical("/cible[k='v']", &espaces, &ch, &ctx).unwrap();
+        assert_eq!(trad, "/test-iid:cible[k='v']");
+        // Prédicat de positionnel / leaf-list
+        let trad_pos =
+            traduire_instance_identifier_lexical("/ti:cible[.='v']", &espaces, &ch, &ctx).unwrap();
+        assert_eq!(trad_pos, "/test-iid:cible[.='v']");
+        // Traduction dans resoudre_valeur_texte
+        let res = resoudre_valeur_texte(s_leaf, "simple", &espaces, &ch, &ctx).unwrap();
+        assert_eq!(res, "simple");
+    }
+
+    #[test]
+    fn test_encoder_edition_xml_variantes() {
+        let yang = r#"module test-ed {
+            yang-version 1.1;
+            namespace "urn:test:ed";
+            prefix ted;
+            leaf-list tags {
+                type string;
+                ordered-by user;
+            }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let ed_vide = Edition {
+            schema: ctx.clone(),
+            racines: Vec::new(),
+        };
+        let opts_vide = OptionsEncodage::default();
+        assert_eq!(encoder_edition_xml(&ed_vide, &opts_vide).unwrap(), "");
+
+        let opts_cfg = OptionsEncodage {
+            enveloppe: Some(Enveloppe::Config),
+            ..Default::default()
+        };
+        assert_eq!(
+            encoder_edition_xml(&ed_vide, &opts_cfg).unwrap(),
+            format!("<config xmlns=\"{NS_NETCONF_BASE}\"/>")
+        );
+
+        let opts_data = OptionsEncodage {
+            enveloppe: Some(Enveloppe::Data),
+            ..Default::default()
+        };
+        assert_eq!(
+            encoder_edition_xml(&ed_vide, &opts_data).unwrap(),
+            format!("<data xmlns=\"{NS_NETCONF_BASE}\"/>")
+        );
+
+        // Édition avec insertion leaf-list et enveloppe
+        let ch_tag = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("test-ed"),
+            "tags",
+            Predicat::Valeur("first_item".to_owned()),
+        ));
+
+        let ed_non_vide = Edition {
+            schema: ctx.clone(),
+            racines: vec![NoeudEdition {
+                chemin: ch_tag,
+                valeur: Some(Valeur::Chaine("first_item".to_owned())),
+                operation: Some(GenreOperation::Creation),
+                insertion: Some(Insertion {
+                    position: Position::Premier,
+                }),
+                enfants: Vec::new(),
+            }],
+        };
+
+        let xml_cfg = encoder_edition_xml(
+            &ed_non_vide,
+            &OptionsEncodage {
+                enveloppe: Some(Enveloppe::Config),
+                indentation: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(xml_cfg.contains("yang:insert=\"first\""));
+        assert!(xml_cfg.contains("nc:operation=\"create\""));
+        assert!(xml_cfg.contains("</config>"));
+
+        let xml_data = encoder_edition_xml(
+            &ed_non_vide,
+            &OptionsEncodage {
+                enveloppe: Some(Enveloppe::Data),
+                indentation: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(xml_data.contains("</data>"));
+
+        // Position Dernier, Avant et Apres avec Predicat::Valeur
+        let ch_tag2 = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("test-ed"),
+            "tags",
+            Predicat::Valeur("second".to_owned()),
+        ));
+
+        let ed_positions = Edition {
+            schema: ctx.clone(),
+            racines: vec![
+                NoeudEdition {
+                    chemin: ch_tag2.clone(),
+                    valeur: Some(Valeur::Chaine("second".to_owned())),
+                    operation: None,
+                    insertion: Some(Insertion {
+                        position: Position::Dernier,
+                    }),
+                    enfants: Vec::new(),
+                },
+                NoeudEdition {
+                    chemin: ch_tag2.clone(),
+                    valeur: Some(Valeur::Chaine("avant".to_owned())),
+                    operation: None,
+                    insertion: Some(Insertion {
+                        position: Position::Avant(Predicat::Valeur("ref_val".to_owned())),
+                    }),
+                    enfants: Vec::new(),
+                },
+                NoeudEdition {
+                    chemin: ch_tag2,
+                    valeur: Some(Valeur::Chaine("apres".to_owned())),
+                    operation: None,
+                    insertion: Some(Insertion {
+                        position: Position::Apres(Predicat::Valeur("ref_val".to_owned())),
+                    }),
+                    enfants: Vec::new(),
+                },
+            ],
+        };
+        let xml_pos = encoder_edition_xml(&ed_positions, &OptionsEncodage::default()).unwrap();
+        assert!(xml_pos.contains("yang:insert=\"last\""));
+        assert!(xml_pos.contains("yang:insert=\"before\" yang:value=\"ref_val\""));
+        assert!(xml_pos.contains("yang:insert=\"after\" yang:value=\"ref_val\""));
+    }
+
+    #[test]
+    fn test_xml_malforme_et_entites() {
+        let yang = r#"module test-err {
+            yang-version 1.1;
+            namespace "urn:test:err";
+            prefix te;
+            leaf mot { type string; }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        // Encodage non supporté dans la déclaration
+        let bad_enc =
+            b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><mot xmlns=\"urn:test:err\">x</mot>";
+        let err1 = decoder_xml(&ctx, bad_enc, &OptionsDecodage::default());
+        assert!(matches!(err1, Err(ErreurDonnees::XmlMalForme { .. })));
+
+        // Entité non échappée / invalide
+        let bad_entity = b"<mot xmlns=\"urn:test:err\">&inconnue;</mot>";
+        let err2 = decoder_xml(&ctx, bad_entity, &OptionsDecodage::default());
+        assert!(matches!(err2, Err(ErreurDonnees::XmlMalForme { .. })));
+    }
 }
