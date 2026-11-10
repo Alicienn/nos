@@ -298,9 +298,9 @@ fn trame_morceaux_encodage_exact() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn trame_morceaux_taille_en_octets() {
-    // « <a>é€</a> » : 8 caractères, 12 octets UTF-8 (é = 2 octets, € = 3 octets).
+    // « <a>é€</a> » : 9 caractères, 12 octets UTF-8 (é = 2 octets, € = 3 octets).
     let message = "<a>é€</a>";
-    assert_eq!(message.chars().count(), 8);
+    assert_eq!(message.chars().count(), 9);
     assert_eq!(message.len(), 12);
     let sortie = encoder_trame(message.as_bytes(), ModeTrames::Morceaux);
     let mut attendu = b"\n#12\n".to_vec();
