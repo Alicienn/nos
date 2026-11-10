@@ -340,6 +340,7 @@ fn l01_arbre_valide() {
 fn l02_obligatoire_racine() {
     let a = arbre_vide_v();
     let r = rapport_de(valider_config(&a), "arbre vide");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![("/t-valid:systeme".to_owned(), G::Obl("contact"))],
@@ -350,6 +351,7 @@ fn l02_obligatoire_racine() {
     let mut b = arbre_vide_v();
     txt(&mut b, "/t-valid:systeme/fuseau", "UTC");
     let r = rapport_de(valider_config(&b), "systeme sans contact");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![("/t-valid:systeme".to_owned(), G::Obl("contact"))],
@@ -364,6 +366,7 @@ fn l03_obligatoire_dans_entree() {
     let mut a = arbre_v();
     cree(&mut a, &regle(10));
     let r = rapport_de(valider_config(&a), "règle sans action");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(&r, vec![(regle(10), G::Obl("action"))], "règle sans action");
 
     txt(&mut a, &format!("{}/action", regle(10)), "refuser");
@@ -383,6 +386,7 @@ fn l04_obligatoire_sous_presence() {
     let mut b = arbre_v();
     cree(&mut b, &format!("{}/surveillance", i("a")));
     let r = rapport_de(valider_config(&b), "surveillance vide");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![(format!("{}/surveillance", i("a")), G::Obl("seuil"))],
@@ -392,6 +396,7 @@ fn l04_obligatoire_sous_presence() {
     // `surveillance` avec une autre feuille mais sans `seuil` : même erreur.
     txt(&mut b, &format!("{}/surveillance/periode", i("a")), "60");
     let r = rapport_de(valider_config(&b), "surveillance sans seuil");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![(format!("{}/surveillance", i("a")), G::Obl("seuil"))],
@@ -414,6 +419,7 @@ fn l05_obligatoire_dans_cas() {
     let mut a = arbre_v();
     txt(&mut a, "/t-valid:options/a2", "y");
     let r = rapport_de(valider_config(&a), "a2 sans a1");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![("/t-valid:options".to_owned(), G::Obl("a1"))],
@@ -632,6 +638,7 @@ fn l11_revalider_plage_restreinte() {
     let mut a = arbre_r1_compatible();
     txt(&mut a, &format!("{}/mtu", i("a")), "9000");
     let r = revalider_en_r2(&a, "mtu hors plage");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![(format!("{}/mtu", i("a")), G::Valeur("9000"))],
@@ -646,6 +653,7 @@ fn l12_revalider_noeud_retire() {
     let mut a = arbre_r1_compatible();
     txt(&mut a, &format!("{}/poids", i("a")), "1.50");
     let r = revalider_en_r2(&a, "poids retiré");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![(format!("{}/poids", i("a")), G::Inconnu)],
@@ -660,6 +668,7 @@ fn l13_revalider_enum_retiree() {
     let mut a = arbre_r1_compatible();
     txt(&mut a, &format!("{}/etat", i("a")), "inactive");
     let r = revalider_en_r2(&a, "énumération retirée");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![(format!("{}/etat", i("a")), G::Valeur("inactive"))],
@@ -676,6 +685,7 @@ fn l14_revalider_cle_ajoutee() {
     let mut a = arbre_r1_compatible();
     cree(&mut a, VOISIN);
     let r = revalider_en_r2(&a, "clé ajoutée");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![(VOISIN.to_owned(), G::Cle("instance"))],
@@ -690,6 +700,7 @@ fn l15_revalider_obligatoire_nouveau() {
     // Reconstruction sans erreur : les contrôles de `valider` s'exécutent dans le nouveau schéma.
     let a = arbre_r1_compatible();
     let r = rapport_de(revalider_dans(&a, &ctx_r2()), "proprietaire absent");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![("/t-donnees:racine".to_owned(), G::Obl("proprietaire"))],
@@ -698,6 +709,7 @@ fn l15_revalider_obligatoire_nouveau() {
 
     // Un arbre vide donne la même erreur : `racine` est un conteneur sans présence.
     let r = rapport_de(revalider_dans(&arbre_r1(), &ctx_r2()), "arbre vide");
+    assert_eq!(r.erreurs.len(), 1);
     verifier(
         &r,
         vec![("/t-donnees:racine".to_owned(), G::Obl("proprietaire"))],
@@ -716,6 +728,7 @@ fn l16_revalider_toutes_erreurs() {
     cree(&mut a, VOISIN);
 
     let r = revalider_en_r2(&a, "quatre erreurs de reconstruction");
+    assert_eq!(r.erreurs.len(), 4);
     verifier(
         &r,
         vec![
