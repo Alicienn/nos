@@ -29,7 +29,7 @@ use nos_yang::schema::{GenreNoeud, NoeudSchema};
 
 use crate::arbre::{ArbreDonnees, VueNoeud};
 use crate::chemin::{CheminDonnees, Etape, Predicat};
-use crate::erreurs::{ErreurValidation, GenreValidation, RapportValidation};
+use crate::erreurs::{ErreurDonnees, ErreurValidation, GenreValidation, RapportValidation};
 
 /// Quelle part des données est validée.
 ///
@@ -418,6 +418,76 @@ fn trouver_noeud_dans_schema<'c>(
     }
 }
 
+/// Convertit une erreur d'opération [`ErreurDonnees`] en [`ErreurValidation`] sans classer aveuglément en NoeudInconnu.
+fn erreur_donnees_vers_erreur_validation(
+    e: ErreurDonnees,
+    chemin_noeud: &CheminDonnees,
+    valeur_opt: Option<&str>,
+) -> ErreurValidation {
+    match e {
+        ErreurDonnees::ValeurInvalide {
+            chemin,
+            valeur,
+            raison,
+            ..
+        } => ErreurValidation {
+            chemin,
+            genre: GenreValidation::ValeurInvalide {
+                valeur,
+                raison: raison.clone(),
+            },
+            message: format!("valeur invalide pour {chemin_noeud} : {raison}"),
+        },
+        ErreurDonnees::CheminInconnu { chemin } => ErreurValidation {
+            chemin,
+            genre: GenreValidation::NoeudInconnu,
+            message: format!("le nœud '{chemin_noeud}' n'existe pas dans le nouveau schéma"),
+        },
+        ErreurDonnees::ClesManquantes { chemin, cles } => ErreurValidation {
+            chemin,
+            genre: GenreValidation::CleManquante {
+                nom: cles.into_iter().next().unwrap_or_default(),
+            },
+            message: format!("clé manquante pour {chemin_noeud}"),
+        },
+        ErreurDonnees::NoeudNonConfig { chemin } => ErreurValidation {
+            chemin,
+            genre: GenreValidation::NoeudNonConfig,
+            message: format!("le nœud '{chemin_noeud}' est non-config"),
+        },
+        autre => {
+            let ch = autre
+                .chemin()
+                .cloned()
+                .unwrap_or_else(|| chemin_noeud.clone());
+            let msg = autre.to_string();
+            let genre = if let Some(txt) = valeur_opt {
+                GenreValidation::ValeurInvalide {
+                    valeur: txt.to_owned(),
+                    raison: msg.clone(),
+                }
+            } else {
+                match &autre {
+                    ErreurDonnees::CheminInconnu { .. } => GenreValidation::NoeudInconnu,
+                    ErreurDonnees::ClesManquantes { cles, .. } => GenreValidation::CleManquante {
+                        nom: cles.first().cloned().unwrap_or_default(),
+                    },
+                    ErreurDonnees::NoeudNonConfig { .. } => GenreValidation::NoeudNonConfig,
+                    _ => GenreValidation::ValeurInvalide {
+                        valeur: String::new(),
+                        raison: msg.clone(),
+                    },
+                }
+            };
+            ErreurValidation {
+                chemin: ch,
+                genre,
+                message: format!("erreur lors de la reconstruction de {chemin_noeud} : {msg}"),
+            }
+        }
+    }
+}
+
 /// Reconstruit `arbre` dans le schéma `cible` (modèles mis à jour) et le valide en portée `Config`.
 ///
 /// Chaque nœud est retrouvé par son chemin (module, nom, clés) dans `cible` ; chaque valeur est relue
@@ -446,7 +516,7 @@ pub fn revalider_dans(
     arbre: &ArbreDonnees,
     cible: &Arc<ContexteYang>,
 ) -> Result<ArbreDonnees, RapportValidation> {
-    // Si l'empreinte est identique, retirer les marques « défaut » et renvoyer
+    // Si l'empreinte est identique, retirer les marques « défaut » et valider en portée Config
     if arbre.empreinte_schema() == cible.empreinte() {
         let mut copie = arbre.clone();
         let chemins_marques: Vec<CheminDonnees> = arbre
@@ -456,6 +526,12 @@ pub fn revalider_dans(
         for c in chemins_marques.into_iter().rev() {
             let _ = copie.supprimer(&c);
         }
+        valider(
+            &copie,
+            &OptionsValidation {
+                portee: Portee::Config,
+            },
+        )?;
         return Ok(copie);
     }
 
@@ -571,8 +647,10 @@ pub fn revalider_dans(
         return Err(RapportValidation { erreurs });
     }
 
-    // 2. Deuxième passe : reconstruire l'arbre dans le schéma cible
+    // 2. Deuxième passe : reconstruire l'arbre dans le schéma cible en collectant toutes les erreurs
     let mut nouveau = ArbreDonnees::nouveau(Arc::clone(cible));
+    let mut erreurs_reconstruction = Vec::new();
+
     for (chemin, vue) in arbre.parcourir() {
         if vue.est_defaut() {
             continue;
@@ -581,29 +659,27 @@ pub fn revalider_dans(
             GenreNoeud::Feuille => {
                 let txt = vue.valeur().map(|v| v.canonique()).unwrap_or_default();
                 if let Err(e) = nouveau.definir_texte(&chemin, &txt) {
-                    return Err(RapportValidation {
-                        erreurs: vec![ErreurValidation {
-                            chemin: chemin.clone(),
-                            genre: GenreValidation::ValeurInvalide {
-                                valeur: txt,
-                                raison: e.to_string(),
-                            },
-                            message: format!("erreur lors de la reconstruction de {chemin} : {e}"),
-                        }],
-                    });
+                    erreurs_reconstruction.push(erreur_donnees_vers_erreur_validation(
+                        e,
+                        &chemin,
+                        Some(&txt),
+                    ));
                 }
             }
             GenreNoeud::ListeFeuilles
             | GenreNoeud::Conteneur { presence: true }
             | GenreNoeud::Liste => {
                 if let Err(e) = nouveau.creer(&chemin) {
-                    return Err(RapportValidation {
-                        erreurs: vec![ErreurValidation {
-                            chemin: chemin.clone(),
-                            genre: GenreValidation::NoeudInconnu,
-                            message: format!("erreur lors de la création de {chemin} : {e}"),
-                        }],
-                    });
+                    let val_txt = if vue.schema().genre() == GenreNoeud::ListeFeuilles {
+                        vue.valeur().map(|v| v.canonique())
+                    } else {
+                        None
+                    };
+                    erreurs_reconstruction.push(erreur_donnees_vers_erreur_validation(
+                        e,
+                        &chemin,
+                        val_txt.as_deref(),
+                    ));
                 }
             }
             GenreNoeud::Conteneur { presence: false } => {
@@ -611,6 +687,14 @@ pub fn revalider_dans(
             }
             _ => {}
         }
+    }
+
+    if !erreurs_reconstruction.is_empty() {
+        erreurs_reconstruction.sort();
+        erreurs_reconstruction.dedup();
+        return Err(RapportValidation {
+            erreurs: erreurs_reconstruction,
+        });
     }
 
     // 3. Valider le nouvel arbre en portée Config
@@ -726,5 +810,63 @@ mod tests {
         } else {
             panic!("devrait échouer");
         }
+    }
+
+    #[test]
+    fn test_revalider_meme_schema_arbre_invalide_rejete() {
+        // Point 1 de relecture : quand les schémas ont la même empreinte,
+        // un arbre invalide (feuille obligatoire absente ou nœud config false)
+        // doit être rejeté par revalider_dans en portée Config.
+        let ctx = ctx_test();
+        let mut a = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        // Arbre incomplet : config-root/port sans la feuille obligatoire `nom`
+        a.definir_texte(
+            &CheminDonnees::analyser("/test-val:config-root/port").unwrap(),
+            "8080",
+        )
+        .unwrap();
+        let res = revalider_dans(&a, &ctx);
+        assert!(
+            res.is_err(),
+            "revalider_dans doit valider en portée Config même si les empreintes sont identiques"
+        );
+    }
+
+    #[test]
+    fn test_erreur_donnees_vers_erreur_validation() {
+        let ch = CheminDonnees::analyser("/test-val:config-root/port").unwrap();
+        let e1 = ErreurDonnees::CheminInconnu { chemin: ch.clone() };
+        let ev1 = erreur_donnees_vers_erreur_validation(e1, &ch, None);
+        assert_eq!(ev1.genre, GenreValidation::NoeudInconnu);
+
+        let e2 = ErreurDonnees::ClesManquantes {
+            chemin: ch.clone(),
+            cles: vec!["id".to_string()],
+        };
+        let ev2 = erreur_donnees_vers_erreur_validation(e2, &ch, None);
+        assert_eq!(
+            ev2.genre,
+            GenreValidation::CleManquante {
+                nom: "id".to_string()
+            }
+        );
+
+        let e3 = ErreurDonnees::NoeudNonConfig { chemin: ch.clone() };
+        let ev3 = erreur_donnees_vers_erreur_validation(e3, &ch, None);
+        assert_eq!(ev3.genre, GenreValidation::NoeudNonConfig);
+
+        let e4 = ErreurDonnees::Conflit {
+            chemin: ch.clone(),
+            raison: "test".to_string(),
+        };
+        let ev4 = erreur_donnees_vers_erreur_validation(e4, &ch, Some("val"));
+        assert!(matches!(ev4.genre, GenreValidation::ValeurInvalide { .. }));
+
+        let e5 = ErreurDonnees::Conflit {
+            chemin: ch.clone(),
+            raison: "test".to_string(),
+        };
+        let ev5 = erreur_donnees_vers_erreur_validation(e5, &ch, None);
+        assert!(matches!(ev5.genre, GenreValidation::ValeurInvalide { .. }));
     }
 }
