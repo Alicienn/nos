@@ -175,17 +175,17 @@ fn requetes_recues(sim: &PoigneeSimulateur) -> Vec<MessageJournal> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Banc : un simulateur avec des identifiants aléatoires
+// SimTest : un simulateur avec des identifiants aléatoires
 // ---------------------------------------------------------------------------------------
 
-struct Banc {
+struct SimTest {
     sim: PoigneeSimulateur,
     utilisateur: String,
     mot_de_passe: String,
 }
 
-impl Banc {
-    async fn demarrer(reglage: impl FnOnce(&mut ConfigSimulateur)) -> Banc {
+impl SimTest {
+    async fn demarrer(reglage: impl FnOnce(&mut ConfigSimulateur)) -> SimTest {
         let utilisateur = aleatoire("u");
         let mot_de_passe = aleatoire("m");
         let mut config = ConfigSimulateur::nouvelle(
@@ -205,7 +205,7 @@ impl Banc {
             Simulateur::demarrer(config).await,
             "démarrage du simulateur",
         );
-        Banc {
+        SimTest {
             sim,
             utilisateur,
             mot_de_passe,
@@ -546,7 +546,7 @@ impl Faux {
 // exigence: RFC6241-8.1-MUST-5
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connexion_base_11() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let session = banc.session().await;
     assert_eq!(session.version_base(), VersionBase::V1_1);
     assert!(session.id_session() > 0);
@@ -565,7 +565,7 @@ async fn connexion_base_11() {
 // exigence: RFC6242-4.3-MUST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connexion_base_10() {
-    let banc = Banc::demarrer(|config| config.versions_base = vec![VersionBase::V1_0]).await;
+    let banc = SimTest::demarrer(|config| config.versions_base = vec![VersionBase::V1_0]).await;
     let mut session = banc.session().await;
     assert_eq!(session.version_base(), VersionBase::V1_0);
     assert!(
@@ -597,7 +597,7 @@ async fn connexion_base_10() {
 // exigence: RFC6242-4.2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trames_emises_base_11() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let mut session = banc.session().await;
     assert_eq!(session.version_base(), VersionBase::V1_1);
     let reponse = ok(
@@ -625,7 +625,7 @@ async fn trames_emises_base_11() {
 // exigence: RFC6241-8.1-MUST-1, RFC6241-8.1-MUST-2, RFC6241-8.1-MUST-7, RFC6242-4.1-MUST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hello_client_conforme() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let mut session = banc.session().await;
     // un échange complet garantit que le simulateur a traité le <hello> du client
     let reponse = ok(
@@ -738,7 +738,7 @@ async fn hello_sans_version_commune() {
 // exigence: RFC6241-4.1-MUST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn message_id_croissant() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let mut session = banc.session().await;
     let mut identifiants = Vec::new();
     for _ in 0..3 {
@@ -965,7 +965,7 @@ async fn reponse_vide_est_ok() {
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn operations_simulateur() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let mut s = banc.session().await;
     let defaut = OptionsEdition::default();
 
@@ -1070,7 +1070,7 @@ async fn operations_simulateur() {
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rpc_error_n_est_pas_erreur_client() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let mut premiere = banc.session().await;
     let mut seconde = banc.session().await;
     let r = ok(premiere.lock(Datastore::Running).await, "premier lock");
@@ -1099,7 +1099,7 @@ async fn rpc_error_n_est_pas_erreur_client() {
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kill_session() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let mut premiere = banc.session().await;
     let mut seconde = banc.session().await;
     attendre_sessions(&banc.sim, 2).await;
@@ -1121,7 +1121,7 @@ async fn kill_session() {
 // exigence: RFC6242-5
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn close_session() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let session = banc.session().await;
     attendre_sessions(&banc.sim, 1).await;
     let reponse = ok(borne(session.close_session()).await, "close-session");
@@ -1144,7 +1144,7 @@ async fn close_session() {
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auth_refusee() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let mut params = banc.params();
     params.secret = Secret::MotDePasse(aleatoire("faux"));
     let resultat = borne(ClientNetconf::connecter(params)).await;
@@ -1163,7 +1163,7 @@ async fn auth_refusee() {
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cle_hote_empreinte() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let vraie = banc.sim.empreinte_cle_hote();
     assert!(vraie.starts_with("SHA256:"));
 
@@ -1224,21 +1224,23 @@ async fn delai_depasse() {
     )
     .await;
     let mut params = faux.params();
-    params.delai = Duration::from_millis(300);
+    // 1 s : le délai s'applique séparément à la connexion et à chaque échange (contrat §15.7) ;
+    // cette marge évite un faux échec de la connexion en debug, sous couverture ou mutation
+    params.delai = Duration::from_secs(1);
     let mut session = ok(borne(ClientNetconf::connecter(params)).await, "connexion");
     let debut = Instant::now();
     let resultat = borne(session.rpc("<get/>")).await;
     let ecoule = debut.elapsed();
     match resultat {
-        Err(ErreurClient::Delai { duree, .. }) => assert_eq!(duree, Duration::from_millis(300)),
+        Err(ErreurClient::Delai { duree, .. }) => assert_eq!(duree, Duration::from_secs(1)),
         autre => panic!("ErreurClient::Delai attendue, obtenu ok={}", autre.is_ok()),
     }
     assert!(
-        ecoule >= Duration::from_millis(250),
+        ecoule >= Duration::from_millis(900),
         "délai trop court : {ecoule:?}"
     );
     assert!(
-        ecoule < Duration::from_secs(2),
+        ecoule < Duration::from_secs(4),
         "délai trop long : {ecoule:?}"
     );
 }
@@ -1250,7 +1252,7 @@ async fn delai_depasse() {
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn journal_client() {
-    let banc = Banc::demarrer(|_| {}).await;
+    let banc = SimTest::demarrer(|_| {}).await;
     let mut session = banc.session().await;
     for _ in 0..2 {
         let r = ok(
@@ -1330,7 +1332,7 @@ fn normaliser(texte: &str) -> String {
 }
 
 async fn aller_retour(interfaces_envoyees: BTreeMap<String, (u32, String)>) -> Result<(), String> {
-    let banc = Banc::demarrer(|config| config.config_initiale = None).await;
+    let banc = SimTest::demarrer(|config| config.config_initiale = None).await;
     let mut session = banc.session().await;
     let mut conteneur = NoeudXml::element(Some(NS_IF), "interfaces");
     for (nom, (mtu, description)) in &interfaces_envoyees {

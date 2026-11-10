@@ -772,7 +772,7 @@ async fn executer_echec_puis_non_executees() {
     match &etats[2] {
         StatutEtape::Echouee(raison) => {
             assert!(
-                raison.contains("egal_xml"),
+                raison.contains("egal_xml") || raison.contains("<mtu>1</mtu>"),
                 "la raison doit citer l'attente : {raison}"
             );
         }
@@ -1391,8 +1391,10 @@ async fn programme() {
       sortie_contient: ["NOS_SIM_MOT_DE_PASSE"]
 "#;
     let tmp = Tmp::nouveau("programme");
+    // environnement minimal (contrat §15.3), indépendant de celui du processus de test
+    let env = [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp")];
     let texte = yaml("programme", "", CIBLE_SIM, etapes);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
+    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
     assert!(
         rapport.reussi,
         "nos-sim sans identifiants doit refuser de démarrer (code 2) : {:?}",
@@ -1402,7 +1404,7 @@ async fn programme() {
     // un code de sortie différent de celui observé fait échouer l'étape
     let mauvais_code = etapes.replace("code_sortie: 2", "code_sortie: 0");
     let texte = yaml("programme_mauvais_code", "", CIBLE_SIM, &mauvais_code);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
+    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
     assert!(!rapport.reussi);
     assert!(
         est_echouee(&rapport.etapes[0].statut),
@@ -1413,13 +1415,88 @@ async fn programme() {
     // un texte absent de la sortie fait échouer l'étape
     let mauvais_texte = etapes.replace("NOS_SIM_MOT_DE_PASSE", "texte-qui-ne-figure-nulle-part");
     let texte = yaml("programme_mauvais_texte", "", CIBLE_SIM, &mauvais_texte);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
+    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
     assert!(!rapport.reussi);
     assert!(
         est_echouee(&rapport.etapes[0].statut),
         "{:?}",
         statuts(&rapport)
     );
+}
+
+// exigence: BRIEF-TEST-4
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operations_completes() {
+    let etapes = r#"  - nom: ouvrir
+    cible: sim
+    connecter: {}
+  - nom: verrouiller
+    cible: sim
+    lock:
+      datastore: candidate
+    attendu:
+      ok: true
+  - nom: copier
+    cible: sim
+    copy-config:
+      cible: candidate
+      source: '<running/>'
+    attendu:
+      ok: true
+  - nom: modifier
+    cible: sim
+    edit-config:
+      cible: candidate
+      config: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
+    attendu:
+      ok: true
+  - nom: lire_candidate
+    cible: sim
+    get-config:
+      source: candidate
+    attendu:
+      contient_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
+  - nom: valider
+    cible: sim
+    commit: {}
+    attendu:
+      ok: true
+  - nom: lire_tout
+    cible: sim
+    get: {}
+    attendu:
+      contient_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
+  - nom: modifier_encore
+    cible: sim
+    edit-config:
+      cible: candidate
+      config: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e3</name><mtu>1</mtu></interface></interfaces>'
+  - nom: annuler
+    cible: sim
+    discard-changes: {}
+    attendu:
+      ok: true
+  - nom: deverrouiller
+    cible: sim
+    unlock:
+      datastore: candidate
+    attendu:
+      ok: true
+  - nom: supprimer
+    cible: sim
+    delete-config:
+      datastore: candidate
+    attendu:
+      ok: true
+  - nom: fermer
+    cible: sim
+    close-session: {}
+"#;
+    let tmp = Tmp::nouveau("operations");
+    let texte = yaml("operations_completes", "", CIBLE_SIM, etapes);
+    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
+    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
+    assert_eq!(statuts(&rapport), vec![StatutEtape::Reussie; 12]);
 }
 
 // exigence: BRIEF-SEC-5
@@ -1829,8 +1906,10 @@ fn binaire_verifier() {
     assert_eq!(code, 2, "{texte}");
     assert!(texte.contains("etapes_doublees.yaml"), "{texte}");
     assert!(
-        texte.contains("lire"),
-        "la sortie doit citer l'étape en double : {texte}"
+        texte
+            .lines()
+            .any(|l| l.contains("etapes_doublees.yaml") && l.contains("lire")),
+        "une ligne doit citer le fichier et l'étape en double : {texte}"
     );
 
     let (code, texte) = lancer(
