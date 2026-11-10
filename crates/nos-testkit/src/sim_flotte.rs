@@ -2,11 +2,20 @@
 //!
 //! Contrat de WP016. Tous les corps sont `unimplemented!()` ici.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::sim_comportements::Comportements;
-use crate::sim_netconf::{ConfigSimulateur, ErreurSimulateur, PoigneeSimulateur};
+use crate::sim_netconf::{
+    CleHote, CleHotePartagee, ConfigSimulateur, ErreurSimulateur, PoigneeSimulateur, Simulateur,
+};
+
+/// Nombre maximal de simulateurs en cours de démarrage au même instant.
+const DEMARRAGES_PARALLELES: usize = 64;
 
 /// Configuration d'une flotte.
 ///
@@ -76,15 +85,103 @@ impl Flotte {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn demarrer(_config: ConfigFlotte) -> Result<PoigneeFlotte, ErreurSimulateur> {
-        unimplemented!()
+    pub async fn demarrer(config: ConfigFlotte) -> Result<PoigneeFlotte, ErreurSimulateur> {
+        let ConfigFlotte {
+            prefixe_nom,
+            nombre,
+            mut gabarit,
+            ip,
+            port_base,
+            surcharges,
+        } = config;
+        if nombre == 0 {
+            return Err(ErreurSimulateur::Configuration {
+                raison: "une flotte doit contenir au moins un équipement".to_string(),
+            });
+        }
+        if port_base != 0 {
+            let dernier = u64::from(port_base).saturating_add(nombre as u64 - 1);
+            if dernier > u64::from(u16::MAX) {
+                return Err(ErreurSimulateur::Configuration {
+                    raison: format!(
+                        "ports {port_base} à {dernier} : au-delà du port {}",
+                        u16::MAX
+                    ),
+                });
+            }
+        }
+        // Une seule clé d'hôte pour toute la flotte.
+        let cle = match &gabarit.cle_hote {
+            CleHote::Fichier(chemin) => Arc::new(CleHotePartagee::charger(chemin)?),
+            CleHote::Generee => Arc::new(CleHotePartagee::generer()?),
+            CleHote::Partagee(cle) => Arc::clone(cle),
+        };
+        gabarit.cle_hote = CleHote::Partagee(cle);
+
+        let limite = Arc::new(Semaphore::new(DEMARRAGES_PARALLELES));
+        let mut taches = JoinSet::new();
+        for index in 1..=nombre {
+            let mut equipement = gabarit.clone();
+            equipement.nom = format!("{prefixe_nom}{index:05}");
+            let port = if port_base == 0 {
+                0
+            } else {
+                // Borne vérifiée plus haut : `port_base + index - 1 <= 65535`.
+                u16::try_from(usize::from(port_base) + index - 1).unwrap_or(u16::MAX)
+            };
+            equipement.ecoute = SocketAddr::new(ip, port);
+            if let Some(comportements) = surcharges.get(&index) {
+                equipement.comportements = comportements.clone();
+            }
+            let limite = Arc::clone(&limite);
+            taches.spawn(async move {
+                // Le sémaphore n'est jamais fermé.
+                let _permis = limite.acquire().await;
+                (index, Simulateur::demarrer(equipement).await)
+            });
+        }
+        let mut demarres: Vec<(usize, PoigneeSimulateur)> = Vec::with_capacity(nombre);
+        let mut premiere_erreur: Option<(usize, ErreurSimulateur)> = None;
+        while let Some(fin) = taches.join_next().await {
+            match fin {
+                Ok((index, Ok(sim))) => demarres.push((index, sim)),
+                Ok((index, Err(erreur))) => {
+                    if premiere_erreur.as_ref().is_none_or(|(i, _)| index < *i) {
+                        premiere_erreur = Some((index, erreur));
+                    }
+                }
+                Err(e) => {
+                    if premiere_erreur.is_none() {
+                        premiere_erreur = Some((
+                            0,
+                            ErreurSimulateur::Interne {
+                                raison: format!("tâche de démarrage interrompue : {e}"),
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some((_, erreur)) = premiere_erreur {
+            arreter_tous(demarres.into_iter().map(|(_, sim)| sim).collect()).await;
+            return Err(erreur);
+        }
+        demarres.sort_by_key(|(index, _)| *index);
+        let simulateurs: Vec<PoigneeSimulateur> = demarres.into_iter().map(|(_, s)| s).collect();
+        let index = simulateurs
+            .iter()
+            .enumerate()
+            .map(|(rang, s)| (s.nom().to_string(), rang))
+            .collect();
+        Ok(PoigneeFlotte { simulateurs, index })
     }
 }
 
 /// Poignée d'une flotte démarrée.
 #[derive(Debug)]
 pub struct PoigneeFlotte {
-    _prive: (),
+    simulateurs: Vec<PoigneeSimulateur>,
+    index: HashMap<String, usize>,
 }
 
 impl PoigneeFlotte {
@@ -96,7 +193,7 @@ impl PoigneeFlotte {
     /// # }
     /// ```
     pub fn nombre(&self) -> usize {
-        unimplemented!()
+        self.simulateurs.len()
     }
 
     /// Nom et adresse de chaque équipement, dans l'ordre des index.
@@ -107,7 +204,10 @@ impl PoigneeFlotte {
     /// # }
     /// ```
     pub fn equipements(&self) -> Vec<(String, SocketAddr)> {
-        unimplemented!()
+        self.simulateurs
+            .iter()
+            .map(|s| (s.nom().to_string(), s.adresse()))
+            .collect()
     }
 
     /// Poignée d'un équipement, par son nom.
@@ -117,8 +217,8 @@ impl PoigneeFlotte {
     /// assert!(flotte.simulateur("sim-00001").is_some());
     /// # }
     /// ```
-    pub fn simulateur(&self, _nom: &str) -> Option<&PoigneeSimulateur> {
-        unimplemented!()
+    pub fn simulateur(&self, nom: &str) -> Option<&PoigneeSimulateur> {
+        self.index.get(nom).and_then(|i| self.simulateurs.get(*i))
     }
 
     /// Arrête tous les équipements.
@@ -129,7 +229,7 @@ impl PoigneeFlotte {
     /// # }
     /// ```
     pub async fn arreter(self) {
-        unimplemented!()
+        arreter_tous(self.simulateurs).await;
     }
 }
 
@@ -144,5 +244,22 @@ impl PoigneeFlotte {
 /// }
 /// ```
 pub fn memoire_residente_octets() -> Option<u64> {
-    unimplemented!()
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    pages.checked_mul(TAILLE_PAGE)
+}
+
+/// Taille de page supposée pour `/proc/self/statm`.
+const TAILLE_PAGE: u64 = 4096;
+
+/// Arrête tous les simulateurs en parallèle (chacun attend jusqu'à 2 s ses connexions).
+async fn arreter_tous(simulateurs: Vec<PoigneeSimulateur>) {
+    let mut taches = JoinSet::new();
+    for sim in simulateurs {
+        taches.spawn(sim.arreter());
+    }
+    while taches.join_next().await.is_some() {}
 }
