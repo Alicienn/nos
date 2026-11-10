@@ -36,7 +36,7 @@ use nos_yang::contexte::Identite;
 use nos_yang::erreurs::ErreurYang;
 use nos_yang::schema::{GenreType, NoeudSchema, ValeurCanonique};
 
-use crate::chemin::{CheminDonnees, Etape, Predicat, resoudre_etapes};
+use crate::chemin::{CheminDonnees, Etape, resoudre_etapes};
 use crate::erreurs::ErreurDonnees;
 
 /// Valeur d'une feuille ou d'une entrée de liste de feuilles, en forme canonique.
@@ -435,27 +435,16 @@ fn sommet(noeud: NoeudSchema<'_>) -> NoeudSchema<'_> {
     courant
 }
 
-/// Lit un `instance-identifier` canonisé par M1 : analyse, normalisation (voir `normaliser_instance`)
-/// et refus des valeurs de clé qui mêlent apostrophe et guillemet.
+/// Lit un `instance-identifier` canonisé par M1 : analyse puis normalisation (voir
+/// `normaliser_instance`).
+///
+/// Une valeur de clé qui mêle apostrophe et guillemet n'arrive jamais ici : le littéral XPath 1.0 n'a
+/// pas d'échappement, M1 la refuse (`ValeurInvalide`), et `conforme_a` la refuse donc aussi.
 fn lire_instance(noeud: NoeudSchema<'_>, texte: &str) -> Result<Valeur, ErreurDonnees> {
     let refus = |raison: String| invalide(noeud, texte, raison);
     let chemin = CheminDonnees::analyser(texte).map_err(|e| refus(e.to_string()))?;
     let normalise = normaliser_instance(noeud, chemin).map_err(|e| refus(e.to_string()))?;
-    let melange = normalise.etapes().iter().any(|e| match &e.predicat {
-        Predicat::Aucun => false,
-        Predicat::Valeur(v) => mele_les_guillemets(v),
-        Predicat::Cles(cles) => cles.iter().any(|(_, v)| mele_les_guillemets(v)),
-    });
-    if melange {
-        return Err(refus(
-            "une valeur de clé mêle apostrophe et guillemet (non représentable en XML)".to_owned(),
-        ));
-    }
     Ok(Valeur::InstanceIdentifier(normalise))
-}
-
-fn mele_les_guillemets(v: &str) -> bool {
-    v.contains('\'') && v.contains('"')
 }
 
 /// Normalise le chemin d'un `instance-identifier` (modules à chaque pas, clés dans l'ordre de `key`,
@@ -483,4 +472,407 @@ fn normaliser_instance(
     Ok(CheminDonnees::depuis_etapes(
         pas.into_iter().map(|p| p.etape).collect(),
     ))
+}
+
+/// Schéma partagé par les tests unitaires des trois fichiers (module inventé).
+#[cfg(test)]
+pub(crate) mod essais {
+    use std::sync::{Arc, OnceLock};
+
+    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+
+    pub(crate) const MODULE: &str = r#"
+module t-unite {
+  yang-version 1.1; namespace "urn:nos:test:unite"; prefix tu;
+  identity base-id; identity enfant-id { base base-id; }
+  container racine {
+    leaf nom-hote { type string; }
+    leaf actif { type boolean; default true; }
+    list interface {
+      key nom;
+      leaf nom { type string; }
+      leaf mtu { type uint16 { range "68..9216"; } default 1500; }
+      leaf description { type string; }
+      leaf poids { type decimal64 { fraction-digits 2; } }
+      leaf-list groupes { type string; ordered-by user; }
+      leaf-list etiquettes { type string; default "e1"; default "e2"; }
+      container surveillance { presence "x"; leaf seuil { type uint8; } }
+      container compteurs { config false; leaf entrees { type uint64; } }
+      choice mode { default acces;
+        case acces { leaf vlan { type uint16; default 1; } }
+        case tronc { leaf-list vlans { type uint16; } leaf ids { type uint8; } } }
+    }
+    list voisin { key "adresse vrf"; leaf vrf { type string; } leaf adresse { type uint32; } leaf poids { type uint8; } }
+    list regle { key seq; ordered-by user; leaf seq { type uint32; } leaf action { type enumeration { enum accepter; enum refuser; } } }
+    list stats { config false; leaf n { type uint8; } }
+    anydata donnees;
+    leaf ref { type instance-identifier; }
+    leaf-list libres { type uint16; }
+  }
+  container autre {
+    leaf cible { type instance-identifier; }
+    leaf-list chaines { type string; ordered-by user; }
+    list ordonnee { key id; ordered-by user; leaf id { type uint32; } leaf v { type string; } }
+    leaf vide { type empty; }
+    leaf texte { type string; }
+  }
+  rpc action-x { input { leaf a { type string; } } }
+  choice haut { case c1 { leaf h1 { type string; } } case c2 { leaf h2 { type string; } } }
+}
+"#;
+
+    pub(crate) fn contexte() -> Arc<ContexteYang> {
+        static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+        Arc::clone(C.get_or_init(|| {
+            let b = ConstructeurContexte::nouveau()
+                .ajouter_module_texte(MODULE, FormatSource::Yang)
+                .expect("module de test");
+            Arc::new(b.compiler().expect("schéma de test"))
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::essais::contexte;
+    use super::*;
+    use crate::chemin::Predicat;
+
+    fn noeud(chemin: &str) -> NoeudSchema<'static> {
+        // Le contexte de test vit pour toute la durée du processus.
+        static C: std::sync::OnceLock<&'static nos_yang::contexte::ContexteYang> =
+            std::sync::OnceLock::new();
+        let ctx = C.get_or_init(|| {
+            let partage: &'static std::sync::Arc<nos_yang::contexte::ContexteYang> =
+                Box::leak(Box::new(contexte()));
+            partage
+        });
+        ctx.noeud(chemin).expect("nœud de test")
+    }
+
+    fn mauvais_texte(genre: GenreType, texte: &str) -> bool {
+        let n = noeud("/t-unite:racine/interface/mtu");
+        let canon = ValeurCanonique {
+            texte: texte.to_owned(),
+            genre,
+            membre_union: None,
+        };
+        matches!(
+            Valeur::depuis_canonique(n, &canon),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        )
+    }
+
+    // exigence: RFC7950-9.5.1-MUST-1
+    #[test]
+    fn base64_vecteurs_rfc4648() {
+        let vecteurs: [(&[u8], &str); 7] = [
+            (b"", ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+        ];
+        for (octets, texte) in vecteurs {
+            assert_eq!(encoder_base64(octets), texte);
+            assert_eq!(decoder_base64(texte), Some(octets.to_vec()));
+        }
+        let tous: Vec<u8> = (0..=255).collect();
+        assert_eq!(decoder_base64(&encoder_base64(&tous)), Some(tous));
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let octets = decoder_base64(alphabet).expect("alphabet complet");
+        assert_eq!(encoder_base64(&octets), alphabet);
+    }
+
+    // exigence: RFC7950-9.5.1-MUST-1
+    #[test]
+    fn base64_refus() {
+        for texte in [
+            "A", "AA", "AAA", "AA=A", "=AAA", "A===", "====", "AA==AAAA", "AA*A", "AAA ", "AA-_",
+        ] {
+            assert_eq!(decoder_base64(texte), None, "{texte:?}");
+        }
+        assert_eq!(decoder_base64("AA=="), Some(vec![0]));
+        assert_eq!(decoder_base64("AAA="), Some(vec![0, 0]));
+    }
+
+    // exigence: RFC7950-9.3.2-MUST-1
+    #[test]
+    fn decimal_forme_canonique() {
+        let cas: [(i64, u8, &str); 11] = [
+            (0, 2, "0.0"),
+            (5, 2, "0.05"),
+            (-5, 2, "-0.05"),
+            (700, 2, "7.0"),
+            (150, 2, "1.5"),
+            (-1234, 2, "-12.34"),
+            (10, 1, "1.0"),
+            (1, 18, "0.000000000000000001"),
+            (1_000_000_000_000_000_000, 18, "1.0"),
+            (i64::MIN, 18, "-9.223372036854775808"),
+            (i64::MAX, 1, "922337203685477580.7"),
+        ];
+        for (mantisse, chiffres, attendu) in cas {
+            let v = Valeur::Decimal64 { mantisse, chiffres };
+            assert_eq!(v.canonique(), attendu);
+            assert_eq!(lire_decimal(attendu, chiffres), Some(mantisse), "{attendu}");
+        }
+        // Zéros finaux acceptés à la lecture, refus des formes non canoniques.
+        assert_eq!(lire_decimal("1.50", 3), Some(1500));
+        assert_eq!(lire_decimal("1.5", 2), Some(150));
+        for texte in [
+            "1.", ".5", "1.234", "a.1", "1.a", "-", "1", "", "--1.0", "+1.0",
+        ] {
+            assert_eq!(lire_decimal(texte, 2), None, "{texte:?}");
+        }
+        assert_eq!(lire_decimal("92233720368547758.08", 2), None);
+        assert_eq!(lire_decimal("-92233720368547758.08", 2), Some(i64::MIN));
+        assert_eq!(lire_decimal("-0.05", 2), Some(-5));
+    }
+
+    // exigence: RFC7950-9.1-MUST-2
+    #[test]
+    fn canonique_et_genre_de_chaque_variante() {
+        let chemin = CheminDonnees::depuis_etapes(vec![
+            Etape::simple(Some("t-unite"), "racine"),
+            Etape::nouvelle(
+                Some("t-unite"),
+                "interface",
+                Predicat::Cles(vec![("nom".to_owned(), "a".to_owned())]),
+            ),
+        ]);
+        let cas: Vec<(Valeur, &str, GenreType)> = vec![
+            (Valeur::Int8(-8), "-8", GenreType::Int8),
+            (Valeur::Int16(-16), "-16", GenreType::Int16),
+            (Valeur::Int32(-32), "-32", GenreType::Int32),
+            (
+                Valeur::Int64(i64::MIN),
+                "-9223372036854775808",
+                GenreType::Int64,
+            ),
+            (Valeur::Uint8(8), "8", GenreType::Uint8),
+            (Valeur::Uint16(16), "16", GenreType::Uint16),
+            (Valeur::Uint32(32), "32", GenreType::Uint32),
+            (
+                Valeur::Uint64(u64::MAX),
+                "18446744073709551615",
+                GenreType::Uint64,
+            ),
+            (
+                Valeur::Decimal64 {
+                    mantisse: 25,
+                    chiffres: 1,
+                },
+                "2.5",
+                GenreType::Decimal64 { chiffres: 1 },
+            ),
+            (Valeur::Chaine("x y".to_owned()), "x y", GenreType::Chaine),
+            (Valeur::Booleen(true), "true", GenreType::Booleen),
+            (Valeur::Booleen(false), "false", GenreType::Booleen),
+            (
+                Valeur::Enumeration("e".to_owned()),
+                "e",
+                GenreType::Enumeration,
+            ),
+            (
+                Valeur::Bits(vec!["a".to_owned(), "b".to_owned()]),
+                "a b",
+                GenreType::Bits,
+            ),
+            (Valeur::Binaire(vec![255, 0]), "/wA=", GenreType::Binaire),
+            (
+                Valeur::Identityref(Identite::nouvelle("m", "i")),
+                "m:i",
+                GenreType::Identityref,
+            ),
+            (Valeur::Vide, "", GenreType::Vide),
+            (
+                Valeur::InstanceIdentifier(chemin),
+                "/t-unite:racine/interface[nom='a']",
+                GenreType::InstanceIdentifier,
+            ),
+        ];
+        for (valeur, texte, genre) in cas {
+            assert_eq!(valeur.canonique(), texte, "{valeur:?}");
+            assert_eq!(valeur.genre(), genre, "{valeur:?}");
+        }
+    }
+
+    // exigence: RFC7950-9.1-MUST-1
+    #[test]
+    fn depuis_canonique_refuse_les_formes_inattendues() {
+        assert!(mauvais_texte(GenreType::Int8, "x"));
+        assert!(mauvais_texte(GenreType::Int8, "128"));
+        assert!(mauvais_texte(GenreType::Uint64, "-1"));
+        assert!(mauvais_texte(GenreType::Decimal64 { chiffres: 2 }, "1"));
+        assert!(mauvais_texte(GenreType::Booleen, "oui"));
+        assert!(mauvais_texte(GenreType::Binaire, "***"));
+        assert!(mauvais_texte(GenreType::Identityref, "sansmodule"));
+        assert!(mauvais_texte(GenreType::Vide, "x"));
+        assert!(mauvais_texte(GenreType::Leafref, "x"));
+        assert!(mauvais_texte(GenreType::Union, "x"));
+        assert!(mauvais_texte(
+            GenreType::InstanceIdentifier,
+            "pas un chemin"
+        ));
+        let n = noeud("/t-unite:racine/interface/mtu");
+        let ok = |genre, texte: &str| {
+            Valeur::depuis_canonique(
+                n,
+                &ValeurCanonique {
+                    texte: texte.to_owned(),
+                    genre,
+                    membre_union: None,
+                },
+            )
+        };
+        assert_eq!(ok(GenreType::Int16, "-5"), Ok(Valeur::Int16(-5)));
+        assert_eq!(ok(GenreType::Vide, ""), Ok(Valeur::Vide));
+        assert_eq!(ok(GenreType::Booleen, "false"), Ok(Valeur::Booleen(false)));
+        assert_eq!(
+            ok(GenreType::Identityref, "m:i"),
+            Ok(Valeur::Identityref(Identite::nouvelle("m", "i")))
+        );
+        assert_eq!(ok(GenreType::Bits, ""), Ok(Valeur::Bits(Vec::new())));
+        assert_eq!(
+            ok(GenreType::Bits, "a b"),
+            Ok(Valeur::Bits(vec!["a".to_owned(), "b".to_owned()]))
+        );
+    }
+
+    // exigence: RFC7950-9.13-MUST-1
+    #[test]
+    fn noeud_qui_n_est_pas_une_feuille() {
+        let conteneur = noeud("/t-unite:racine");
+        match Valeur::depuis_lexical(conteneur, "x") {
+            Err(ErreurDonnees::ValeurInvalide { chemin, valeur, .. }) => {
+                assert_eq!(chemin.to_string(), "/t-unite:racine");
+                assert_eq!(valeur, "x");
+            }
+            autre => panic!("ValeurInvalide attendue, obtenu {autre:?}"),
+        }
+        assert!(Valeur::Uint8(1).conforme_a(conteneur).is_err());
+        // Chemin d'un nœud d'un autre module de premier niveau et d'un nœud sous un choix.
+        assert_eq!(
+            chemin_noeud(noeud("/t-unite:racine/interface/mtu")).to_string(),
+            "/t-unite:racine/interface/mtu"
+        );
+        assert_eq!(
+            chemin_noeud(noeud("/t-unite:h1")).to_string(),
+            "/t-unite:h1"
+        );
+    }
+
+    // exigence: RFC7950-9.13-MUST-1
+    #[test]
+    fn instance_identifier_normalise_et_refuse() {
+        let cible = noeud("/t-unite:racine/ref");
+        let lire = |t: &str| Valeur::depuis_lexical(cible, t);
+        // Clés remises dans l'ordre de `key`, valeurs canoniques.
+        let v = lire("/t-unite:racine/voisin[vrf='r'][adresse='+7']").expect("valide");
+        assert_eq!(
+            v.canonique(),
+            "/t-unite:racine/voisin[adresse='7'][vrf='r']"
+        );
+        assert_eq!(v.conforme_a(cible), Ok(()));
+        // Clé manquante, nom de clé inconnu, clé répétée : refusés.
+        for t in [
+            "/t-unite:racine/voisin[adresse='7']",
+            "/t-unite:racine/voisin[adresse='7'][vrf='r'][x='1']",
+            "/t-unite:racine/voisin[adresse='7'][adresse='8'][vrf='r']",
+            "/t-unite:racine/voisin[adresse='x'][vrf='r']",
+        ] {
+            assert!(
+                matches!(lire(t), Err(ErreurDonnees::ValeurInvalide { .. })),
+                "{t}"
+            );
+        }
+        // Une valeur de clé qui mêle apostrophe et guillemet n'est pas représentable.
+        let mixte = "/t-unite:racine/interface[nom=\"a'b\\\"c\"]";
+        assert!(matches!(
+            lire(mixte),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+        let melange = Valeur::InstanceIdentifier(CheminDonnees::depuis_etapes(vec![
+            Etape::simple(Some("t-unite"), "racine"),
+            Etape::nouvelle(
+                Some("t-unite"),
+                "interface",
+                Predicat::Cles(vec![("nom".to_owned(), "a'b\"c".to_owned())]),
+            ),
+        ]));
+        assert!(matches!(
+            melange.conforme_a(cible),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+        // Une valeur avec une seule sorte de guillemet reste valide et fait l'aller-retour.
+        let simple = lire("/t-unite:racine/interface[nom=\"a'b\"]").expect("valide");
+        assert_eq!(simple.canonique(), "/t-unite:racine/interface[nom=\"a'b\"]");
+        assert_eq!(
+            Valeur::depuis_lexical(cible, &simple.canonique()),
+            Ok(simple)
+        );
+        // Mélange dans une liste de feuilles.
+        assert!(lire("/t-unite:racine/interface[nom='a']/groupes[.=\"x'y\\\"z\"]").is_err());
+        // Chemin qui part d'un autre nœud de premier niveau : gardé tel que M1 l'a vérifié, avec les
+        // modules renseignés.
+        let autre = lire("/t-unite:autre/ordonnee[id='3']/v").expect("valide");
+        assert_eq!(autre.canonique(), "/t-unite:autre/ordonnee[id='3']/v");
+        let depuis_autre = noeud("/t-unite:autre/cible");
+        let v =
+            Valeur::depuis_lexical(depuis_autre, "/t-unite:racine/regle[seq='1']").expect("valide");
+        assert_eq!(v.canonique(), "/t-unite:racine/regle[seq='1']");
+        // conforme_a refuse un chemin non normalisé.
+        let non_normalise = Valeur::InstanceIdentifier(CheminDonnees::depuis_etapes(vec![
+            Etape::simple(Some("t-unite"), "racine"),
+            Etape::nouvelle(
+                Some("t-unite"),
+                "voisin",
+                Predicat::Cles(vec![
+                    ("vrf".to_owned(), "r".to_owned()),
+                    ("adresse".to_owned(), "7".to_owned()),
+                ]),
+            ),
+        ]));
+        assert!(non_normalise.conforme_a(cible).is_err());
+    }
+
+    // exigence: RFC7950-9.1-MUST-1
+    #[test]
+    fn conforme_a_refuse_forme_non_canonique() {
+        let desc = noeud("/t-unite:racine/interface/poids");
+        assert!(matches!(
+            Valeur::Decimal64 {
+                mantisse: 150,
+                chiffres: 3
+            }
+            .conforme_a(desc),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+        let mtu = noeud("/t-unite:racine/interface/mtu");
+        match Valeur::Uint16(9217).conforme_a(mtu) {
+            Err(ErreurDonnees::ValeurInvalide {
+                chemin,
+                valeur,
+                etiquette_app,
+                ..
+            }) => {
+                assert_eq!(chemin.to_string(), "/t-unite:racine/interface/mtu");
+                assert_eq!(valeur, "9217");
+                assert_eq!(etiquette_app, None);
+            }
+            autre => panic!("ValeurInvalide attendue, obtenu {autre:?}"),
+        }
+        match Valeur::Uint32(1500).conforme_a(mtu) {
+            Err(ErreurDonnees::ValeurInvalide { raison, .. }) => {
+                assert!(
+                    raison.contains("Uint32") && raison.contains("Uint16"),
+                    "{raison}"
+                );
+            }
+            autre => panic!("ValeurInvalide attendue, obtenu {autre:?}"),
+        }
+    }
 }

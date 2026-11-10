@@ -1775,3 +1775,727 @@ const fn exige_send_sync<T: Send + Sync>() {}
 const _: () = exige_send_sync::<ArbreDonnees>();
 const _: () = exige_send_sync::<SousArbre>();
 const _: () = exige_send_sync::<VueNoeud<'static>>();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::valeur::essais::contexte;
+
+    const R: &str = "/t-unite:racine";
+
+    fn arbre() -> ArbreDonnees {
+        ArbreDonnees::nouveau(contexte())
+    }
+
+    fn ch(texte: &str) -> CheminDonnees {
+        CheminDonnees::analyser(texte).expect("chemin valide")
+    }
+
+    fn i(nom: &str) -> String {
+        format!("{R}/interface[nom='{nom}']")
+    }
+
+    fn regle(n: u32) -> String {
+        format!("{R}/regle[seq='{n}']")
+    }
+
+    fn txt(a: &mut ArbreDonnees, chemin: &str, texte: &str) {
+        a.definir_texte(&ch(chemin), texte).expect(chemin);
+    }
+
+    fn cree(a: &mut ArbreDonnees, chemin: &str) -> bool {
+        a.creer(&ch(chemin)).expect(chemin)
+    }
+
+    fn existe(a: &ArbreDonnees, chemin: &str) -> bool {
+        a.obtenir(&ch(chemin)).is_some()
+    }
+
+    fn marque(a: &ArbreDonnees, chemin: &str) -> Option<bool> {
+        a.obtenir(&ch(chemin)).map(|v| v.est_defaut())
+    }
+
+    /// Valeurs d'identification (texte) des enfants de `parent` nommés `nom`, dans l'ordre.
+    fn entrees(a: &ArbreDonnees, parent: &str, nom: &str) -> Vec<String> {
+        a.obtenir(&ch(parent))
+            .expect("parent")
+            .enfants()
+            .iter()
+            .filter(|e| e.nom() == nom)
+            .map(|e| match e.etape().predicat {
+                Predicat::Cles(c) => c.into_iter().map(|(_, v)| v).collect::<Vec<_>>().join("|"),
+                Predicat::Valeur(v) => v,
+                Predicat::Aucun => String::new(),
+            })
+            .collect()
+    }
+
+    fn coherent(a: &ArbreDonnees) {
+        assert_eq!(a.taille(), a.parcourir().count());
+        assert_eq!(a.est_vide(), a.taille() == 0);
+    }
+
+    // exigence: RFC7950-7.6.1-MUST-4
+    #[test]
+    fn definir_defaut_marque_le_noeud_et_pas_les_parents() {
+        let mut a = arbre();
+        let mtu = format!("{}/mtu", i("a"));
+        a.definir_defaut(&ch(&mtu), Valeur::Uint16(1500))
+            .expect("défaut");
+        assert_eq!(marque(&a, &mtu), Some(true));
+        assert_eq!(marque(&a, &i("a")), Some(false));
+        assert_eq!(marque(&a, R), Some(false));
+        assert_eq!(marque(&a, &format!("{}/nom", i("a"))), Some(false));
+        assert_eq!(a.taille(), 4);
+        // Déjà marqué : sans effet.
+        a.definir_defaut(&ch(&mtu), Valeur::Uint16(1500))
+            .expect("répété");
+        assert_eq!(a.taille(), 4);
+        // Valeur qui n'est pas le défaut, valeur invalide : refusées, arbre inchangé.
+        let avant = a.clone();
+        for v in [Valeur::Uint16(1400), Valeur::Chaine("x".to_owned())] {
+            assert!(matches!(
+                a.definir_defaut(&ch(&format!("{}/mtu", i("b"))), v),
+                Err(ErreurDonnees::ValeurInvalide { .. })
+            ));
+            assert_eq!(a, avant);
+            assert_eq!(a.taille(), 4);
+        }
+        // Une écriture publique retire la marque.
+        txt(&mut a, &mtu, "1500");
+        assert_eq!(marque(&a, &mtu), Some(false));
+        // Explicite : DonneesExistantes.
+        assert!(matches!(
+            a.definir_defaut(&ch(&mtu), Valeur::Uint16(1500)),
+            Err(ErreurDonnees::DonneesExistantes { chemin }) if chemin == ch(&mtu)
+        ));
+        // Genre incompatible et racine.
+        assert!(matches!(
+            a.definir_defaut(&ch(R), Valeur::Uint16(1)),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+        assert!(matches!(
+            a.definir_defaut(&CheminDonnees::racine(), Valeur::Uint16(1)),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+    }
+
+    // exigence: RFC7950-7.7.2-MUST-1
+    #[test]
+    fn defauts_de_liste_de_feuilles() {
+        let mut a = arbre();
+        let e1 = format!("{}/etiquettes[.='e1']", i("a"));
+        a.definir_defaut(&ch(&e1), Valeur::Chaine("e1".to_owned()))
+            .expect("e1");
+        assert_eq!(marque(&a, &e1), Some(true));
+        // Valeur et prédicat différents ; valeur qui n'est pas un défaut.
+        assert!(matches!(
+            a.definir_defaut(&ch(&e1), Valeur::Chaine("e2".to_owned())),
+            Err(ErreurDonnees::PredicatInvalide { .. })
+        ));
+        let e3 = format!("{}/etiquettes[.='e3']", i("a"));
+        assert!(matches!(
+            a.definir_defaut(&ch(&e3), Valeur::Chaine("e3".to_owned())),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+        assert_eq!(entrees(&a, &i("a"), "etiquettes"), vec!["e1".to_owned()]);
+        // `creer` sur un nœud marqué rend true et retire la marque ; ensuite false.
+        assert!(cree(&mut a, &e1));
+        assert_eq!(marque(&a, &e1), Some(false));
+        assert!(!cree(&mut a, &e1));
+        // Écrire un défaut marqué avec `definir_feuille` retire la marque.
+        let e2 = format!("{}/etiquettes[.='e2']", i("a"));
+        a.definir_defaut(&ch(&e2), Valeur::Chaine("e2".to_owned()))
+            .expect("e2");
+        a.definir_feuille(&ch(&e2), Valeur::Chaine("e2".to_owned()))
+            .expect("écriture");
+        assert_eq!(marque(&a, &e2), Some(false));
+    }
+
+    // exigence: RFC7950-8.1-MUST-8
+    #[test]
+    fn defaut_refuse_si_un_autre_cas_est_present() {
+        let mut a = arbre();
+        cree(&mut a, &format!("{}/vlans[.='5']", i("a")));
+        let avant = a.clone();
+        let vlan = format!("{}/vlan", i("a"));
+        match a.definir_defaut(&ch(&vlan), Valeur::Uint16(1)) {
+            Err(ErreurDonnees::CasMultiples { chemin }) => assert_eq!(chemin, ch(&i("a"))),
+            autre => panic!("CasMultiples attendue, obtenu {autre:?}"),
+        }
+        assert_eq!(a, avant);
+        // Sans conflit, un défaut du cas par défaut se crée.
+        let mut b = arbre();
+        b.definir_defaut(&ch(&vlan), Valeur::Uint16(1))
+            .expect("vlan");
+        assert_eq!(marque(&b, &vlan), Some(true));
+        // Les marques sont conservées par sous_arbre, greffer et extraire.
+        let s = b.sous_arbre(&ch(&i("a"))).expect("sous-arbre");
+        assert_eq!(
+            s.vue()
+                .enfant(&Etape::simple(None, "vlan"))
+                .map(|v| v.est_defaut()),
+            Some(true)
+        );
+        let mut c = arbre();
+        c.greffer(&ch(&i("a")), s).expect("greffe");
+        assert_eq!(marque(&c, &vlan), Some(true));
+        assert_eq!(marque(&b.extraire(&[ch(&vlan)]), &vlan), Some(true));
+        // Écrire un nœud de l'autre cas efface le défaut marqué (I3).
+        cree(&mut c, &format!("{}/vlans[.='9']", i("a")));
+        assert!(!existe(&c, &vlan));
+    }
+
+    // exigence: RFC6243-2.3.3-MUST-2
+    #[test]
+    fn retirer_marque() {
+        let mut a = arbre();
+        let mtu = format!("{}/mtu", i("a"));
+        a.definir_defaut(&ch(&mtu), Valeur::Uint16(1500))
+            .expect("défaut");
+        assert!(a.retirer_marque(&ch(&mtu)));
+        assert_eq!(marque(&a, &mtu), Some(false));
+        assert!(!a.retirer_marque(&ch(&mtu)));
+        assert!(!a.retirer_marque(&ch(&i("a"))));
+        assert!(!a.retirer_marque(&ch(&format!("{}/mtu", i("zz")))));
+        assert!(!a.retirer_marque(&ch(&format!("{R}/absent"))));
+        assert!(!a.retirer_marque(&CheminDonnees::racine()));
+        // Une feuille marquée se supprime comme une autre.
+        a.definir_defaut(&ch(&format!("{}/mtu", i("b"))), Valeur::Uint16(1500))
+            .expect("b");
+        assert_eq!(a.supprimer(&ch(&format!("{}/mtu", i("b")))), Ok(true));
+        coherent(&a);
+    }
+
+    // exigence: RFC7950-7.8.6-MUST-1
+    #[test]
+    fn placer_erreurs_de_reference() {
+        let mut a = arbre();
+        for n in [1, 2] {
+            cree(&mut a, &regle(n));
+        }
+        let avant = a.clone();
+        let cible = ch(&regle(3));
+        let mauvaises = [
+            Predicat::Aucun,
+            Predicat::Valeur("1".to_owned()),
+            Predicat::Cles(vec![]),
+            Predicat::Cles(vec![("x".to_owned(), "1".to_owned())]),
+            Predicat::Cles(vec![("seq".to_owned(), "abc".to_owned())]),
+            Predicat::Cles(vec![
+                ("seq".to_owned(), "1".to_owned()),
+                ("seq".to_owned(), "2".to_owned()),
+            ]),
+        ];
+        for p in mauvaises {
+            for pos in [Position::Avant(p.clone()), Position::Apres(p.clone())] {
+                match a.placer(&cible, pos) {
+                    Err(ErreurDonnees::AttributInvalide {
+                        chemin, attribut, ..
+                    }) => {
+                        assert_eq!(chemin, cible);
+                        assert_eq!(attribut, "key");
+                    }
+                    autre => panic!("AttributInvalide attendue pour {p:?}, obtenu {autre:?}"),
+                }
+                assert_eq!(a, avant);
+            }
+        }
+        // Liste de feuilles : attribut « value ».
+        let g = ch(&format!("{}/groupes[.='x']", i("a")));
+        for p in [Predicat::Aucun, cle_seq(1)] {
+            assert!(matches!(
+                a.placer(&g, Position::Avant(p)),
+                Err(ErreurDonnees::AttributInvalide { attribut, .. }) if attribut == "value"
+            ));
+        }
+        // Référence absente alors que le parent n'existe pas : InstanceManquante.
+        let mut b = arbre();
+        assert!(matches!(
+            b.placer(&ch(&regle(3)), Position::Apres(cle_seq(1))),
+            Err(ErreurDonnees::InstanceManquante { .. })
+        ));
+        assert!(b.est_vide());
+        // Référence à soi-même pour une liste de feuilles.
+        cree(&mut b, &format!("{}/groupes[.='x']", i("a")));
+        assert!(matches!(
+            b.placer(&g, Position::Avant(Predicat::Valeur("x".to_owned()))),
+            Err(ErreurDonnees::AttributInvalide { attribut, .. }) if attribut == "value"
+        ));
+        // Genres incompatibles.
+        assert!(matches!(
+            b.placer(&ch(R), Position::Premier),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+        assert!(matches!(
+            b.placer(&CheminDonnees::racine(), Position::Premier),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+    }
+
+    fn cle_seq(n: u32) -> Predicat {
+        Predicat::Cles(vec![("seq".to_owned(), n.to_string())])
+    }
+
+    // exigence: RFC7950-7.8.6-MUST-1
+    #[test]
+    fn placer_cree_les_parents_et_deplace_vers_toutes_les_positions() {
+        let mut a = arbre();
+        a.placer(&ch(&regle(1)), Position::Premier).expect("1");
+        assert_eq!(a.taille(), 3);
+        for (n, pos) in [
+            (2, Position::Dernier),
+            (3, Position::Dernier),
+            (4, Position::Dernier),
+        ] {
+            a.placer(&ch(&regle(n)), pos).expect("ajout");
+        }
+        let lire = |a: &ArbreDonnees| entrees(a, R, "regle");
+        assert_eq!(lire(&a), ["1", "2", "3", "4"]);
+        // Avant / Après, vers l'avant et vers l'arrière, et à sa place actuelle.
+        a.placer(&ch(&regle(4)), Position::Avant(cle_seq(2)))
+            .expect("4 avant 2");
+        assert_eq!(lire(&a), ["1", "4", "2", "3"]);
+        a.placer(&ch(&regle(1)), Position::Apres(cle_seq(3)))
+            .expect("1 après 3");
+        assert_eq!(lire(&a), ["4", "2", "3", "1"]);
+        a.placer(&ch(&regle(2)), Position::Apres(cle_seq(4)))
+            .expect("2 après 4");
+        assert_eq!(lire(&a), ["4", "2", "3", "1"]);
+        a.placer(&ch(&regle(3)), Position::Avant(cle_seq(1)))
+            .expect("3 avant 1");
+        assert_eq!(lire(&a), ["4", "2", "3", "1"]);
+        a.placer(&ch(&regle(3)), Position::Premier)
+            .expect("3 premier");
+        assert_eq!(lire(&a), ["3", "4", "2", "1"]);
+        a.placer(&ch(&regle(3)), Position::Dernier)
+            .expect("3 dernier");
+        assert_eq!(lire(&a), ["4", "2", "1", "3"]);
+        // Les entrées déplacées restent trouvables par l'index.
+        for n in 1..=4 {
+            assert!(existe(&a, &regle(n)));
+        }
+        // Liste ordered-by user d'un autre conteneur, voisine d'une liste système.
+        let mut b = arbre();
+        b.placer(&ch("/t-unite:autre/ordonnee[id='7']"), Position::Dernier)
+            .expect("autre");
+        b.placer(&ch("/t-unite:autre/ordonnee[id='3']"), Position::Premier)
+            .expect("autre");
+        assert_eq!(entrees(&b, "/t-unite:autre", "ordonnee"), ["3", "7"]);
+        // Placer une entrée marquée la rend explicite.
+        let mut c = arbre();
+        let e = format!("{}/etiquettes[.='e1']", i("a"));
+        c.definir_defaut(&ch(&e), Valeur::Chaine("e1".to_owned()))
+            .expect("défaut");
+        assert_eq!(marque(&c, &e), Some(true));
+        coherent(&a);
+        coherent(&b);
+    }
+
+    // exigence: RFC7950-8.1-MUST-7
+    #[test]
+    fn supprimer_dans_les_listes_et_reutilisation_des_places() {
+        let mut a = arbre();
+        for n in 0..50u32 {
+            cree(&mut a, &regle((n * 7) % 50));
+        }
+        let ordre: Vec<String> = entrees(&a, R, "regle");
+        assert_eq!(ordre.len(), 50);
+        for n in (0..50).step_by(2) {
+            assert_eq!(a.supprimer(&ch(&regle(n))), Ok(true));
+        }
+        assert_eq!(a.supprimer(&ch(&regle(0))), Ok(false));
+        let restant: Vec<String> = ordre
+            .iter()
+            .filter(|v| v.parse::<u32>().map(|n| n % 2 == 1).unwrap_or(false))
+            .cloned()
+            .collect();
+        assert_eq!(entrees(&a, R, "regle"), restant);
+        for n in 0..50 {
+            assert_eq!(existe(&a, &regle(n)), n % 2 == 1);
+        }
+        coherent(&a);
+        // Les places libérées sont réutilisées sans changer l'arbre observable.
+        let places = a.arene.noeuds.len();
+        for n in (0..50).step_by(2) {
+            cree(&mut a, &regle(n));
+        }
+        assert_eq!(a.arene.noeuds.len(), places);
+        assert_eq!(entrees(&a, R, "regle").len(), 50);
+        // Liste système : suppression au milieu, au début, à la fin.
+        let mut b = arbre();
+        for n in ["d", "b", "a", "c", "e"] {
+            cree(&mut b, &i(n));
+        }
+        for n in ["c", "a", "e"] {
+            assert_eq!(b.supprimer(&ch(&i(n))), Ok(true));
+        }
+        assert_eq!(entrees(&b, R, "interface"), ["b", "d"]);
+        assert_eq!(b.supprimer(&ch(&i("c"))), Ok(false));
+        // Liste de feuilles ordered-by user, puis suppression de la dernière entrée : le conteneur
+        // sans presence disparaît seulement quand il est vide.
+        let mut c = arbre();
+        for v in ["x", "y", "z"] {
+            cree(&mut c, &format!("/t-unite:autre/chaines[.='{v}']"));
+        }
+        assert_eq!(c.supprimer(&ch("/t-unite:autre/chaines[.='y']")), Ok(true));
+        assert_eq!(entrees(&c, "/t-unite:autre", "chaines"), ["x", "z"]);
+        assert!(!existe(&c, "/t-unite:autre/chaines[.='y']"));
+        assert_eq!(c.supprimer(&ch("/t-unite:autre/chaines[.='x']")), Ok(true));
+        assert!(existe(&c, "/t-unite:autre"));
+        assert_eq!(c.supprimer(&ch("/t-unite:autre/chaines[.='z']")), Ok(true));
+        assert!(c.est_vide());
+        // Chemin invalide et racine.
+        assert!(c.supprimer(&ch(&format!("{R}/absent"))).is_err());
+        assert!(matches!(
+            c.supprimer(&CheminDonnees::racine()),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+    }
+
+    // exigence: RFC7950-8.1-MUST-7
+    #[test]
+    fn elagage_des_conteneurs_vides_s_arrete_au_premier_non_vide() {
+        let mut a = arbre();
+        txt(&mut a, &format!("{}/compteurs/entrees", i("a")), "3");
+        txt(&mut a, &format!("{}/description", i("a")), "d");
+        assert_eq!(
+            a.supprimer(&ch(&format!("{}/compteurs/entrees", i("a")))),
+            Ok(true)
+        );
+        assert!(!existe(&a, &format!("{}/compteurs", i("a"))));
+        assert!(existe(&a, &format!("{}/description", i("a"))));
+        // Plusieurs niveaux : le conteneur racine disparaît avec la dernière entrée.
+        let mut b = arbre();
+        txt(&mut b, &format!("{R}/nom-hote"), "h");
+        txt(&mut b, "/t-unite:autre/texte", "t");
+        assert_eq!(b.supprimer(&ch("/t-unite:autre/texte")), Ok(true));
+        assert!(!existe(&b, "/t-unite:autre"));
+        assert!(existe(&b, R));
+        // Un conteneur avec presence vide reste.
+        let mut c = arbre();
+        cree(&mut c, &format!("{}/surveillance", i("a")));
+        txt(&mut c, &format!("{}/surveillance/seuil", i("a")), "1");
+        c.supprimer(&ch(&format!("{}/surveillance/seuil", i("a"))))
+            .expect("seuil");
+        assert!(existe(&c, &format!("{}/surveillance", i("a"))));
+        coherent(&c);
+    }
+
+    // exigence: RFC7950-8.1-MUST-8
+    #[test]
+    fn choix_de_premier_niveau_et_ids_dans_le_cas_tronc() {
+        let mut a = arbre();
+        txt(&mut a, "/t-unite:h1", "x");
+        assert!(existe(&a, "/t-unite:h1"));
+        txt(&mut a, "/t-unite:h2", "y");
+        assert!(!existe(&a, "/t-unite:h1"));
+        assert_eq!(a.taille(), 1);
+        // Le cas `tronc` a deux nœuds : vlan les efface tous les deux.
+        txt(&mut a, &format!("{}/ids", i("a")), "3");
+        cree(&mut a, &format!("{}/vlans[.='4']", i("a")));
+        cree(&mut a, &format!("{}/vlans[.='5']", i("a")));
+        assert_eq!(a.taille(), 1 + 6);
+        txt(&mut a, &format!("{}/vlan", i("a")), "9");
+        assert_eq!(a.taille(), 1 + 4);
+        coherent(&a);
+        // placer et greffer appliquent aussi I3.
+        let mut b = arbre();
+        txt(&mut b, &format!("{}/vlan", i("a")), "9");
+        let mut source = arbre();
+        cree(&mut source, &format!("{}/vlans[.='1']", i("a")));
+        let s = source
+            .sous_arbre(&ch(&format!("{}/vlans[.='1']", i("a"))))
+            .expect("feuille");
+        b.greffer(&ch(&format!("{}/vlans[.='1']", i("a"))), s)
+            .expect("greffe");
+        assert!(!existe(&b, &format!("{}/vlan", i("a"))));
+        assert!(existe(&b, &format!("{}/vlans[.='1']", i("a"))));
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn greffer_sous_arbres_particuliers() {
+        let mut source = arbre();
+        txt(
+            &mut source,
+            &format!("{}/v", "/t-unite:autre/ordonnee[id='2']"),
+            "deux",
+        );
+        txt(&mut source, "/t-unite:autre/ordonnee[id='1']/v", "un");
+        let mut cible = arbre();
+        cible
+            .placer(&ch("/t-unite:autre/ordonnee[id='9']"), Position::Dernier)
+            .expect("9");
+        cible
+            .placer(&ch("/t-unite:autre/ordonnee[id='2']"), Position::Dernier)
+            .expect("2");
+        cible
+            .placer(&ch("/t-unite:autre/ordonnee[id='8']"), Position::Dernier)
+            .expect("8");
+        let s = source
+            .sous_arbre(&ch("/t-unite:autre/ordonnee[id='2']"))
+            .expect("sous-arbre");
+        // `vue()` : chemin d'origine, base et nom.
+        assert_eq!(s.vue().chemin(), ch("/t-unite:autre/ordonnee[id='2']"));
+        assert_eq!(s.chemin(), ch("/t-unite:autre/ordonnee[id='2']"));
+        let enfants = s.vue().enfants();
+        assert_eq!(enfants[1].chemin(), ch("/t-unite:autre/ordonnee[id='2']/v"));
+        assert_eq!(s.taille(), 3);
+        assert_eq!(s.empreinte_schema(), source.empreinte_schema());
+        // Remplacement : l'entrée garde sa place dans la liste utilisateur.
+        cible
+            .greffer(&ch("/t-unite:autre/ordonnee[id='2']"), s.clone())
+            .expect("remplacement");
+        assert_eq!(
+            entrees(&cible, "/t-unite:autre", "ordonnee"),
+            ["9", "2", "8"]
+        );
+        assert!(existe(&cible, "/t-unite:autre/ordonnee[id='2']/v"));
+        // Nouvelle entrée : en dernier.
+        let mut vide = arbre();
+        vide.placer(&ch("/t-unite:autre/ordonnee[id='5']"), Position::Dernier)
+            .expect("5");
+        vide.greffer(&ch("/t-unite:autre/ordonnee[id='2']"), s.clone())
+            .expect("ajout");
+        assert_eq!(entrees(&vide, "/t-unite:autre", "ordonnee"), ["5", "2"]);
+        assert!(existe(&vide, "/t-unite:autre/ordonnee[id='2']"));
+        coherent(&vide);
+        // Égalité des sous-arbres : même contenu, contenu différent, schémas différents.
+        let autre = source
+            .sous_arbre(&ch("/t-unite:autre/ordonnee[id='1']"))
+            .expect("autre");
+        assert_ne!(s, autre);
+        assert_eq!(s, s.clone());
+        // Greffer la racine est refusé ; chemin invalide aussi.
+        assert!(matches!(
+            vide.greffer(&CheminDonnees::racine(), s.clone()),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+        assert!(
+            vide.greffer(&ch("/t-unite:autre/absent"), s.clone())
+                .is_err()
+        );
+        // Clé : greffer la feuille clé avec la même valeur est sans effet, sinon CleImmuable.
+        let cle = source
+            .sous_arbre(&ch("/t-unite:autre/ordonnee[id='2']/id"))
+            .expect("clé");
+        let avant = vide.clone();
+        vide.greffer(&ch("/t-unite:autre/ordonnee[id='2']/id"), cle)
+            .expect("même clé");
+        assert_eq!(vide, avant);
+        let autre_cle = source
+            .sous_arbre(&ch("/t-unite:autre/ordonnee[id='1']/id"))
+            .expect("autre clé");
+        assert!(matches!(
+            vide.greffer(&ch("/t-unite:autre/ordonnee[id='2']/id"), autre_cle),
+            Err(ErreurDonnees::PredicatInvalide { .. }) | Err(ErreurDonnees::CleImmuable { .. })
+        ));
+        assert_eq!(vide, avant);
+        // Liste de feuilles ordered-by user : la greffe d'une entrée existante garde la place.
+        let mut l = arbre();
+        for v in ["a", "b", "c"] {
+            cree(&mut l, &format!("/t-unite:autre/chaines[.='{v}']"));
+        }
+        let e = l
+            .sous_arbre(&ch("/t-unite:autre/chaines[.='b']"))
+            .expect("b");
+        l.greffer(&ch("/t-unite:autre/chaines[.='b']"), e)
+            .expect("regreffe");
+        assert_eq!(entrees(&l, "/t-unite:autre", "chaines"), ["a", "b", "c"]);
+        assert!(existe(&l, "/t-unite:autre/chaines[.='b']"));
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn extraire_conserve_l_ordre_utilisateur_et_les_ancetres() {
+        let mut a = arbre();
+        for n in [5, 3, 9, 1] {
+            txt(&mut a, &format!("{}/action", regle(n)), "accepter");
+        }
+        for v in ["z", "m", "a"] {
+            cree(&mut a, &format!("{}/groupes[.='{v}']", i("a")));
+        }
+        txt(&mut a, &format!("{}/description", i("a")), "d");
+        let petit = a.extraire(&[
+            ch(&regle(1)),
+            ch(&regle(5)),
+            ch(&format!("{}/groupes[.='a']", i("a"))),
+            ch(&format!("{}/groupes[.='z']", i("a"))),
+        ]);
+        assert_eq!(entrees(&petit, R, "regle"), ["5", "1"]);
+        assert_eq!(entrees(&petit, &i("a"), "groupes"), ["z", "a"]);
+        assert!(!existe(&petit, &format!("{}/description", i("a"))));
+        // Les entrées retenues restent trouvables ; les autres sont absentes.
+        assert!(existe(&petit, &regle(5)) && existe(&petit, &regle(1)));
+        assert!(!existe(&petit, &regle(3)) && !existe(&petit, &regle(9)));
+        coherent(&petit);
+        // Un chemin vers une feuille clé : l'entrée garde sa clé seulement.
+        let cles = a.extraire(&[ch(&format!("{}/nom", i("a")))]);
+        assert_eq!(cles.taille(), 3);
+        // Un ancêtre et un descendant : l'ancêtre l'emporte.
+        let tout = a.extraire(&[ch(&format!("{}/description", i("a"))), ch(&i("a"))]);
+        assert_eq!(tout.sous_arbre(&ch(&i("a"))), a.sous_arbre(&ch(&i("a"))));
+        // Chemins invalides et racine : ignorés.
+        assert!(
+            a.extraire(&[CheminDonnees::racine(), ch("/x:y")])
+                .est_vide()
+        );
+    }
+
+    // exigence: RFC7950-7.8.5-MUST-1
+    #[test]
+    fn egalite_et_vues() {
+        let mut a = arbre();
+        txt(&mut a, &format!("{}/mtu", i("a")), "1400");
+        let b = a.clone();
+        assert_eq!(a, b);
+        // Même nombre de nœuds, contenus différents.
+        let mut c = arbre();
+        txt(&mut c, &format!("{}/mtu", i("a")), "1401");
+        assert_ne!(a, c);
+        let mut d = arbre();
+        txt(&mut d, &format!("{}/description", i("a")), "1400");
+        assert_eq!(a.taille(), d.taille());
+        assert_ne!(a, d);
+        // Un arbre vide n'est égal qu'à un arbre vide.
+        assert_eq!(arbre(), arbre());
+        // Le clone est indépendant.
+        let mut e = a.clone();
+        txt(&mut e, &format!("{}/mtu", i("a")), "1500");
+        assert_eq!(
+            a.obtenir(&ch(&format!("{}/mtu", i("a"))))
+                .and_then(|v| v.valeur().cloned()),
+            Some(Valeur::Uint16(1400))
+        );
+        // Vue : enfant avec un pas invalide ; chemin d'une vue profonde ; enfants d'une feuille.
+        let r = a.obtenir(&ch(R)).expect("racine");
+        assert!(r.enfant(&Etape::simple(None, "inconnu")).is_none());
+        assert!(r.enfant(&Etape::simple(None, "interface")).is_none());
+        let entree = r.enfant(&Etape::nouvelle(
+            None,
+            "interface",
+            Predicat::Cles(vec![("nom".to_owned(), "a".to_owned())]),
+        ));
+        assert_eq!(entree.map(|v| v.chemin()), Some(ch(&i("a"))));
+        assert_eq!(r.schema().nom(), "racine");
+        assert_eq!(r.module(), "t-unite");
+        assert_eq!(a.racines().len(), 1);
+        assert_eq!(a.parcourir().count(), 4);
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn erreurs_de_resolution_des_ecritures() {
+        let mut a = arbre();
+        let avant = a.clone();
+        assert!(matches!(
+            a.definir_texte(&ch(&format!("{R}/absent")), "1"),
+            Err(ErreurDonnees::CheminInconnu { .. })
+        ));
+        assert!(matches!(
+            a.definir_texte(&CheminDonnees::racine(), "1"),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+        assert!(matches!(
+            a.definir_feuille(&CheminDonnees::racine(), Valeur::Vide),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+        assert!(matches!(
+            a.creer(&CheminDonnees::racine()),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+        // creer : conteneur avec presence, anydata, feuille empty, liste de feuilles.
+        assert!(matches!(
+            a.creer(&ch(&format!("{R}/donnees"))),
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+        assert_eq!(a, avant);
+        assert!(cree(&mut a, "/t-unite:autre/vide"));
+        assert!(!cree(&mut a, "/t-unite:autre/vide"));
+        assert_eq!(
+            a.obtenir(&ch("/t-unite:autre/vide"))
+                .and_then(|v| v.valeur().cloned()),
+            Some(Valeur::Vide)
+        );
+        // Écriture d'une clé inexistante : l'entrée est créée avec sa clé.
+        let mut b = arbre();
+        b.definir_feuille(
+            &ch(&format!("{}/nom", i("k"))),
+            Valeur::Chaine("k".to_owned()),
+        )
+        .expect("clé");
+        assert_eq!(b.taille(), 3);
+        // Valeur invalide pour une clé d'un autre type.
+        assert!(matches!(
+            b.definir_texte(&ch(&format!("{}/nom", i("k"))), "autre"),
+            Err(ErreurDonnees::CleImmuable { .. })
+        ));
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn ordre_systeme_multi_cles_et_numerique() {
+        let mut a = arbre();
+        for (ad, vrf) in [(10, "a"), (9, "b"), (9, "a"), (100, "a")] {
+            cree(&mut a, &format!("{R}/voisin[adresse='{ad}'][vrf='{vrf}']"));
+        }
+        assert_eq!(entrees(&a, R, "voisin"), ["9|a", "9|b", "10|a", "100|a"]);
+        // Recherche exacte dans la liste triée, entrée absente entre deux présentes.
+        assert!(existe(&a, &format!("{R}/voisin[adresse='9'][vrf='b']")));
+        assert!(!existe(&a, &format!("{R}/voisin[adresse='9'][vrf='c']")));
+        assert!(!existe(&a, &format!("{R}/voisin[adresse='11'][vrf='a']")));
+        // Plusieurs listes de feuilles voisines dans un même parent.
+        for v in [3, 1, 2] {
+            cree(&mut a, &format!("{R}/libres[.='{v}']"));
+        }
+        assert_eq!(entrees(&a, R, "libres"), ["1", "2", "3"]);
+        assert!(existe(&a, &format!("{R}/libres[.='2']")));
+        assert!(!existe(&a, &format!("{R}/libres[.='4']")));
+        // Ordre I5 entre groupes : nom-hote, interface, voisin, regle, libres.
+        txt(&mut a, &format!("{R}/nom-hote"), "h");
+        cree(&mut a, &i("a"));
+        cree(&mut a, &regle(1));
+        let noms: Vec<String> = a
+            .obtenir(&ch(R))
+            .expect("racine")
+            .enfants()
+            .iter()
+            .map(|e| e.nom().to_owned())
+            .collect();
+        let mut vus: Vec<&str> = Vec::new();
+        for n in &noms {
+            if vus.last() != Some(&n.as_str()) {
+                vus.push(n);
+            }
+        }
+        assert_eq!(vus, ["nom-hote", "interface", "voisin", "regle", "libres"]);
+        coherent(&a);
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn memoire_de_50000_feuilles() {
+        fn residente() -> Option<u64> {
+            let texte = std::fs::read_to_string("/proc/self/statm").ok()?;
+            let pages: u64 = texte.split_whitespace().nth(1)?.parse().ok()?;
+            Some(pages * 4096)
+        }
+        let avant = residente();
+        let mut a = arbre();
+        for n in 0..50_000u32 {
+            cree(&mut a, &regle(n));
+        }
+        // 50 000 entrées : une par ligne de configuration, chacune avec sa clé.
+        assert_eq!(a.taille(), 1 + 2 * 50_000);
+        let apres = residente();
+        if let (Some(avant), Some(apres)) = (avant, apres) {
+            let octets = apres.saturating_sub(avant);
+            println!("50 000 entrées de liste ordered-by user : {octets} octets résidents");
+            assert!(octets < 200 * 1024 * 1024, "{octets} octets");
+        }
+        assert!(existe(&a, &regle(49_999)));
+        assert_eq!(a.supprimer(&ch(&regle(25_000))), Ok(true));
+        assert!(!existe(&a, &regle(25_000)));
+    }
+}
