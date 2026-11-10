@@ -1,0 +1,11 @@
+version: 1
+nom: exigence_mal_formee
+description: Un identifiant d'exigence est mal formé (défaut sémantique)
+exigences: [BRIEF-TEST-4, BRIEF-TEST-x]
+cibles:
+  sim:
+    type: simulateur
+etapes:
+  - nom: ouvrir
+    cible: sim
+    connecter: {}

@@ -1,0 +1,15 @@
+version: 1
+nom: deux_actions
+description: Une étape porte deux clés d'action (défaut structurel)
+exigences: [BRIEF-TEST-4]
+cibles:
+  sim:
+    type: simulateur
+etapes:
+  - nom: ouvrir
+    cible: sim
+    connecter: {}
+  - nom: double
+    cible: sim
+    connecter: {}
+    commit: {}

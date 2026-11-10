@@ -1,0 +1,13 @@
+version: 1
+nom: aucune_action
+description: Une étape ne porte aucune clé d'action (défaut structurel)
+exigences: [BRIEF-TEST-4]
+cibles:
+  sim:
+    type: simulateur
+etapes:
+  - nom: ouvrir
+    cible: sim
+    connecter: {}
+  - nom: vide
+    cible: sim

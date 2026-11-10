@@ -1,0 +1,3 @@
+listes:
+  - chemin: /{urn:nos:test:ifs}interfaces/{urn:nos:test:ifs}interface
+    cles: [name]

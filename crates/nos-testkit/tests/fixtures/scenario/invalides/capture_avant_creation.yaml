@@ -1,0 +1,22 @@
+version: 1
+nom: capture_avant_creation
+description: Une capture est lue avant l'étape qui l'écrit (défaut sémantique)
+exigences: [BRIEF-TEST-4]
+cibles:
+  sim:
+    type: simulateur
+etapes:
+  - nom: ouvrir
+    cible: sim
+    connecter: {}
+  - nom: rejouer
+    cible: sim
+    edit-config:
+      cible: running
+      config: capture:a/config/s1.xml
+  - nom: ecrire_apres
+    cible: sim
+    capturer:
+      config:
+        datastore: running
+      vers: a/config/s1.xml
