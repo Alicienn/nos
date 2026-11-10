@@ -134,7 +134,9 @@ impl ClientNetconf {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn connecter(parametres: ParametresConnexion) -> Result<SessionNetconf, ErreurClient> {
+    pub async fn connecter(
+        parametres: ParametresConnexion,
+    ) -> Result<SessionNetconf, ErreurClient> {
         let delai = parametres.delai;
         match tokio::time::timeout(delai, etablir(parametres)).await {
             Ok(resultat) => resultat,
@@ -215,7 +217,8 @@ impl SessionNetconf {
     pub async fn rpc(&mut self, contenu: &str) -> Result<ReponseRpc, ErreurClient> {
         self.prochain_id += 1;
         let id = self.prochain_id.to_string();
-        let message = format!("<rpc xmlns=\"{NS_NETCONF_BASE}\" message-id=\"{id}\">{contenu}</rpc>");
+        let message =
+            format!("<rpc xmlns=\"{NS_NETCONF_BASE}\" message-id=\"{id}\">{contenu}</rpc>");
         let brut = self.echanger(&message, "réponse").await?;
         let reponse = lire_reponse(&brut)?;
         if reponse.message_id != id {
@@ -636,8 +639,7 @@ impl Decodeur {
         let mut corps: Vec<u8> = Vec::new();
         loop {
             // en-tête de bloc : « \n# », puis la taille et « \n », ou « #\n » pour la fin
-            if self.octet(position, b'\n')?.is_none() || self.octet(position + 1, b'#')?.is_none()
-            {
+            if self.octet(position, b'\n')?.is_none() || self.octet(position + 1, b'#')?.is_none() {
                 return Ok(None);
             }
             let Some(&premier) = self.tampon.get(position + 2) else {
@@ -860,12 +862,13 @@ async fn authentifier(
             .await
             .map_err(|e| erreur_ssh(parametres, &e))?,
         Secret::ClePrivee(chemin) => {
-            let cle =
-                russh::keys::load_secret_key(chemin, None).map_err(|_| ErreurClient::Connexion {
+            let cle = russh::keys::load_secret_key(chemin, None).map_err(|_| {
+                ErreurClient::Connexion {
                     hote: parametres.hote.clone(),
                     port: parametres.port,
                     raison: "clé privée illisible".to_string(),
-                })?;
+                }
+            })?;
             let hachage = handle
                 .best_supported_rsa_hash()
                 .await
