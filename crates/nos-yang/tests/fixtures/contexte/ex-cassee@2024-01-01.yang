@@ -1,0 +1,17 @@
+// Module volontairement cassé : l'énoncé inconnu en début de ligne est la ligne fautive.
+// Les tests retrouvent son numéro de ligne en cherchant ce mot au début d'une ligne.
+module ex-cassee {
+  yang-version 1.1;
+  namespace "urn:exemple:cassee";
+  prefix cas;
+
+  revision 2024-01-01;
+
+  enonce-inconnu "ceci n'est pas un énoncé YANG";
+
+  container c {
+    leaf x {
+      type string;
+    }
+  }
+}

@@ -1,0 +1,19 @@
+<yang-library xmlns="urn:ex:autre-espace">
+  <module-set>
+    <name>commun</name>
+    <module>
+      <name>ex-biblio</name>
+      <revision>2024-04-01</revision>
+      <namespace>urn:ex:biblio</namespace>
+    </module>
+  </module-set>
+  <schema>
+    <name>sch</name>
+    <module-set>commun</module-set>
+  </schema>
+  <datastore>
+    <name xmlns:ds="urn:ietf:params:xml:ns:yang:ietf-datastores">ds:running</name>
+    <schema>sch</schema>
+  </datastore>
+  <content-id>c-003</content-id>
+</yang-library>

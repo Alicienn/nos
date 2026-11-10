@@ -272,8 +272,10 @@ validation humaine. Elles **priment** sur le reste du contrat et ne changent auc
 2. **Reprise d'une capture de config.** Une capture de config a pour racine `<data>`. Quand elle sert de contenu à un
    `edit-config` ou un `copy-config`, ce sont **les enfants** de `<data>` qui sont placés dans `<config>`. Un fichier
    dont la racine est `<config>` est repris de la même façon (enfants de `<config>`).
-3. **Action `programme`.** Le programme reçoit un environnement **minimal** : `PATH`, `HOME`, puis les variables
-   d'`OptionsExecution::environnement` et les variables résolues du scénario. Il n'hérite pas du reste de
+3. **Action `programme`.** Le programme reçoit un environnement **minimal** : `PATH`, `HOME` et `LANG` (lus dans
+   `OptionsExecution::environnement`, sinon dans le processus), puis les variables résolues du scénario (`variables`).
+   Les autres variables d'`OptionsExecution::environnement` servent à la substitution `${VAR}` mais **ne sont pas
+   transmises** (elles peuvent contenir des secrets ; correctif WP027, BRIEF-SEC-5). Il n'hérite pas du reste de
    l'environnement du processus (résultat reproductible). `sortie_contient` porte sur la sortie standard puis sur la
    sortie d'erreur, concaténées.
 4. **Refus de `nos-sim` sans identifiants** (§11, WP015). Le message d'erreur, sur la sortie d'erreur, cite le nom de
@@ -305,3 +307,18 @@ validation humaine. Elles **priment** sur le reste du contrat et ne changent auc
 6. **`edit-config` avec `default-operation none`.** Conforme à RFC 6241 §7.2 : un élément sans attribut `operation` sur
    un emplacement absent du datastore donne `data-missing` (type `application`) et laisse le datastore inchangé ; sur
    un emplacement existant, rien n'est modifié.
+
+## 17. Précisions de l'orchestrateur sur l'action `programme` (2026-11-10, relecture de WP128T)
+
+1. **Dossier courant.** Un `programme` est lancé avec pour dossier courant **le dossier du fichier de scénario**.
+   Ses `arguments` ne sont pas réécrits : un chemin relatif dans un argument est donc relatif à ce dossier, comme les
+   champs `fichier` et `config` des autres actions. Un scénario ne dépend jamais du dossier d'où `nos-scenario` est
+   lancé.
+2. **`capturer_sous` sur un `programme`.** La sortie standard complète du programme est écrite telle quelle (octets
+   reçus) dans `<dossier de captures>/<capturer_sous>`, même si le programme échoue ; la sortie d'erreur n'est pas
+   capturée. Le chemin suit les mêmes règles que pour les autres actions (relatif, sans `..`).
+3. **Identifiants passés à un programme.** Une valeur de `variables` peut citer une variable d'environnement
+   (`MOT_DE_PASSE: "${NOS_BANC_SROS_MOT_DE_PASSE}"`) ; elle est résolue à l'exécution, jamais écrite dans un fichier
+   ni une capture, et masquée dans les messages d'échec. C'est la seule façon de transmettre un secret à un
+   `programme` (§15.3 : rien d'autre de l'environnement ne lui parvient). Une valeur littérale de mot de passe reste
+   interdite.

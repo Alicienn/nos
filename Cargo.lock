@@ -3307,6 +3307,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "axum",
+ "nos-connect",
  "nos-data",
  "nos-devices",
  "nos-services",
@@ -3429,6 +3430,7 @@ dependencies = [
  "nos-testkit",
  "nos-yang",
  "proptest",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3441,6 +3443,8 @@ version = "0.0.0"
 dependencies = [
  "nos-testkit",
  "proptest",
+ "quick-xml",
+ "sha2",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",

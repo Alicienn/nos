@@ -1,0 +1,1 @@
+<racine xmlns="urn:nos:test:donnees" xmlns:yang="urn:ietf:params:xml:ns:yang:1"><interface yang:insert="first"><nom>ge0</nom></interface></racine>

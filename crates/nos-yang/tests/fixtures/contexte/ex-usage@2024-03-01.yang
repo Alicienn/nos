@@ -1,0 +1,16 @@
+module ex-usage {
+  yang-version 1.1;
+  namespace "urn:exemple:usage";
+  prefix usg;
+
+  import ex-groupe {
+    prefix grp;
+    revision-date 2024-03-01;
+  }
+
+  revision 2024-03-01;
+
+  container usage {
+    uses grp:lien;
+  }
+}
