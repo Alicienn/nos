@@ -1562,6 +1562,39 @@ mod tests {
         }
     }
 
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn commit_courant_dans_et_hors_depot() -> Res {
+        let hors = dossier("hors_depot")?;
+        let sha = commit_courant(&hors);
+        // Hors dépôt : `inconnu`. Dans un dépôt : 40 caractères hexadécimaux.
+        assert!(
+            sha == "inconnu" || (sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit())),
+            "{sha}"
+        );
+        let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let sha = commit_courant(racine);
+        assert!(sha == "inconnu" || sha.len() == 40, "{sha}");
+        assert_ne!(commit_courant(&hors).len(), 0);
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn reponse_inattendue_refusee() -> Res {
+        let d = DefinitionMesure {
+            id: "m".into(),
+            type_mesure: "traitement_get_config".into(),
+            parametres: BTreeMap::new(),
+            repetitions: 1,
+        };
+        let p = processeur(&d, 10)?;
+        assert!(traiter(&d, &p, RPC_GET_CONFIG, "<data").is_ok());
+        assert!(traiter(&d, &p, RPC_GET_CONFIG, "<absent-de-la-reponse").is_err());
+        assert!(traiter(&d, &p, "<pas-un-rpc/>", "<data").is_err());
+        Ok(())
+    }
+
     // exigence: BRIEF-PERF-10
     #[test]
     fn mesure_de_reference_vide_ignoree() -> Res {
