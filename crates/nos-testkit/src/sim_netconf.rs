@@ -2160,3 +2160,775 @@ async fn traiter_rpc(
         Suite::Continuer
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::client;
+
+    const BASE: &str = NS_NETCONF_BASE;
+    const CAP_10: &str = "urn:ietf:params:netconf:base:1.0";
+    const CAP_11: &str = "urn:ietf:params:netconf:base:1.1";
+    const NS: &str = "urn:test:u";
+
+    fn config() -> ConfigSimulateur {
+        ConfigSimulateur::nouvelle(
+            "t",
+            Authentification::MotDePasse {
+                utilisateur: "u".to_string(),
+                mot_de_passe: "secret-xyz".to_string(),
+            },
+        )
+    }
+
+    fn processeur(config: &ConfigSimulateur) -> ProcesseurNetconf {
+        let magasin = MagasinSimule::nouveau(
+            config.schema.clone(),
+            config.config_initiale.clone(),
+            config.avec_candidate,
+        )
+        .unwrap();
+        ProcesseurNetconf::nouveau(Arc::new(Mutex::new(magasin)), config)
+    }
+
+    fn module(nom: &str, revision: &str) -> ModuleYang {
+        ModuleYang {
+            nom: nom.to_string(),
+            revision: revision.to_string(),
+            espace_noms: format!("urn:test:{nom}"),
+            texte: format!("module {nom} {{}}"),
+        }
+    }
+
+    fn rpc(p: &ProcesseurNetconf, session: u32, corps: &str) -> NoeudXml {
+        let r = p.traiter(
+            session,
+            &format!("<rpc xmlns=\"{BASE}\" message-id=\"1\">{corps}</rpc>"),
+        );
+        NoeudXml::analyser(&r.xml.unwrap()).unwrap()
+    }
+
+    fn tags(reponse: &NoeudXml) -> Vec<TagErreur> {
+        reponse
+            .enfants_nommes(Some(BASE), "rpc-error")
+            .iter()
+            .map(|e| ErreurRpc::depuis_xml(e).unwrap().tag)
+            .collect()
+    }
+
+    fn est_ok(reponse: &NoeudXml) -> bool {
+        tags(reponse).is_empty() && reponse.enfant(Some(BASE), "ok").is_some()
+    }
+
+    // exigence: RFC6242-4.2-MUST-2
+    #[test]
+    fn decodeur_bloc_de_taille_maximale_exacte() {
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 10);
+        assert_eq!(
+            d.pousser(b"\n#10\n0123456789\n##\n").unwrap(),
+            ["0123456789"]
+        );
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 10);
+        assert_eq!(
+            d.pousser(b"\n#6\nabcdef\n#4\nghij\n##\n").unwrap(),
+            ["abcdefghij"]
+        );
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 10);
+        assert_eq!(
+            d.pousser(b"\n#6\nabcdef\n#5\nghijk\n##\n"),
+            Err(ErreurTrame::MessageTropGrand { limite: 10 })
+        );
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 10);
+        assert_eq!(d.pousser(b"\n##\n").unwrap(), [""]);
+    }
+
+    // exigence: RFC6242-4.3-MUST-1
+    #[test]
+    fn decodeur_marque_de_fin_coupee_et_limite_en_attente() {
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 100);
+        assert!(d.pousser(b"<a/>]").unwrap().is_empty());
+        assert!(d.pousser(b"]>]").unwrap().is_empty());
+        assert_eq!(d.pousser(b"]>").unwrap(), ["<a/>"]);
+        // Au plus taille_max + 6 octets en attente sans marque.
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 10);
+        assert!(d.pousser(&[b'a'; 16]).unwrap().is_empty());
+        assert_eq!(
+            d.pousser(b"a"),
+            Err(ErreurTrame::MessageTropGrand { limite: 10 })
+        );
+        // Un message vide est un message.
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 10);
+        assert_eq!(d.pousser(b"]]>]]>").unwrap(), [""]);
+    }
+
+    // exigence: RFC6242-4.2-MUST-1
+    #[test]
+    fn decodeur_octets_exacts_et_limite() {
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 100);
+        let premier: &[u8] = b"\n#3\n<a>\n#4\n</a>\n##\n";
+        let second: &[u8] = b"\n#4\n<b/>\n##\n";
+        let mut tout = premier.to_vec();
+        tout.extend_from_slice(second);
+        let un = d.pousser_brut(&tout, 1).unwrap();
+        assert_eq!(un, vec![("<a></a>".to_string(), premier.to_vec())]);
+        let deux = d.pousser_brut(&[], usize::MAX).unwrap();
+        assert_eq!(deux, vec![("<b/>".to_string(), second.to_vec())]);
+        assert!(d.pousser_brut(&[], usize::MAX).unwrap().is_empty());
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 100);
+        let brut = d.pousser_brut(b"<a/>]]>]]><b/>", 10).unwrap();
+        assert_eq!(brut, vec![("<a/>".to_string(), b"<a/>]]>]]>".to_vec())]);
+    }
+
+    // exigence: RFC6242-4.2-MUST-1
+    #[test]
+    fn decodeur_entetes_invalides() {
+        let cas: [(&[u8], ErreurTrame); 6] = [
+            (b"\n#\n", ErreurTrame::TailleBlocInvalide),
+            (b"\nx", ErreurTrame::EnTeteInvalide),
+            (b"\n##x", ErreurTrame::EnTeteInvalide),
+            (b"\n#12345678901", ErreurTrame::TailleBlocInvalide),
+            (b"\n#1a", ErreurTrame::TailleBlocInvalide),
+            (
+                b"\n#99999999999999999999999\n",
+                ErreurTrame::TailleBlocInvalide,
+            ),
+        ];
+        for (octets, attendu) in cas {
+            let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 1 << 20);
+            assert_eq!(d.pousser(octets), Err(attendu), "{octets:?}");
+        }
+        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 1 << 20);
+        assert!(d.pousser(b"\n#1234").unwrap().is_empty());
+        assert!(d.pousser(b"\n").unwrap().is_empty());
+    }
+
+    // exigence: RFC6242-4.2-MUST-1
+    #[test]
+    fn encodage_des_trames() {
+        assert_eq!(encoder_trame(VersionBase::V1_1, ""), b"\n##\n");
+        assert_eq!(encoder_trame(VersionBase::V1_0, ""), b"]]>]]>");
+        let long = "x".repeat(123);
+        let octets = encoder_trame(VersionBase::V1_1, &long);
+        assert!(octets.starts_with(b"\n#123\n"));
+        assert!(octets.ends_with(b"\n##\n"));
+        assert_eq!(octets.len(), 6 + 123 + 4);
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn les_secrets_ne_sont_pas_affiches() {
+        let c = config();
+        let texte = format!("{c:?}");
+        assert!(!texte.contains("secret-xyz"), "{texte}");
+        assert!(texte.contains("***"));
+        let a = Authentification::MotDePasse {
+            utilisateur: "alice".to_string(),
+            mot_de_passe: "pw-12345".to_string(),
+        };
+        let texte = format!("{a:?}");
+        assert!(texte.contains("alice") && texte.contains("***") && !texte.contains("pw-12345"));
+        let cles = Authentification::ClesPubliques {
+            utilisateur: "bob".to_string(),
+            cles_openssh: vec!["ssh-ed25519 AAAAC3Nza-cle-publique".to_string()],
+        };
+        let texte = format!("{cles:?}");
+        assert!(
+            texte.contains("bob") && !texte.contains("AAAAC3Nza"),
+            "{texte}"
+        );
+        let cle = CleHotePartagee::generer().unwrap();
+        let texte = format!("{cle:?}");
+        assert!(
+            texte.contains("SHA256:") && !texte.contains("PRIVATE"),
+            "{texte}"
+        );
+        assert!(format!("{:?}", CleHote::Partagee(Arc::new(cle))).contains("SHA256:"));
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn cle_d_hote_generee_chargee_et_refusee() {
+        let a = CleHotePartagee::generer().unwrap();
+        let b = CleHotePartagee::generer().unwrap();
+        assert_ne!(a.empreinte(), b.empreinte());
+        assert!(a.empreinte().starts_with("SHA256:") && !a.empreinte().ends_with('='));
+        let dossier = std::env::temp_dir().join(format!("nos-sim-cle-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let fichier = dossier.join("cle");
+        let pem = a
+            .cle
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap();
+        std::fs::write(&fichier, pem.as_bytes()).unwrap();
+        assert_eq!(
+            CleHotePartagee::charger(&fichier).unwrap().empreinte(),
+            a.empreinte()
+        );
+        let mauvais = dossier.join("mauvais");
+        std::fs::write(&mauvais, "pas une clé").unwrap();
+        assert!(matches!(
+            CleHotePartagee::charger(&mauvais),
+            Err(ErreurSimulateur::CleHote { chemin: Some(c), .. }) if c == mauvais
+        ));
+        std::fs::remove_dir_all(&dossier).unwrap();
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn identifiants_et_cles_autorisees() {
+        let (u, mdp, cles) = identifiants(&Authentification::MotDePasse {
+            utilisateur: "u".to_string(),
+            mot_de_passe: "p".to_string(),
+        })
+        .unwrap();
+        assert_eq!(
+            (u.as_str(), mdp.as_deref(), cles.len()),
+            ("u", Some("p"), 0)
+        );
+        let cle = CleHotePartagee::generer().unwrap();
+        let ligne = format!("  {}  ", cle.cle.public_key().to_openssh().unwrap());
+        let (_, mdp, cles) = identifiants(&Authentification::ClesPubliques {
+            utilisateur: "u".to_string(),
+            cles_openssh: vec![ligne],
+        })
+        .unwrap();
+        assert!(mdp.is_none());
+        assert_eq!(cles.len(), 1);
+        let erreur = identifiants(&Authentification::ClesPubliques {
+            utilisateur: "u".to_string(),
+            cles_openssh: vec!["pas une clé".to_string()],
+        });
+        assert!(matches!(
+            erreur,
+            Err(ErreurSimulateur::Configuration { .. })
+        ));
+    }
+
+    // exigence: RFC6241-8.1-MUST-2
+    #[test]
+    fn capacites_dans_l_ordre_du_contrat() {
+        let mut c = config();
+        c.modules = vec![module("m", "2024-01-01")];
+        c.capacites_supplementaires = vec!["urn:x".to_string()];
+        let caps = processeur(&c).capacites_annoncees();
+        assert_eq!(caps.len(), 6, "{caps:?}");
+        assert_eq!((caps[0].as_str(), caps[1].as_str()), (CAP_10, CAP_11));
+        assert_eq!(caps[2], "urn:ietf:params:netconf:capability:candidate:1.0");
+        assert_eq!(
+            caps[3],
+            "urn:ietf:params:netconf:capability:writable-running:1.0"
+        );
+        assert!(caps[4].starts_with(NS_MONITORING), "{}", caps[4]);
+        assert_eq!(caps[5], "urn:x");
+        c.avec_candidate = false;
+        c.running_modifiable = false;
+        c.versions_base = vec![VersionBase::V1_1];
+        let caps = processeur(&c).capacites_annoncees();
+        assert_eq!(caps.len(), 3);
+        assert_eq!(caps[0], CAP_11);
+    }
+
+    // exigence: RFC7895-2.1.2-MUST-1
+    #[test]
+    fn identifiant_du_jeu_de_modules() {
+        let avec = |modules: Vec<ModuleYang>| {
+            let mut c = config();
+            c.modules = modules;
+            processeur(&c).empreinte_modules()
+        };
+        let a = avec(vec![module("m", "2024-01-01")]);
+        assert_eq!(a, avec(vec![module("m", "2024-01-01")]));
+        assert_ne!(a, avec(vec![module("m", "2024-01-02")]));
+        assert_ne!(a, avec(vec![module("n", "2024-01-01")]));
+        assert_eq!(a.len(), 16);
+    }
+
+    // exigence: RFC6241-4.3-MUST-1
+    #[test]
+    fn messages_hors_protocole() {
+        let p = processeur(&config());
+        for message in [
+            format!("<hello xmlns=\"{BASE}\"/>"),
+            "<rpc xmlns=\"urn:autre\" message-id=\"1\"/>".to_string(),
+        ] {
+            let r = p.traiter(1, &message);
+            let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
+            assert_eq!(tags(&reponse), [TagErreur::MalformedMessage]);
+        }
+        let sans_operation = rpc(&p, 1, "");
+        assert_eq!(tags(&sans_operation), [TagErreur::MissingElement]);
+        // Le `<rpc>` sans espace de noms est toléré.
+        let r = p.traiter(1, "<rpc message-id=\"3\"><get/></rpc>");
+        assert!(r.xml.unwrap().contains("message-id=\"3\""));
+    }
+
+    // exigence: RFC6241-3-SHOULD-1
+    #[test]
+    fn version_de_session_et_message_illisible() {
+        let p = processeur(&config());
+        p.enregistrer_session(7, VersionBase::V1_0);
+        let r = p.traiter(7, "<bad");
+        assert!(r.xml.is_none() && r.fermer && r.tuer_session.is_none());
+        let r = p.traiter(8, "<bad");
+        assert!(r.xml.is_some() && !r.fermer);
+        p.enregistrer_session(9, VersionBase::V1_1);
+        assert!(p.traiter(9, "<bad").xml.is_some());
+        p.oublier_session(7);
+        assert!(p.traiter(7, "<bad").xml.is_some());
+        assert_eq!(p.version_session(9), VersionBase::V1_1);
+        let mut c = config();
+        c.versions_base = vec![VersionBase::V1_0];
+        assert_eq!(processeur(&c).version_session(1), VersionBase::V1_0);
+    }
+
+    // exigence: RFC6241-4.2-MUST-1
+    #[test]
+    fn particularites_de_reponse() {
+        let mut c = config();
+        c.comportements.particularites.prefixe_reponse = Some("nc".to_string());
+        c.comportements.particularites.attributs_reponse = vec![("x".to_string(), "y".to_string())];
+        let p = processeur(&c);
+        let r = p.traiter(1, &format!("<rpc xmlns=\"{BASE}\" message-id=\"5\"><lock><target><running/></target></lock></rpc>"));
+        let xml = r.xml.unwrap();
+        assert!(
+            xml.starts_with(&format!("<nc:rpc-reply xmlns:nc=\"{BASE}\"")),
+            "{xml}"
+        );
+        let arbre = NoeudXml::analyser(&xml).unwrap();
+        assert_eq!(arbre.nom, "rpc-reply");
+        assert_eq!(arbre.espace_noms.as_deref(), Some(BASE));
+        assert_eq!(arbre.attributs.len(), 2);
+        assert!(arbre.enfant(Some(BASE), "ok").is_some());
+        c.comportements.particularites.prefixe_reponse = Some(String::new());
+        c.comportements.particularites.attributs_reponse = Vec::new();
+        let r = processeur(&c).traiter(
+            1,
+            &format!("<rpc xmlns=\"{BASE}\" message-id=\"5\"><get/></rpc>"),
+        );
+        assert!(r.xml.unwrap().starts_with("<rpc-reply xmlns="));
+    }
+
+    // exigence: RFC6241-4.3-MUST-1
+    #[test]
+    fn reponse_d_erreur_imposee() {
+        let p = processeur(&config());
+        let erreur = erreur_protocole(TagErreur::ResourceDenied, "refusé");
+        let r = p.reponse_erreur(
+            &format!("<rpc xmlns=\"{BASE}\" message-id=\"42\"><get/></rpc>"),
+            erreur.clone(),
+        );
+        let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
+        assert_eq!(tags(&reponse), [TagErreur::ResourceDenied]);
+        assert_eq!(reponse.attributs.len(), 1);
+        let r = p.reponse_erreur("pas du xml", erreur);
+        let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
+        assert!(reponse.attributs.is_empty());
+        assert_eq!(
+            nom_operation(&format!("<rpc xmlns=\"{BASE}\"><commit/></rpc>")),
+            "commit"
+        );
+        assert_eq!(nom_operation("<rpc/>"), "");
+        assert_eq!(nom_operation("pas du xml"), "");
+    }
+
+    // exigence: RFC6241-7.1-MUST-1
+    #[test]
+    fn parametres_de_get_config_et_get() {
+        let p = processeur(&config());
+        let t = |corps: &str| tags(&rpc(&p, 1, corps));
+        assert_eq!(t("<get-config/>"), [TagErreur::MissingElement]);
+        assert_eq!(
+            t("<get-config><source/></get-config>"),
+            [TagErreur::MissingElement]
+        );
+        assert_eq!(
+            t("<get-config><source><startup/></source></get-config>"),
+            [TagErreur::OperationNotSupported]
+        );
+        assert_eq!(
+            t("<get><filter type=\"xpath\" select=\"/x\"/></get>"),
+            [TagErreur::OperationNotSupported]
+        );
+        assert_eq!(
+            t("<get-config><source><running/></source><filter type=\"xpath\"/></get-config>"),
+            [TagErreur::OperationNotSupported]
+        );
+    }
+
+    // exigence: RFC6241-7.2-MUST-1
+    #[test]
+    fn parametres_de_edit_config() {
+        let mut c = config();
+        c.running_modifiable = true;
+        let p = processeur(&c);
+        let config_xml = format!("<config><top xmlns=\"{NS}\"/></config>");
+        let edit = |extra: &str| {
+            format!("<edit-config><target><running/></target>{extra}{config_xml}</edit-config>")
+        };
+        assert!(est_ok(&rpc(&p, 1, &edit(""))));
+        assert_eq!(
+            tags(&rpc(
+                &p,
+                1,
+                &edit("<default-operation>autre</default-operation>")
+            )),
+            [TagErreur::InvalidValue]
+        );
+        assert_eq!(
+            tags(&rpc(&p, 1, &edit("<error-option>autre</error-option>"))),
+            [TagErreur::InvalidValue]
+        );
+        assert_eq!(
+            tags(&rpc(
+                &p,
+                1,
+                &edit("<error-option>rollback-on-error</error-option>")
+            )),
+            [TagErreur::OperationNotSupported]
+        );
+        assert!(est_ok(&rpc(
+            &p,
+            1,
+            &edit("<error-option>continue-on-error</error-option>")
+        )));
+        assert_eq!(
+            tags(&rpc(
+                &p,
+                1,
+                &format!("<edit-config>{config_xml}</edit-config>")
+            )),
+            [TagErreur::MissingElement]
+        );
+        assert_eq!(
+            tags(&rpc(
+                &p,
+                1,
+                &format!("<edit-config><target><startup/></target>{config_xml}</edit-config>")
+            )),
+            [TagErreur::OperationNotSupported]
+        );
+    }
+
+    // exigence: RFC6241-7.3-MUST-1
+    #[test]
+    fn parametres_de_copy_config_et_delete_config() {
+        let mut c = config();
+        c.running_modifiable = false;
+        let p = processeur(&c);
+        let inline = format!("<config><top xmlns=\"{NS}\"><x/></top></config>");
+        let copie = |cible: &str, source: &str| {
+            format!(
+                "<copy-config><target><{cible}/></target><source>{source}</source></copy-config>"
+            )
+        };
+        assert!(est_ok(&rpc(&p, 1, &copie("candidate", &inline))));
+        let candidate = p.magasin.lock().unwrap().instantane(Datastore::Candidate);
+        assert_eq!(candidate.enfants[0].nom, "top");
+        assert_eq!(
+            tags(&rpc(&p, 1, &copie("running", "<candidate/>"))),
+            [TagErreur::OperationNotSupported]
+        );
+        assert_eq!(
+            tags(&rpc(&p, 1, &copie("candidate", "<url>x</url>"))),
+            [TagErreur::OperationNotSupported]
+        );
+        assert_eq!(
+            tags(&rpc(&p, 1, &copie("candidate", ""))),
+            [TagErreur::MissingElement]
+        );
+        assert_eq!(
+            tags(&rpc(
+                &p,
+                1,
+                "<copy-config><target><candidate/></target></copy-config>"
+            )),
+            [TagErreur::MissingElement]
+        );
+        assert_eq!(
+            tags(&rpc(&p, 1, "<copy-config/>")),
+            [TagErreur::MissingElement]
+        );
+        assert!(est_ok(&rpc(
+            &p,
+            1,
+            "<delete-config><target><candidate/></target></delete-config>"
+        )));
+        assert!(
+            p.magasin
+                .lock()
+                .unwrap()
+                .instantane(Datastore::Candidate)
+                .enfants
+                .is_empty()
+        );
+        assert_eq!(
+            tags(&rpc(
+                &p,
+                1,
+                "<delete-config><target><startup/></target></delete-config>"
+            )),
+            [TagErreur::OperationNotSupported]
+        );
+        assert_eq!(tags(&rpc(&p, 1, "<lock/>")), [TagErreur::MissingElement]);
+        assert_eq!(
+            tags(&rpc(&p, 1, "<lock><target><startup/></target></lock>")),
+            [TagErreur::OperationNotSupported]
+        );
+    }
+
+    // exigence: RFC6241-7.9-MUST-2
+    #[test]
+    fn sessions_tuees_et_fermees_liberent_les_verrous() {
+        let p = processeur(&config());
+        let verrou_running = "<lock><target><running/></target></lock>";
+        assert!(est_ok(&rpc(&p, 5, verrou_running)));
+        let tuer = rpc(
+            &p,
+            2,
+            "<kill-session><session-id>5</session-id></kill-session>",
+        );
+        assert!(est_ok(&tuer));
+        assert_eq!(
+            p.magasin
+                .lock()
+                .unwrap()
+                .detenteur_verrou(Datastore::Running),
+            None
+        );
+        assert_eq!(
+            tags(&rpc(&p, 2, "<kill-session/>")),
+            [TagErreur::MissingElement]
+        );
+        assert_eq!(
+            tags(&rpc(
+                &p,
+                2,
+                "<kill-session><session-id>abc</session-id></kill-session>"
+            )),
+            [TagErreur::InvalidValue]
+        );
+        assert!(est_ok(&rpc(&p, 3, verrou_running)));
+        let r = p.traiter(
+            3,
+            &format!("<rpc xmlns=\"{BASE}\" message-id=\"9\"><close-session/></rpc>"),
+        );
+        assert!(r.fermer);
+        assert_eq!(
+            p.magasin
+                .lock()
+                .unwrap()
+                .detenteur_verrou(Datastore::Running),
+            None
+        );
+    }
+
+    // exigence: RFC6241-8.3.4.1-MUST-3
+    #[test]
+    fn commit_confirme_et_discard_verrouille() {
+        let p = processeur(&config());
+        assert_eq!(
+            tags(&rpc(&p, 1, "<commit><confirmed/></commit>")),
+            [TagErreur::OperationNotSupported]
+        );
+        assert_eq!(
+            tags(&rpc(&p, 1, "<commit><persist>x</persist></commit>")),
+            [TagErreur::OperationNotSupported]
+        );
+        assert!(est_ok(&rpc(
+            &p,
+            2,
+            "<lock><target><candidate/></target></lock>"
+        )));
+        assert_eq!(tags(&rpc(&p, 1, "<discard-changes/>")), [TagErreur::InUse]);
+        assert!(est_ok(&rpc(&p, 2, "<discard-changes/>")));
+    }
+
+    // exigence: RFC6022-5-MUST-2
+    #[test]
+    fn parametres_de_get_schema() {
+        let mut c = config();
+        c.modules = vec![
+            module("m", "2023-01-01"),
+            module("m", "2024-01-01"),
+            module("n", "2022-02-02"),
+        ];
+        let p = processeur(&c);
+        let gs = |interieur: &str| {
+            tags(&rpc(
+                &p,
+                1,
+                &format!("<get-schema xmlns=\"{NS_MONITORING}\">{interieur}</get-schema>"),
+            ))
+        };
+        assert_eq!(gs(""), [TagErreur::MissingElement]);
+        assert_eq!(
+            gs("<identifier>n</identifier><format>yin</format>"),
+            [TagErreur::InvalidValue]
+        );
+        assert_eq!(
+            gs("<identifier>n</identifier><version>2000-01-01</version>"),
+            [TagErreur::InvalidValue]
+        );
+        assert_eq!(
+            gs("<identifier>m</identifier>"),
+            [TagErreur::OperationFailed]
+        );
+        assert!(gs("<identifier>n</identifier>").is_empty());
+        assert!(gs("<identifier>n</identifier><version></version>").is_empty());
+        assert!(
+            gs("<identifier>m</identifier><version>2024-01-01</version><format>yang</format>")
+                .is_empty()
+        );
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn journal_yaml_cas_limites() {
+        assert_eq!(octets_depuis_hex("00ff"), Some(vec![0, 255]));
+        assert_eq!(octets_depuis_hex(""), Some(vec![]));
+        for mauvais in ["abc", "zz", "+1", "0g"] {
+            assert_eq!(octets_depuis_hex(mauvais), None, "{mauvais}");
+        }
+        assert_eq!(hex_depuis_octets(&[0, 15, 255]), "000fff");
+        let message =
+            journal_depuis_yaml("- {session_id: 1, sens: ailleurs, instant_ms: 5, xml: x}")
+                .unwrap_err()
+                .to_string();
+        assert!(message.contains("sens inconnu"), "{message}");
+        let message =
+            journal_depuis_yaml("- {session_id: 1, sens: recu, instant_ms: 5, xml: x, octets: zz}")
+                .unwrap_err()
+                .to_string();
+        assert!(message.contains("hexadécimal"), "{message}");
+        let journal = vec![MessageJournal {
+            session_id: 4,
+            sens: Sens::Envoye,
+            instant_ms: 9,
+            xml: "<a>\n\"quoted\": &</a>".to_string(),
+            octets: vec![1, 2, 3],
+        }];
+        assert_eq!(
+            journal_depuis_yaml(&journal_vers_yaml(&journal)),
+            Ok(journal)
+        );
+    }
+
+    struct AccepteTout;
+
+    impl client::Handler for AccepteTout {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            _cle: &russh::keys::PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    /// Lit des messages jusqu'à ce que `tampon` contienne la marque de fin `]]>]]>`.
+    async fn lire_message(canal: &mut Channel<client::Msg>, tampon: &mut Vec<u8>) -> String {
+        let marque = b"]]>]]>";
+        loop {
+            if let Some(position) = tampon.windows(marque.len()).position(|w| w == marque) {
+                let message: Vec<u8> = tampon.drain(..position + marque.len()).collect();
+                return String::from_utf8(message[..position].to_vec()).unwrap();
+            }
+            let message = tokio::time::timeout(Duration::from_secs(5), canal.wait())
+                .await
+                .expect("délai");
+            if let Some(ChannelMsg::Data { data }) = message {
+                tampon.extend_from_slice(&data);
+            }
+        }
+    }
+
+    // exigence: RFC6241-2.1-MUST-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fermeture_brutale_de_la_connexion_libere_les_verrous() {
+        let mut c = config();
+        c.authentification = Authentification::MotDePasse {
+            utilisateur: "u".to_string(),
+            mot_de_passe: "p-test-123".to_string(),
+        };
+        let sim = Simulateur::demarrer(c).await.unwrap();
+        let mut handle = client::connect(
+            Arc::new(client::Config::default()),
+            sim.adresse(),
+            AccepteTout,
+        )
+        .await
+        .unwrap();
+        assert!(
+            handle
+                .authenticate_password("u", "p-test-123")
+                .await
+                .unwrap()
+                .success()
+        );
+        let mut canal = handle.channel_open_session().await.unwrap();
+        canal.request_subsystem(true, "netconf").await.unwrap();
+        let mut tampon = Vec::new();
+        let hello = lire_message(&mut canal, &mut tampon).await;
+        assert!(hello.contains("<session-id>"));
+        let hello_client = format!(
+            "<hello xmlns=\"{BASE}\"><capabilities><capability>{CAP_10}</capability></capabilities></hello>"
+        );
+        canal
+            .data(encoder_trame(VersionBase::V1_0, &hello_client).as_slice())
+            .await
+            .unwrap();
+        let verrou = format!(
+            "<rpc xmlns=\"{BASE}\" message-id=\"1\"><lock><target><running/></target></lock></rpc>"
+        );
+        canal
+            .data(encoder_trame(VersionBase::V1_0, &verrou).as_slice())
+            .await
+            .unwrap();
+        let reponse = lire_message(&mut canal, &mut tampon).await;
+        assert!(reponse.contains("<ok"), "{reponse}");
+        assert_eq!(sim.sessions_ouvertes(), 1);
+        assert_eq!(
+            sim.ctx
+                .processeur
+                .magasin
+                .lock()
+                .unwrap()
+                .detenteur_verrou(Datastore::Running),
+            Some(1)
+        );
+        // Coupure sans `close-session` ni fermeture SSH propre.
+        drop(canal);
+        drop(handle);
+        let limite = tokio::time::Instant::now() + Duration::from_secs(5);
+        while sim.sessions_ouvertes() != 0
+            || sim
+                .ctx
+                .processeur
+                .magasin
+                .lock()
+                .unwrap()
+                .detenteur_verrou(Datastore::Running)
+                .is_some()
+        {
+            assert!(tokio::time::Instant::now() < limite, "verrou jamais libéré");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn demarrage_avec_cle_autorisee_invalide() {
+        let mut c = config();
+        c.authentification = Authentification::ClesPubliques {
+            utilisateur: "u".to_string(),
+            cles_openssh: vec!["pas une clé".to_string()],
+        };
+        let resultat = Simulateur::demarrer(c).await;
+        assert!(matches!(
+            resultat,
+            Err(ErreurSimulateur::Configuration { .. })
+        ));
+    }
+}

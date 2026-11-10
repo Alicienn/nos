@@ -2474,3 +2474,658 @@ impl Ecrivain {
         self.liaisons.truncate(liaisons_avant);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NS: &str = "urn:test:u";
+
+    fn xml(texte: &str) -> NoeudXml {
+        NoeudXml::analyser(texte).unwrap()
+    }
+
+    fn syntaxe(texte: &str) -> bool {
+        matches!(NoeudXml::analyser(texte), Err(ErreurXml::Syntaxe { .. }))
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn espaces_de_noms_imbriques_et_redefinis() {
+        let a = xml("<a xmlns=\"u1\"><b xmlns=\"u2\"><c/></b><d/><e xmlns=\"\"><f/></e></a>");
+        assert_eq!(a.enfants[0].espace_noms.as_deref(), Some("u2"));
+        assert_eq!(a.enfants[0].enfants[0].espace_noms.as_deref(), Some("u2"));
+        assert_eq!(a.enfants[1].espace_noms.as_deref(), Some("u1"));
+        assert_eq!(a.enfants[2].espace_noms, None);
+        assert_eq!(a.enfants[2].enfants[0].espace_noms, None);
+        let p = xml("<p:a xmlns:p=\"u1\"><p:b xmlns:p=\"u2\"/><p:c/></p:a>");
+        assert_eq!(p.espace_noms.as_deref(), Some("u1"));
+        assert_eq!(p.enfants[0].espace_noms.as_deref(), Some("u2"));
+        assert_eq!(p.enfants[1].espace_noms.as_deref(), Some("u1"));
+        let attribut = xml("<a xmlns:x=\"u1\"><b xmlns:x=\"u2\" x:k=\"1\"/><c x:k=\"2\"/></a>");
+        assert_eq!(
+            attribut.enfants[0].attributs[0].espace_noms.as_deref(),
+            Some("u2")
+        );
+        assert_eq!(
+            attribut.enfants[1].attributs[0].espace_noms.as_deref(),
+            Some("u1")
+        );
+        let langue = xml("<a xml:lang=\"fr\"/>");
+        assert_eq!(langue.attributs[0].espace_noms.as_deref(), Some(NS_XML));
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn serialisation_exacte() {
+        let n = NoeudXml::element(Some("urn:x"), "a")
+            .avec_enfant(NoeudXml::element(Some("urn:x"), "b").avec_texte("1"));
+        assert_eq!(n.serialiser(), "<a xmlns=\"urn:x\"><b>1</b></a>");
+        let sans = NoeudXml::element(Some("urn:x"), "a").avec_enfant(NoeudXml::element(None, "b"));
+        assert_eq!(sans.serialiser(), "<a xmlns=\"urn:x\"><b xmlns=\"\"/></a>");
+        let attribut = NoeudXml::element(None, "a").avec_attribut(Some("urn:y"), "k", "v&\"<");
+        assert_eq!(
+            attribut.serialiser(),
+            "<a xmlns:ns1=\"urn:y\" ns1:k=\"v&amp;&quot;&lt;\"/>"
+        );
+        let deux = NoeudXml::element(None, "a")
+            .avec_attribut(Some("urn:y"), "k", "1")
+            .avec_attribut(Some("urn:y"), "l", "2");
+        assert_eq!(
+            deux.serialiser(),
+            "<a xmlns:ns1=\"urn:y\" ns1:k=\"1\" ns1:l=\"2\"/>"
+        );
+        let langue = NoeudXml::element(None, "a").avec_attribut(Some(NS_XML), "lang", "fr");
+        assert_eq!(langue.serialiser(), "<a xml:lang=\"fr\"/>");
+        let texte = NoeudXml::element(None, "a").avec_texte("x\ny\r&<>");
+        assert_eq!(texte.serialiser(), "<a>x&#10;y&#13;&amp;&lt;&gt;</a>");
+        assert_eq!(xml(&texte.serialiser()), texte);
+        assert_eq!(NoeudXml::element(None, "a").avec_texte("").texte, None);
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn serialisation_avec_prefixe_et_indentee() {
+        let reponse = NoeudXml::element(Some(NS_NETCONF_BASE), "rpc-reply")
+            .avec_enfant(NoeudXml::element(Some(NS_NETCONF_BASE), "ok"))
+            .avec_enfant(NoeudXml::element(Some("urn:x"), "d"));
+        assert_eq!(
+            reponse.serialiser_avec_prefixe("nc", NS_NETCONF_BASE),
+            format!(
+                "<nc:rpc-reply xmlns:nc=\"{NS_NETCONF_BASE}\"><nc:ok/><d xmlns=\"urn:x\"/></nc:rpc-reply>"
+            )
+        );
+        let arbre = NoeudXml::element(None, "a")
+            .avec_enfant(NoeudXml::element(None, "b").avec_texte("1"))
+            .avec_enfant(NoeudXml::element(None, "c"));
+        assert_eq!(arbre.serialiser_indente(), "<a>\n  <b>1</b>\n  <c/>\n</a>");
+        let ligne = NoeudXml::element(None, "a").avec_texte("x\ny");
+        assert_eq!(ligne.serialiser_indente().lines().count(), 1);
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn positions_des_erreurs_xml() {
+        assert!(matches!(
+            NoeudXml::analyser("<a>\n  <b></c></a>"),
+            Err(ErreurXml::Syntaxe {
+                ligne: 2,
+                colonne: 6,
+                ..
+            })
+        ));
+        assert!(matches!(
+            NoeudXml::analyser("<a"),
+            Err(ErreurXml::Syntaxe {
+                ligne: 1,
+                colonne: 1,
+                ..
+            })
+        ));
+        let message = NoeudXml::analyser("<a></b>").unwrap_err().to_string();
+        assert!(message.contains("ligne 1"), "{message}");
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn entites_et_references() {
+        let a = xml("<a>&#65;&#x42;&#X43;&lt;&gt;&amp;&quot;&apos;</a>");
+        assert_eq!(a.texte.as_deref(), Some("ABC<>&\"'"));
+        for mauvais in [
+            "<a>&inconnue;</a>",
+            "<a>&amp</a>",
+            "<a>&#xZZ;</a>",
+            "<a>&#1114112;</a>",
+            "<a k=\"&bad;\"/>",
+        ] {
+            assert!(syntaxe(mauvais), "{mauvais}");
+        }
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn cas_limites_de_l_analyse_xml() {
+        for mauvais in [
+            "<a k=\"1\" k=\"2\"/>",
+            "<a k=\"<\"/>",
+            "<a><!-- x </a>",
+            "<a><![CDATA[x</a>",
+            "<a><!x></a>",
+            "</a>",
+            "<1a/>",
+            "texte",
+            "<a/>texte",
+            "<a></a",
+            "<a k=\"1/>",
+            "<a / >",
+            "<a><?pi</a>",
+            "<a><</a>",
+            "<?pi",
+        ] {
+            assert!(syntaxe(mauvais), "{mauvais}");
+        }
+        assert_eq!(xml("<a><![CDATA[ ]]></a>").texte, None);
+        assert_eq!(
+            xml("<a>x<!--c-->y<?pi z?></a>").texte.as_deref(),
+            Some("xy")
+        );
+        assert_eq!(xml("<a/><!--c--><?pi?>\n").nom, "a");
+        assert_eq!(xml("<a><b/>\n<b/></a>").enfants.len(), 2);
+        assert_eq!(
+            NoeudXml::analyser("<p:a/>"),
+            Err(ErreurXml::PrefixeInconnu {
+                prefixe: "p".into()
+            })
+        );
+        assert_eq!(
+            NoeudXml::analyser("<a q:k=\"1\"/>"),
+            Err(ErreurXml::PrefixeInconnu {
+                prefixe: "q".into()
+            })
+        );
+        assert_eq!(
+            NoeudXml::analyser("<a/><b/>"),
+            Err(ErreurXml::RacineMultiple)
+        );
+        assert_eq!(
+            NoeudXml::analyser("<a/><!DOCTYPE a>"),
+            Err(ErreurXml::DtdInterdite)
+        );
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn profondeur_limitee() {
+        let profond = |n: usize| format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
+        assert!(NoeudXml::analyser(&profond(100)).is_ok());
+        assert!(syntaxe(&profond(600)));
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn selecteur_cas_limites() {
+        for mauvais in [
+            "/a[b='c'd]",
+            "/a[]",
+            "/a[='x']",
+            "/a b",
+            "/",
+            "/a/",
+            "/a[b='c]",
+            "/a[b]",
+        ] {
+            assert!(
+                matches!(Selecteur::analyser(mauvais), Err(ErreurXml::Syntaxe { .. })),
+                "{mauvais}"
+            );
+        }
+        let s = Selecteur::analyser("/a[b='x y']/c").unwrap();
+        assert_eq!(
+            s.etapes[0].predicat,
+            Some(("b".to_string(), "x y".to_string()))
+        );
+        let arbre = xml("<r><a><b>x y</b><c>1</c></a><a><b>z</b><c>2</c></a></r>");
+        let trouves = s.selectionner(&arbre);
+        assert_eq!(trouves.len(), 1);
+        assert_eq!(trouves[0].texte.as_deref(), Some("1"));
+        let tous = Selecteur::analyser("/a/c").unwrap().selectionner(&arbre);
+        assert_eq!(tous.len(), 2);
+        assert!(
+            Selecteur::analyser("/a[b='q']")
+                .unwrap()
+                .selectionner(&arbre)
+                .is_empty()
+        );
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn chemin_leger_cas_limites() {
+        let c = CheminLeger::analyser("/{http://x/y}a/{urn:z}b/c").unwrap();
+        assert_eq!(
+            c.segments,
+            vec![
+                (Some("http://x/y".to_string()), "a".to_string()),
+                (Some("urn:z".to_string()), "b".to_string()),
+                (None, "c".to_string()),
+            ]
+        );
+        for mauvais in ["/{}a", "/a//b", "/", "/a/", "", "/a{b}"] {
+            assert!(
+                matches!(
+                    CheminLeger::analyser(mauvais),
+                    Err(ErreurSchema::Chemin { .. })
+                ),
+                "{mauvais}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn schema_yaml_cas_limites() {
+        let vide = SchemaLeger::depuis_yaml("{}").unwrap();
+        assert!(vide.listes.is_empty() && vide.listes_feuilles.is_empty());
+        let sans_cles = SchemaLeger::depuis_yaml("listes:\n  - chemin: /a\n").unwrap();
+        assert_eq!(sans_cles.listes[0].cles.len(), 0);
+        assert!(matches!(
+            SchemaLeger::depuis_yaml("listes_feuilles:\n  - pas-un-chemin\n"),
+            Err(ErreurSchema::Chemin { .. })
+        ));
+        let message = SchemaLeger::depuis_yaml("listes: [: :")
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("YAML"), "{message}");
+    }
+
+    // exigence: RFC6241-4.3-MUST-1
+    #[test]
+    fn erreur_rpc_affichage_et_xml() {
+        let e = erreur_protocole(TagErreur::InUse, "occupé");
+        assert_eq!(e.to_string(), "rpc-error in-use (type protocol) : occupé");
+        let sans_message = ErreurRpc {
+            message: None,
+            ..e.clone()
+        };
+        assert!(sans_message.to_string().ends_with("sans message"));
+        let noms: Vec<String> = e.vers_xml().enfants.iter().map(|n| n.nom.clone()).collect();
+        assert_eq!(
+            noms,
+            ["error-type", "error-tag", "error-severity", "error-message"]
+        );
+        let avertissement = ErreurRpc {
+            severite: Severite::Warning,
+            ..e.clone()
+        };
+        let relue = ErreurRpc::depuis_xml(&avertissement.vers_xml()).unwrap();
+        assert_eq!(relue.severite, Severite::Warning);
+        let complete = ErreurRpc {
+            app_tag: Some("t".into()),
+            chemin: Some("/p".into()),
+            info: vec![NoeudXml::element(None, "x")],
+            ..e
+        };
+        let noms: Vec<String> = complete
+            .vers_xml()
+            .enfants
+            .iter()
+            .map(|n| n.nom.clone())
+            .collect();
+        assert_eq!(
+            noms,
+            [
+                "error-type",
+                "error-tag",
+                "error-severity",
+                "error-app-tag",
+                "error-path",
+                "error-message",
+                "error-info"
+            ]
+        );
+        assert_eq!(ErreurRpc::depuis_xml(&complete.vers_xml()), Ok(complete));
+    }
+
+    // exigence: RFC6241-4.3-MUST-1
+    #[test]
+    fn erreur_rpc_valeurs_inconnues() {
+        let element = |nom: &str, texte: &str| NoeudXml::element(None, nom).avec_texte(texte);
+        let base = |severite: &str| {
+            NoeudXml::element(None, "rpc-error")
+                .avec_enfant(element("error-type", " rpc "))
+                .avec_enfant(element("error-tag", "in-use"))
+                .avec_enfant(element("error-severity", severite))
+        };
+        assert_eq!(
+            ErreurRpc::depuis_xml(&base("warning")).unwrap().severite,
+            Severite::Warning
+        );
+        assert!(matches!(
+            ErreurRpc::depuis_xml(&base("grave")),
+            Err(ErreurXml::ChampInvalide { ref champ, .. }) if champ == "error-severity"
+        ));
+        assert_eq!(TOUS_LES_TAGS.len(), 20);
+    }
+
+    fn donnees(contenu: &str) -> NoeudXml {
+        xml(&format!(
+            "<data xmlns=\"{NS_NETCONF_BASE}\">{contenu}</data>"
+        ))
+    }
+
+    fn filtre_de(contenu: &str) -> FiltreSousArbre {
+        let f = xml(&format!(
+            "<filter xmlns=\"{NS_NETCONF_BASE}\" type=\"subtree\">{contenu}</filter>"
+        ));
+        FiltreSousArbre::analyser(&f).unwrap()
+    }
+
+    // exigence: RFC6241-6.2.1-MUST-1
+    #[test]
+    fn filtre_type_non_gere() {
+        let f = xml(&format!(
+            "<filter xmlns=\"{NS_NETCONF_BASE}\" type=\"xpath\"/>"
+        ));
+        let erreur = FiltreSousArbre::analyser(&f).unwrap_err();
+        assert_eq!(erreur.tag, TagErreur::OperationNotSupported);
+        let sans_type = xml(&format!("<filter xmlns=\"{NS_NETCONF_BASE}\"/>"));
+        assert!(FiltreSousArbre::analyser(&sans_type).is_ok());
+    }
+
+    // exigence: RFC6241-6.2.5-MUST-2
+    #[test]
+    fn filtre_contenus_multiples_et_fusion() {
+        let d = donnees(&format!(
+            "<i xmlns=\"{NS}\"><e><name>e1</name><mtu>1500</mtu><desc>d</desc></e><e><name>e2</name><mtu>9</mtu></e></i>"
+        ));
+        let et = filtre_de(&format!(
+            "<i xmlns=\"{NS}\"><e><name>e1</name><mtu>1500</mtu></e></i>"
+        ))
+        .appliquer(&d);
+        assert_eq!(et.enfants[0].enfants.len(), 1);
+        let aucun = filtre_de(&format!(
+            "<i xmlns=\"{NS}\"><e><name>e1</name><mtu>2000</mtu></e></i>"
+        ))
+        .appliquer(&d);
+        assert!(aucun.enfants.is_empty());
+        // Deux sélections sur la même entrée : fusionnées, l'ordre du document est conservé.
+        let union = filtre_de(&format!(
+            "<i xmlns=\"{NS}\"><e><name>e1</name><mtu/></e></i><i xmlns=\"{NS}\"><e><name>e1</name><desc/></e></i>"
+        ))
+        .appliquer(&d);
+        assert_eq!(union.enfants.len(), 1);
+        let entrees = &union.enfants[0].enfants;
+        assert_eq!(entrees.len(), 1);
+        let noms: Vec<&str> = entrees[0].enfants.iter().map(|n| n.nom.as_str()).collect();
+        assert_eq!(noms, ["name", "mtu", "desc"]);
+        // Une sélection qui ne trouve rien ne retient pas le conteneur.
+        let rien = filtre_de(&format!("<i xmlns=\"{NS}\"><e><absent/></e></i>")).appliquer(&d);
+        assert!(rien.enfants.is_empty());
+        // Texte de correspondance avec blancs autour ; feuille du filtre sans enfant.
+        let blancs =
+            filtre_de(&format!("<i xmlns=\"{NS}\"><e><name>  e2 </name></e></i>")).appliquer(&d);
+        assert_eq!(blancs.enfants[0].enfants.len(), 1);
+        let feuille =
+            filtre_de(&format!("<i xmlns=\"{NS}\"><e><mtu>9</mtu></e></i>")).appliquer(&d);
+        assert_eq!(
+            feuille.enfants[0].enfants[0].enfants[0].texte.as_deref(),
+            Some("e2")
+        );
+    }
+
+    fn schema_composite() -> SchemaLeger {
+        SchemaLeger::depuis_yaml(
+            "listes:\n  - chemin: /{urn:test:u}top/{urn:test:u}item\n    cles: [a, b]\nlistes_feuilles:\n  - /{urn:test:u}top/{urn:test:u}tag\n",
+        )
+        .unwrap()
+    }
+
+    fn magasin() -> MagasinSimule {
+        MagasinSimule::nouveau(schema_composite(), None, true).unwrap()
+    }
+
+    fn config(contenu: &str) -> NoeudXml {
+        xml(&format!(
+            "<config xmlns=\"{NS_NETCONF_BASE}\" xmlns:nc=\"{NS_NETCONF_BASE}\"><top xmlns=\"{NS}\">{contenu}</top></config>"
+        ))
+    }
+
+    fn appliquer(
+        m: &mut MagasinSimule,
+        contenu: &str,
+        option: OptionErreur,
+    ) -> Result<(), Vec<ErreurRpc>> {
+        m.editer(
+            1,
+            Datastore::Running,
+            &config(contenu),
+            OperationDefaut::Merge,
+            option,
+        )
+    }
+
+    fn items(m: &MagasinSimule) -> Vec<(String, String, Vec<String>)> {
+        let data = m.instantane(Datastore::Running);
+        data.enfants
+            .iter()
+            .flat_map(|top| top.enfants_nommes(Some(NS), "item"))
+            .map(|i| {
+                let texte = |nom: &str| {
+                    i.enfant(Some(NS), nom)
+                        .and_then(|n| n.texte.clone())
+                        .unwrap_or_default()
+                };
+                let autres = i
+                    .enfants
+                    .iter()
+                    .filter(|n| n.nom != "a" && n.nom != "b")
+                    .map(|n| n.nom.clone())
+                    .collect();
+                (texte("a"), texte("b"), autres)
+            })
+            .collect()
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn liste_a_cle_composee() {
+        let mut m = magasin();
+        appliquer(
+            &mut m,
+            "<item><a>1</a><b>x</b></item><item><a>1</a><b>y</b></item>",
+            OptionErreur::StopOnError,
+        )
+        .unwrap();
+        assert_eq!(items(&m).len(), 2);
+        appliquer(
+            &mut m,
+            "<item><a>1</a><b>x</b><c>z</c></item>",
+            OptionErreur::StopOnError,
+        )
+        .unwrap();
+        assert_eq!(
+            items(&m),
+            vec![
+                ("1".to_string(), "x".to_string(), vec!["c".to_string()]),
+                ("1".to_string(), "y".to_string(), vec![]),
+            ]
+        );
+        appliquer(
+            &mut m,
+            "<item nc:operation=\"delete\"><a>1</a><b>y</b></item>",
+            OptionErreur::StopOnError,
+        )
+        .unwrap();
+        assert_eq!(items(&m).len(), 1);
+        let erreurs = appliquer(
+            &mut m,
+            "<item nc:operation=\"delete\"><a>9</a><b>8</b></item>",
+            OptionErreur::StopOnError,
+        )
+        .unwrap_err();
+        assert_eq!(erreurs[0].tag, TagErreur::DataMissing);
+        assert_eq!(erreurs[0].type_erreur, TypeErreur::Application);
+        assert_eq!(
+            erreurs[0].chemin.as_deref(),
+            Some("/top/item[a='9'][b='8']")
+        );
+        let erreurs =
+            appliquer(&mut m, "<item><a>1</a></item>", OptionErreur::StopOnError).unwrap_err();
+        assert_eq!(erreurs[0].tag, TagErreur::MissingElement);
+        assert_eq!(erreurs[0].chemin.as_deref(), Some("/top/item"));
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn liste_de_feuilles_et_operations_heritees() {
+        let mut m = magasin();
+        appliquer(
+            &mut m,
+            "<tag>t1</tag><tag>t2</tag>",
+            OptionErreur::StopOnError,
+        )
+        .unwrap();
+        appliquer(
+            &mut m,
+            "<tag nc:operation=\"delete\">t1</tag><tag nc:operation=\"remove\">t9</tag>",
+            OptionErreur::StopOnError,
+        )
+        .unwrap();
+        let data = m.instantane(Datastore::Running);
+        let tags: Vec<_> = data.enfants[0]
+            .enfants_nommes(Some(NS), "tag")
+            .iter()
+            .map(|t| t.texte.clone().unwrap())
+            .collect();
+        assert_eq!(tags, ["t2"]);
+        // Un conteneur supprimé en bloc ; un second delete échoue, remove réussit.
+        let hors = "<top nc:operation=\"delete\" xmlns=\"urn:test:u\"/>";
+        let supprimer = |m: &mut MagasinSimule, op: &str| {
+            let c = xml(&format!(
+                "<config xmlns=\"{NS_NETCONF_BASE}\" xmlns:nc=\"{NS_NETCONF_BASE}\">{}</config>",
+                hors.replace("delete", op)
+            ));
+            m.editer(
+                1,
+                Datastore::Running,
+                &c,
+                OperationDefaut::Merge,
+                OptionErreur::StopOnError,
+            )
+        };
+        supprimer(&mut m, "delete").unwrap();
+        assert!(m.instantane(Datastore::Running).enfants.is_empty());
+        let erreurs = supprimer(&mut m, "delete").unwrap_err();
+        assert_eq!(erreurs[0].tag, TagErreur::DataMissing);
+        supprimer(&mut m, "remove").unwrap();
+        let erreurs = supprimer(&mut m, "bogus").unwrap_err();
+        assert_eq!(erreurs[0].tag, TagErreur::BadAttribute);
+        assert_eq!(erreurs[0].chemin.as_deref(), Some("/top"));
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn options_d_erreur_comptent_les_erreurs() {
+        let mut m = magasin();
+        appliquer(
+            &mut m,
+            "<item><a>1</a><b>x</b></item><item><a>2</a><b>x</b></item>",
+            OptionErreur::StopOnError,
+        )
+        .unwrap();
+        let doublons = "<item nc:operation=\"create\"><a>1</a><b>x</b></item><item nc:operation=\"create\"><a>2</a><b>x</b></item>";
+        let stop = appliquer(&mut m, doublons, OptionErreur::StopOnError).unwrap_err();
+        assert_eq!(stop.len(), 1);
+        let suite = appliquer(&mut m, doublons, OptionErreur::ContinueOnError).unwrap_err();
+        assert_eq!(suite.len(), 2);
+        let retour = appliquer(&mut m, doublons, OptionErreur::RollbackOnError).unwrap_err();
+        assert_eq!(retour.len(), 1);
+        assert_eq!(items(&m).len(), 2);
+    }
+
+    // exigence: RFC6241-7.5-MUST-2
+    #[test]
+    fn verrous_et_datastores() {
+        let mut m = magasin();
+        // commit refusé quand candidate est verrouillée par une autre session, accepté pour le détenteur.
+        m.verrouiller(Datastore::Candidate, 2).unwrap();
+        assert_eq!(m.valider_candidate(1).unwrap_err().tag, TagErreur::InUse);
+        m.valider_candidate(2).unwrap();
+        // Rendre un verrou deux fois : la seconde est une erreur.
+        m.deverrouiller(Datastore::Candidate, 2).unwrap();
+        assert_eq!(
+            m.deverrouiller(Datastore::Candidate, 2).unwrap_err().tag,
+            TagErreur::OperationFailed
+        );
+        // Copie vers un datastore verrouillé par une autre session.
+        m.verrouiller(Datastore::Candidate, 3).unwrap();
+        let erreur = m
+            .copier(
+                1,
+                Datastore::Candidate,
+                SourceCopie::Datastore(Datastore::Running),
+            )
+            .unwrap_err();
+        assert_eq!(erreur.tag, TagErreur::InUse);
+        let mauvaise = m
+            .copier(3, Datastore::Candidate, SourceCopie::Config(donnees("")))
+            .unwrap_err();
+        assert_eq!(mauvaise.tag, TagErreur::BadElement);
+        // Une copie de running vers candidate ne laisse aucune différence.
+        m.liberer_session(3);
+        m.copier(
+            1,
+            Datastore::Candidate,
+            SourceCopie::Datastore(Datastore::Running),
+        )
+        .unwrap();
+        assert!(!m.candidate_modifiee());
+        // delete-config de candidate : vide, donc différente de running si running n'est pas vide.
+        appliquer(&mut m, "<tag>t</tag>", OptionErreur::StopOnError).unwrap();
+        m.supprimer(1, Datastore::Candidate).unwrap();
+        assert!(m.instantane(Datastore::Candidate).enfants.is_empty());
+        assert!(m.candidate_modifiee());
+        // Les verrous de running ne sont pas libérés par la fin d'une autre session.
+        m.verrouiller(Datastore::Running, 5).unwrap();
+        m.liberer_session(6);
+        assert_eq!(m.detenteur_verrou(Datastore::Running), Some(5));
+        m.liberer_session(5);
+        assert_eq!(m.detenteur_verrou(Datastore::Running), None);
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn remplacement_direct_et_comptage() {
+        let mut m = magasin();
+        assert_eq!(m.nombre_lignes(Datastore::Running), 1);
+        let nouveau = donnees(&format!("<top xmlns=\"{NS}\"><tag>t</tag></top>"));
+        assert!(m.remplacer_donnees(Datastore::Running, nouveau.clone()));
+        assert_eq!(m.instantane(Datastore::Running), nouveau);
+        assert_eq!(m.nombre_lignes(Datastore::Running), 5);
+        assert!(!m.remplacer_donnees(Datastore::Running, config("")));
+        let mut sans = MagasinSimule::nouveau(SchemaLeger::vide(), None, false).unwrap();
+        assert!(!sans.remplacer_donnees(Datastore::Candidate, donnees("")));
+        assert!(!sans.candidate_modifiee());
+        assert!(
+            sans.lire(Datastore::Candidate, Some(&filtre_de("")))
+                .is_err()
+        );
+        sans.abandonner_candidate(1);
+        assert!(!sans.possede_candidate());
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn config_initiale_partagee_sans_copie_inutile() {
+        let partagee = Arc::new(donnees(&format!("<top xmlns=\"{NS}\"/>")));
+        let mut m =
+            MagasinSimule::nouveau(SchemaLeger::vide(), Some(Arc::clone(&partagee)), true).unwrap();
+        assert!(Arc::ptr_eq(&m.running, &partagee));
+        // Une modification sans effet ne détache pas la configuration partagée.
+        appliquer(&mut m, "", OptionErreur::StopOnError).unwrap();
+        assert!(Arc::ptr_eq(&m.running, &partagee));
+        appliquer(&mut m, "<x/>", OptionErreur::StopOnError).unwrap();
+        assert!(!Arc::ptr_eq(&m.running, &partagee));
+        assert!(!Arc::ptr_eq(m.candidate.as_ref().unwrap(), &m.running));
+    }
+}
