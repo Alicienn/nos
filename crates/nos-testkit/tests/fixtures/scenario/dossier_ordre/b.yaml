@@ -1,0 +1,11 @@
+version: 1
+nom: aa_b
+description: Second fichier par ordre alphabétique, premier par nom de scénario
+exigences: [BRIEF-TEST-4]
+cibles:
+  sim:
+    type: simulateur
+etapes:
+  - nom: ouvrir
+    cible: sim
+    connecter: {}

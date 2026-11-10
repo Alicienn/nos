@@ -1,0 +1,1 @@
+Ce fichier n'est pas un scénario : charger_dossier ne lit que les fichiers *.yaml.

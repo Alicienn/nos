@@ -1,0 +1,2 @@
+ceci: [n'est pas du YAML valide
+  et le sous-dossier ne doit jamais être lu (charger_dossier n'est pas récursif)

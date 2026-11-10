@@ -1,0 +1,6 @@
+<interfaces xmlns="urn:nos:test:ifs">
+  <interface>
+    <name>e1</name>
+    <mtu>9000</mtu>
+  </interface>
+</interfaces>

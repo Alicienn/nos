@@ -1,0 +1,15 @@
+version: 1
+nom: mot_de_passe_litteral
+description: Le mot de passe d'une cible est écrit en clair au lieu d'une référence (défaut sémantique)
+exigences: [BRIEF-TEST-4, BRIEF-SEC-5]
+cibles:
+  equipement:
+    type: netconf
+    hote: 127.0.0.1
+    port: 2022
+    utilisateur: "${NOS_X_UTILISATEUR}"
+    mot_de_passe: valeur-litterale
+etapes:
+  - nom: ouvrir
+    cible: equipement
+    connecter: {}
