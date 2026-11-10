@@ -23,8 +23,8 @@
 use std::path::PathBuf;
 
 use crate::contexte::{
-    analyser_module, calculer_empreinte, ConstructeurContexte, ContexteYang, EmpreinteSchema,
-    FormatSource,
+    ConstructeurContexte, ContexteYang, EmpreinteSchema, FormatSource, analyser_module,
+    calculer_empreinte,
 };
 use crate::erreurs::ErreurYang;
 

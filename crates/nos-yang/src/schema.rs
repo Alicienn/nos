@@ -2,7 +2,7 @@
 //!
 //! Un [`NoeudSchema`] est une **poignée empruntée** (`Copy`) à un
 //! [`ContexteYang`](crate::contexte::ContexteYang) ; son identité stockable est
-//! [`IdNoeudSchema`](crate::contexte::IdNoeudSchema). Les corps sont `unimplemented!()` (WP110).
+//! [`IdNoeudSchema`]. Les corps sont `unimplemented!()` (WP110).
 //!
 //! # Ordre des enfants (déterministe)
 //!

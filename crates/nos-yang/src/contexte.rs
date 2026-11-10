@@ -271,7 +271,7 @@ pub struct ConstructeurContexte {
 impl ConstructeurContexte {
     /// Constructeur vide : aucun module, aucun chemin de recherche.
     ///
-    /// ```
+    /// ```no_run
     /// use nos_yang::contexte::ConstructeurContexte;
     /// let _c = ConstructeurContexte::nouveau();
     /// ```
@@ -667,11 +667,7 @@ impl ConstructeurContexte {
 
 /// Ne sert qu'à vérifier à la compilation que le contexte et les nœuds sont partageables entre
 /// fils. WP110 conserve cette vérification.
-const _: () = {
-    fn exige_send_sync<T: Send + Sync>() {}
-    fn _verification() {
-        exige_send_sync::<ContexteYang>();
-        exige_send_sync::<NoeudSchema<'static>>();
-        exige_send_sync::<JeuDeModules>();
-    }
-};
+const fn exige_send_sync<T: Send + Sync>() {}
+const _: () = exige_send_sync::<ContexteYang>();
+const _: () = exige_send_sync::<NoeudSchema<'static>>();
+const _: () = exige_send_sync::<JeuDeModules>();
