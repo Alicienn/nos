@@ -1640,6 +1640,12 @@ mod tests {
             format!("<d><l><e><s><x>{a}</x></s></e><e><s><x>{b}</x></s></e></l></d>")
         };
         assert!(comparer(&sans_cle("2", "1"), &sans_cle("1", "2")).is_empty());
+        let trois = |a: &str, b: &str, c: &str| {
+            format!(
+                "<d><l><e><s><x>{a}</x></s></e><e><s><x>{b}</x></s></e><e><s><x>{c}</x></s></e></l></d>"
+            )
+        };
+        assert!(comparer(&trois("3", "1", "2"), &trois("1", "2", "3")).is_empty());
         let d = comparer(&sans_cle("2", "1"), &sans_cle("1", "3"));
         assert_eq!(chemins(&d), vec!["/l/e[2]/s/x".to_string()], "{d:?}");
     }
