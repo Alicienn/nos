@@ -31,7 +31,9 @@
 //!
 //! `ControlerSynchro` est le `get-config` de `running` (racines du profil) fait **avant** l'envoi,
 //! juste après le `lock` quand il y en a un ; `appliquer_plan` le compare à la copie A comme
-//! `comparer` (WP105) et refuse en cas d'écart (`HorsSynchro`, `NSO-TXN-HORSBANDE-01`).
+//! `comparer` (WP105) et refuse en cas d'écart (`HorsSynchro`, `NSO-TXN-HORSBANDE-01`). « Hors
+//! synchro » ne vaut **que dans le périmètre des racines du profil** (`filtres_lecture`) : une
+//! modification faite hors de ces racines n'est pas vue.
 //!
 //! | `reglages.cible` | `verrouiller` | `valider` | Étapes, dans l'ordre |
 //! |---|---|---|---|
@@ -96,7 +98,7 @@ use crate::suivi::{
 /// let _par_edition = CibleModification::Edition(e);
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum CibleModification {
     /// La config voulue B, complète (portée `Config`).
     Voulue(ArbreDonnees),
@@ -104,6 +106,23 @@ pub enum CibleModification {
     /// `appliquer_edition(.., OperationParDefaut::Fusion)`. Une édition inapplicable donne
     /// [`ErreurTxn::Donnees`] et aucun plan.
     Edition(Edition),
+}
+
+impl fmt::Debug for CibleModification {
+    /// Une **taille** seulement (nombre de nœuds de B, nombre de racines de l'édition) : jamais les
+    /// valeurs de configuration.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CibleModification::Voulue(b) => f
+                .debug_struct("Voulue")
+                .field("noeuds", &b.taille())
+                .finish(),
+            CibleModification::Edition(e) => f
+                .debug_struct("Edition")
+                .field("racines", &e.racines.len())
+                .finish(),
+        }
+    }
 }
 
 /// Une étape du plan, dans l'ordre d'exécution. Une seule étape `Editer` par plan en J1.

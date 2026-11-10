@@ -13,7 +13,7 @@
 //! | `PlanPerime` | la copie n'est plus à la version de base ; aucune connexion | inchangé |
 //! | `EquipementDifferent` | le plan n'est pas celui de l'équipement fourni ; aucune connexion | inchangé |
 //! | `HorsSynchro` | l'équipement ne correspond plus à la copie (étape `ControlerSynchro`) ; rien n'est envoyé | inchangé |
-//! | `TransactionInachevee` | une transaction précédente sur cet équipement n'a pas été close ; aucune connexion | inchangé |
+//! | `TransactionInachevee` | une transaction précédente sur cet équipement est à résoudre (non close) ; aucune connexion | inchangé |
 //! | `EchecEquipement` | une étape a échoué (connexion, verrou, contrôle, envoi, validation, commit) | selon le champ `effet` |
 //! | `VerificationEchouee` | la relecture diffère de la config voulue | **modifié** |
 //! | `ApplicationNonVerifiee` | l'équipement a confirmé, la relecture a échoué | **modifié** |
@@ -125,8 +125,9 @@ impl EffetSurEquipement {
     }
 }
 
-/// Erreur du module M4 (`nos-txn`). Dérive seulement `Debug` (comme `ErreurEquipement` et
-/// `ErreurStockage`) : les appelants reconnaissent les variantes avec `matches!`.
+/// Erreur du module M4 (`nos-txn`). Son `Debug` est **manuel** : les variantes qui portent une
+/// différence (`HorsSynchro`, `VerificationEchouee`) n'affichent que le **nombre** de changements,
+/// jamais les valeurs de configuration. Les appelants reconnaissent les variantes avec `matches!`.
 ///
 /// ```
 /// use nos_txn::erreurs::ErreurTxn;
@@ -134,7 +135,7 @@ impl EffetSurEquipement {
 /// let e = ErreurTxn::EmpreinteInvalide { texte: "zz".to_owned(), raison: "64 chiffres attendus".to_owned() };
 /// assert!(e.to_string().contains("zz"));
 /// ```
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum ErreurTxn {
     /// La config voulue viole le modèle (`valider`, portée `Config`) ; aucun plan n'est produit.
     /// Le rapport donne tous les chemins fautifs.
@@ -226,8 +227,9 @@ pub enum ErreurTxn {
     },
 
     /// Ajout du contrat WP106 (marqueur d'intention) : une transaction précédente sur cet équipement
-    /// a commencé et n'a jamais été close (arrêt brutal, futur abandonné, autre transaction en cours).
-    /// Aucune connexion. Remède : `check-sync`, puis `sync-from`.
+    /// est à résoudre (début sans fin, ou échec `incertain` / `modifie` : voir
+    /// `transactions_inachevees`). Aucune connexion. Remède : `check-sync`, puis `sync-from` (qui la
+    /// clôt explicitement) ou `equipement <id> acquitter`.
     #[error(
         "équipement {equipement} : la transaction {transaction} (commit {commit}) n'est pas close ; lancer check-sync puis sync-from"
     )]
@@ -306,6 +308,110 @@ pub enum ErreurTxn {
         /// Règle non respectée.
         raison: String,
     },
+}
+
+impl std::fmt::Debug for ErreurTxn {
+    /// Comme un `Debug` dérivé, sauf `HorsSynchro` et `VerificationEchouee` : `changements` (un
+    /// nombre) à la place de la différence, qui contient des valeurs de configuration.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErreurTxn::ValidationRefusee(r) => f.debug_tuple("ValidationRefusee").field(r).finish(),
+            ErreurTxn::Donnees(e) => f.debug_tuple("Donnees").field(e).finish(),
+            ErreurTxn::EmpreinteDifferente { attendue, calculee } => f
+                .debug_struct("EmpreinteDifferente")
+                .field("attendue", attendue)
+                .field("calculee", calculee)
+                .finish(),
+            ErreurTxn::PlanPerime {
+                equipement,
+                base,
+                actuelle,
+            } => f
+                .debug_struct("PlanPerime")
+                .field("equipement", equipement)
+                .field("base", base)
+                .field("actuelle", actuelle)
+                .finish(),
+            ErreurTxn::EchecEquipement {
+                equipement,
+                etape,
+                source,
+                effet,
+            } => f
+                .debug_struct("EchecEquipement")
+                .field("equipement", equipement)
+                .field("etape", etape)
+                .field("source", source)
+                .field("effet", effet)
+                .finish(),
+            ErreurTxn::VerificationEchouee {
+                equipement,
+                difference,
+            } => f
+                .debug_struct("VerificationEchouee")
+                .field("equipement", equipement)
+                .field("changements", &difference.changements().len())
+                .finish(),
+            ErreurTxn::Stockage(e) => f.debug_tuple("Stockage").field(e).finish(),
+            ErreurTxn::Equipement(e) => f.debug_tuple("Equipement").field(e).finish(),
+            ErreurTxn::EquipementInconnu { equipement } => f
+                .debug_struct("EquipementInconnu")
+                .field("equipement", equipement)
+                .finish(),
+            ErreurTxn::EquipementNonSynchronise { equipement } => f
+                .debug_struct("EquipementNonSynchronise")
+                .field("equipement", equipement)
+                .finish(),
+            ErreurTxn::HorsSynchro {
+                equipement,
+                difference,
+            } => f
+                .debug_struct("HorsSynchro")
+                .field("equipement", equipement)
+                .field("changements", &difference.changements().len())
+                .finish(),
+            ErreurTxn::TransactionInachevee {
+                equipement,
+                transaction,
+                commit,
+            } => f
+                .debug_struct("TransactionInachevee")
+                .field("equipement", equipement)
+                .field("transaction", transaction)
+                .field("commit", commit)
+                .finish(),
+            ErreurTxn::EquipementDifferent { plan, fourni } => f
+                .debug_struct("EquipementDifferent")
+                .field("plan", plan)
+                .field("fourni", fourni)
+                .finish(),
+            ErreurTxn::ApplicationNonVerifiee { equipement, source } => f
+                .debug_struct("ApplicationNonVerifiee")
+                .field("equipement", equipement)
+                .field("source", source)
+                .finish(),
+            ErreurTxn::CopieNonEnregistree {
+                equipement,
+                base,
+                source,
+            } => f
+                .debug_struct("CopieNonEnregistree")
+                .field("equipement", equipement)
+                .field("base", base)
+                .field("source", source)
+                .finish(),
+            ErreurTxn::EmpreinteInvalide { texte, raison } => f
+                .debug_struct("EmpreinteInvalide")
+                .field("texte", texte)
+                .field("raison", raison)
+                .finish(),
+            ErreurTxn::IdentifiantInvalide { texte, raison } => f
+                .debug_struct("IdentifiantInvalide")
+                .field("texte", texte)
+                .field("raison", raison)
+                .finish(),
+        }
+    }
 }
 
 fn conseil_effet(effet: &EffetSurEquipement) -> &'static str {

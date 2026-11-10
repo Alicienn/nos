@@ -57,13 +57,20 @@
 //! # Marqueur d'intention
 //!
 //! Avant d'ouvrir la connexion, `appliquer_plan` écrit un commit **sans changement** dont le message
-//! est [`message_debut`] ; sur chaque échec il écrit au mieux un commit de clôture
-//! ([`message_echec`]) ; le commit final de succès ([`message_de_commit`]) clôt aussi. Une
-//! transaction dont le début n'a aucune clôture est **inachevée** (arrêt brutal, futur abandonné) :
-//! [`transactions_inachevees`] la rend, `check-sync` la signale et `appliquer_plan` refuse de
-//! continuer tant qu'elle n'est pas résolue. Les marqueurs ne portent aucun changement de config.
-//! Une transaction inachevée est résolue par une clôture, ou par un commit `sync-from <équipement>`
-//! (message de WP105) postérieur au début.
+//! est [`message_debut`] ; sur chaque échec il écrit au mieux un commit de fin ([`message_echec`]) ;
+//! le commit final de succès ([`message_de_commit`]) clôt aussi. Une transaction est **à résoudre**
+//! (voir [`transactions_inachevees`]) dans trois cas : son début n'a aucune fin (arrêt brutal, futur
+//! abandonné) ; elle a échoué avec un effet `incertain` ; elle a échoué avec un effet `modifie`.
+//! Une transaction à résoudre bloque `appliquer_plan` (`TransactionInachevee`) et est signalée par
+//! `check-sync`. Les marqueurs ne portent aucun changement de config.
+//!
+//! La résolution est **explicite**, jamais devinée d'après un texte : [`cloturer_transactions_inachevees`]
+//! écrit un commit [`message_cloture`] par transaction à résoudre. Elle est appelée par la commande
+//! `sync-from` de WP125 après un `synchroniser_depuis` réussi, **y compris « inchangé »**, et par la
+//! commande d'acquittement manuel `equipement <id> acquitter`. `check-sync` combiné à
+//! `transactions_inachevees` se fait dans `nos-north` (WP125), pas dans `nos-devices`. Dans
+//! `historique`, les commits-marqueurs (début, échec, clôture) sont masqués sans `--equipement`, sauf
+//! option ; aucun test ne suppose que la version suivante est `n + 1`.
 //!
 //! ```
 //! use nos_txn::suivi::{message_de_commit, IdTransaction};
@@ -322,6 +329,25 @@ pub fn message_echec(id: IdTransaction, effet: EffetSurEquipement) -> String {
     format!("transaction {id} : échec (effet {})", effet.etiquette())
 }
 
+/// Message du commit de **clôture explicite** : `transaction <id> : clôture (<raison>)`. `raison`
+/// tient sur une ligne (les sauts de ligne sont remplacés par une espace). Voir
+/// [`cloturer_transactions_inachevees`].
+///
+/// ```
+/// use nos_txn::suivi::{message_cloture, IdTransaction};
+///
+/// assert_eq!(
+///     message_cloture(IdTransaction::depuis_valeur(1), "sync-from r1"),
+///     "transaction 0000000000000001 : clôture (sync-from r1)"
+/// );
+/// ```
+pub fn message_cloture(id: IdTransaction, raison: &str) -> String {
+    format!(
+        "transaction {id} : clôture ({})",
+        raison.replace(['\n', '\r'], " ")
+    )
+}
+
 /// Nature d'un message de commit relié à une transaction.
 ///
 /// ```
@@ -345,6 +371,11 @@ pub enum GenreMarque {
     },
     /// Commit de succès ([`message_de_commit`]).
     Succes,
+    /// Clôture explicite ([`message_cloture`]).
+    Cloture {
+        /// Raison écrite par l'appelant.
+        raison: String,
+    },
 }
 
 /// Une transaction reconnue dans le message d'un commit.
@@ -367,8 +398,9 @@ pub struct MarqueTransaction {
 }
 
 /// Reconnaît, dans la **dernière ligne** d'un message de commit (sauts de ligne finaux ignorés), un
-/// des trois formats : `transaction <id>` (succès), `transaction <id> : début (équipement <eq>,
-/// empreinte <hex>)`, `transaction <id> : échec (effet <effet>)`. Tout autre texte : `None`.
+/// des quatre formats : `transaction <id>` (succès), `transaction <id> : début (équipement <eq>,
+/// empreinte <hex>)`, `transaction <id> : échec (effet <effet>)`, `transaction <id> : clôture
+/// (<raison>)`. Tout autre texte : `None`.
 ///
 /// ```
 /// use nos_txn::suivi::{analyser_message, GenreMarque};
@@ -396,6 +428,13 @@ pub fn analyser_message(message: &str) -> Option<MarqueTransaction> {
             equipement: equipement.to_owned(),
             empreinte: empreinte.to_owned(),
         }
+    } else if let Some(raison) = suite
+        .strip_prefix(" : clôture (")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        GenreMarque::Cloture {
+            raison: raison.to_owned(),
+        }
     } else {
         let effet = suite
             .strip_prefix(" : échec (effet ")
@@ -407,11 +446,28 @@ pub fn analyser_message(message: &str) -> Option<MarqueTransaction> {
     Some(MarqueTransaction { id, genre })
 }
 
-/// Une transaction commencée et jamais close.
+/// Où en est une transaction à résoudre.
+///
+/// ```
+/// use nos_txn::suivi::EtatTransaction;
+///
+/// assert_ne!(EtatTransaction::Ouverte, EtatTransaction::EchecModifie);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EtatTransaction {
+    /// Début sans fin : arrêt brutal ou futur abandonné.
+    Ouverte,
+    /// Échec avec un effet `incertain` sur l'équipement.
+    EchecIncertain,
+    /// Échec avec un effet `modifie` sur l'équipement.
+    EchecModifie,
+}
+
+/// Une transaction à résoudre (début sans fin, ou échec `incertain` / `modifie`, sans clôture).
 ///
 /// ```no_run
 /// # fn exemple(t: nos_txn::suivi::TransactionInachevee) {
-/// println!("{} sur {} depuis le commit {}", t.id, t.equipement, t.commit);
+/// println!("{} sur {} depuis le commit {} : {:?}", t.id, t.equipement, t.commit, t.etat);
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,15 +484,22 @@ pub struct TransactionInachevee {
     pub auteur: String,
     /// Heure du marqueur de début.
     pub horodatage: Horodatage,
+    /// Pourquoi elle est à résoudre.
+    pub etat: EtatTransaction,
 }
 
-/// Les transactions inachevées, du plus récent au plus ancien, éventuellement limitées à un
+/// Les transactions à résoudre, du plus récent au plus ancien, éventuellement limitées à un
 /// équipement. Lit le journal (`Magasin::journal`, du plus récent au plus ancien) ; ne modifie rien.
 ///
-/// Un marqueur de début est **clos** si un commit **postérieur** a pour dernière ligne un succès ou un
-/// échec de la même transaction, ou si son message commence par `sync-from <équipement> :` (la copie
-/// a été relue sur l'équipement). Un message illisible est ignoré. Complexité `O(nombre de commits)`
-/// en J1 (point ouvert : index).
+/// Parcours du plus récent au plus ancien, sur les messages reconnus par [`analyser_message`] : un
+/// succès, une clôture, ou un échec d'effet `inchange` d'une transaction la **termine** ; un échec
+/// d'effet `incertain` ou `modifie` la marque `EchecIncertain` / `EchecModifie` (sauf si une
+/// clôture, plus récente, l'a déjà terminée) ; son marqueur de début (qui donne l'équipement et
+/// l'empreinte) est rendu si elle n'est pas terminée. Un début sans aucune fin est `Ouverte`. Aucune
+/// autre cause ne clôt (pas de lecture du texte `sync-from`). Un message illisible est ignoré.
+/// `check-sync` signale la **première** entrée d'état `EchecIncertain` ou `EchecModifie` (la dernière
+/// transaction à effet) et toutes les `Ouverte`. Complexité `O(nombre de commits)` en J1 (point
+/// ouvert : index).
 ///
 /// # Erreurs
 ///
@@ -448,7 +511,7 @@ pub struct TransactionInachevee {
 ///
 /// # fn exemple(magasin: &Magasin) -> Result<(), nos_txn::erreurs::ErreurTxn> {
 /// for t in transactions_inachevees(magasin, None)? {
-///     println!("transaction {} inachevée sur {}", t.id, t.equipement);
+///     println!("transaction {} à résoudre sur {} ({:?})", t.id, t.equipement, t.etat);
 /// }
 /// # Ok(()) }
 /// ```
@@ -456,6 +519,39 @@ pub fn transactions_inachevees(
     _magasin: &Magasin,
     _equipement: Option<&IdEquipement>,
 ) -> Result<Vec<TransactionInachevee>, ErreurTxn> {
+    unimplemented!("WP124")
+}
+
+/// Clôture **explicitement** toutes les transactions à résoudre de `equipement` : un commit sans
+/// changement `transaction <id> : clôture (<raison>)` ([`message_cloture`]) par transaction rendue
+/// par [`transactions_inachevees`] pour cet équipement. Rend les numéros des commits écrits (liste
+/// vide s'il n'y avait rien : aucun commit). Les commits ont pour auteur `auteur` (non vide) et pour
+/// heure `horodatage`.
+///
+/// Appelée par la commande `sync-from` de WP125 après un `synchroniser_depuis` réussi (y compris
+/// « inchangé »), et par la commande `equipement <id> acquitter`. Idempotente : un second appel ne
+/// trouve plus rien. N'écrit aucun changement de config.
+///
+/// # Erreurs
+///
+/// [`ErreurTxn::Stockage`] (lecture ou écriture ; les commits déjà écrits restent écrits).
+///
+/// ```no_run
+/// use nos_store::moteur::{Horodatage, IdEquipement, Magasin};
+/// use nos_txn::suivi::cloturer_transactions_inachevees;
+///
+/// # fn exemple(magasin: &Magasin, r1: &IdEquipement) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// let commits = cloturer_transactions_inachevees(magasin, r1, "alice", Horodatage(1), "sync-from r1")?;
+/// println!("{} transaction(s) close(s)", commits.len());
+/// # Ok(()) }
+/// ```
+pub fn cloturer_transactions_inachevees(
+    _magasin: &Magasin,
+    _equipement: &IdEquipement,
+    _auteur: &str,
+    _horodatage: Horodatage,
+    _raison: &str,
+) -> Result<Vec<NumeroCommit>, ErreurTxn> {
     unimplemented!("WP124")
 }
 

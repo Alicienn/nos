@@ -19,15 +19,18 @@
 //!    différente de `plan.version_base` → `PlanPerime` ; erreur du magasin → `Stockage` ; la copie lue
 //!    (A) est gardée pour le contrôle de synchro et le commit final ;
 //! 5. plan vide → `RapportApplication { resultat: RienAFaire, .. }` ; aucune connexion, aucun commit ;
-//! 6. `transactions_inachevees(magasin, Some(&eq.id))` non vide → `TransactionInachevee` ;
-//! 7. `Inventaire::cible_ssh(eq)` (variable d'identifiants absente → `Equipement`) ;
+//! 6. `transactions_inachevees(magasin, Some(&eq.id))` non vide (début sans fin, ou échec
+//!    `incertain` / `modifie` non clos) → `TransactionInachevee` ;
+//! 7. `Inventaire::cible_ssh(eq)` (variable d'identifiants absente → `Equipement`) : local, sans
+//!    étendue propre, dans `controle_plan` ;
 //! 8. **marqueur de début** : commit du magasin **sans changement**, message
 //!    [`message_debut`](crate::suivi::message_debut), auteur et horodatage des options. Échec →
 //!    `Stockage` (effet `Inchange`, rien n'a été envoyé) ;
 //!
 //! puis, avec connexion :
 //!
-//! 9. `connecteur.ouvrir(&cible, Some(observateur))` ; échec → `EchecEquipement { etape:
+//! 9. `connecteur.ouvrir(&cible, Some(observateur))`, **un seul** span `connexion` par application ;
+//!    échec → `EchecEquipement { etape:
 //!    "connexion", effet: Inchange }` ;
 //! 10. les `etapes` du plan, une à une, dans l'ordre :
 //!     - `ControlerSynchro` : `lire_config_equipement(&plan.equipement, &mut session,
@@ -57,7 +60,10 @@
 //! Sur **chaque** échec après l'étape 8, un commit de clôture ([`message_echec`](crate::suivi::message_echec),
 //! sans changement) est écrit **au mieux** (une erreur d'écriture est un `WARN`, elle ne remplace
 //! pas l'erreur d'origine). Un échec rendu à l'appelant est donc toujours enregistré avec son effet ;
-//! une transaction dont le début n'a aucune clôture est inachevée (arrêt brutal ou futur abandonné).
+//! une transaction dont le début n'a aucune fin est inachevée (arrêt brutal ou futur abandonné). Une
+//! transaction inachevée, ou terminée par un échec `incertain` / `modifie`, reste à résoudre jusqu'à
+//! une clôture **explicite** (`cloturer_transactions_inachevees`, appelée par `sync-from` et par
+//! `equipement <id> acquitter`).
 //!
 //! Le commit final se fait avec `diff(A, lue)` et **non** `plan.difference` : cette dernière est
 //! calculée entre formes normalisées (sans valeurs par défaut) et ne s'applique pas toujours,
@@ -120,7 +126,7 @@
 //! | `unlock` du plan échoue après la relecture | modifié et vérifié | écrite | succès avec avertissement | aucun |
 //! | magasin : `BaseObsolete`, `Donnees`, `SchemaIncompatible` | modifié, vérifié | **certainement** inchangée | `CopieNonEnregistree` | `sync-from` |
 //! | magasin : disque plein, `Moteur` « à rouvrir », `Io` | modifié, vérifié | **à relire** après réouverture (ancienne ou nouvelle, jamais intermédiaire) | `CopieNonEnregistree` | rouvrir, `check-sync` |
-//! | arrêt brutal entre la confirmation et le commit final | modifié | inchangée | rien d'envoyé à l'appelant ; marqueur de début sans clôture | `transactions_inachevees`, `check-sync`, `sync-from` ; `appliquer_plan` refuse (`TransactionInachevee`) |
+//! | arrêt brutal entre la confirmation et le commit final | modifié | inchangée | rien d'envoyé à l'appelant ; marqueur de début sans fin | `transactions_inachevees`, `check-sync`, `sync-from` (qui clôt) ; `appliquer_plan` refuse (`TransactionInachevee`) |
 //! | deux `appliquer_plan` simultanés sur le même équipement | le second : `lock` refusé (`LockDenied`) | inchangée par le second | `EchecEquipement(verrou)` ; ou, dans la fenêtre avant le marqueur, `TransactionInachevee` pour le second ; ou `CopieNonEnregistree(BaseObsolete)` si le verrou n'a pas joué (cible `running` sans verrou) | relancer |
 //!
 //! `NSO-TXN-ATOMIQUE-03` (« réponse d'erreur et absence de réponse traitées de la même façon ») n'est
