@@ -29,6 +29,10 @@ def permettre() -> NoReturn:
 def lire_evenement() -> Dict[str, Any]:
     """Lit l'événement JSON ; refuse si l'entrée est vide ou illisible."""
     try:
+        try:
+            sys.stdin.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+        except Exception:
+            pass
         brut = sys.stdin.read()
     except Exception as e:  # pragma: no cover - entrée cassée
         refuser(f"entrée standard illisible ({e})")
