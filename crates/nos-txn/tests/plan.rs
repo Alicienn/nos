@@ -1167,6 +1167,7 @@ fn plan_empreinte_vecteur_v2() {
         let p = plan(&a, &b, &r);
         let hex = p.empreinte.to_string();
         assert_eq!(hex, empreinte_du_plan(&p));
+        assert_eq!(p.empreinte_schema, a.empreinte_schema());
         assert_eq!(hex.len(), 64);
         assert!(
             hex.chars()
@@ -1183,11 +1184,18 @@ fn plan_empreinte_vecteur_v2() {
     let p_vide = plan(&a, &a.clone(), &reg_candidate());
     assert_eq!(p_vide.empreinte.to_string(), empreinte_du_plan(&p_vide));
     // Texte mal formé : erreur typée.
-    let court = "ab".repeat(31);
-    assert!(matches!(
-        court.parse::<EmpreintePlan>(),
-        Err(ErreurTxn::EmpreinteInvalide { .. })
-    ));
+    let refuses = [
+        "ab".repeat(31),
+        "zz".repeat(32),
+        "ab".repeat(33),
+        String::new(),
+    ];
+    for texte in &refuses {
+        assert!(matches!(
+            texte.parse::<EmpreintePlan>(),
+            Err(ErreurTxn::EmpreinteInvalide { .. })
+        ));
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1213,8 +1221,8 @@ fn plan_debug_sans_configuration() {
         assert!(!texte.contains("xmlns"));
         // Les octets de la charge ne sont pas listés (« <i » = 60, 105).
         assert!(!texte.contains("60, 105"));
-        // Une taille de la charge, oui.
-        assert!(texte.contains(&p.charge.len().to_string()));
+        // Seule la taille de la charge est montrée.
+        assert!(texte.contains(&format!("octets_charge: {}", p.charge.len())));
     }
 }
 
