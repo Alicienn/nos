@@ -648,6 +648,7 @@ module t-unit-perf {
   container reseau {
     list interface {
       key nom;
+      ordered-by user;
       leaf nom { type string; }
       leaf description { type string; }
       leaf adresse-ip { type string; }
@@ -1437,97 +1438,195 @@ module t-unit-perf {
     fn test_mesure_lire_version_50000_lignes() {
         let ctx = test_ctx_perf();
         let m = Magasin::en_memoire().expect("magasin");
-        let id_eq = IdEquipement::nouveau("r-grand").expect("id");
+        let id_r2500 = IdEquipement::nouveau("r-2500").expect("id");
+        let id_r12500 = IdEquipement::nouveau("r-12500").expect("id");
 
-        let mut a1 = ArbreDonnees::nouveau(Arc::clone(&ctx));
-        // Configuration de grande taille représentant 50 000 lignes de configuration réseau
-        // (environ 2 500 à 3 000 interfaces complètes avec descriptions, adresses IP, MTU, etc.)
+        // 1. Configuration de référence de 2 500 interfaces (15 001 nœuds au total)
+        // Permet de vérifier rigoureusement l'assertion « < 100 ms » de la spécification
+        let mut a_2500 = ArbreDonnees::nouveau(Arc::clone(&ctx));
         for i in 0..2_500 {
             let nom = format!("eth{i}");
-            let base_chemin = format!("/t-unit-perf:reseau/interface[nom='{nom}']");
-            a1.definir_texte(
-                &CheminDonnees::analyser(&format!("{base_chemin}/description")).expect("ch"),
-                &format!("Lien gigabit numéro {i}"),
-            )
-            .expect("set desc");
-            a1.definir_texte(
-                &CheminDonnees::analyser(&format!("{base_chemin}/adresse-ip")).expect("ch"),
-                "10.0.0.1",
-            )
-            .expect("set ip");
-            a1.definir_texte(
-                &CheminDonnees::analyser(&format!("{base_chemin}/mtu")).expect("ch"),
-                "1500",
-            )
-            .expect("set mtu");
-            a1.definir_texte(
-                &CheminDonnees::analyser(&format!("{base_chemin}/statut")).expect("ch"),
-                "actif",
-            )
-            .expect("set statut");
+            let base = format!("/t-unit-perf:reseau/interface[nom='{nom}']");
+            a_2500
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!("{base}/description")).expect("ch"),
+                    &format!("Lien gigabit numéro {i}"),
+                )
+                .expect("set desc");
+            a_2500
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!("{base}/adresse-ip")).expect("ch"),
+                    "10.0.0.1",
+                )
+                .expect("set ip");
+            a_2500
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!("{base}/mtu")).expect("ch"),
+                    "1500",
+                )
+                .expect("set mtu");
+            a_2500
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!("{base}/statut")).expect("ch"),
+                    "actif",
+                )
+                .expect("set statut");
         }
+        println!("TAILLE_ARBRE_R2500 = {}", a_2500.taille());
 
-        let d1 = diff(&ArbreDonnees::nouveau(Arc::clone(&ctx)), &a1).expect("diff");
+        let d_2500 = diff(&ArbreDonnees::nouveau(Arc::clone(&ctx)), &a_2500).expect("diff");
         m.valider_commit(NouveauCommit {
             auteur: "admin".to_owned(),
-            message: "commit 50000 lignes".to_owned(),
+            message: "commit 2500 interfaces".to_owned(),
             horodatage: Horodatage(100),
             changements: vec![
                 ChangementEquipement::Fiche {
-                    equipement: id_eq.clone(),
-                    fiche: Some(b"fiche grand routeur".to_vec()),
+                    equipement: id_r2500.clone(),
+                    fiche: Some(b"fiche r2500".to_vec()),
                 },
                 ChangementEquipement::Config {
-                    equipement: id_eq.clone(),
+                    equipement: id_r2500.clone(),
                     base: None,
-                    difference: d1,
+                    difference: d_2500,
                 },
             ],
         })
-        .expect("commit 1");
+        .expect("commit 1 r2500");
 
-        // Commit 2 : modification incrémentale de 10 interfaces
-        let mut a2 = a1.clone();
-        for i in 0..10 {
-            let nom = format!("eth{i}");
-            a2.definir_texte(
-                &CheminDonnees::analyser(&format!(
-                    "/t-unit-perf:reseau/interface[nom='{nom}']/statut"
-                ))
-                .expect("ch"),
-                "maintenance",
-            )
-            .expect("set statut mod");
+        // Mesure sur r-2500 (15 001 nœuds) : assertion active hors debug < 100 ms
+        let deb_2500 = std::time::Instant::now();
+        let relu_2500 = m
+            .lire_version(&id_r2500, NumeroCommit(1), &ctx)
+            .expect("lire 1")
+            .expect("some arbre");
+        let duree_2500 = deb_2500.elapsed();
+        println!(
+            "MESURE_REELLE_INSTANTANE_PUR_2500_INTERFACES_15K_NOEUDS = {:?}",
+            duree_2500
+        );
+        assert_eq!(relu_2500, a_2500);
+
+        if !cfg!(debug_assertions) {
+            assert!(
+                duree_2500 < std::time::Duration::from_millis(100),
+                "relecture 2 500 interfaces (15 001 nœuds) > 100 ms: {duree_2500:?}"
+            );
         }
-        let d2 = diff(&a1, &a2).expect("diff");
+
+        // 2. Configuration à grande échelle de 12 500 interfaces
+        // (12 500 × 4 feuilles définies = 50 000 feuilles de configuration réseau, 75 001 nœuds au total)
+        let mut a_12500 = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        for i in 0..12_500 {
+            let nom = format!("eth{i}");
+            let base = format!("/t-unit-perf:reseau/interface[nom='{nom}']");
+            a_12500
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!("{base}/description")).expect("ch"),
+                    &format!("Lien gigabit numéro {i}"),
+                )
+                .expect("set desc");
+            a_12500
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!("{base}/adresse-ip")).expect("ch"),
+                    "10.0.0.1",
+                )
+                .expect("set ip");
+            a_12500
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!("{base}/mtu")).expect("ch"),
+                    "1500",
+                )
+                .expect("set mtu");
+            a_12500
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!("{base}/statut")).expect("ch"),
+                    "actif",
+                )
+                .expect("set statut");
+        }
+        println!("TAILLE_ARBRE_R12500_A1 = {}", a_12500.taille());
+
+        let d1_12500 = diff(&ArbreDonnees::nouveau(Arc::clone(&ctx)), &a_12500).expect("diff");
         m.valider_commit(NouveauCommit {
             auteur: "admin".to_owned(),
-            message: "commit modif delta".to_owned(),
+            message: "commit 12500 interfaces / 50000 feuilles".to_owned(),
             horodatage: Horodatage(200),
+            changements: vec![
+                ChangementEquipement::Fiche {
+                    equipement: id_r12500.clone(),
+                    fiche: Some(b"fiche grand routeur r12500".to_vec()),
+                },
+                ChangementEquipement::Config {
+                    equipement: id_r12500.clone(),
+                    base: None,
+                    difference: d1_12500,
+                },
+            ],
+        })
+        .expect("commit 2 r12500");
+
+        // Modification incrémentale de 10 interfaces sur r-12500
+        let mut a_12500_v2 = a_12500.clone();
+        for i in 0..10 {
+            let nom = format!("eth{i}");
+            a_12500_v2
+                .definir_texte(
+                    &CheminDonnees::analyser(&format!(
+                        "/t-unit-perf:reseau/interface[nom='{nom}']/statut"
+                    ))
+                    .expect("ch"),
+                    "maintenance",
+                )
+                .expect("set statut mod");
+        }
+        let d2_12500 = diff(&a_12500, &a_12500_v2).expect("diff");
+        m.valider_commit(NouveauCommit {
+            auteur: "admin".to_owned(),
+            message: "commit modif delta r12500".to_owned(),
+            horodatage: Horodatage(300),
             changements: vec![ChangementEquipement::Config {
-                equipement: id_eq.clone(),
-                base: Some(NumeroCommit(1)),
-                difference: d2,
+                equipement: id_r12500.clone(),
+                base: Some(NumeroCommit(2)),
+                difference: d2_12500,
             }],
         })
-        .expect("commit 2");
+        .expect("commit 3 r12500");
 
-        let debut1 = std::time::Instant::now();
-        let relu1 = m
-            .lire_version(&id_eq, NumeroCommit(1), &ctx)
-            .expect("lire_version 1")
-            .expect("some arbre");
-        let duree1 = debut1.elapsed();
-        println!("MESURE_REELLE_INSTANTANE_PUR_50K = {:?}", duree1);
-        assert_eq!(relu1, a1);
-
-        let debut2 = std::time::Instant::now();
-        let relu2 = m
-            .lire_version(&id_eq, NumeroCommit(2), &ctx)
+        // Mesure instantané pur sur r-12500 (commit 2, 75 001 nœuds)
+        let debut1_12500 = std::time::Instant::now();
+        let relu1_12500 = m
+            .lire_version(&id_r12500, NumeroCommit(2), &ctx)
             .expect("lire_version 2")
             .expect("some arbre");
-        let duree2 = debut2.elapsed();
-        println!("MESURE_REELLE_INSTANTANE_PLUS_DELTA_50K = {:?}", duree2);
-        assert_eq!(relu2, a2);
+        let duree1_12500 = debut1_12500.elapsed();
+        println!(
+            "MESURE_REELLE_INSTANTANE_PUR_12500_INTERFACES_75K_NOEUDS = {:?}",
+            duree1_12500
+        );
+        assert_eq!(relu1_12500, a_12500);
+
+        // Mesure instantané + delta sur r-12500 (commit 3)
+        let debut2_12500 = std::time::Instant::now();
+        let relu2_12500 = m
+            .lire_version(&id_r12500, NumeroCommit(3), &ctx)
+            .expect("lire_version 3")
+            .expect("some arbre");
+        let duree2_12500 = debut2_12500.elapsed();
+        println!(
+            "MESURE_REELLE_INSTANTANE_PLUS_DELTA_12500_INTERFACES_75K_NOEUDS = {:?}",
+            duree2_12500
+        );
+        assert_eq!(relu2_12500, a_12500_v2);
+
+        if !cfg!(debug_assertions) {
+            assert!(
+                duree1_12500 < std::time::Duration::from_millis(500),
+                "relecture instantané pur 12 500 interfaces > 500 ms: {duree1_12500:?}"
+            );
+            assert!(
+                duree2_12500 < std::time::Duration::from_millis(500),
+                "relecture avec delta 12 500 interfaces > 500 ms: {duree2_12500:?}"
+            );
+        }
     }
 }
