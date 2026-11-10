@@ -16,7 +16,7 @@
 //!
 //! # Format YAML
 //!
-//! Champs inconnus refusés. Champs obligatoires : `nom`, `marque`, `famille`, `niveau_support`,
+//! Champs inconnus refusés. Champs obligatoires : `nom`, `marque`, `modele`, `famille`, `niveau_support`,
 //! `reconnaissance` (non vide), `modules.depart` (non vide), `datastore_cible`, `filtres_lecture`
 //! (non vide).
 //!
@@ -24,6 +24,7 @@
 //! # Profil d'un équipement inventé (aucune marque réelle).
 //! nom: exemple-routeur            # identifiant unique ; sert de nom de dossier et d'`Equipement.profil`
 //! marque: exemple
+//! modele: routeur-x1000             # modèle ou simulateur (ex. `sr-os` pour SR OS)
 //! famille: routeur-x
 //! versions_logiciel: ["1.2", "1.3"]       # versions testées (informatif), défaut []
 //! niveau_support: communautaire           # certifie | simulateur | communautaire
@@ -166,6 +167,9 @@ pub struct ProfilEquipement {
     pub nom: String,
     /// Marque (`nokia`).
     pub marque: String,
+    /// Modèle d'équipement ou de simulateur (`sr-os` pour le profil Nokia SR OS). Informatif ;
+    /// obligatoire dans le YAML.
+    pub modele: String,
     /// Famille de produits (`sros`).
     pub famille: String,
     /// Versions logicielles testées (informatif).
