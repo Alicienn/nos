@@ -2679,6 +2679,25 @@ mod tests {
                 "{mauvais}"
             );
         }
+        for (texte, attendue) in [
+            ("interfaces", 1),
+            ("/", 2),
+            ("/a b", 3),
+            ("/a[]", 4),
+            ("/a[b]", 5),
+            ("/a[b=c]", 6),
+            ("/a[b='c", 8),
+            ("/a[b='c'd]", 9),
+        ] {
+            assert!(
+                matches!(
+                    Selecteur::analyser(texte),
+                    Err(ErreurXml::Syntaxe { ligne: 1, colonne, .. }) if colonne == attendue
+                ),
+                "{texte} : {:?}",
+                Selecteur::analyser(texte)
+            );
+        }
         let s = Selecteur::analyser("/a[b='x y']/c").unwrap();
         assert_eq!(
             s.etapes[0].predicat,

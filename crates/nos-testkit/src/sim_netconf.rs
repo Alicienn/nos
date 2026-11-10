@@ -2933,4 +2933,62 @@ mod tests {
             Err(ErreurSimulateur::Configuration { .. })
         ));
     }
+
+    // exigence: RFC6242-3-SHOULD-1
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sous_systeme_inconnu_refuse() {
+        let mut c = config();
+        c.authentification = Authentification::MotDePasse {
+            utilisateur: "u".to_string(),
+            mot_de_passe: "p-test-123".to_string(),
+        };
+        let sim = Simulateur::demarrer(c).await.unwrap();
+        let mut handle = client::connect(
+            Arc::new(client::Config::default()),
+            sim.adresse(),
+            AccepteTout,
+        )
+        .await
+        .unwrap();
+        assert!(
+            handle
+                .authenticate_password("u", "p-test-123")
+                .await
+                .unwrap()
+                .success()
+        );
+        let mut canal = handle.channel_open_session().await.unwrap();
+        canal.request_subsystem(true, "autre").await.unwrap();
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(5), canal.wait())
+                .await
+                .expect("délai");
+            match message {
+                Some(ChannelMsg::Failure) => break,
+                Some(ChannelMsg::Success) | None => panic!("refus attendu"),
+                Some(_) => {}
+            }
+        }
+        assert_eq!(sim.sessions_ouvertes(), 0);
+        sim.arreter().await;
+    }
+
+    // exigence: RFC6242-6-MUST-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rejet_d_authentification_rapide_et_debug() {
+        let sim = Simulateur::demarrer(config()).await.unwrap();
+        assert!(format!("{sim:?}").contains("\"t\""));
+        let mut handle = client::connect(
+            Arc::new(client::Config::default()),
+            sim.adresse(),
+            AccepteTout,
+        )
+        .await
+        .unwrap();
+        let debut = Instant::now();
+        let resultat = handle.authenticate_password("u", "mauvais").await.unwrap();
+        assert!(!resultat.success());
+        assert!(debut.elapsed() < Duration::from_millis(600));
+        sim.arreter().await;
+    }
 }
