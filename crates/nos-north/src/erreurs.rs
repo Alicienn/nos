@@ -55,6 +55,9 @@ use crate::commandes::CodeSortie;
 
 /// Erreur d'une commande de `nos-north` (portée J1).
 ///
+/// Les erreurs des modules sont dans une `Box` (lint `result_large_err` : `analyser_arguments` rend un
+/// `Result<_, ErreurNord>`) ; on les construit avec `Box::new`.
+///
 /// Aucun `From` : le choix de la variante est toujours explicite, pour qu'une erreur rangée ne change
 /// pas de code de sortie par un `?` distrait (même principe que `ErreurTxn`). Les variantes
 /// `Equipement`, `Transaction` et `Stockage` gardent l'erreur du module telle quelle ; son texte est
@@ -82,25 +85,25 @@ pub enum ErreurNord {
     /// Erreur de `nos-devices` (inventaire, lecture, synchronisation, écarts). Code selon
     /// [`code_sortie_equipement`].
     #[error("{0}")]
-    Equipement(ErreurEquipement),
+    Equipement(Box<ErreurEquipement>),
 
     /// Erreur de `nos-txn` (plan, application, clôture). Code selon [`code_sortie_transaction`].
     #[error("{0}")]
-    Transaction(ErreurTxn),
+    Transaction(Box<ErreurTxn>),
 
     /// Erreur du magasin hors transaction (lecture du journal, d'une version, de la copie). Code 6.
     #[error("stockage : {0}")]
-    Stockage(ErreurStockage),
+    Stockage(Box<ErreurStockage>),
 
     /// Erreur de `nos-data` : valeur refusée pour son type, chemin hors modèle, édition inapplicable
     /// ou en conflit, XML d'édition invalide (construction des modifications d'un `plan` ou d'un
     /// `appliquer`). Rien n'est envoyé. Code 7.
     #[error("données : {0}")]
-    Donnees(ErreurDonnees),
+    Donnees(Box<ErreurDonnees>),
 
     /// Erreur de `nos-yang` : modèles YANG illisibles ou incohérents. Code 8.
     #[error("modèles YANG : {0}")]
-    Modeles(ErreurYang),
+    Modeles(Box<ErreurYang>),
 
     /// Fichier illisible (par exemple le fichier d'édition de `--fichier`). Le message donne le
     /// chemin et la cause, jamais le contenu. Code 2.
