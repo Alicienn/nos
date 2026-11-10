@@ -27,8 +27,11 @@
 //!
 //! # Contextes
 //!
-//! Deux arbres peuvent avoir des `Arc<ContexteYang>` distincts d'empreinte égale : l'implémentation
-//! ne doit jamais comparer des `IdNoeudSchema` entre arbres (elle compare (module, nom)).
+//! Deux arbres peuvent avoir des `Arc<ContexteYang>` distincts d'empreinte égale. Depuis la
+//! correction de WP101, un `IdNoeudSchema` est le rang du nœud dans l'ordre canonique et vaut
+//! entre deux contextes de **même empreinte** : l'implémentation peut le comparer et le passer d'un
+//! arbre à l'autre à cette condition seulement (toute opération qui combine deux arbres vérifie
+//! d'abord l'égalité des empreintes : `SchemaDifferent`).
 //!
 //! # Marque « valeur par défaut »
 //!
@@ -389,7 +392,8 @@ impl ArbreDonnees {
     }
 
     /// Nombre de nœuds : chaque conteneur, entrée de liste, feuille (clés comprises) et entrée de
-    /// liste de feuilles compte pour 1. Les nœuds marqués « défaut » comptent. O(1) ou O(n).
+    /// liste de feuilles compte pour 1. Les nœuds marqués « défaut » comptent. **O(1)** (l'arbre tient le
+    /// compte).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::arbre::ArbreDonnees) { let _n = a.taille(); }
