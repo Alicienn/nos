@@ -93,7 +93,7 @@ use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
 use nos_yang::schema::{GenreNoeud, NoeudSchema};
 
 use crate::arbre::{ArbreDonnees, Position, SousArbre, VueNoeud};
-use crate::chemin::{CheminDonnees, Etape, Predicat};
+use crate::chemin::{CheminDonnees, Etape, Predicat, texte_predicat};
 use crate::erreurs::ErreurDonnees;
 use crate::fusion::{Edition, GenreOperation, Insertion, NoeudEdition, Suppression};
 use crate::valeur::Valeur;
@@ -321,6 +321,11 @@ impl Difference {
                             chemin: c.chemin.clone(),
                             raison: "ValeurModifiee sur un nœud qui n'est pas une feuille"
                                 .to_owned(),
+                        });
+                    }
+                    if noeud_schema.est_cle() {
+                        return Err(ErreurDonnees::CleImmuable {
+                            chemin: c.chemin.clone(),
                         });
                     }
                     avant
@@ -591,6 +596,49 @@ pub fn diff(a: &ArbreDonnees, b: &ArbreDonnees) -> Result<Difference, ErreurDonn
     })
 }
 
+enum AnnulationDiff<'a> {
+    SupprimerCree(&'a CheminDonnees),
+    RestaurerSupprime {
+        chemin: &'a CheminDonnees,
+        ancien: &'a SousArbre,
+        position: &'a Option<Position>,
+    },
+    RestaurerFeuille {
+        chemin: &'a CheminDonnees,
+        avant: &'a Valeur,
+    },
+    RestaurerDeplace {
+        chemin: &'a CheminDonnees,
+        avant: &'a Position,
+    },
+}
+
+impl<'a> AnnulationDiff<'a> {
+    fn annuler(self, arbre: &mut ArbreDonnees) {
+        match self {
+            AnnulationDiff::SupprimerCree(ch) => {
+                let _ = arbre.supprimer(ch);
+            }
+            AnnulationDiff::RestaurerSupprime {
+                chemin,
+                ancien,
+                position,
+            } => {
+                let _ = arbre.greffer(chemin, ancien.clone());
+                if let Some(pos) = position {
+                    let _ = arbre.placer(chemin, pos.clone());
+                }
+            }
+            AnnulationDiff::RestaurerFeuille { chemin, avant } => {
+                let _ = arbre.definir_feuille(chemin, avant.clone());
+            }
+            AnnulationDiff::RestaurerDeplace { chemin, avant } => {
+                let _ = arbre.placer(chemin, avant.clone());
+            }
+        }
+    }
+}
+
 fn ordonner_changements_utilisateur<'a>(changements: &[&'a Changement]) -> Vec<&'a Changement> {
     if changements.len() <= 1 {
         return changements.to_vec();
@@ -612,6 +660,14 @@ fn ordonner_changements_utilisateur<'a>(changements: &[&'a Changement]) -> Vec<&
             continue;
         }
 
+        // Index par (nom_noeud, &predicat) -> index dans groupe
+        let mut index_par_noeud: HashMap<(&str, &Predicat), usize> = HashMap::with_capacity(n);
+        for (idx, (_, c)) in groupe.iter().enumerate() {
+            if let Some(derniere) = c.chemin.derniere_etape() {
+                index_par_noeud.insert((&derniere.nom, &derniere.predicat), idx);
+            }
+        }
+
         let mut in_degree = vec![0usize; n];
         let mut adj = vec![Vec::new(); n];
 
@@ -629,36 +685,33 @@ fn ordonner_changements_utilisateur<'a>(changements: &[&'a Changement]) -> Vec<&
                 _ => None,
             };
 
-            if let Some(pred_ref) = pos_ref {
-                for j in 0..n {
-                    if i != j {
-                        let (_, cj) = groupe[j];
-                        if let Some(d) = cj.chemin.derniere_etape()
-                            && d.predicat == *pred_ref
-                        {
-                            adj[j].push(i);
-                            in_degree[i] += 1;
-                            break;
-                        }
-                    }
-                }
+            if let Some(pred_ref) = pos_ref
+                && let Some(derniere) = ci.chemin.derniere_etape()
+                && let Some(&j) = index_par_noeud.get(&(&derniere.nom as &str, pred_ref))
+                && i != j
+            {
+                adj[j].push(i);
+                in_degree[i] += 1;
             }
         }
 
-        let mut queue: Vec<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
-        queue.sort_by_key(|&idx| std::cmp::Reverse(groupe[idx].0));
+        let mut heap = std::collections::BinaryHeap::new();
+        for i in 0..n {
+            if in_degree[i] == 0 {
+                heap.push(std::cmp::Reverse((groupe[i].0, i)));
+            }
+        }
 
         let mut ordre_groupe = Vec::with_capacity(n);
         let mut vus = vec![false; n];
 
-        while let Some(u) = queue.pop() {
+        while let Some(std::cmp::Reverse((_, u))) = heap.pop() {
             vus[u] = true;
             ordre_groupe.push(groupe[u].1);
             for &v in &adj[u] {
                 in_degree[v] = in_degree[v].saturating_sub(1);
                 if in_degree[v] == 0 && !vus[v] {
-                    queue.push(v);
-                    queue.sort_by_key(|&idx| std::cmp::Reverse(groupe[idx].0));
+                    heap.push(std::cmp::Reverse((groupe[v].0, v)));
                 }
             }
         }
@@ -732,11 +785,26 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
                     });
                 }
             }
-            GenreChangement::Cree { .. } => {
+            GenreChangement::Cree { position, .. } => {
                 if arbre.obtenir(&c.chemin).is_some() {
                     return Err(ErreurDonnees::Conflit {
                         chemin: c.chemin.clone(),
                         raison: "le nœud à créer existe déjà".to_owned(),
+                    });
+                }
+                if let Some(Position::Avant(pred) | Position::Apres(pred)) = position
+                    && let Some(derniere) = c.chemin.derniere_etape()
+                    && derniere.predicat == *pred
+                {
+                    let attr = if matches!(pred, Predicat::Valeur(_)) {
+                        "value"
+                    } else {
+                        "key"
+                    };
+                    return Err(ErreurDonnees::AttributInvalide {
+                        chemin: c.chemin.clone(),
+                        attribut: attr.to_owned(),
+                        valeur: texte_predicat(pred),
                     });
                 }
             }
@@ -747,6 +815,11 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
                         chemin: c.chemin.clone(),
                         raison: "la feuille à modifier n'existe pas".to_owned(),
                     })?;
+                if vue.schema().est_cle() {
+                    return Err(ErreurDonnees::CleImmuable {
+                        chemin: c.chemin.clone(),
+                    });
+                }
                 if vue.valeur() != Some(avant) {
                     return Err(ErreurDonnees::Conflit {
                         chemin: c.chemin.clone(),
@@ -754,11 +827,26 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
                     });
                 }
             }
-            GenreChangement::Deplace { .. } => {
+            GenreChangement::Deplace { apres, .. } => {
                 if arbre.obtenir(&c.chemin).is_none() {
                     return Err(ErreurDonnees::Conflit {
                         chemin: c.chemin.clone(),
                         raison: "l'entrée à déplacer n'existe pas".to_owned(),
+                    });
+                }
+                if let Position::Avant(pred) | Position::Apres(pred) = apres
+                    && let Some(derniere) = c.chemin.derniere_etape()
+                    && derniere.predicat == *pred
+                {
+                    let attr = if matches!(pred, Predicat::Valeur(_)) {
+                        "value"
+                    } else {
+                        "key"
+                    };
+                    return Err(ErreurDonnees::AttributInvalide {
+                        chemin: c.chemin.clone(),
+                        attribut: attr.to_owned(),
+                        valeur: texte_predicat(pred),
                     });
                 }
             }
@@ -767,6 +855,16 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
 
     // 2. Vérification de la contrainte CasMultiples
     let schema_arc = arbre.schema().clone();
+    let mut supprimes_set = HashSet::new();
+    for c in &d.changements {
+        if matches!(c.genre, GenreChangement::Supprime { .. }) {
+            supprimes_set.insert(&c.chemin);
+        }
+    }
+
+    let mut cas_crees_par_choix: HashMap<(CheminDonnees, u32), (u32, CheminDonnees)> =
+        HashMap::new();
+
     for c in &d.changements {
         if let GenreChangement::Cree { .. } = c.genre {
             let (_, noeud_schema) = c.chemin.resoudre(&schema_arc)?;
@@ -775,19 +873,34 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
                     Some(p) => p,
                     None => CheminDonnees::racine(),
                 };
+                let choix_cle = (parent_chemin.clone(), choix.id().rang());
+                if let Some(&(autre_cas, _)) = cas_crees_par_choix.get(&choix_cle) {
+                    if autre_cas != cas.id().rang() {
+                        return Err(ErreurDonnees::CasMultiples {
+                            chemin: parent_chemin,
+                        });
+                    }
+                } else {
+                    cas_crees_par_choix.insert(choix_cle, (cas.id().rang(), c.chemin.clone()));
+                }
+
                 if let Some(parent_vue) = arbre.obtenir(&parent_chemin) {
                     for frere in parent_vue.enfants() {
                         if let Some((choix_frere, cas_frere)) = frere.schema().choix_parent()
                             && choix_frere == choix
                             && cas_frere != cas
                         {
-                            // Ce frère d'un autre cas doit être supprimé dans la différence
-                            let est_supprime = d.changements.iter().any(|autre| {
-                                matches!(autre.genre, GenreChangement::Supprime { .. })
-                                    && (autre.chemin == frere.chemin()
-                                        || est_descendant_strict(&frere.chemin(), &autre.chemin))
-                            });
-                            if !est_supprime {
+                            let mut frere_est_supprime = false;
+                            let frere_ch = frere.chemin();
+                            let etapes = frere_ch.etapes();
+                            for len in 1..=etapes.len() {
+                                let sc = CheminDonnees::depuis_etapes(etapes[..len].to_vec());
+                                if supprimes_set.contains(&sc) {
+                                    frere_est_supprime = true;
+                                    break;
+                                }
+                            }
+                            if !frere_est_supprime {
                                 return Err(ErreurDonnees::CasMultiples {
                                     chemin: parent_chemin,
                                 });
@@ -800,19 +913,37 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
     }
 
     // 3. Vérification des positions de référence dans l'état final
-    let mut entrees_finales_par_parent: HashMap<CheminDonnees, HashSet<Predicat>> = HashMap::new();
+    let mut creations_par_parent: HashMap<CheminDonnees, HashSet<(String, Predicat)>> =
+        HashMap::new();
     for c in &d.changements {
-        if matches!(
-            c.genre,
+        if let GenreChangement::Cree { .. } = c.genre {
+            let parent_ch = c.chemin.parent().unwrap_or_else(CheminDonnees::racine);
+            if let Some(derniere) = c.chemin.derniere_etape() {
+                creations_par_parent
+                    .entry(parent_ch)
+                    .or_default()
+                    .insert((derniere.nom.clone(), derniere.predicat.clone()));
+            }
+        }
+    }
+
+    let mut entrees_finales_par_parent: HashMap<CheminDonnees, HashSet<(String, Predicat)>> =
+        HashMap::new();
+    for c in &d.changements {
+        let pos_ref = match &c.genre {
             GenreChangement::Cree {
-                position: Some(_),
+                position: Some(Position::Avant(pred) | Position::Apres(pred)),
                 ..
-            } | GenreChangement::Deplace { .. }
-        ) {
-            let parent_ch = match c.chemin.parent() {
-                Some(p) => p,
-                None => CheminDonnees::racine(),
-            };
+            } => Some(pred),
+            GenreChangement::Deplace {
+                apres: Position::Avant(pred) | Position::Apres(pred),
+                ..
+            } => Some(pred),
+            _ => None,
+        };
+
+        if pos_ref.is_some() {
+            let parent_ch = c.chemin.parent().unwrap_or_else(CheminDonnees::racine);
             entrees_finales_par_parent.entry(parent_ch).or_default();
         }
     }
@@ -820,21 +951,14 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
     for (parent_ch, set) in &mut entrees_finales_par_parent {
         if let Some(vue_p) = arbre.obtenir(parent_ch) {
             for e in vue_p.enfants() {
-                let supprime = d.changements.iter().any(|c| {
-                    matches!(c.genre, GenreChangement::Supprime { .. }) && c.chemin == e.chemin()
-                });
-                if !supprime {
-                    set.insert(e.etape().predicat);
+                if !supprimes_set.contains(&e.chemin()) {
+                    let et = e.etape();
+                    set.insert((et.nom.clone(), et.predicat.clone()));
                 }
             }
         }
-        for c in &d.changements {
-            if let GenreChangement::Cree { .. } = c.genre
-                && c.chemin.parent().as_ref() == Some(parent_ch)
-                && let Some(derniere) = c.chemin.derniere_etape()
-            {
-                set.insert(derniere.predicat.clone());
-            }
+        if let Some(crees) = creations_par_parent.get(parent_ch) {
+            set.extend(crees.iter().cloned());
         }
     }
 
@@ -852,12 +976,14 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
         };
 
         if let Some(pred) = pos_ref {
-            let parent_ch = match c.chemin.parent() {
-                Some(p) => p,
-                None => CheminDonnees::racine(),
-            };
+            let parent_ch = c.chemin.parent().unwrap_or_else(CheminDonnees::racine);
+            let nom = c
+                .chemin
+                .derniere_etape()
+                .map(|e| e.nom.clone())
+                .unwrap_or_default();
             if let Some(set) = entrees_finales_par_parent.get(&parent_ch)
-                && !set.contains(pred)
+                && !set.contains(&(nom, pred.clone()))
             {
                 return Err(ErreurDonnees::Conflit {
                     chemin: c.chemin.clone(),
@@ -868,27 +994,16 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
         }
     }
 
-    // 4. Application sûre des changements
-    // 4.1 Suppressions d'abord
+    // 4. Application sûre des changements avec journal d'annulation
+    let mut journal: Vec<AnnulationDiff<'_>> = Vec::with_capacity(d.changements.len());
+
     let mut supprimes: Vec<&Changement> = d
         .changements
         .iter()
         .filter(|c| matches!(c.genre, GenreChangement::Supprime { .. }))
         .collect();
     supprimes.sort_by_key(|c| std::cmp::Reverse(c.chemin.etapes().len()));
-    for c in supprimes {
-        arbre.supprimer(&c.chemin)?;
-    }
 
-    // 4.2 Valeurs modifiées
-    for c in &d.changements {
-        if let GenreChangement::ValeurModifiee { apres, .. } = &c.genre {
-            arbre.definir_feuille(&c.chemin, apres.clone())?;
-        }
-    }
-
-    // 4.3 Créations et déplacements
-    // Pour les listes ordonnées par l'utilisateur, appliquer dans l'ordre topologique inverse
     let mut utilisateur_changements: Vec<&Changement> = Vec::new();
     let mut autres_creations: Vec<&Changement> = Vec::new();
 
@@ -900,42 +1015,86 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
             | GenreChangement::Deplace { .. } => {
                 utilisateur_changements.push(c);
             }
-            GenreChangement::Cree {
-                position: None,
-                contenu,
-            } => {
-                let _ = contenu;
+            GenreChangement::Cree { position: None, .. } => {
                 autres_creations.push(c);
             }
             _ => {}
         }
     }
 
-    // Créations hors liste ordonnée par l'utilisateur
-    for c in autres_creations {
-        if let GenreChangement::Cree { contenu, .. } = &c.genre {
-            arbre.greffer(&c.chemin, contenu.clone())?;
-        }
-    }
-
-    // Créations et déplacements dans les listes ordonnées par l'utilisateur
     let utilisateur_ordonne = ordonner_changements_utilisateur(&utilisateur_changements);
-    for c in utilisateur_ordonne {
-        match &c.genre {
-            GenreChangement::Cree { contenu, position } => {
+
+    let appliquer_corps = || -> Result<(), ErreurDonnees> {
+        // 4.1 Suppressions d'abord
+        for c in supprimes {
+            if let GenreChangement::Supprime {
+                ancien,
+                ancienne_position,
+            } = &c.genre
+            {
+                arbre.supprimer(&c.chemin)?;
+                journal.push(AnnulationDiff::RestaurerSupprime {
+                    chemin: &c.chemin,
+                    ancien,
+                    position: ancienne_position,
+                });
+            }
+        }
+
+        // 4.2 Valeurs modifiées
+        for c in &d.changements {
+            if let GenreChangement::ValeurModifiee { avant, apres } = &c.genre {
+                arbre.definir_feuille(&c.chemin, apres.clone())?;
+                journal.push(AnnulationDiff::RestaurerFeuille {
+                    chemin: &c.chemin,
+                    avant,
+                });
+            }
+        }
+
+        // 4.3 Créations hors liste ordonnée par l'utilisateur
+        for c in autres_creations {
+            if let GenreChangement::Cree { contenu, .. } = &c.genre {
                 arbre.greffer(&c.chemin, contenu.clone())?;
-                if let Some(pos) = position {
-                    arbre.placer(&c.chemin, pos.clone())?;
+                journal.push(AnnulationDiff::SupprimerCree(&c.chemin));
+            }
+        }
+
+        // 4.4 Créations et déplacements dans les listes ordonnées par l'utilisateur
+        for c in utilisateur_ordonne {
+            match &c.genre {
+                GenreChangement::Cree { contenu, position } => {
+                    arbre.greffer(&c.chemin, contenu.clone())?;
+                    journal.push(AnnulationDiff::SupprimerCree(&c.chemin));
+                    if let Some(pos) = position
+                        && *pos != Position::Dernier
+                    {
+                        arbre.placer(&c.chemin, pos.clone())?;
+                    }
                 }
+                GenreChangement::Deplace { avant, apres } => {
+                    arbre.placer(&c.chemin, apres.clone())?;
+                    journal.push(AnnulationDiff::RestaurerDeplace {
+                        chemin: &c.chemin,
+                        avant,
+                    });
+                }
+                _ => {}
             }
-            GenreChangement::Deplace { apres, .. } => {
-                arbre.placer(&c.chemin, apres.clone())?;
+        }
+
+        Ok(())
+    };
+
+    match appliquer_corps() {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            for op in journal.into_iter().rev() {
+                op.annuler(arbre);
             }
-            _ => {}
+            Err(e)
         }
     }
-
-    Ok(())
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1409,7 +1568,7 @@ fn diff_liste_utilisateur(
     Ok(())
 }
 
-/// Trouve la plus longue sous-suite commune avec départage lexicographique symétrique.
+/// Trouve la plus longue sous-suite commune avec départage glouton déterministe en O(N log N).
 fn trouver_plsc(communs_b: &[EntreeCommune]) -> HashSet<Predicat> {
     let n = communs_b.len();
     if n == 0 {
@@ -1421,134 +1580,85 @@ fn trouver_plsc(communs_b: &[EntreeCommune]) -> HashSet<Predicat> {
         return s;
     }
 
-    // 1. Calcul de la LIS en O(N log N)
-    let mut tails: Vec<(usize, usize)> = Vec::new(); // (idx_a, index_b)
-    let mut dp = vec![0usize; n];
+    // 1. Longueurs « début » (LIS finissant en i) en O(N log N)
+    let mut tails_debut: Vec<usize> = Vec::new();
+    let mut len_debut = vec![0usize; n];
 
     for (i, c) in communs_b.iter().enumerate() {
         let x = c.idx_a;
-        let pos = tails.binary_search_by_key(&x, |&(val, _)| val);
-        let idx = match pos {
+        let pos = match tails_debut.binary_search(&x) {
             Ok(p) => p,
             Err(p) => p,
         };
-        if idx == tails.len() {
-            tails.push((x, i));
+        if pos == tails_debut.len() {
+            tails_debut.push(x);
         } else {
-            tails[idx] = (x, i);
+            tails_debut[pos] = x;
         }
-        dp[i] = idx + 1;
+        len_debut[i] = pos + 1;
     }
 
-    let l = tails.len();
+    let l = tails_debut.len();
     if l == n {
         return communs_b.iter().map(|c| c.predicat.clone()).collect();
     }
 
-    // 2. Détermination des nœuds pouvant atteindre la fin
-    let mut can_reach = vec![false; n];
-    for i in 0..n {
-        if dp[i] == l {
-            can_reach[i] = true;
+    // 2. Longueurs « fin » (LIS commençant en i) en O(N log N)
+    // En parcourant de droite à gauche, on cherche une sous-suite de (-idx_a) croissante.
+    let mut tails_fin: Vec<i64> = Vec::new();
+    let mut len_fin = vec![0usize; n];
+
+    for i in (0..n).rev() {
+        let val = -(communs_b[i].idx_a as i64);
+        let pos = match tails_fin.binary_search(&val) {
+            Ok(p) => p,
+            Err(p) => p,
+        };
+        if pos == tails_fin.len() {
+            tails_fin.push(val);
+        } else {
+            tails_fin[pos] = val;
         }
+        len_fin[i] = pos + 1;
     }
 
+    // 3. Répartition des candidats compatibles avec une PLSC de longueur l
     let mut couches: Vec<Vec<usize>> = vec![Vec::new(); l + 1];
     for i in 0..n {
-        couches[dp[i]].push(i);
-    }
-
-    for couche_len in (1..l).rev() {
-        for &i in &couches[couche_len] {
-            let x = communs_b[i].idx_a;
-            let reach = couches[couche_len + 1]
-                .iter()
-                .any(|&j| j > i && communs_b[j].idx_a > x && can_reach[j]);
-            if reach {
-                can_reach[i] = true;
-            }
+        if len_debut[i] + len_fin[i] - 1 == l {
+            couches[len_debut[i]].push(i);
         }
     }
 
-    let candidats_par_couche: Vec<Vec<usize>> = (1..=l)
-        .map(|couche_len| {
-            couches[couche_len]
-                .iter()
-                .copied()
-                .filter(|&i| can_reach[i])
-                .collect()
-        })
-        .collect();
+    // 4. Départage glouton déterministe couche par couche
+    let mut resultat = HashSet::with_capacity(l);
+    let mut prev_i = 0usize;
+    let mut prev_a = 0usize;
 
-    // S'il n'y a qu'un seul candidat par couche, une seule LIS possible
-    if candidats_par_couche.iter().all(|c| c.len() == 1) {
-        return candidats_par_couche
-            .into_iter()
-            .map(|c| communs_b[c[0]].predicat.clone())
-            .collect();
-    }
+    for (k, candidats) in couches.iter().enumerate().skip(1) {
+        let mut meilleur: Option<usize> = None;
 
-    // 3. Départage symétrique par DFS
-    struct DfsState<'a> {
-        communs: &'a [EntreeCommune],
-        candidats: &'a [Vec<usize>],
-        best_set: Vec<usize>,
-        best_sorted_cles: Option<Vec<CleTri>>,
-    }
-
-    fn dfs(
-        couche_idx: usize,
-        prev_i: usize,
-        prev_a: usize,
-        chemin: &mut Vec<usize>,
-        state: &mut DfsState<'_>,
-    ) {
-        if couche_idx == state.candidats.len() {
-            let mut cles: Vec<CleTri> = chemin
-                .iter()
-                .map(|&idx| state.communs[idx].cle.clone())
-                .collect();
-            cles.sort();
-            match &state.best_sorted_cles {
-                None => {
-                    state.best_sorted_cles = Some(cles);
-                    state.best_set = chemin.clone();
-                }
-                Some(best) => {
-                    if cles < *best {
-                        state.best_sorted_cles = Some(cles);
-                        state.best_set = chemin.clone();
+        for &i in candidats {
+            if k == 1 || (i > prev_i && communs_b[i].idx_a > prev_a) {
+                match meilleur {
+                    None => meilleur = Some(i),
+                    Some(cur) => {
+                        if (&communs_b[i].cle, i) < (&communs_b[cur].cle, cur) {
+                            meilleur = Some(i);
+                        }
                     }
                 }
             }
-            return;
         }
 
-        for &c in &state.candidats[couche_idx] {
-            if (couche_idx == 0 || c > prev_i)
-                && (couche_idx == 0 || state.communs[c].idx_a > prev_a)
-            {
-                chemin.push(c);
-                dfs(couche_idx + 1, c, state.communs[c].idx_a, chemin, state);
-                chemin.pop();
-            }
+        if let Some(choisi) = meilleur {
+            prev_i = choisi;
+            prev_a = communs_b[choisi].idx_a;
+            resultat.insert(communs_b[choisi].predicat.clone());
         }
     }
 
-    let mut state = DfsState {
-        communs: communs_b,
-        candidats: &candidats_par_couche,
-        best_set: Vec::new(),
-        best_sorted_cles: None,
-    };
-
-    dfs(0, 0, 0, &mut Vec::with_capacity(l), &mut state);
-
-    state
-        .best_set
-        .into_iter()
-        .map(|idx| communs_b[idx].predicat.clone())
-        .collect()
+    resultat
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1635,6 +1745,43 @@ fn importer_contenu(dest: &mut NoeudEditionInterne, vue: VueNoeud<'_>, compteur:
     }
 }
 
+fn cle_tri_edition(noeud: &NoeudEditionInterne, schema: NoeudSchema<'_>) -> CleTri {
+    match schema.genre() {
+        GenreNoeud::Liste => {
+            let cles_schema = schema.cles();
+            let mut valeurs = Vec::with_capacity(cles_schema.len());
+            let derniere = noeud.chemin.derniere_etape();
+            if let Some(d) = derniere
+                && let Predicat::Cles(ref kvs) = d.predicat
+            {
+                for c_schema in cles_schema {
+                    if let Some((_, v_str)) = kvs.iter().find(|(k, _)| k == c_schema.nom())
+                        && let Ok(v) = Valeur::depuis_lexical(c_schema, v_str)
+                    {
+                        valeurs.push(v);
+                    }
+                }
+            }
+            CleTri(valeurs)
+        }
+        GenreNoeud::ListeFeuilles => {
+            let derniere = noeud.chemin.derniere_etape();
+            if let Some(d) = derniere
+                && let Predicat::Valeur(ref v_str) = d.predicat
+            {
+                if let Ok(v) = Valeur::depuis_lexical(schema, v_str) {
+                    CleTri(vec![v])
+                } else {
+                    CleTri(Vec::new())
+                }
+            } else {
+                CleTri(Vec::new())
+            }
+        }
+        _ => CleTri(Vec::new()),
+    }
+}
+
 struct ConstructeurEdition {
     schema: Arc<ContexteYang>,
     suppression: Suppression,
@@ -1652,7 +1799,10 @@ impl ConstructeurEdition {
 
     fn assurer_ancetres(&mut self, chemin: &CheminDonnees) -> &mut NoeudEditionInterne {
         let etapes = chemin.etapes();
-        let racine_chemin = CheminDonnees::depuis_etapes(vec![etapes[0].clone()]);
+        let racine_chemin = match etapes.first() {
+            Some(e) => CheminDonnees::depuis_etapes(vec![e.clone()]),
+            None => CheminDonnees::racine(),
+        };
         let mut courant = self
             .racines
             .entry(racine_chemin.clone())
@@ -1776,19 +1926,77 @@ impl ConstructeurEdition {
                         a.ordre_arbre.cmp(&b.ordre_arbre)
                     }
                 });
-                g2.sort_by_key(|e| std::cmp::Reverse(e.ordre_changement));
+
+                // Tri topologique sur g2 : émise après l'entrée créée ou déplacée qui la suit dans B,
+                // départagée par l'ordre inverse dans changements().
+                let n2 = g2.len();
+                let mut predicat_idx: HashMap<Predicat, usize> = HashMap::with_capacity(n2);
+                for (idx, inst) in g2.iter().enumerate() {
+                    if let Some(d) = inst.chemin.derniere_etape() {
+                        predicat_idx.insert(d.predicat.clone(), idx);
+                    }
+                }
+
+                let mut in_degree = vec![0usize; n2];
+                let mut adj = vec![Vec::new(); n2];
+
+                for i in 0..n2 {
+                    if let Some(ref ins) = g2[i].insertion
+                        && let Position::Avant(ref p_suivante) = ins.position
+                        && let Some(&j) = predicat_idx.get(p_suivante)
+                        && i != j
+                    {
+                        // j (l'entrée qui la suit dans B) doit être émise avant i
+                        adj[j].push(i);
+                        in_degree[i] += 1;
+                    }
+                }
+
+                let mut heap = std::collections::BinaryHeap::new();
+                for i in 0..n2 {
+                    if in_degree[i] == 0 {
+                        heap.push((g2[i].ordre_changement, i));
+                    }
+                }
+
+                let mut g2_ordonne = Vec::with_capacity(n2);
+                let mut vus = vec![false; n2];
+
+                while let Some((_, u)) = heap.pop() {
+                    vus[u] = true;
+                    for &v in &adj[u] {
+                        in_degree[v] = in_degree[v].saturating_sub(1);
+                        if in_degree[v] == 0 && !vus[v] {
+                            heap.push((g2[v].ordre_changement, v));
+                        }
+                    }
+                    g2_ordonne.push(u);
+                }
+
+                let mut non_vus: Vec<usize> = (0..n2).filter(|&i| !vus[i]).collect();
+                non_vus.sort_by_key(|&i| std::cmp::Reverse(g2[i].ordre_changement));
+                g2_ordonne.extend(non_vus);
+
+                let mut g2_opts: Vec<Option<NoeudEditionInterne>> =
+                    g2.into_iter().map(Some).collect();
+                let mut g2_final = Vec::with_capacity(n2);
+                for idx in g2_ordonne {
+                    if let Some(inst) = g2_opts[idx].take() {
+                        g2_final.push(inst);
+                    }
+                }
 
                 instances.extend(g1);
-                instances.extend(g2);
+                instances.extend(g2_final);
             } else if matches!(
                 schema.genre(),
                 GenreNoeud::Liste | GenreNoeud::ListeFeuilles
             ) {
-                // Liste ordonnée par le système : triée par clé / valeur
+                // Liste ordonnée par le système : triée par clé / valeur (ordre de Valeur)
                 instances.sort_by(|a, b| {
-                    let derniere_a = a.chemin.derniere_etape().map(|e| e.predicat.clone());
-                    let derniere_b = b.chemin.derniere_etape().map(|e| e.predicat.clone());
-                    derniere_a.cmp(&derniere_b)
+                    let ca = cle_tri_edition(a, *schema);
+                    let cb = cle_tri_edition(b, *schema);
+                    ca.cmp(&cb)
                 });
             }
         }
@@ -1879,6 +2087,14 @@ module t-donnees {
       ordered-by user;
       leaf seq { type uint32; }
       leaf action { type enumeration { enum accepter; enum refuser; } }
+    }
+    list port {
+      key id;
+      leaf id { type uint32; }
+    }
+    choice mode {
+      case acces { leaf vlan { type uint16; } }
+      case tronc { leaf-list vlans { type uint16; } }
     }
   }
 }
@@ -2103,5 +2319,292 @@ module t-donnees {
         let mut c = b.clone();
         appliquer(&mut c, &inv).unwrap();
         assert_eq!(c, a);
+    }
+
+    #[test]
+    fn test_plsc_10k_30_paires_echangees() {
+        let ctx = t_donnees_ctx();
+        let mut a = ArbreDonnees::nouveau(ctx.clone());
+        for i in 0..10_000u32 {
+            let ch =
+                CheminDonnees::analyser(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
+            a.placer(&ch, Position::Dernier).unwrap();
+        }
+
+        let mut b = a.clone();
+        // Échanger 30 paires voisines dans b
+        for k in 0..30u32 {
+            let i = k * 100;
+            let ch_i =
+                CheminDonnees::analyser(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
+            let next_seq = i + 2;
+            let pos = if next_seq < 10_000 {
+                Position::Avant(Predicat::Cles(vec![(
+                    "seq".to_owned(),
+                    next_seq.to_string(),
+                )]))
+            } else {
+                Position::Dernier
+            };
+            b.placer(&ch_i, pos).unwrap();
+        }
+
+        let t0 = std::time::Instant::now();
+        let d = diff(&a, &b).unwrap();
+        let duree = t0.elapsed();
+        assert!(duree.as_secs() < 2, "diff a pris {:?}", duree);
+
+        let mut a_copie = a.clone();
+        appliquer(&mut a_copie, &d).unwrap();
+        assert_eq!(a_copie, b);
+    }
+
+    #[test]
+    fn test_point3_depuis_changements_refuse_valeur_modifiee_cle() {
+        let ctx = t_donnees_ctx();
+        let ch_cle = CheminDonnees::analyser("/t-donnees:racine/regle[seq='1']/seq").unwrap();
+        let err = Difference::depuis_changements(
+            ctx,
+            vec![Changement {
+                chemin: ch_cle.clone(),
+                genre: GenreChangement::ValeurModifiee {
+                    avant: Valeur::Uint32(1),
+                    apres: Valeur::Uint32(2),
+                },
+            }],
+        );
+        assert!(matches!(err, Err(ErreurDonnees::CleImmuable { chemin }) if chemin == ch_cle));
+    }
+
+    #[test]
+    fn test_point3_appliquer_valeur_modifiee_cle_apres_suppression_arbre_inchange() {
+        let ctx = t_donnees_ctx();
+        let mut a = ArbreDonnees::nouveau(ctx.clone());
+        let ch_r1 = CheminDonnees::analyser("/t-donnees:racine/regle[seq='1']").unwrap();
+        let ch_r2 = CheminDonnees::analyser("/t-donnees:racine/regle[seq='2']").unwrap();
+        a.placer(&ch_r1, Position::Dernier).unwrap();
+        a.placer(&ch_r2, Position::Dernier).unwrap();
+        let copie_avant = a.clone();
+
+        let sa_r1 = a.sous_arbre(&ch_r1).unwrap();
+        let ch_cle_r2 = CheminDonnees::analyser("/t-donnees:racine/regle[seq='2']/seq").unwrap();
+
+        // Différence forgée : supprime regle[1], puis ValeurModifiee sur la clé de regle[2]
+        let d = Difference {
+            schema: ctx,
+            changements: vec![
+                Changement {
+                    chemin: ch_r1,
+                    genre: GenreChangement::Supprime {
+                        ancien: sa_r1,
+                        ancienne_position: Some(Position::Avant(Predicat::Cles(vec![(
+                            "seq".to_owned(),
+                            "2".to_owned(),
+                        )]))),
+                    },
+                },
+                Changement {
+                    chemin: ch_cle_r2.clone(),
+                    genre: GenreChangement::ValeurModifiee {
+                        avant: Valeur::Uint32(2),
+                        apres: Valeur::Uint32(99),
+                    },
+                },
+            ],
+        };
+
+        let res = appliquer(&mut a, &d);
+        assert!(matches!(res, Err(ErreurDonnees::CleImmuable { .. })));
+        assert_eq!(a, copie_avant);
+    }
+
+    #[test]
+    fn test_point3_appliquer_cree_avant_lui_meme_arbre_inchange() {
+        let ctx = t_donnees_ctx();
+        let mut a = ArbreDonnees::nouveau(ctx.clone());
+        let ch_r1 = CheminDonnees::analyser("/t-donnees:racine/regle[seq='1']").unwrap();
+        a.placer(&ch_r1, Position::Dernier).unwrap();
+        let copie_avant = a.clone();
+
+        let mut b = ArbreDonnees::nouveau(ctx.clone());
+        let ch_r2 = CheminDonnees::analyser("/t-donnees:racine/regle[seq='2']").unwrap();
+        b.placer(&ch_r2, Position::Dernier).unwrap();
+        let sa_r2 = b.sous_arbre(&ch_r2).unwrap();
+
+        // Différence forgée : Cree regle[2] avec Avant([seq='2']) (référence à lui-même)
+        let d = Difference {
+            schema: ctx,
+            changements: vec![Changement {
+                chemin: ch_r2,
+                genre: GenreChangement::Cree {
+                    contenu: sa_r2,
+                    position: Some(Position::Avant(Predicat::Cles(vec![(
+                        "seq".to_owned(),
+                        "2".to_owned(),
+                    )]))),
+                },
+            }],
+        };
+
+        let res = appliquer(&mut a, &d);
+        assert!(matches!(res, Err(ErreurDonnees::AttributInvalide { .. })));
+        assert_eq!(a, copie_avant);
+    }
+
+    #[test]
+    fn test_point4_deux_cree_cas_differents_cas_multiples() {
+        let ctx = t_donnees_ctx();
+        let mut a = ArbreDonnees::nouveau(ctx.clone());
+        let copie_avant = a.clone();
+
+        let mut b1 = ArbreDonnees::nouveau(ctx.clone());
+        let ch_vlan = CheminDonnees::analyser("/t-donnees:racine/vlan").unwrap();
+        b1.definir_feuille(&ch_vlan, Valeur::Uint16(10)).unwrap();
+        let sa_vlan = b1.sous_arbre(&ch_vlan).unwrap();
+
+        let mut b2 = ArbreDonnees::nouveau(ctx.clone());
+        let ch_vlans = CheminDonnees::analyser("/t-donnees:racine/vlans[.='20']").unwrap();
+        b2.definir_feuille(&ch_vlans, Valeur::Uint16(20)).unwrap();
+        let sa_vlans = b2.sous_arbre(&ch_vlans).unwrap();
+
+        let d = Difference {
+            schema: ctx,
+            changements: vec![
+                Changement {
+                    chemin: ch_vlan,
+                    genre: GenreChangement::Cree {
+                        contenu: sa_vlan,
+                        position: None,
+                    },
+                },
+                Changement {
+                    chemin: ch_vlans,
+                    genre: GenreChangement::Cree {
+                        contenu: sa_vlans,
+                        position: None,
+                    },
+                },
+            ],
+        };
+
+        let res = appliquer(&mut a, &d);
+        assert!(matches!(res, Err(ErreurDonnees::CasMultiples { .. })));
+        assert_eq!(a, copie_avant);
+    }
+
+    #[test]
+    fn test_point4_supprimer_descendant_frere_ne_supprime_pas_frere() {
+        let ctx = t_donnees_ctx();
+        let mut a = ArbreDonnees::nouveau(ctx.clone());
+        let ch_vlan = CheminDonnees::analyser("/t-donnees:racine/vlan").unwrap();
+        a.definir_feuille(&ch_vlan, Valeur::Uint16(10)).unwrap();
+        let copie_avant = a.clone();
+
+        let mut b = ArbreDonnees::nouveau(ctx.clone());
+        let ch_vlans = CheminDonnees::analyser("/t-donnees:racine/vlans[.='20']").unwrap();
+        b.definir_feuille(&ch_vlans, Valeur::Uint16(20)).unwrap();
+        let sa_vlans = b.sous_arbre(&ch_vlans).unwrap();
+
+        let d = Difference {
+            schema: ctx,
+            changements: vec![Changement {
+                chemin: ch_vlans,
+                genre: GenreChangement::Cree {
+                    contenu: sa_vlans,
+                    position: None,
+                },
+            }],
+        };
+
+        let res = appliquer(&mut a, &d);
+        assert!(matches!(res, Err(ErreurDonnees::CasMultiples { .. })));
+        assert_eq!(a, copie_avant);
+    }
+
+    #[test]
+    fn test_point5_appliquer_10k_creations_liste_utilisateur_perf() {
+        let ctx = t_donnees_ctx();
+        let a = ArbreDonnees::nouveau(ctx.clone());
+        let mut b = ArbreDonnees::nouveau(ctx.clone());
+
+        let mut changements = Vec::with_capacity(10_000);
+        for i in 0..10_000u32 {
+            let ch =
+                CheminDonnees::analyser(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
+            b.placer(&ch, Position::Dernier).unwrap();
+            let sa = b.sous_arbre(&ch).unwrap();
+            changements.push(Changement {
+                chemin: ch,
+                genre: GenreChangement::Cree {
+                    contenu: sa,
+                    position: Some(Position::Dernier),
+                },
+            });
+        }
+
+        let d = Difference {
+            schema: ctx,
+            changements,
+        };
+
+        let mut arbre = a;
+        let t0 = std::time::Instant::now();
+        appliquer(&mut arbre, &d).unwrap();
+        let duree = t0.elapsed();
+        assert!(
+            duree.as_secs() < 2,
+            "appliquer 10k créations a pris {:?}",
+            duree
+        );
+        assert_eq!(arbre, b);
+    }
+
+    #[test]
+    fn test_point6_en_edition_topologique_contre_exemple() {
+        let ctx = t_donnees_ctx();
+        let mut a = ArbreDonnees::nouveau(ctx.clone());
+        for &s in &[1, 2, 3, 4, 5] {
+            let ch =
+                CheminDonnees::analyser(&format!("/t-donnees:racine/regle[seq='{s}']")).unwrap();
+            a.placer(&ch, Position::Dernier).unwrap();
+        }
+
+        let mut b = ArbreDonnees::nouveau(ctx.clone());
+        for &s in &[3, 4, 5, 1, 2] {
+            let ch =
+                CheminDonnees::analyser(&format!("/t-donnees:racine/regle[seq='{s}']")).unwrap();
+            b.placer(&ch, Position::Dernier).unwrap();
+        }
+
+        let d = diff(&a, &b).unwrap();
+        let ed_inv = d.inverse().en_edition(Suppression::Delete);
+
+        let mut b_copie = b;
+        crate::fusion::appliquer_edition(
+            &mut b_copie,
+            &ed_inv,
+            crate::fusion::OperationParDefaut::Fusion,
+        )
+        .unwrap();
+        assert_eq!(b_copie, a);
+    }
+
+    #[test]
+    fn test_point8_en_edition_systeme_cles_croissantes_ordre_valeur() {
+        let ctx = t_donnees_ctx();
+        let a = ArbreDonnees::nouveau(ctx.clone());
+        let mut b = ArbreDonnees::nouveau(ctx.clone());
+        let ch_p9 = CheminDonnees::analyser("/t-donnees:racine/port[id='9']").unwrap();
+        let ch_p10 = CheminDonnees::analyser("/t-donnees:racine/port[id='10']").unwrap();
+        b.creer(&ch_p9).unwrap();
+        b.creer(&ch_p10).unwrap();
+
+        let d = diff(&a, &b).unwrap();
+        let ed = d.en_edition(Suppression::Delete);
+        // Les enfants de racine doivent être ordonnés : port[id='9'] avant port[id='10']
+        let racine_ed = &ed.racines[0];
+        assert_eq!(racine_ed.enfants.len(), 2);
+        assert_eq!(racine_ed.enfants[0].chemin, ch_p9);
+        assert_eq!(racine_ed.enfants[1].chemin, ch_p10);
     }
 }

@@ -34,7 +34,7 @@ use std::sync::Arc;
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
 use nos_yang::schema::{GenreNoeud, NoeudSchema};
 
-use crate::arbre::{ArbreDonnees, Position};
+use crate::arbre::{ArbreDonnees, Position, SousArbre, VueNoeud};
 use crate::chemin::{
     CheminDonnees, Etape, PasResolu, Predicat, avec_chemin, resoudre_depuis_contexte,
     texte_predicat,
@@ -573,9 +573,279 @@ fn verifier_instance(
     Ok(())
 }
 
+enum OperationInverse {
+    Supprimer(CheminDonnees),
+    RestaurerFeuille {
+        chemin: CheminDonnees,
+        valeur: Valeur,
+        etait_defaut: bool,
+    },
+    RestaurerSousArbre {
+        chemin: CheminDonnees,
+        sous_arbre: SousArbre,
+        position: Option<Position>,
+    },
+    Placer {
+        chemin: CheminDonnees,
+        position: Position,
+    },
+}
+
+impl OperationInverse {
+    fn annuler(self, arbre: &mut ArbreDonnees) {
+        match self {
+            OperationInverse::Supprimer(ch) => {
+                let _ = arbre.supprimer(&ch);
+            }
+            OperationInverse::RestaurerFeuille {
+                chemin,
+                valeur,
+                etait_defaut,
+            } => {
+                if etait_defaut {
+                    let _ = arbre.definir_defaut(&chemin, valeur);
+                } else {
+                    let _ = arbre.definir_feuille(&chemin, valeur);
+                }
+            }
+            OperationInverse::RestaurerSousArbre {
+                chemin,
+                sous_arbre,
+                position,
+            } => {
+                let _ = arbre.greffer(&chemin, sous_arbre);
+                if let Some(pos) = position {
+                    let _ = arbre.placer(&chemin, pos);
+                }
+            }
+            OperationInverse::Placer { chemin, position } => {
+                let _ = arbre.placer(&chemin, position);
+            }
+        }
+    }
+}
+
+fn premier_inexistant(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> CheminDonnees {
+    let etapes = chemin.etapes();
+    for i in 1..=etapes.len() {
+        let sous_chemin = CheminDonnees::depuis_etapes(etapes[..i].to_vec());
+        if arbre.obtenir(&sous_chemin).is_none() {
+            return sous_chemin;
+        }
+    }
+    chemin.clone()
+}
+
+fn position_actuelle(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> Option<Position> {
+    let vue = arbre.obtenir(chemin)?;
+    if !vue.schema().ordonne_par_utilisateur() {
+        return None;
+    }
+    let parent_ch = chemin.parent();
+    let enfants = match parent_ch {
+        Some(ref p) => arbre.obtenir(p)?.enfants(),
+        None => arbre.racines(),
+    };
+    let schema_cible = vue.schema();
+    let meme_schema: Vec<_> = enfants
+        .into_iter()
+        .filter(|e| e.schema() == schema_cible)
+        .collect();
+    let idx = meme_schema.iter().position(|e| e.chemin() == *chemin)?;
+    if idx + 1 < meme_schema.len() {
+        Some(Position::Avant(
+            meme_schema[idx + 1].etape().predicat.clone(),
+        ))
+    } else {
+        Some(Position::Dernier)
+    }
+}
+
+fn noeuds_des_autres_cas<'c>(noeud: NoeudSchema<'c>) -> Vec<NoeudSchema<'c>> {
+    fn collecter<'c>(cas: NoeudSchema<'c>, sortie: &mut Vec<NoeudSchema<'c>>) {
+        for enfant in cas.enfants() {
+            if enfant.genre().est_noeud_de_donnees() {
+                sortie.push(enfant);
+            } else {
+                collecter(enfant, sortie);
+            }
+        }
+    }
+    let mut sortie = Vec::new();
+    let mut courant = noeud;
+    while let Some(parent) = courant.parent() {
+        if parent.genre() != GenreNoeud::Cas {
+            break;
+        }
+        let Some(choix) = parent.parent() else {
+            break;
+        };
+        for cas in choix.enfants() {
+            if cas != parent {
+                collecter(cas, &mut sortie);
+            }
+        }
+        courant = choix;
+    }
+    sortie
+}
+
+fn autres_cas_a_sauver(
+    arbre: &ArbreDonnees,
+    inexistant: &CheminDonnees,
+) -> Vec<(CheminDonnees, SousArbre, Option<Position>)> {
+    let Ok((_, noeud_schema)) = inexistant.resoudre(arbre.schema()) else {
+        return Vec::new();
+    };
+    let autres = noeuds_des_autres_cas(noeud_schema);
+    if autres.is_empty() {
+        return Vec::new();
+    }
+    let mut sauves = Vec::new();
+    let parent_ch = inexistant.parent();
+    let enfants = match parent_ch {
+        Some(ref p) => match arbre.obtenir(p) {
+            Some(vue) => vue.enfants(),
+            None => return Vec::new(),
+        },
+        None => arbre.racines(),
+    };
+    for enfant in enfants {
+        if autres.contains(&enfant.schema()) {
+            let child_ch = enfant.chemin();
+            if let Some(sa) = arbre.sous_arbre(&child_ch) {
+                let pos = position_actuelle(arbre, &child_ch);
+                sauves.push((child_ch, sa, pos));
+            }
+        }
+    }
+    sauves
+}
+
+struct ArbreJournalise<'a> {
+    arbre: &'a mut ArbreDonnees,
+    journal: Vec<OperationInverse>,
+}
+
+impl<'a> ArbreJournalise<'a> {
+    fn nouveau(arbre: &'a mut ArbreDonnees) -> Self {
+        ArbreJournalise {
+            arbre,
+            journal: Vec::new(),
+        }
+    }
+
+    fn obtenir(&self, chemin: &CheminDonnees) -> Option<VueNoeud<'_>> {
+        self.arbre.obtenir(chemin)
+    }
+
+    fn definir_feuille(
+        &mut self,
+        chemin: &CheminDonnees,
+        valeur: Valeur,
+    ) -> Result<(), ErreurDonnees> {
+        if let Some(vue) = self.arbre.obtenir(chemin) {
+            let ancienne_valeur = vue.valeur().cloned();
+            let etait_defaut = vue.est_defaut();
+            self.arbre.definir_feuille(chemin, valeur)?;
+            if let Some(val) = ancienne_valeur {
+                self.journal.push(OperationInverse::RestaurerFeuille {
+                    chemin: chemin.clone(),
+                    valeur: val,
+                    etait_defaut,
+                });
+            }
+        } else {
+            let inexistant = premier_inexistant(self.arbre, chemin);
+            let sauves = autres_cas_a_sauver(self.arbre, &inexistant);
+            self.arbre.definir_feuille(chemin, valeur)?;
+            for (ch, sa, pos) in sauves {
+                self.journal.push(OperationInverse::RestaurerSousArbre {
+                    chemin: ch,
+                    sous_arbre: sa,
+                    position: pos,
+                });
+            }
+            self.journal.push(OperationInverse::Supprimer(inexistant));
+        }
+        Ok(())
+    }
+
+    fn creer(&mut self, chemin: &CheminDonnees) -> Result<bool, ErreurDonnees> {
+        if self.arbre.obtenir(chemin).is_some() {
+            return self.arbre.creer(chemin);
+        }
+        let inexistant = premier_inexistant(self.arbre, chemin);
+        let sauves = autres_cas_a_sauver(self.arbre, &inexistant);
+        let ok = self.arbre.creer(chemin)?;
+        if ok {
+            for (ch, sa, pos) in sauves {
+                self.journal.push(OperationInverse::RestaurerSousArbre {
+                    chemin: ch,
+                    sous_arbre: sa,
+                    position: pos,
+                });
+            }
+            self.journal.push(OperationInverse::Supprimer(inexistant));
+        }
+        Ok(ok)
+    }
+
+    fn supprimer(&mut self, chemin: &CheminDonnees) -> Result<bool, ErreurDonnees> {
+        if let Some(sa) = self.arbre.sous_arbre(chemin) {
+            let pos = position_actuelle(self.arbre, chemin);
+            let ok = self.arbre.supprimer(chemin)?;
+            if ok {
+                self.journal.push(OperationInverse::RestaurerSousArbre {
+                    chemin: chemin.clone(),
+                    sous_arbre: sa,
+                    position: pos,
+                });
+            }
+            Ok(ok)
+        } else {
+            self.arbre.supprimer(chemin)
+        }
+    }
+
+    fn placer(&mut self, chemin: &CheminDonnees, pos: Position) -> Result<(), ErreurDonnees> {
+        if self.arbre.obtenir(chemin).is_some() {
+            let anc_pos = position_actuelle(self.arbre, chemin);
+            self.arbre.placer(chemin, pos)?;
+            if let Some(p) = anc_pos {
+                self.journal.push(OperationInverse::Placer {
+                    chemin: chemin.clone(),
+                    position: p,
+                });
+            }
+        } else {
+            let inexistant = premier_inexistant(self.arbre, chemin);
+            let sauves = autres_cas_a_sauver(self.arbre, &inexistant);
+            self.arbre.placer(chemin, pos)?;
+            for (ch, sa, pos) in sauves {
+                self.journal.push(OperationInverse::RestaurerSousArbre {
+                    chemin: ch,
+                    sous_arbre: sa,
+                    position: pos,
+                });
+            }
+            self.journal.push(OperationInverse::Supprimer(inexistant));
+        }
+        Ok(())
+    }
+
+    fn abandonner(self) {
+        for op in self.journal.into_iter().rev() {
+            op.annuler(self.arbre);
+        }
+    }
+
+    fn valider(self) {}
+}
+
 /// Applique récursivement un nœud de l'édition à l'arbre.
 fn appliquer_noeud_edition(
-    arbre: &mut ArbreDonnees,
+    arbre: &mut ArbreJournalise<'_>,
     schema: &Arc<ContexteYang>,
     noeud: &NoeudEdition,
     op_parent: Option<GenreOperation>,
@@ -613,6 +883,15 @@ fn appliquer_noeud_edition(
         }
         for (i, cle) in cles.iter().enumerate() {
             let enfant = &noeud.enfants[i];
+            let attendu = noeud
+                .chemin
+                .joindre(Etape::simple(Some(cle.module()), cle.nom()));
+            if enfant.chemin != attendu {
+                return Err(ErreurDonnees::GenreIncompatible {
+                    chemin: enfant.chemin.clone(),
+                    raison: "chemin de clé invalide".to_owned(),
+                });
+            }
             if enfant.operation.is_some() || enfant.insertion.is_some() {
                 return Err(ErreurDonnees::GenreIncompatible {
                     chemin: enfant.chemin.clone(),
@@ -770,17 +1049,6 @@ fn appliquer_noeud_edition(
                 return Err(ErreurDonnees::DonneesManquantes {
                     chemin: noeud.chemin.clone(),
                 });
-            }
-            if noeud_schema.genre() == GenreNoeud::Feuille
-                && let Some(ref attendue) = noeud.valeur
-            {
-                let val_actuelle = existant.and_then(|v| v.valeur());
-                if val_actuelle != Some(attendue) {
-                    return Err(ErreurDonnees::Conflit {
-                        chemin: noeud.chemin.clone(),
-                        raison: "operation none mais valeur modifiee".to_owned(),
-                    });
-                }
             }
             let nb_cles = if noeud_schema.genre() == GenreNoeud::Liste {
                 noeud_schema.cles().len()
@@ -1184,29 +1452,24 @@ pub fn appliquer_edition(
         return Ok(());
     }
 
-    let sauvegarde = arbre.clone();
     let schema = arbre.schema().clone();
-    let mut resultat = Ok(());
-
+    let mut journalise = ArbreJournalise::nouveau(arbre);
     let mut vus_racines = HashSet::new();
+
     for racine in &edition.racines {
         if !vus_racines.insert(&racine.chemin) {
-            resultat = Err(ErreurDonnees::ElementDuplique {
+            journalise.abandonner();
+            return Err(ErreurDonnees::ElementDuplique {
                 chemin: racine.chemin.clone(),
             });
-            break;
         }
-        if let Err(e) = appliquer_noeud_edition(arbre, &schema, racine, None, defaut) {
-            resultat = Err(e);
-            break;
+        if let Err(e) = appliquer_noeud_edition(&mut journalise, &schema, racine, None, defaut) {
+            journalise.abandonner();
+            return Err(e);
         }
     }
 
-    if let Err(err) = resultat {
-        *arbre = sauvegarde;
-        return Err(err);
-    }
-
+    journalise.valider();
     Ok(())
 }
 
@@ -1449,7 +1712,11 @@ module t-heritage {
             .ajouter(&ch_f2, None, Some(Valeur::Uint32(42)), None)
             .unwrap();
         let res = appliquer_edition(&mut arbre, &ed_none, OperationParDefaut::Aucune);
-        assert!(matches!(res, Err(ErreurDonnees::Conflit { .. })));
+        assert!(res.is_ok());
+        assert_eq!(
+            arbre.obtenir(&ch_f2).and_then(|v| v.valeur()),
+            Some(&Valeur::Uint32(10))
+        );
     }
 
     #[test]
@@ -1516,5 +1783,37 @@ module t-heritage {
             err_cle_m,
             Err(ErreurDonnees::ClesManquantes { .. })
         ));
+    }
+
+    #[test]
+    fn test_atomicite_journal_annulation_echec_au_milieu() {
+        let c = ctx_test();
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&c));
+        let ch_f1 = CheminDonnees::analyser("/t-heritage:racine/f1").unwrap();
+        arbre.definir_texte(&ch_f1, "original").unwrap();
+        let copie_avant = arbre.clone();
+
+        // Édition avec:
+        // 1. merge de racine/f1 vers "modifie"
+        // 2. delete d'une règle inexistante (échoue avec DonneesManquantes)
+        let mut ed = Edition::nouvelle(Arc::clone(&c));
+        ed.ajouter(
+            &ch_f1,
+            Some(GenreOperation::Fusion),
+            Some(Valeur::Chaine("modifie".to_owned())),
+            None,
+        )
+        .unwrap();
+        let ch_r = CheminDonnees::analyser("/t-heritage:racine/regle[seq='999']").unwrap();
+        ed.ajouter(&ch_r, Some(GenreOperation::Effacement), None, None)
+            .unwrap();
+
+        let res = appliquer_edition(&mut arbre, &ed, OperationParDefaut::Fusion);
+        assert!(matches!(res, Err(ErreurDonnees::DonneesManquantes { .. })));
+        assert_eq!(arbre, copie_avant);
+        assert_eq!(
+            arbre.obtenir(&ch_f1).and_then(|v| v.valeur()),
+            Some(&Valeur::Chaine("original".to_owned()))
+        );
     }
 }

@@ -10,7 +10,6 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use nos_data::arbre::{ArbreDonnees, Position};
 use nos_data::chemin::CheminDonnees;
 use nos_data::diff::{appliquer, diff};
-use nos_data::erreurs::ErreurDonnees;
 use nos_data::valeur::Valeur;
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
 use std::hint::black_box;
@@ -35,112 +34,129 @@ module b-diff {
 }
 "#;
 
-fn bench_ctx() -> Arc<ContexteYang> {
-    let builder = ConstructeurContexte::nouveau();
-    if let Ok(b) = builder.ajouter_module_texte(YANG_BENCH, FormatSource::Yang)
-        && let Ok(ctx) = b.compiler()
-    {
-        return Arc::new(ctx);
-    }
-    match ConstructeurContexte::nouveau().compiler() {
-        Ok(c) => Arc::new(c),
-        Err(_) => std::process::abort(),
+fn ok_ou_panique<T, E: std::fmt::Display>(res: Result<T, E>, msg: &str) -> T {
+    match res {
+        Ok(v) => v,
+        Err(e) => panic!("{msg}: {e}"),
     }
 }
 
+fn bench_ctx() -> Arc<ContexteYang> {
+    let builder = ok_ou_panique(
+        ConstructeurContexte::nouveau().ajouter_module_texte(YANG_BENCH, FormatSource::Yang),
+        "chargement du modèle YANG de banc",
+    );
+    let ctx = ok_ou_panique(
+        builder.compiler(),
+        "compilation du contexte YANG pour le banc",
+    );
+    Arc::new(ctx)
+}
+
 /// Prépare deux arbres de 50 000 feuilles (25 000 items x 2 feuilles : id + val).
-/// Si `modifier_1pc` est vrai, 250 items ont leur feuille `val` modifiée (1 % des 25 000 feuilles val).
-fn preparer_arbres_50k(modifier_1pc: bool) -> Result<(ArbreDonnees, ArbreDonnees), ErreurDonnees> {
+/// Si `modifier_1pc` est vrai, 500 items ont leur feuille `val` modifiée (1 % des 50 000 feuilles).
+fn preparer_arbres_50k(modifier_1pc: bool) -> (ArbreDonnees, ArbreDonnees) {
     let ctx = bench_ctx();
     let mut a = ArbreDonnees::nouveau(ctx);
 
     // 25 000 items * 2 feuilles (id, val) = 50 000 feuilles
     for i in 0..25_000u32 {
-        if let Ok(ch_id) = CheminDonnees::analyser(&format!("/b-diff:racine/item[id='{i}']/val")) {
-            a.definir_feuille(&ch_id, Valeur::Uint32(i))?;
-        }
+        let ch_id = ok_ou_panique(
+            CheminDonnees::analyser(&format!("/b-diff:racine/item[id='{i}']/val")),
+            "chemin valide",
+        );
+        ok_ou_panique(
+            a.definir_feuille(&ch_id, Valeur::Uint32(i)),
+            "définition de feuille dans l'arbre",
+        );
     }
 
     let mut b = a.clone();
     if modifier_1pc {
-        // Modifier 1 % des feuilles val (250 feuilles)
-        for i in 0..250u32 {
-            if let Ok(ch_val) =
-                CheminDonnees::analyser(&format!("/b-diff:racine/item[id='{i}']/val"))
-            {
-                b.definir_feuille(&ch_val, Valeur::Uint32(i + 1_000_000))?;
-            }
+        // Modifier 1 % des 50 000 feuilles = 500 feuilles
+        for i in 0..500u32 {
+            let ch_val = ok_ou_panique(
+                CheminDonnees::analyser(&format!("/b-diff:racine/item[id='{i}']/val")),
+                "chemin valide",
+            );
+            ok_ou_panique(
+                b.definir_feuille(&ch_val, Valeur::Uint32(i + 1_000_000)),
+                "modification de feuille",
+            );
         }
     }
 
-    Ok((a, b))
+    (a, b)
 }
 
 /// Prépare deux arbres avec une liste utilisateur de 10 000 entrées, dont 10 déplacées.
-fn preparer_arbres_user_10k() -> Result<(ArbreDonnees, ArbreDonnees), ErreurDonnees> {
+fn preparer_arbres_user_10k() -> (ArbreDonnees, ArbreDonnees) {
     let ctx = bench_ctx();
     let mut a = ArbreDonnees::nouveau(ctx);
 
     for i in 0..10_000u32 {
-        if let Ok(ch) = CheminDonnees::analyser(&format!("/b-diff:racine/regle[seq='{i}']")) {
-            a.placer(&ch, Position::Dernier)?;
-        }
+        let ch = ok_ou_panique(
+            CheminDonnees::analyser(&format!("/b-diff:racine/regle[seq='{i}']")),
+            "chemin de règle valide",
+        );
+        ok_ou_panique(
+            a.placer(&ch, Position::Dernier),
+            "placement en dernier dans la liste",
+        );
     }
 
     let mut b = a.clone();
     // 10 déplacements vers la tête
     for i in 0..10u32 {
         let seq = 5000 + i * 100;
-        if let Ok(ch) = CheminDonnees::analyser(&format!("/b-diff:racine/regle[seq='{seq}']")) {
-            b.placer(&ch, Position::Premier)?;
-        }
+        let ch = ok_ou_panique(
+            CheminDonnees::analyser(&format!("/b-diff:racine/regle[seq='{seq}']")),
+            "chemin de déplacement valide",
+        );
+        ok_ou_panique(b.placer(&ch, Position::Premier), "déplacement en premier");
     }
 
-    Ok((a, b))
+    (a, b)
 }
 
 fn identiques_50k(c: &mut Criterion) {
-    let (a, b) = match preparer_arbres_50k(false) {
-        Ok(p) => p,
-        Err(_) => return,
-    };
+    let (a, b) = preparer_arbres_50k(false);
     c.bench_function("identiques_50k", |bencher| {
         bencher.iter(|| {
-            if let Ok(d) = diff(black_box(&a), black_box(&b)) {
-                black_box(d);
-            }
+            let d = ok_ou_panique(
+                diff(black_box(&a), black_box(&b)),
+                "diff de configs identiques",
+            );
+            black_box(d);
         });
     });
 }
 
 fn modifie_1pc_50k(c: &mut Criterion) {
-    let (a, b) = match preparer_arbres_50k(true) {
-        Ok(p) => p,
-        Err(_) => return,
-    };
+    let (a, b) = preparer_arbres_50k(true);
     c.bench_function("modifie_1pc_50k", |bencher| {
         bencher.iter(|| {
-            if let Ok(d) = diff(black_box(&a), black_box(&b)) {
-                black_box(d);
-            }
+            let d = ok_ou_panique(
+                diff(black_box(&a), black_box(&b)),
+                "diff de configs modifiées de 1%",
+            );
+            black_box(d);
         });
     });
 }
 
 fn appliquer_50k(c: &mut Criterion) {
-    let (a, b) = match preparer_arbres_50k(true) {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    let d = match diff(&a, &b) {
-        Ok(diff) => diff,
-        Err(_) => return,
-    };
+    let (a, b) = preparer_arbres_50k(true);
+    let d = ok_ou_panique(diff(&a, &b), "calcul du diff de 1%");
     c.bench_function("appliquer_50k", |bencher| {
         bencher.iter_batched(
             || a.clone(),
             |mut arbre| {
-                let _ = appliquer(&mut arbre, black_box(&d));
+                ok_ou_panique(
+                    appliquer(&mut arbre, black_box(&d)),
+                    "appliquer doit rendre Ok",
+                );
+                debug_assert_eq!(&arbre, &b, "l'application du diff doit donner b");
             },
             BatchSize::SmallInput,
         );
@@ -148,15 +164,14 @@ fn appliquer_50k(c: &mut Criterion) {
 }
 
 fn ordre_utilisateur_10k(c: &mut Criterion) {
-    let (a, b) = match preparer_arbres_user_10k() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
+    let (a, b) = preparer_arbres_user_10k();
     c.bench_function("ordre_utilisateur_10k", |bencher| {
         bencher.iter(|| {
-            if let Ok(d) = diff(black_box(&a), black_box(&b)) {
-                black_box(d);
-            }
+            let d = ok_ou_panique(
+                diff(black_box(&a), black_box(&b)),
+                "diff sur liste utilisateur",
+            );
+            black_box(d);
         });
     });
 }
