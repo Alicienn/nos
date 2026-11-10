@@ -10,8 +10,20 @@
 //! `Valeur::depuis_lexical(n, &v.canonique()) == Ok(v)`. Cela vaut pour tous les types, dont :
 //! `union` (le même membre est retenu : `conforme_a` refuse une valeur dont la variante n'est pas
 //! celle que M1 retient pour sa forme canonique), `decimal64` (même `mantisse` et même `chiffres`),
-//! `identityref` (`module:nom`), `instance-identifier` (chemin normalisé) et `bits` (ordre des
-//! positions). `canonique` est donc injective sur les valeurs conformes à un même nœud.
+//! `identityref` (`module:nom`), `instance-identifier` (voir la limite ci-dessous) et `bits` (ordre
+//! des positions). `canonique` est donc injective sur les valeurs conformes à un même nœud.
+//!
+//! # Limite : `instance-identifier`
+//!
+//! `NoeudSchema` ne donne pas accès au `ContexteYang`. `Valeur::depuis_lexical` ne peut donc
+//! normaliser un `instance-identifier` (clés dans l'ordre de `key`, valeurs canoniques, toutes les
+//! clés présentes) que si le chemin part du **même nœud de premier niveau** que la feuille ; sinon
+//! il garde les clés telles que M1 les a vérifiées (modules renseignés à chaque pas, rien de plus).
+//! La normalisation complète se fait à l'écriture dans un arbre, qui a le contexte :
+//! `ArbreDonnees::definir_texte` normalise, `definir_feuille` et `definir_defaut` refusent
+//! (`ValeurInvalide`) une valeur qui n'est pas déjà normalisée. Hors de l'arbre, deux
+//! `instance-identifier` équivalents vers un autre nœud de premier niveau peuvent donc être
+//! différents pour `==`.
 //!
 //! # Choix de la variante
 //!
@@ -93,7 +105,8 @@ pub enum Valeur {
     Identityref(Identite),
     /// `empty`.
     Vide,
-    /// `instance-identifier` : chemin normalisé (noms de modules comme préfixes).
+    /// `instance-identifier` : chemin (noms de modules comme préfixes), normalisé par l'arbre à
+    /// l'écriture.
     InstanceIdentifier(CheminDonnees),
 }
 
@@ -102,8 +115,10 @@ impl Valeur {
     /// modules dans les `instance-identifier`) avec le type de la feuille `noeud`.
     ///
     /// Passe par `NoeudSchema::canoniser` : aucune règle de type n'est réimplémentée ici. Pour
-    /// `InstanceIdentifier`, le texte canonisé est ensuite analysé et normalisé par
-    /// `CheminDonnees::resoudre`.
+    /// `InstanceIdentifier`, le texte canonisé est ensuite analysé, puis normalisé **seulement si**
+    /// le chemin part du même nœud de premier niveau que la feuille (voir la limite dans la
+    /// documentation du module : sinon, clés et valeurs gardées telles que M1 les a vérifiées, et
+    /// c'est l'arbre qui normalise à l'écriture).
     ///
     /// Erreurs : `ValeurInvalide { chemin: chemin de schéma du nœud sans prédicat, valeur: texte,
     /// raison, etiquette_app: None }` quand M1 refuse la valeur (ou que le nœud n'est ni `Feuille`
@@ -514,6 +529,7 @@ module t-unite {
     leaf-list chaines { type string; ordered-by user; }
     list ordonnee { key id; ordered-by user; leaf id { type uint32; } leaf v { type string; } }
     leaf vide { type empty; }
+    list paire { key "a b"; leaf a { type uint8; } leaf b { type uint8; } }
     leaf texte { type string; }
   }
   rpc action-x { input { leaf a { type string; } } }

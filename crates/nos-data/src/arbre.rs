@@ -40,8 +40,7 @@
 //! un nœud marqué est **absent** (RFC 6243 §2.3.3, mode explicite) ; pour `==`, `diff` et
 //! `appliquer` (de `diff.rs`), il compte comme un nœud ordinaire.
 
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema, IdNoeudSchema};
@@ -276,11 +275,9 @@ impl<'a> VueNoeud<'a> {
     /// ```
     pub fn enfants(&self) -> Vec<VueNoeud<'a>> {
         self.arene
-            .noeud(self.id)
-            .enfants
-            .ids
-            .iter()
-            .filter_map(|&enfant| VueNoeud::nouvelle(self.arene, self.ctx, self.base, enfant))
+            .enfants_ids(self.id)
+            .into_iter()
+            .filter_map(|enfant| VueNoeud::nouvelle(self.arene, self.ctx, self.base, enfant))
             .collect()
     }
 
@@ -324,7 +321,8 @@ impl<'a> VueNoeud<'a> {
 pub struct ParcoursArbre<'a> {
     arene: &'a Arene,
     ctx: &'a ContexteYang,
-    pile: Vec<(Id, usize)>,
+    /// Un niveau par ancêtre : ses enfants restant à rendre, le prochain en dernier.
+    pile: Vec<Vec<Id>>,
     chemin: Vec<Etape>,
 }
 
@@ -333,26 +331,23 @@ impl<'a> Iterator for ParcoursArbre<'a> {
 
     /// Nœud suivant ; chaque nœud est rendu avant ses enfants.
     fn next(&mut self) -> Option<Self::Item> {
-        let arene = self.arene;
         loop {
-            let (parent, rang) = *self.pile.last()?;
-            match arene.fratrie(parent).ids.get(rang) {
-                Some(&enfant) => {
-                    if let Some(sommet) = self.pile.last_mut() {
-                        sommet.1 += 1;
-                    }
-                    let vue = VueNoeud::nouvelle(arene, self.ctx, &[], enfant)?;
-                    self.chemin.push(vue.etape());
-                    self.pile.push((enfant, 0));
-                    return Some((CheminDonnees::depuis_etapes(self.chemin.clone()), vue));
-                }
+            let enfant = match self.pile.last_mut()?.pop() {
+                Some(enfant) => enfant,
                 None => {
                     self.pile.pop();
-                    if parent != AUCUN {
+                    if !self.pile.is_empty() {
                         self.chemin.pop();
                     }
+                    continue;
                 }
-            }
+            };
+            let vue = VueNoeud::nouvelle(self.arene, self.ctx, &[], enfant)?;
+            self.chemin.push(vue.etape());
+            let mut fils = self.arene.enfants_ids(enfant);
+            fils.reverse();
+            self.pile.push(fils);
+            return Some((CheminDonnees::depuis_etapes(self.chemin.clone()), vue));
         }
     }
 }
@@ -386,6 +381,13 @@ impl SousArbre {
     pub fn vue(&self) -> VueNoeud<'_> {
         match self.vue_si_possible() {
             Some(vue) => vue,
+            // SÛRETÉ : `vue_si_possible` ne rend `None` que si le contexte ne connaît pas
+            // l'identifiant de schéma de la racine ou si l'arène est vide. Or un `SousArbre` n'est
+            // construit que par `ArbreDonnees::sous_arbre`, qui copie un nœud existant de l'arbre
+            // (donc d'identifiant issu de ce même contexte, partagé par `Arc` et immuable) ; le
+            // contexte ne change jamais et l'arène du sous-arbre n'est modifiée par aucune API
+            // publique. La branche est donc impossible ; la signature de `vue` n'offre pas de
+            // valeur de repli.
             None => etat_impossible(),
         }
     }
@@ -419,7 +421,7 @@ impl SousArbre {
 
     /// Identifiant du nœud racine du sous-arbre.
     fn racine_id(&self) -> Option<Id> {
-        self.arene.racine.ids.first().copied()
+        self.arene.enfants_ids(AUCUN).first().copied()
     }
 
     /// Chemin du parent du nœud racine (le prolongement des chemins des vues).
@@ -553,10 +555,9 @@ impl ArbreDonnees {
     /// ```
     pub fn racines(&self) -> Vec<VueNoeud<'_>> {
         self.arene
-            .racine
-            .ids
-            .iter()
-            .filter_map(|&id| VueNoeud::nouvelle(&self.arene, &self.schema, &[], id))
+            .enfants_ids(AUCUN)
+            .into_iter()
+            .filter_map(|id| VueNoeud::nouvelle(&self.arene, &self.schema, &[], id))
             .collect()
     }
 
@@ -569,10 +570,12 @@ impl ArbreDonnees {
     /// # }
     /// ```
     pub fn parcourir(&self) -> ParcoursArbre<'_> {
+        let mut racines = self.arene.enfants_ids(AUCUN);
+        racines.reverse();
         ParcoursArbre {
             arene: &self.arene,
             ctx: &self.schema,
-            pile: vec![(AUCUN, 0)],
+            pile: vec![racines],
             chemin: Vec::new(),
         }
     }
@@ -587,7 +590,9 @@ impl ArbreDonnees {
     ///
     /// Erreurs : résolution du chemin (`CheminInconnu`, `ClesManquantes`, `PredicatInvalide`,
     /// `ValeurInvalide`, `GenreIncompatible` si le nœud n'est ni feuille ni liste de feuilles),
-    /// `ValeurInvalide` (valeur non conforme), `PredicatInvalide` (`[.='v']` différent de la valeur),
+    /// `ValeurInvalide` (valeur non conforme, ou `instance-identifier` qui n'est pas déjà sous sa
+    /// forme normalisée ou dont le chemin ne se résout pas), `PredicatInvalide` (`[.='v']`
+    /// différent de la valeur),
     /// `CleImmuable` (le chemin désigne la feuille clé d'une entrée, par exemple
     /// `/interface[nom='eth0']/nom`, avec une valeur différente de celle du prédicat). Atomique.
     ///
@@ -605,11 +610,14 @@ impl ArbreDonnees {
         valeur: Valeur,
     ) -> Result<(), ErreurDonnees> {
         let pas = resoudre_noeud(&self.schema, chemin)?;
-        self.arene.ecrire_feuille(&pas, valeur)
+        self.arene.ecrire_feuille(&self.schema, &pas, valeur)
     }
 
     /// Comme `definir_feuille`, avec la valeur lue par `Valeur::depuis_lexical` d'après le type de
-    /// la feuille désignée. Erreur `ValeurInvalide` avec `chemin` = chemin de l'instance.
+    /// la feuille désignée. Erreur `ValeurInvalide` avec `chemin` = chemin de l'instance. Un
+    /// `instance-identifier` est **normalisé** contre le schéma complet de l'arbre
+    /// (`CheminDonnees::resoudre` : clés dans l'ordre de `key`, valeurs canoniques, clés
+    /// manquantes refusées), quel que soit le nœud de premier niveau visé.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::arbre::ArbreDonnees) -> Result<(), nos_data::erreurs::ErreurDonnees> {
@@ -625,9 +633,11 @@ impl ArbreDonnees {
         let pas = resoudre_noeud(&self.schema, chemin)?;
         verifier_feuille(&pas)?;
         let noeud = pas.last().map(|p| p.noeud).ok_or_else(racine_non_noeud)?;
-        let valeur =
-            Valeur::depuis_lexical(noeud, texte).map_err(|e| avec_chemin(e, chemin_de(&pas)))?;
-        self.arene.ecrire_feuille(&pas, valeur)
+        let chemin_feuille = chemin_de(&pas);
+        let valeur = Valeur::depuis_lexical(noeud, texte)
+            .map_err(|e| avec_chemin(e, chemin_feuille.clone()))?;
+        let valeur = valeur_normalisee(&self.schema, valeur, &chemin_feuille)?;
+        self.arene.ecrire_feuille(&self.schema, &pas, valeur)
     }
 
     /// Crée le nœud sans valeur désigné par `chemin` : conteneur **avec** `presence`, entrée de
@@ -714,7 +724,19 @@ impl ArbreDonnees {
             return None;
         }
         let mut arene = Arene::default();
-        arene.importer(&self.arene, *ids.last()?, AUCUN, 0, None, Selection::Tout);
+        let dernier = pas.last()?;
+        arene.importer(
+            &self.arene,
+            *ids.last()?,
+            AUCUN,
+            (
+                ordre_de(dernier.noeud),
+                genre_de(dernier.noeud),
+                &dernier.cles,
+            ),
+            Place::Tri,
+            Selection::Tout,
+        );
         Some(SousArbre {
             schema: Arc::clone(&self.schema),
             arene,
@@ -727,7 +749,8 @@ impl ArbreDonnees {
     /// nouvelle est ajoutée en dernier. Applique I3 et I4. Les marques « défaut » du sous-arbre sont
     /// conservées.
     ///
-    /// Erreurs : résolution du chemin ; `SchemaDifferent` si les empreintes diffèrent ;
+    /// Erreurs : `SchemaDifferent` si les empreintes diffèrent (contrôlé avant tout le reste) ;
+    /// résolution du chemin ;
     /// `PredicatInvalide` si le dernier pas de `chemin` n'est pas celui du sous-arbre (même module,
     /// même nom, mêmes clés) ; `GenreIncompatible` pour la racine. Atomique.
     ///
@@ -743,14 +766,14 @@ impl ArbreDonnees {
         chemin: &CheminDonnees,
         sous_arbre: SousArbre,
     ) -> Result<(), ErreurDonnees> {
-        let pas = resoudre_noeud(&self.schema, chemin)?;
-        let chemin = chemin_de(&pas);
         if sous_arbre.schema.empreinte() != self.schema.empreinte() {
             return Err(ErreurDonnees::SchemaDifferent {
                 attendu: self.schema.empreinte(),
                 trouve: sous_arbre.schema.empreinte(),
             });
         }
+        let pas = resoudre_noeud(&self.schema, chemin)?;
+        let chemin = chemin_de(&pas);
         let (dernier, ancetres) = pas.split_last().ok_or_else(racine_non_noeud)?;
         let racine = sous_arbre.racine_id();
         let etape_sous = sous_arbre.vue_si_possible().map(|v| v.etape());
@@ -814,12 +837,7 @@ impl ArbreDonnees {
             ancetres: &ancetres,
         };
         let mut arene = Arene::default();
-        arene.importer_enfants(
-            &self.arene,
-            &self.arene.racine,
-            AUCUN,
-            Selection::Filtre(&filtre),
-        );
+        arene.importer_enfants(&self.arene, AUCUN, AUCUN, Selection::Filtre(&filtre));
         ArbreDonnees {
             schema: Arc::clone(&self.schema),
             arene,
@@ -836,7 +854,10 @@ impl ArbreDonnees {
     ///
     /// Erreurs : résolution du chemin ; `ValeurInvalide` si `valeur` n'est pas un défaut effectif
     /// (ou pas conforme) ; `GenreIncompatible` pour un nœud qui n'est ni feuille ni liste de
-    /// feuilles ; `DonneesExistantes`. Atomique.
+    /// feuilles ; `DonneesExistantes` ; `CasMultiples` (un autre cas du même choix est présent : rien
+    /// n'est effacé) ; `PredicatInvalide` (le prédicat `[.='v']` d'une liste de feuilles diffère de
+    /// la valeur). Une valeur `instance-identifier` doit être déjà normalisée (`ValeurInvalide`
+    /// sinon). Atomique.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::arbre::ArbreDonnees) -> Result<(), nos_data::erreurs::ErreurDonnees> {
@@ -853,7 +874,7 @@ impl ArbreDonnees {
         valeur: Valeur,
     ) -> Result<(), ErreurDonnees> {
         let pas = resoudre_noeud(&self.schema, chemin)?;
-        self.arene.definir_defaut_chemin(&pas, valeur)
+        self.arene.definir_defaut_chemin(&self.schema, &pas, valeur)
     }
 
     /// Retire la marque « défaut » du nœud (il devient explicite). Rend `true` si une marque a été
@@ -884,12 +905,7 @@ impl PartialEq for ArbreDonnees {
     fn eq(&self, autre: &ArbreDonnees) -> bool {
         self.empreinte_schema() == autre.empreinte_schema()
             && self.arene.vivants == autre.arene.vivants
-            && fratries_egales(
-                &self.arene,
-                &self.arene.racine,
-                &autre.arene,
-                &autre.arene.racine,
-            )
+            && enfants_egaux(&self.arene, AUCUN, &autre.arene, AUCUN)
     }
 }
 
@@ -898,40 +914,87 @@ impl Eq for ArbreDonnees {}
 // ---------------------------------------------------------------------------------------------
 // Représentation interne
 //
-// Les nœuds vivent dans une arène (`Vec<Noeud>`) adressée par index ; chaque nœud garde la liste
-// ordonnée (I5) de ses enfants dans une `Fratrie`. Les enfants d'un nœud sont triés par
-// `ordre` (clés d'abord, dans l'ordre de `key`, puis le rang du nœud de schéma, qui suit
-// `enfants_donnees`) ; à l'intérieur d'un même nœud de schéma, les entrées d'une liste `ordered-by
-// system` sont triées par valeurs de clés, celles d'une liste `ordered-by user` suivent l'ordre de
-// l'utilisateur. Les entrées `ordered-by user` sont de plus indexées par une table de hachage de la
-// fratrie, qui donne la recherche en temps constant.
+// Les nœuds vivent dans une arène (`Vec<Noeud>`) adressée par index. Les enfants d'un nœud sont
+// rangés en groupes, un par nœud de schéma, triés par `ordre` (clés d'abord, dans l'ordre de `key`,
+// puis le rang du nœud de schéma, qui suit `enfants_donnees`) : I5. Un groupe est
+// - `Un` : un conteneur ou une feuille (au plus une instance) ;
+// - `Systeme` : une liste ou liste de feuilles `ordered-by system`, dans un `BTreeMap` trié par
+//   valeurs d'identification (clé par clé, ordre de `Valeur`) ;
+// - `Utilisateur` : une liste `ordered-by user`, chaînée (`prec` / `suiv` dans chaque nœud) avec une
+//   table de hachage valeurs d'identification vers nœud.
 //
-// Complexités : recherche d'un enfant O(log largeur) (système) ou O(1) (utilisateur) ; insertion et
-// suppression O(largeur) pour le décalage du vecteur (un `memmove` d'index) ; `taille` O(1)
-// (compteur) ; `clone` et `==` O(n). Un nœud supprimé libère son emplacement, réutilisé ensuite.
+// Complexités (la « largeur » est celle des données) : recherche, insertion et suppression d'une
+// entrée en O(log largeur) pour une liste système, en O(1) pour une liste utilisateur (y compris
+// `placer` avant, après, en tête ou en queue) ; chaque pas d'un chemin ajoute une recherche binaire
+// dans les groupes du nœud (au plus la largeur du *schéma* de ce nœud, un petit nombre). `taille`
+// O(1) (compteur) ; `clone`, `==` et `parcourir` O(n). Un nœud supprimé libère son emplacement,
+// réutilisé ensuite.
 // ---------------------------------------------------------------------------------------------
 
 /// Index d'un nœud dans l'arène.
 type Id = usize;
 
-/// Parent des nœuds de premier niveau.
+/// Parent des nœuds de premier niveau ; « pas de voisin » dans la chaîne d'une liste utilisateur.
 const AUCUN: Id = usize::MAX;
 
 /// Les `ordre` inférieurs sont les clés d'une liste (leur valeur est le rang dans `key`).
 const LIMITE_CLES: u64 = 1 << 32;
 
-/// Clé de la table des entrées `ordered-by user` : rang du nœud de schéma et valeurs d'identification.
-type CleIndex = (u32, Vec<Valeur>);
+/// Façon de ranger les instances d'un nœud de schéma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Genre {
+    Un,
+    Systeme,
+    Utilisateur,
+}
 
-/// Table des entrées `ordered-by user` d'une fratrie (rangée dans un `Box` pour garder `Noeud` petit).
-#[derive(Debug, Clone, Default)]
-struct Index(HashMap<CleIndex, Id>);
+/// Où placer une nouvelle instance dans un groupe `Utilisateur` (sans effet pour les autres).
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    /// En queue pour une liste utilisateur ; sans importance sinon.
+    Tri,
+    Premier,
+    Dernier,
+    Avant(Id),
+    Apres(Id),
+}
 
-/// Enfants d'un nœud (ou nœuds de premier niveau), dans l'ordre I5.
+/// Chaîne d'une liste `ordered-by user`.
+#[derive(Debug, Clone)]
+struct ListeUtilisateur {
+    tete: Id,
+    queue: Id,
+    index: HashMap<Vec<Valeur>, Id>,
+}
+
+#[derive(Debug, Clone)]
+enum Groupe {
+    Un(Id),
+    Systeme(BTreeMap<Vec<Valeur>, Id>),
+    Utilisateur(Box<ListeUtilisateur>),
+}
+
+/// Enfants d'un nœud (ou nœuds de premier niveau), groupés par `ordre`.
 #[derive(Debug, Clone, Default)]
 struct Fratrie {
-    ids: Vec<Id>,
-    index: Option<Box<Index>>,
+    groupes: Vec<(u64, Groupe)>,
+}
+
+impl Fratrie {
+    fn rang(&self, ordre: u64) -> Result<usize, usize> {
+        self.groupes.binary_search_by_key(&ordre, |(o, _)| *o)
+    }
+
+    fn groupe(&self, ordre: u64) -> Option<&Groupe> {
+        self.rang(ordre)
+            .ok()
+            .and_then(|r| self.groupes.get(r))
+            .map(|(_, g)| g)
+    }
+
+    fn est_vide(&self) -> bool {
+        self.groupes.is_empty()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -941,6 +1004,9 @@ struct Noeud {
     ordre: u64,
     defaut: bool,
     valeur: Option<Valeur>,
+    /// Voisins dans la chaîne d'une liste `ordered-by user` (`AUCUN` ailleurs).
+    prec: Id,
+    suiv: Id,
     enfants: Fratrie,
 }
 
@@ -967,8 +1033,6 @@ struct Filtre<'a> {
 }
 
 /// Branche qui ne peut pas être atteinte : un nœud de l'arène dont le schéma est inconnu du contexte.
-/// Les identifiants viennent tous du contexte de l'arbre, donc ce cas n'arrive pas ; la signature
-/// infaillible de `SousArbre::vue` ne laisse pas d'autre issue.
 fn etat_impossible() -> ! {
     unreachable!("identifiant de schéma inconnu du contexte de l'arbre")
 }
@@ -1017,14 +1081,18 @@ fn ordre_de(noeud: NoeudSchema<'_>) -> u64 {
     }
 }
 
-fn cle_index(noeud: NoeudSchema<'_>, cles: &[Valeur]) -> Option<CleIndex> {
-    noeud
-        .ordonne_par_utilisateur()
-        .then(|| (noeud.id().rang(), cles.to_vec()))
-}
-
 fn est_liste(noeud: NoeudSchema<'_>) -> bool {
     matches!(noeud.genre(), GenreNoeud::Liste | GenreNoeud::ListeFeuilles)
+}
+
+fn genre_de(noeud: NoeudSchema<'_>) -> Genre {
+    if !est_liste(noeud) {
+        Genre::Un
+    } else if noeud.ordonne_par_utilisateur() {
+        Genre::Utilisateur
+    } else {
+        Genre::Systeme
+    }
 }
 
 /// Les nœuds de données des cas **autres** que celui qui contient `noeud`, pour tous les choix qui
@@ -1072,6 +1140,62 @@ fn verifier_feuille(pas: &[PasResolu<'_>]) -> Result<(), ErreurDonnees> {
             raison: "ce nœud ne porte pas de valeur".to_owned(),
         })
     }
+}
+
+/// Résout un `instance-identifier` contre le schéma complet (celui de l'arbre) : rend sa forme
+/// normalisée (clés dans l'ordre de `key`, valeurs canoniques, toutes les clés présentes).
+fn normaliser_instance(
+    schema: &ContexteYang,
+    chemin: &CheminDonnees,
+    valeur: &Valeur,
+    chemin_feuille: &CheminDonnees,
+) -> Result<CheminDonnees, ErreurDonnees> {
+    chemin
+        .resoudre(schema)
+        .map(|(normalise, _)| normalise)
+        .map_err(|e| ErreurDonnees::ValeurInvalide {
+            chemin: chemin_feuille.clone(),
+            valeur: valeur.canonique(),
+            raison: format!("instance-identifier invalide : {e}"),
+            etiquette_app: None,
+        })
+}
+
+/// `definir_texte` : un `instance-identifier` est normalisé contre le schéma complet.
+fn valeur_normalisee(
+    schema: &ContexteYang,
+    valeur: Valeur,
+    chemin_feuille: &CheminDonnees,
+) -> Result<Valeur, ErreurDonnees> {
+    match &valeur {
+        Valeur::InstanceIdentifier(c) => Ok(Valeur::InstanceIdentifier(normaliser_instance(
+            schema,
+            c,
+            &valeur,
+            chemin_feuille,
+        )?)),
+        _ => Ok(valeur),
+    }
+}
+
+/// `definir_feuille` et `definir_defaut` : un `instance-identifier` doit déjà être normalisé.
+fn verifier_instance(
+    schema: &ContexteYang,
+    valeur: &Valeur,
+    chemin_feuille: &CheminDonnees,
+) -> Result<(), ErreurDonnees> {
+    if let Valeur::InstanceIdentifier(c) = valeur {
+        let normalise = normaliser_instance(schema, c, valeur, chemin_feuille)?;
+        if normalise != *c {
+            return Err(ErreurDonnees::ValeurInvalide {
+                chemin: chemin_feuille.clone(),
+                valeur: valeur.canonique(),
+                raison: format!("instance-identifier non normalisé (forme attendue : {normalise})"),
+                etiquette_app: None,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Valeurs d'identification de la référence d'un `Position::Avant` ou `Position::Apres`.
@@ -1145,20 +1269,15 @@ fn decider<'a>(source: &Arene, selection: Selection<'a>, enfant: Id) -> Option<S
     }
 }
 
-fn fratries_egales(a: &Arene, fa: &Fratrie, b: &Arene, fb: &Fratrie) -> bool {
-    fa.ids.len() == fb.ids.len()
-        && fa
-            .ids
-            .iter()
-            .zip(&fb.ids)
-            .all(|(&x, &y)| noeuds_egaux(a, x, b, y))
-}
-
 fn noeuds_egaux(a: &Arene, x: Id, b: &Arene, y: Id) -> bool {
     let (nx, ny) = (a.noeud(x), b.noeud(y));
-    nx.schema == ny.schema
-        && nx.valeur == ny.valeur
-        && fratries_egales(a, &nx.enfants, b, &ny.enfants)
+    nx.schema == ny.schema && nx.valeur == ny.valeur && enfants_egaux(a, x, b, y)
+}
+
+/// Mêmes enfants, dans le même ordre, deux à deux égaux.
+fn enfants_egaux(a: &Arene, x: Id, b: &Arene, y: Id) -> bool {
+    let (ex, ey) = (a.enfants_ids(x), b.enfants_ids(y));
+    ex.len() == ey.len() && ex.iter().zip(&ey).all(|(&i, &j)| noeuds_egaux(a, i, b, j))
 }
 
 impl Arene {
@@ -1187,103 +1306,52 @@ impl Arene {
         }
     }
 
-    /// Valeurs des clés d'une entrée de liste (ses premiers enfants), dans l'ordre de `key`.
+    /// Les enfants du parent (`AUCUN` : les nœuds de premier niveau) dans l'ordre I5.
+    fn enfants_ids(&self, parent: Id) -> Vec<Id> {
+        let mut ids = Vec::new();
+        for (_, groupe) in &self.fratrie(parent).groupes {
+            match groupe {
+                Groupe::Un(id) => ids.push(*id),
+                Groupe::Systeme(table) => ids.extend(table.values().copied()),
+                Groupe::Utilisateur(liste) => {
+                    let mut courant = liste.tete;
+                    while courant != AUCUN {
+                        ids.push(courant);
+                        courant = self.noeud(courant).suiv;
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// Valeurs des clés d'une entrée de liste (ses premiers groupes), dans l'ordre de `key`.
     fn valeurs_des_cles(&self, entree: Id) -> impl Iterator<Item = &Valeur> {
         self.noeud(entree)
             .enfants
-            .ids
+            .groupes
             .iter()
-            .map(|&id| self.noeud(id))
-            .take_while(|enfant| enfant.ordre < LIMITE_CLES)
-            .filter_map(|enfant| enfant.valeur.as_ref())
-    }
-
-    /// Bornes `[début, fin)` du groupe des enfants d'`ordre` donné dans la fratrie du parent.
-    fn groupe(&self, parent: Id, ordre: u64) -> (usize, usize) {
-        let ids = &self.fratrie(parent).ids;
-        let debut = ids.partition_point(|&id| self.noeud(id).ordre < ordre);
-        let longueur = ids[debut..].partition_point(|&id| self.noeud(id).ordre == ordre);
-        (debut, debut + longueur)
-    }
-
-    /// Compare les valeurs d'identification de l'entrée `entree` à `cles`.
-    fn comparer(&self, entree: Id, cles: &[Valeur], liste_de_feuilles: bool) -> Ordering {
-        let noeud = self.noeud(entree);
-        let ids = &noeud.enfants.ids;
-        cles.iter()
-            .enumerate()
-            .map(|(i, cible)| {
-                let propre = if liste_de_feuilles {
-                    noeud.valeur.as_ref()
-                } else {
-                    ids.get(i).and_then(|&id| self.noeud(id).valeur.as_ref())
-                };
-                propre.map_or(Ordering::Less, |valeur| valeur.cmp(cible))
+            .take_while(|(ordre, _)| *ordre < LIMITE_CLES)
+            .filter_map(|(_, groupe)| match groupe {
+                Groupe::Un(id) => self.noeud(*id).valeur.as_ref(),
+                _ => None,
             })
-            .find(|ordre| ordre.is_ne())
-            .unwrap_or(Ordering::Equal)
+    }
+
+    /// Valeurs d'identification d'une entrée : celles de ses clés, ou sa valeur (liste de feuilles).
+    fn cles_de(&self, entree: Id) -> Vec<Valeur> {
+        match &self.noeud(entree).valeur {
+            Some(valeur) => vec![valeur.clone()],
+            None => self.valeurs_des_cles(entree).cloned().collect(),
+        }
     }
 
     /// L'enfant du parent qui correspond au nœud de schéma et aux valeurs d'identification.
     fn chercher(&self, parent: Id, noeud: NoeudSchema<'_>, cles: &[Valeur]) -> Option<Id> {
-        let (debut, fin) = self.groupe(parent, ordre_de(noeud));
-        let fratrie = self.fratrie(parent);
-        if !est_liste(noeud) {
-            return fratrie.ids[debut..fin].first().copied();
-        }
-        if noeud.ordonne_par_utilisateur() {
-            return fratrie
-                .index
-                .as_ref()?
-                .0
-                .get(&(noeud.id().rang(), cles.to_vec()))
-                .copied();
-        }
-        let feuilles = noeud.genre() == GenreNoeud::ListeFeuilles;
-        let groupe = &fratrie.ids[debut..fin];
-        let rang = groupe
-            .binary_search_by(|&id| self.comparer(id, cles, feuilles))
-            .ok()?;
-        groupe.get(rang).copied()
-    }
-
-    /// Position, dans la fratrie du parent, de l'enfant `id` déjà trouvé par `chercher`.
-    fn position(
-        &self,
-        parent: Id,
-        noeud: NoeudSchema<'_>,
-        cles: &[Valeur],
-        id: Id,
-    ) -> Option<usize> {
-        let (debut, fin) = self.groupe(parent, ordre_de(noeud));
-        let groupe = &self.fratrie(parent).ids[debut..fin];
-        if est_liste(noeud) && !noeud.ordonne_par_utilisateur() {
-            let feuilles = noeud.genre() == GenreNoeud::ListeFeuilles;
-            let rang = groupe
-                .binary_search_by(|&autre| self.comparer(autre, cles, feuilles))
-                .ok()?;
-            Some(debut + rang)
-        } else {
-            groupe
-                .iter()
-                .position(|&autre| autre == id)
-                .map(|rang| debut + rang)
-        }
-    }
-
-    /// Position d'insertion d'un nouvel enfant : triée pour une liste `ordered-by system`, en fin de
-    /// groupe pour une liste `ordered-by user`.
-    fn emplacement(&self, parent: Id, noeud: NoeudSchema<'_>, cles: &[Valeur]) -> usize {
-        let (debut, fin) = self.groupe(parent, ordre_de(noeud));
-        if est_liste(noeud) && !noeud.ordonne_par_utilisateur() {
-            let feuilles = noeud.genre() == GenreNoeud::ListeFeuilles;
-            let groupe = &self.fratrie(parent).ids[debut..fin];
-            debut
-                + groupe.partition_point(|&id| self.comparer(id, cles, feuilles) == Ordering::Less)
-        } else if est_liste(noeud) {
-            fin
-        } else {
-            debut
+        match self.fratrie(parent).groupe(ordre_de(noeud))? {
+            Groupe::Un(id) => Some(*id),
+            Groupe::Systeme(table) => table.get(cles).copied(),
+            Groupe::Utilisateur(liste) => liste.index.get(cles).copied(),
         }
     }
 
@@ -1314,20 +1382,118 @@ impl Arene {
         }
     }
 
-    fn inserer(&mut self, parent: Id, position: usize, id: Id, cle: Option<CleIndex>) {
-        let fratrie = self.fratrie_mut(parent);
-        fratrie.ids.insert(position, id);
-        if let Some(cle) = cle {
-            fratrie
-                .index
-                .get_or_insert_with(Box::default)
-                .0
-                .insert(cle, id);
+    /// Range le nœud `id` dans le groupe d'`ordre` donné de la fratrie du parent.
+    fn inserer(
+        &mut self,
+        parent: Id,
+        ordre: u64,
+        genre: Genre,
+        cles: &[Valeur],
+        id: Id,
+        place: Place,
+    ) {
+        let rang = match self.fratrie(parent).rang(ordre) {
+            Ok(rang) => rang,
+            Err(rang) => {
+                let groupe = match genre {
+                    Genre::Un => Groupe::Un(id),
+                    Genre::Systeme => Groupe::Systeme(BTreeMap::new()),
+                    Genre::Utilisateur => Groupe::Utilisateur(Box::new(ListeUtilisateur {
+                        tete: AUCUN,
+                        queue: AUCUN,
+                        index: HashMap::new(),
+                    })),
+                };
+                self.fratrie_mut(parent)
+                    .groupes
+                    .insert(rang, (ordre, groupe));
+                rang
+            }
+        };
+        let (tete, queue) = match self.fratrie(parent).groupes.get(rang) {
+            Some((_, Groupe::Utilisateur(liste))) => (liste.tete, liste.queue),
+            Some((_, Groupe::Systeme(_))) => {
+                if let Some((_, Groupe::Systeme(table))) =
+                    self.fratrie_mut(parent).groupes.get_mut(rang)
+                {
+                    table.insert(cles.to_vec(), id);
+                }
+                return;
+            }
+            _ => {
+                if let Some((_, groupe)) = self.fratrie_mut(parent).groupes.get_mut(rang) {
+                    *groupe = Groupe::Un(id);
+                }
+                return;
+            }
+        };
+        let (prec, suiv) = match place {
+            Place::Premier => (AUCUN, tete),
+            Place::Tri | Place::Dernier => (queue, AUCUN),
+            Place::Avant(r) => (self.noeud(r).prec, r),
+            Place::Apres(r) => (r, self.noeud(r).suiv),
+        };
+        let noeud = self.noeud_mut(id);
+        noeud.prec = prec;
+        noeud.suiv = suiv;
+        if prec != AUCUN {
+            self.noeud_mut(prec).suiv = id;
+        }
+        if suiv != AUCUN {
+            self.noeud_mut(suiv).prec = id;
+        }
+        if let Some((_, Groupe::Utilisateur(liste))) =
+            self.fratrie_mut(parent).groupes.get_mut(rang)
+        {
+            if prec == AUCUN {
+                liste.tete = id;
+            }
+            if suiv == AUCUN {
+                liste.queue = id;
+            }
+            liste.index.insert(cles.to_vec(), id);
         }
     }
 
-    /// Crée le nœud (et, pour une entrée de liste, ses feuilles clés) à `position` dans la fratrie
-    /// du parent.
+    /// Sort le nœud de la fratrie de son parent (sans le libérer) : il peut être rangé ailleurs.
+    fn detacher(&mut self, parent: Id, ordre: u64, cles: &[Valeur], id: Id) {
+        let Ok(rang) = self.fratrie(parent).rang(ordre) else {
+            return;
+        };
+        let (prec, suiv) = (self.noeud(id).prec, self.noeud(id).suiv);
+        let vide = match self.fratrie_mut(parent).groupes.get_mut(rang) {
+            Some((_, Groupe::Un(_))) => true,
+            Some((_, Groupe::Systeme(table))) => {
+                table.remove(cles);
+                table.is_empty()
+            }
+            Some((_, Groupe::Utilisateur(liste))) => {
+                liste.index.remove(cles);
+                if prec == AUCUN {
+                    liste.tete = suiv;
+                }
+                if suiv == AUCUN {
+                    liste.queue = prec;
+                }
+                liste.index.is_empty()
+            }
+            None => false,
+        };
+        if prec != AUCUN {
+            self.noeud_mut(prec).suiv = suiv;
+        }
+        if suiv != AUCUN {
+            self.noeud_mut(suiv).prec = prec;
+        }
+        let noeud = self.noeud_mut(id);
+        noeud.prec = AUCUN;
+        noeud.suiv = AUCUN;
+        if vide {
+            self.fratrie_mut(parent).groupes.remove(rang);
+        }
+    }
+
+    /// Crée le nœud (et, pour une entrée de liste, ses feuilles clés) dans la fratrie du parent.
     fn creer_noeud(
         &mut self,
         parent: Id,
@@ -1335,20 +1501,23 @@ impl Arene {
         cles: &[Valeur],
         valeur: Option<Valeur>,
         defaut: bool,
-        position: usize,
+        place: Place,
     ) -> Id {
+        let ordre = ordre_de(noeud);
         let id = self.allouer(Noeud {
             schema: noeud.id(),
             parent,
-            ordre: ordre_de(noeud),
+            ordre,
             defaut,
             valeur,
+            prec: AUCUN,
+            suiv: AUCUN,
             enfants: Fratrie::default(),
         });
-        self.inserer(parent, position, id, cle_index(noeud, cles));
+        self.inserer(parent, ordre, genre_de(noeud), cles, id, place);
         if noeud.genre() == GenreNoeud::Liste {
-            for (rang, (cle, valeur)) in noeud.cles().into_iter().zip(cles).enumerate() {
-                self.creer_noeud(id, cle, &[], Some(valeur.clone()), false, rang);
+            for (cle, valeur) in noeud.cles().into_iter().zip(cles) {
+                self.creer_noeud(id, cle, &[], Some(valeur.clone()), false, Place::Tri);
             }
         }
         id
@@ -1358,45 +1527,40 @@ impl Arene {
     fn liberer(&mut self, id: Id) {
         let mut pile = vec![id];
         while let Some(courant) = pile.pop() {
+            pile.extend(self.enfants_ids(courant));
             let noeud = self.noeud_mut(courant);
-            pile.append(&mut noeud.enfants.ids);
-            noeud.enfants.index = None;
+            noeud.enfants = Fratrie::default();
             noeud.valeur = None;
             self.libres.push(courant);
             self.vivants = self.vivants.saturating_sub(1);
         }
     }
 
-    /// Détache le nœud placé à `position` dans la fratrie du parent, puis le libère.
-    fn retirer(&mut self, parent: Id, position: usize, id: Id, cle: Option<CleIndex>) {
-        let fratrie = self.fratrie_mut(parent);
-        fratrie.ids.remove(position);
-        if let Some(cle) = cle
-            && let Some(index) = fratrie.index.as_mut()
-        {
-            index.0.remove(&cle);
-            if index.0.is_empty() {
-                fratrie.index = None;
-            }
-        }
+    /// Détache le nœud de son parent puis le libère.
+    fn retirer(&mut self, parent: Id, ordre: u64, cles: &[Valeur], id: Id) {
+        self.detacher(parent, ordre, cles, id);
         self.liberer(id);
     }
 
     /// Supprime toutes les instances du nœud de schéma sous le parent.
     fn supprimer_groupe(&mut self, parent: Id, noeud: NoeudSchema<'_>) {
-        let (debut, fin) = self.groupe(parent, ordre_de(noeud));
-        if debut == fin {
+        let Ok(rang) = self.fratrie(parent).rang(ordre_de(noeud)) else {
             return;
-        }
-        let rang = noeud.id().rang();
-        let fratrie = self.fratrie_mut(parent);
-        let retires: Vec<Id> = fratrie.ids.drain(debut..fin).collect();
-        if let Some(index) = fratrie.index.as_mut() {
-            index.0.retain(|(r, _), _| *r != rang);
-            if index.0.is_empty() {
-                fratrie.index = None;
+        };
+        let (_, groupe) = self.fratrie_mut(parent).groupes.remove(rang);
+        let retires: Vec<Id> = match groupe {
+            Groupe::Un(id) => vec![id],
+            Groupe::Systeme(table) => table.values().copied().collect(),
+            Groupe::Utilisateur(liste) => {
+                let mut ids = Vec::new();
+                let mut courant = liste.tete;
+                while courant != AUCUN {
+                    ids.push(courant);
+                    courant = self.noeud(courant).suiv;
+                }
+                ids
             }
-        }
+        };
         for id in retires {
             self.liberer(id);
         }
@@ -1410,10 +1574,9 @@ impl Arene {
     }
 
     fn autres_cas_presents(&self, parent: Id, noeud: NoeudSchema<'_>) -> bool {
-        noeuds_des_autres_cas(noeud).into_iter().any(|autre| {
-            let (debut, fin) = self.groupe(parent, ordre_de(autre));
-            debut < fin
-        })
+        noeuds_des_autres_cas(noeud)
+            .into_iter()
+            .any(|autre| self.fratrie(parent).groupe(ordre_de(autre)).is_some())
     }
 
     /// Crée, s'ils manquent, tous les nœuds des pas (conteneurs et entrées de liste) et rend le
@@ -1425,8 +1588,7 @@ impl Arene {
                 Some(id) => id,
                 None => {
                     self.ecarter_autres_cas(parent, pas.noeud);
-                    let position = self.emplacement(parent, pas.noeud, &pas.cles);
-                    self.creer_noeud(parent, pas.noeud, &pas.cles, None, false, position)
+                    self.creer_noeud(parent, pas.noeud, &pas.cles, None, false, Place::Tri)
                 }
             };
         }
@@ -1435,6 +1597,7 @@ impl Arene {
 
     fn ecrire_feuille(
         &mut self,
+        schema: &ContexteYang,
         pas: &[PasResolu<'_>],
         valeur: Valeur,
     ) -> Result<(), ErreurDonnees> {
@@ -1444,6 +1607,7 @@ impl Arene {
         valeur
             .conforme_a(dernier.noeud)
             .map_err(|e| avec_chemin(e, chemin.clone()))?;
+        verifier_instance(schema, &valeur, &chemin)?;
         if dernier.noeud.genre() == GenreNoeud::ListeFeuilles
             && dernier.cles.first() != Some(&valeur)
         {
@@ -1468,14 +1632,13 @@ impl Arene {
             }
             None => {
                 self.ecarter_autres_cas(parent, dernier.noeud);
-                let position = self.emplacement(parent, dernier.noeud, &dernier.cles);
                 self.creer_noeud(
                     parent,
                     dernier.noeud,
                     &dernier.cles,
                     Some(valeur),
                     false,
-                    position,
+                    Place::Tri,
                 );
             }
         }
@@ -1512,14 +1675,13 @@ impl Arene {
             return Ok(std::mem::replace(&mut existant.defaut, false));
         }
         self.ecarter_autres_cas(parent, dernier.noeud);
-        let position = self.emplacement(parent, dernier.noeud, &dernier.cles);
         self.creer_noeud(
             parent,
             dernier.noeud,
             &dernier.cles,
             valeur,
             false,
-            position,
+            Place::Tri,
         );
         Ok(true)
     }
@@ -1539,14 +1701,11 @@ impl Arene {
         for (rang, ((&id, pas), &parent)) in ids.iter().zip(pas).zip(&parents).enumerate().rev() {
             let ancetre_a_elaguer =
                 matches!(pas.noeud.genre(), GenreNoeud::Conteneur { presence: false })
-                    && self.noeud(id).enfants.ids.is_empty();
+                    && self.noeud(id).enfants.est_vide();
             if rang + 1 != ids.len() && !ancetre_a_elaguer {
                 break;
             }
-            let Some(position) = self.position(parent, pas.noeud, &pas.cles, id) else {
-                break;
-            };
-            self.retirer(parent, position, id, cle_index(pas.noeud, &pas.cles));
+            self.retirer(parent, ordre_de(pas.noeud), &pas.cles, id);
         }
         Ok(true)
     }
@@ -1598,49 +1757,34 @@ impl Arene {
                 });
             }
         }
+        let place = match (&position, id_reference) {
+            (Position::Premier, _) => Place::Premier,
+            (Position::Avant(_), Some(r)) => Place::Avant(r),
+            (Position::Apres(_), Some(r)) => Place::Apres(r),
+            _ => Place::Dernier,
+        };
         let parent = self.assurer(ancetres);
+        let ordre = ordre_de(noeud);
         match self.chercher(parent, noeud, &dernier.cles) {
             Some(id) => {
-                if let Some(actuelle) = self.position(parent, noeud, &dernier.cles, id) {
-                    self.fratrie_mut(parent).ids.remove(actuelle);
-                }
-                let cible = self.cible(parent, noeud, &position, id_reference);
-                self.fratrie_mut(parent).ids.insert(cible, id);
+                self.detacher(parent, ordre, &dernier.cles, id);
+                self.inserer(parent, ordre, Genre::Utilisateur, &dernier.cles, id, place);
                 self.noeud_mut(id).defaut = false;
             }
             None => {
                 self.ecarter_autres_cas(parent, noeud);
-                let cible = self.cible(parent, noeud, &position, id_reference);
                 let valeur = (noeud.genre() == GenreNoeud::ListeFeuilles)
                     .then(|| dernier.cles.first().cloned())
                     .flatten();
-                self.creer_noeud(parent, noeud, &dernier.cles, valeur, false, cible);
+                self.creer_noeud(parent, noeud, &dernier.cles, valeur, false, place);
             }
         }
         Ok(())
     }
 
-    /// Position d'insertion demandée dans la fratrie du parent.
-    fn cible(
-        &self,
-        parent: Id,
-        noeud: NoeudSchema<'_>,
-        position: &Position,
-        reference: Option<Id>,
-    ) -> usize {
-        let (debut, fin) = self.groupe(parent, ordre_de(noeud));
-        let ids = &self.fratrie(parent).ids;
-        let rang_reference = reference.and_then(|r| ids.iter().position(|&id| id == r));
-        match position {
-            Position::Premier => debut,
-            Position::Dernier => fin,
-            Position::Avant(_) => rang_reference.unwrap_or(fin),
-            Position::Apres(_) => rang_reference.map_or(fin, |rang| rang + 1),
-        }
-    }
-
     fn definir_defaut_chemin(
         &mut self,
+        schema: &ContexteYang,
         pas: &[PasResolu<'_>],
         valeur: Valeur,
     ) -> Result<(), ErreurDonnees> {
@@ -1651,6 +1795,7 @@ impl Arene {
         valeur
             .conforme_a(noeud)
             .map_err(|e| avec_chemin(e, chemin.clone()))?;
+        verifier_instance(schema, &valeur, &chemin)?;
         let est_un_defaut = noeud
             .defauts()
             .iter()
@@ -1689,13 +1834,12 @@ impl Arene {
             });
         }
         let parent = self.assurer(ancetres);
-        let position = self.emplacement(parent, noeud, &dernier.cles);
-        self.creer_noeud(parent, noeud, &dernier.cles, Some(valeur), true, position);
+        self.creer_noeud(parent, noeud, &dernier.cles, Some(valeur), true, Place::Tri);
         Ok(())
     }
 
     /// Remplace (ou crée) le nœud désigné par `dernier` (précédé de `ancetres`) par le sous-arbre
-    /// de `source` dont la racine est `racine`.
+    /// de `source` dont la racine est `racine`. Une entrée existante garde sa place.
     fn greffer_chemin(
         &mut self,
         ancetres: &[PasResolu<'_>],
@@ -1707,31 +1851,41 @@ impl Arene {
         if dernier.noeud.est_cle() {
             return;
         }
-        let cle = cle_index(dernier.noeud, &dernier.cles);
-        let position = match self.chercher(parent, dernier.noeud, &dernier.cles) {
+        let ordre = ordre_de(dernier.noeud);
+        let place = match self.chercher(parent, dernier.noeud, &dernier.cles) {
             Some(id) => {
-                let Some(position) = self.position(parent, dernier.noeud, &dernier.cles, id) else {
-                    return;
-                };
-                self.retirer(parent, position, id, cle.clone());
-                position
+                let suivant = self.noeud(id).suiv;
+                self.retirer(parent, ordre, &dernier.cles, id);
+                if suivant == AUCUN {
+                    Place::Tri
+                } else {
+                    Place::Avant(suivant)
+                }
             }
             None => {
                 self.ecarter_autres_cas(parent, dernier.noeud);
-                self.emplacement(parent, dernier.noeud, &dernier.cles)
+                Place::Tri
             }
         };
-        self.importer(source, racine, parent, position, cle, Selection::Tout);
+        self.importer(
+            source,
+            racine,
+            parent,
+            (ordre, genre_de(dernier.noeud), &dernier.cles),
+            place,
+            Selection::Tout,
+        );
     }
 
     /// Copie dans cette arène le nœud `id` de `source` et ses descendants retenus par `selection`.
+    /// `rangement` : ordre du groupe, genre et valeurs d'identification de ce nœud.
     fn importer(
         &mut self,
         source: &Arene,
         id: Id,
         parent: Id,
-        position: usize,
-        cle: Option<CleIndex>,
+        rangement: (u64, Genre, &[Valeur]),
+        place: Place,
         selection: Selection<'_>,
     ) -> Id {
         let modele = source.noeud(id);
@@ -1741,30 +1895,55 @@ impl Arene {
             ordre: modele.ordre,
             defaut: modele.defaut,
             valeur: modele.valeur.clone(),
+            prec: AUCUN,
+            suiv: AUCUN,
             enfants: Fratrie::default(),
         });
-        self.inserer(parent, position, nouveau, cle);
-        self.importer_enfants(source, &modele.enfants, nouveau, selection);
+        let (ordre, genre, cles) = rangement;
+        self.inserer(parent, ordre, genre, cles, nouveau, place);
+        self.importer_enfants(source, id, nouveau, selection);
         nouveau
     }
 
+    /// Copie les enfants de `source_parent` (`AUCUN` : les nœuds de premier niveau) retenus par
+    /// `selection` sous `parent`, dans le même ordre.
     fn importer_enfants(
         &mut self,
         source: &Arene,
-        fratrie: &Fratrie,
+        source_parent: Id,
         parent: Id,
         selection: Selection<'_>,
     ) {
-        let inverse: HashMap<Id, CleIndex> = fratrie
-            .index
-            .iter()
-            .flat_map(|index| index.0.iter().map(|(cle, &id)| (id, cle.clone())))
-            .collect();
-        for &enfant in &fratrie.ids {
-            if let Some(retenue) = decider(source, selection, enfant) {
-                let position = self.fratrie(parent).ids.len();
-                let cle = inverse.get(&enfant).cloned();
-                self.importer(source, enfant, parent, position, cle, retenue);
+        for (ordre, groupe) in &source.fratrie(source_parent).groupes {
+            let (genre, membres): (Genre, Vec<Id>) = match groupe {
+                Groupe::Un(id) => (Genre::Un, vec![*id]),
+                Groupe::Systeme(table) => (Genre::Systeme, table.values().copied().collect()),
+                Groupe::Utilisateur(liste) => {
+                    let mut ids = Vec::new();
+                    let mut courant = liste.tete;
+                    while courant != AUCUN {
+                        ids.push(courant);
+                        courant = source.noeud(courant).suiv;
+                    }
+                    (Genre::Utilisateur, ids)
+                }
+            };
+            for enfant in membres {
+                if let Some(retenue) = decider(source, selection, enfant) {
+                    let cles = if genre == Genre::Un {
+                        Vec::new()
+                    } else {
+                        source.cles_de(enfant)
+                    };
+                    self.importer(
+                        source,
+                        enfant,
+                        parent,
+                        (*ordre, genre, &cles),
+                        Place::Tri,
+                        retenue,
+                    );
+                }
             }
         }
     }
@@ -2497,5 +2676,110 @@ mod tests {
         assert!(existe(&a, &regle(49_999)));
         assert_eq!(a.supprimer(&ch(&regle(25_000))), Ok(true));
         assert!(!existe(&a, &regle(25_000)));
+    }
+
+    // exigence: RFC7950-9.13-MUST-1
+    #[test]
+    fn instance_identifier_normalise_par_l_arbre() {
+        let mut a = arbre();
+        let cible = format!("{R}/ref");
+        let canonique = |a: &ArbreDonnees| {
+            a.obtenir(&ch(&cible))
+                .and_then(|v| v.valeur().map(Valeur::canonique))
+        };
+        // Chemin vers un autre nœud de premier niveau : clés dans le désordre, valeur non canonique.
+        txt(&mut a, &cible, "/t-unite:autre/paire[b='2'][a='+1']");
+        assert_eq!(
+            canonique(&a).as_deref(),
+            Some("/t-unite:autre/paire[a='1'][b='2']")
+        );
+        let avant = a.clone();
+        // Clé manquante : refusée par la résolution.
+        assert!(matches!(
+            a.definir_texte(&ch(&cible), "/t-unite:autre/paire[a='1']"),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+        // Valeur déjà construite mais non normalisée : refusée par definir_feuille et definir_defaut.
+        let non_normalisee = Valeur::InstanceIdentifier(CheminDonnees::depuis_etapes(vec![
+            Etape::simple(Some("t-unite"), "autre"),
+            Etape::nouvelle(
+                Some("t-unite"),
+                "paire",
+                Predicat::Cles(vec![
+                    ("b".to_owned(), "2".to_owned()),
+                    ("a".to_owned(), "1".to_owned()),
+                ]),
+            ),
+        ]));
+        assert!(matches!(
+            a.definir_feuille(&ch(&cible), non_normalisee.clone()),
+            Err(ErreurDonnees::ValeurInvalide { raison, .. }) if raison.contains("normalisé")
+        ));
+        assert!(matches!(
+            a.definir_defaut(&ch(&cible), non_normalisee),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+        // Clé manquante dans une valeur construite à la main.
+        let incomplete = Valeur::InstanceIdentifier(ch("/t-unite:autre/paire[a='1']"));
+        assert!(matches!(
+            a.definir_feuille(&ch(&cible), incomplete),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+        assert_eq!(a, avant);
+        // Une valeur normalisée est acceptée.
+        let bonne = Valeur::InstanceIdentifier(ch("/t-unite:autre/paire[a='3'][b='4']"));
+        a.definir_feuille(&ch(&cible), bonne).expect("normalisée");
+        assert_eq!(
+            canonique(&a).as_deref(),
+            Some("/t-unite:autre/paire[a='3'][b='4']")
+        );
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn grandes_listes_en_desordre_et_en_tete() {
+        let debut = std::time::Instant::now();
+        let mut a = arbre();
+        // 50 000 valeurs distinctes de 0 à 50 020, dans un ordre quelconque (7919 est premier avec 50 021).
+        for n in 0..50_000u32 {
+            cree(&mut a, &format!("{R}/libres[.='{}']", (n * 7919) % 50_021));
+        }
+        let valeurs: Vec<u16> = a
+            .obtenir(&ch(R))
+            .expect("racine")
+            .enfants()
+            .iter()
+            .filter_map(|e| match e.valeur() {
+                Some(Valeur::Uint16(v)) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(valeurs.len(), 50_000);
+        assert!(valeurs.windows(2).all(|w| w[0] < w[1]));
+        // 50 000 entrées placées en tête d'une liste ordered-by user.
+        let mut b = arbre();
+        for n in 0..50_000u32 {
+            b.placer(&ch(&regle(n)), Position::Premier).expect("tête");
+        }
+        let ordre = entrees(&b, R, "regle");
+        assert_eq!(ordre.len(), 50_000);
+        assert_eq!(ordre.first().map(String::as_str), Some("49999"));
+        assert_eq!(ordre.last().map(String::as_str), Some("0"));
+        assert_eq!(b.taille(), 1 + 2 * 50_000);
+        // Suppressions au milieu des deux listes.
+        for n in (0..50_000u32).step_by(3) {
+            assert_eq!(b.supprimer(&ch(&regle(n))), Ok(true));
+            assert_eq!(
+                a.supprimer(&ch(&format!("{R}/libres[.='{}']", (n * 7919) % 50_021))),
+                Ok(true)
+            );
+        }
+        assert_eq!(a.taille(), 1 + 50_000 - 16_667);
+        assert_eq!(entrees(&b, R, "regle").len(), 50_000 - 16_667);
+        assert!(
+            debut.elapsed() < std::time::Duration::from_secs(20),
+            "trop lent : {:?}",
+            debut.elapsed()
+        );
     }
 }
