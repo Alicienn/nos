@@ -38,6 +38,7 @@
 //! - Un message d'échange dont le XML est illisible est comparé comme un texte brut (aucune
 //!   erreur, aucun `panic!`).
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -224,10 +225,32 @@ impl Compilees {
         }
     }
 
-    /// Normalise sans trier les frères (l'ordre du document est gardé).
-    fn normaliser(&self, noeud: &NoeudXml) -> NoeudXml {
+    /// Normalise sans trier les frères (l'ordre du document est gardé). Un arbre déjà
+    /// normal est emprunté, pas copié.
+    fn normaliser<'n>(&self, noeud: &'n NoeudXml) -> Cow<'n, NoeudXml> {
+        if self.est_normal(noeud) {
+            return Cow::Borrowed(noeud);
+        }
         let actifs: Vec<usize> = (0..self.ordonnees.len()).collect();
-        canoniser(noeud, self, &actifs, 0, false)
+        Cow::Owned(canoniser(noeud, self, &actifs, 0, false))
+    }
+
+    fn est_normal(&self, noeud: &NoeudXml) -> bool {
+        noeud
+            .texte
+            .as_deref()
+            .is_none_or(|t| !t.is_empty() && t.trim() == t)
+            && noeud
+                .attributs
+                .iter()
+                .all(|a| !self.attributs.contains(&a.nom))
+            && noeud.attributs.windows(2).all(|w| match w {
+                [x, y] => {
+                    (&x.espace_noms, &x.nom, &x.valeur) <= (&y.espace_noms, &y.nom, &y.valeur)
+                }
+                _ => true,
+            })
+            && noeud.enfants.iter().all(|c| self.est_normal(c))
     }
 
     fn etapes_actives(
@@ -675,34 +698,35 @@ impl<'a> Moteur<'a> {
             return;
         }
         // Clés dupliquées d'un côté ou de l'autre : appariées par rang.
+        let cles_a: Vec<Option<Cle<'_>>> = groupe.a.iter().map(|e| cle_de(e.1)).collect();
+        let cles_b: Vec<Option<Cle<'_>>> = groupe.b.iter().map(|e| cle_de(e.1)).collect();
         let mut comptes: HashMap<Cle<'_>, (usize, usize)> = HashMap::new();
-        for (_, x) in &groupe.a {
-            if let Some(cle) = cle_de(x) {
-                comptes.entry(cle).or_default().0 += 1;
-            }
+        for cle in cles_a.iter().flatten() {
+            comptes.entry(*cle).or_default().0 += 1;
         }
-        for (_, y) in &groupe.b {
-            if let Some(cle) = cle_de(y) {
-                comptes.entry(cle).or_default().1 += 1;
-            }
+        for cle in cles_b.iter().flatten() {
+            comptes.entry(*cle).or_default().1 += 1;
         }
         let unique = |cle: &Cle<'_>| comptes.get(cle).is_some_and(|&(ca, cb)| ca <= 1 && cb <= 1);
         let mut b_par_cle: HashMap<Cle<'_>, Entree<'_>> = HashMap::new();
-        for entree in &groupe.b {
-            if let Some(cle) = cle_de(entree.1).filter(|c| unique(c)) {
+        for (entree, cle) in groupe.b.iter().zip(&cles_b) {
+            if let Some(cle) = cle.filter(|c| unique(c)) {
                 b_par_cle.insert(cle, *entree);
             }
         }
         let mut utilisees: HashSet<Cle<'_>> = HashSet::new();
         let mut rangs = RangGroupes::default();
-        for entree in &groupe.a {
-            match cle_de(entree.1) {
+        for (entree, cle) in groupe.a.iter().zip(&cles_a) {
+            match *cle {
                 Some(cle) if unique(&cle) => {
-                    let predicat = Some(Predicat::Cle(cle.0.to_string(), cle.1.to_string()));
                     let autre = b_par_cle.get(&cle);
                     if autre.is_some() {
                         utilisees.insert(cle);
                     }
+                    if identiques(Some(entree), autre, paires) {
+                        continue;
+                    }
+                    let predicat = Some(Predicat::Cle(cle.0.to_string(), cle.1.to_string()));
                     self.traiter(
                         nom,
                         predicat,
@@ -716,8 +740,8 @@ impl<'a> Moteur<'a> {
                 cle => rangs.ajouter(cle, *entree, true),
             }
         }
-        for entree in &groupe.b {
-            match cle_de(entree.1) {
+        for (entree, cle) in groupe.b.iter().zip(&cles_b) {
+            match *cle {
                 Some(cle) if unique(&cle) => {
                     if !utilisees.contains(&cle) {
                         let predicat = Some(Predicat::Cle(cle.0.to_string(), cle.1.to_string()));
@@ -767,6 +791,9 @@ impl<'a> Moteur<'a> {
         match (a, b) {
             (Some(&(ia, x)), Some(&(ib, y))) => {
                 paires.push((ia, ib));
+                if x == y {
+                    return;
+                }
                 self.chemin.push(Segment {
                     nom: nom.to_string(),
                     predicat,
@@ -779,6 +806,21 @@ impl<'a> Moteur<'a> {
             (None, Some(_)) => self.avec_segment(nom, predicat, Nature::AbsentDansA),
             (None, None) => {}
         }
+    }
+}
+
+/// Enregistre la paire et dit si les deux sous-arbres sont strictement identiques.
+fn identiques(
+    a: Option<&Entree<'_>>,
+    b: Option<&Entree<'_>>,
+    paires: &mut Vec<(usize, usize)>,
+) -> bool {
+    match (a, b) {
+        (Some(&(ia, x)), Some(&(ib, y))) if x == y => {
+            paires.push((ia, ib));
+            true
+        }
+        _ => false,
     }
 }
 
@@ -1062,7 +1104,7 @@ fn messages_comparables(journal: &[MessageJournal], regles: &Compilees) -> Vec<N
         if operation_ignoree {
             continue;
         }
-        messages.push(regles.normaliser(&noeud));
+        messages.push(regles.normaliser(&noeud).into_owned());
     }
     messages
 }
@@ -1387,4 +1429,369 @@ pub enum ErreurComparaison {
         /// Description du problème.
         message: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    const EQ: &str = "sim-1";
+
+    fn xml(texte: &str) -> NoeudXml {
+        NoeudXml::analyser(texte).unwrap()
+    }
+
+    fn comparer(a: &str, b: &str) -> Vec<Difference> {
+        comparer_xml(
+            Aspect::Config,
+            EQ,
+            &xml(a),
+            &xml(b),
+            &ReglesComparaison::default(),
+        )
+    }
+
+    fn chemins(differences: &[Difference]) -> Vec<String> {
+        differences.iter().map(|d| d.chemin.clone()).collect()
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn freres_meme_premier_enfant_repli_sur_le_rang() {
+        let a = "<d><l><e><n>x</n><v>1</v></e><e><n>x</n><v>2</v></e></l></d>";
+        let b = "<d><l><e><n>x</n><v>1</v></e><e><n>x</n><v>3</v></e></l></d>";
+        let differences = comparer(a, b);
+        assert_eq!(chemins(&differences), vec!["/l/e[2]/v".to_string()]);
+        assert_eq!(
+            differences[0].nature,
+            Nature::ValeurDifferente {
+                a: "2".into(),
+                b: "3".into()
+            }
+        );
+        assert!(comparer(a, a).is_empty());
+        // Entrée en trop avec la clé dupliquée.
+        let c =
+            "<d><l><e><n>x</n><v>1</v></e><e><n>x</n><v>2</v></e><e><n>x</n><v>9</v></e></l></d>";
+        let differences = comparer(a, c);
+        assert_eq!(differences.len(), 1, "{differences:?}");
+        assert_eq!(differences[0].chemin, "/l/e[3]");
+        assert_eq!(differences[0].nature, Nature::AbsentDansA);
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn texte_vide_contre_texte_absent() {
+        assert!(comparer("<d><t></t></d>", "<d><t/></d>").is_empty());
+        assert!(comparer("<d><t>  </t></d>", "<d><t/></d>").is_empty());
+        let differences = comparer("<d><t>x</t></d>", "<d><t/></d>");
+        assert_eq!(
+            differences[0].nature,
+            Nature::ValeurDifferente {
+                a: "x".into(),
+                b: String::new()
+            }
+        );
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn attributs_et_racine() {
+        let differences = comparer(r#"<d><t k="1" j="2"/></d>"#, r#"<d><t k="2" z="3"/></d>"#);
+        let mut vus = chemins(&differences);
+        vus.sort();
+        assert_eq!(vus, vec!["/t/@j", "/t/@k", "/t/@z"]);
+        let k = differences.iter().find(|d| d.chemin == "/t/@k").unwrap();
+        assert_eq!(
+            k.nature,
+            Nature::ValeurDifferente {
+                a: "1".into(),
+                b: "2".into()
+            }
+        );
+        let j = differences.iter().find(|d| d.chemin == "/t/@j").unwrap();
+        assert_eq!(j.nature, Nature::AbsentDansB);
+        let z = differences.iter().find(|d| d.chemin == "/t/@z").unwrap();
+        assert_eq!(z.nature, Nature::AbsentDansA);
+
+        let racine = comparer("<data xmlns=\"urn:a\"/>", "<config xmlns=\"urn:a\"/>");
+        assert_eq!(racine.len(), 1);
+        assert_eq!(racine[0].chemin, "/");
+        assert_eq!(
+            racine[0].nature,
+            Nature::ValeurDifferente {
+                a: "{urn:a}data".into(),
+                b: "{urn:a}config".into()
+            }
+        );
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[test]
+    fn regles_yaml_limites() {
+        assert_eq!(
+            ReglesComparaison::depuis_yaml(""),
+            Ok(ReglesComparaison::default())
+        );
+        let seulement = ReglesComparaison::depuis_yaml("operations_ignorees: [get]\n").unwrap();
+        assert_eq!(seulement.attributs_ignores, vec!["message-id".to_string()]);
+        for invalide in [
+            "inconnue: 1\n",
+            "ignorer:\n  - {chemin: horloge, raison: r, decision: d}\n",
+            "listes_ordonnees: [\"sans-barre\"]\n",
+            "ignorer:\n  - {chemin: /a, raison: \"  \", decision: d}\n",
+            "ignorer:\n  - {chemin: /a, raison: r, decision: \"\"}\n",
+        ] {
+            assert!(
+                matches!(
+                    ReglesComparaison::depuis_yaml(invalide),
+                    Err(ErreurComparaison::Regles { .. })
+                ),
+                "{invalide}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[test]
+    fn regle_avec_predicat() {
+        let regles = ReglesComparaison {
+            ignorer: vec![RegleIgnorer {
+                chemin: "/l/e[n='b']".into(),
+                raison: "r".into(),
+                decision: "d".into(),
+            }],
+            ..ReglesComparaison::default()
+        };
+        let a = xml("<d><l><e><n>a</n><v>1</v></e><e><n>b</n><v>1</v></e></l></d>");
+        let b = xml("<d><l><e><n>a</n><v>2</v></e><e><n>b</n><v>2</v></e></l></d>");
+        let differences = comparer_xml(Aspect::Plan, EQ, &a, &b, &regles);
+        assert_eq!(chemins(&differences), vec!["/l/e[n='a']/v".to_string()]);
+        let mut ca = Capture::default();
+        let mut cb = Capture::default();
+        ca.plan.insert(EQ.into(), a);
+        cb.plan.insert(EQ.into(), b);
+        let rapport = comparer_captures(&ca, &cb, &regles, &[Aspect::Plan, Aspect::Plan]);
+        assert_eq!(rapport.aspects, vec![Aspect::Plan]);
+        assert_eq!(rapport.ignorees.len(), 1);
+        assert_eq!(rapport.ignorees[0].0.chemin, "/l/e[n='b']/v");
+        assert_eq!(rapport.ignorees[0].1, "r");
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn listes_ordonnees_avec_predicat_et_absents() {
+        let regles = ReglesComparaison {
+            listes_ordonnees: vec!["/acl[nom='x']/regles".into()],
+            ..ReglesComparaison::default()
+        };
+        let modele = |ordre: &[&str]| {
+            let corps: String = ordre.iter().map(|r| format!("<r><i>{r}</i></r>")).collect();
+            xml(&format!(
+                "<d><acl><nom>x</nom><regles>{corps}</regles></acl></d>"
+            ))
+        };
+        let reference = modele(&["1", "2", "3"]);
+        let seq = |o: &[&str]| comparer_xml(Aspect::Config, EQ, &modele(o), &reference, &regles);
+        assert!(seq(&["1", "2", "3"]).is_empty());
+        let d = seq(&["3", "1", "2"]);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].nature, Nature::OrdreDifferent);
+        assert_eq!(d[0].chemin, "/acl/regles");
+        // Un absent n'est pas un changement d'ordre.
+        let d = seq(&["1", "3"]);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].nature, Nature::AbsentDansA);
+    }
+
+    fn msg(sens: Sens, xml: &str) -> MessageJournal {
+        MessageJournal {
+            session_id: 1,
+            sens,
+            instant_ms: 0,
+            xml: xml.to_string(),
+            octets: Vec::new(),
+        }
+    }
+
+    fn echanges(messages: Vec<MessageJournal>) -> Capture {
+        let mut c = Capture::default();
+        c.echanges.insert(EQ.into(), messages);
+        c
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn echanges_illisibles_et_manquants() {
+        let regles = ReglesComparaison::default();
+        let aspects = [Aspect::Echanges];
+        let a = echanges(vec![msg(Sens::Recu, "<rpc><lock/></rpc>")]);
+        let b = echanges(vec![msg(Sens::Recu, "pas du xml <")]);
+        let r = comparer_captures(&a, &b, &regles, &aspects);
+        assert_eq!(r.differences.len(), 1, "{:?}", r.differences);
+        assert_eq!(r.differences[0].chemin, "#1");
+        // Journaux vides : identiques ; un équipement d'un seul côté.
+        let vide = echanges(Vec::new());
+        assert!(comparer_captures(&vide, &vide, &regles, &aspects).est_identique());
+        let r = comparer_captures(&a, &Capture::default(), &regles, &aspects);
+        assert_eq!(r.differences.len(), 1);
+        assert_eq!(r.differences[0].chemin, "/");
+        assert_eq!(r.differences[0].nature, Nature::AbsentDansB);
+        let r = comparer_captures(&Capture::default(), &a, &regles, &aspects);
+        assert_eq!(r.differences[0].nature, Nature::AbsentDansA);
+        // Un message en trop du côté a, sur un journal vide en face.
+        let r = comparer_captures(&a, &vide, &regles, &aspects);
+        assert_eq!(
+            r.differences[0].nature,
+            Nature::MessageEnTrop {
+                cote: Cote::A,
+                index: 0
+            }
+        );
+        assert_eq!(r.differences[0].chemin, "#1");
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[test]
+    fn regle_ignorer_sur_echanges() {
+        let regles = ReglesComparaison {
+            ignorer: vec![RegleIgnorer {
+                chemin: "/edit-config/note".into(),
+                raison: "libre".into(),
+                decision: "d".into(),
+            }],
+            ..ReglesComparaison::default()
+        };
+        let rpc = |n: &str| format!("<rpc><edit-config><note>{n}</note></edit-config></rpc>");
+        let a = echanges(vec![msg(Sens::Recu, &rpc("1"))]);
+        let b = echanges(vec![msg(Sens::Recu, &rpc("2"))]);
+        let r = comparer_captures(&a, &b, &regles, &[Aspect::Echanges]);
+        assert!(r.est_identique());
+        assert_eq!(r.ignorees.len(), 1);
+        assert_eq!(r.ignorees[0].0.chemin, "#1/edit-config/note");
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn ecrire_refuse_les_noms_dangereux() {
+        let dossier = std::env::temp_dir().join(format!("nos-wp018-src-{}", std::process::id()));
+        for nom in ["", ".", "..", "a/b", "a\\b", "c:x"] {
+            let mut c = Capture::default();
+            c.config.insert(nom.to_string(), xml("<data/>"));
+            assert!(
+                matches!(c.ecrire(&dossier), Err(ErreurComparaison::Ecriture { .. })),
+                "{nom:?}"
+            );
+        }
+        // Un « dossier » qui est un fichier : erreur, pas de panique.
+        let fichier = dossier.join("fichier");
+        std::fs::create_dir_all(&dossier).unwrap();
+        std::fs::write(&fichier, "x").unwrap();
+        assert!(matches!(
+            Capture::default().ecrire(&fichier),
+            Err(ErreurComparaison::Ecriture { .. })
+        ));
+        assert!(matches!(
+            Capture::charger(&fichier),
+            Err(ErreurComparaison::Lecture { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[test]
+    fn rapport_texte_deterministe_et_complet() {
+        let rapport = RapportComparaison {
+            aspects: vec![Aspect::Echanges],
+            differences: vec![
+                Difference {
+                    aspect: Aspect::Echanges,
+                    equipement: EQ.into(),
+                    chemin: "#2".into(),
+                    nature: Nature::MessageEnTrop {
+                        cote: Cote::B,
+                        index: 1,
+                    },
+                },
+                Difference {
+                    aspect: Aspect::Echanges,
+                    equipement: EQ.into(),
+                    chemin: "/x".into(),
+                    nature: Nature::OrdreDifferent,
+                },
+            ],
+            ignorees: Vec::new(),
+        };
+        assert_eq!(
+            rapport.texte(),
+            "Aspects comparés : echanges\nDifférences (2) :\n  [echanges] sim-1 #2 : message en trop côté b (index 1)\n  [echanges] sim-1 /x : ordre différent\n"
+        );
+        let vide = RapportComparaison {
+            aspects: Vec::new(),
+            differences: Vec::new(),
+            ignorees: Vec::new(),
+        };
+        assert_eq!(vide.texte(), "Aspects comparés : \nAucune différence.\n");
+        assert!(vide.vers_yaml().contains("identique: true"));
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[test]
+    fn chemin_et_couverture() {
+        let segments = vec![
+            Segment {
+                nom: "a".into(),
+                predicat: Some(Predicat::Cle("k".into(), "v".into())),
+            },
+            Segment {
+                nom: "b".into(),
+                predicat: Some(Predicat::Rang(2)),
+            },
+        ];
+        assert_eq!(formater_chemin("", &segments), "/a[k='v']/b[2]");
+        assert_eq!(formater_chemin("#3", &segments), "#3/a[k='v']/b[2]");
+        assert_eq!(formater_chemin("", &[]), "/");
+        assert_eq!(formater_chemin("#3", &[]), "#3");
+        let sel = |t: &str| Selecteur::analyser(t).unwrap();
+        assert!(couvre(&sel("/a"), &segments));
+        assert!(couvre(&sel("/a[k='v']/b"), &segments));
+        assert!(!couvre(&sel("/a[k='w']"), &segments));
+        assert!(!couvre(&sel("/a/b[x='1']"), &segments));
+        assert!(!couvre(&sel("/a/b/c"), &segments));
+        assert!(!couvre(&sel("/b"), &segments));
+    }
+
+    fn grande_config(n: usize, variante: bool) -> NoeudXml {
+        let mut corps = String::new();
+        for i in 0..n {
+            let mtu = if variante && i % 1000 == 7 {
+                9000
+            } else {
+                1500
+            };
+            corps.push_str(&format!(
+                "<interface><name>e{i}</name><mtu>{mtu}</mtu><description>lien {i}</description><actif>true</actif></interface>"
+            ));
+        }
+        xml(&format!(
+            "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><interfaces xmlns=\"urn:t\">{corps}</interfaces></data>"
+        ))
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[test]
+    fn perf_comparer_50000_lignes() {
+        // 12 500 interfaces de 4 feuilles : plus de 50 000 lignes.
+        let a = grande_config(12_500, false);
+        let b = grande_config(12_500, true);
+        let lignes = a.serialiser_indente().lines().count();
+        assert!(lignes >= 50_000, "{lignes}");
+        let debut = Instant::now();
+        let differences = comparer_xml(Aspect::Config, EQ, &a, &b, &ReglesComparaison::default());
+        let duree = debut.elapsed();
+        assert_eq!(differences.len(), 13);
+        println!("perf_comparer_50000_lignes : {duree:?}");
+        assert!(duree.as_secs_f64() < 2.0, "{duree:?}");
+    }
 }
