@@ -675,6 +675,7 @@ proptest! {
 
         // Bornes égales.
         prop_assert_eq!(Alea::nouveau(graine).entre(a, a), a);
+        assert_eq!(Alea::nouveau(graine).entre(a, a), a);
     }
 }
 
@@ -1023,6 +1024,7 @@ proptest! {
         );
         prop_assert_eq!(config.nom.as_str(), "data");
         prop_assert_eq!(config.espace_noms.as_deref(), Some(NS_NETCONF_BASE));
+        assert!((cible..=cible + 9).contains(&lignes));
     }
 }
 

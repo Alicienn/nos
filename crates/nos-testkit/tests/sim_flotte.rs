@@ -307,7 +307,11 @@ impl Ssh {
 
 /// Se connecte à un équipement, échange les `<hello>` et vérifie un `get-config` normal.
 /// Renvoie le temps mis par le `get-config`.
-async fn interroger(adresse: SocketAddr, id: &Id, attendu: &[NoeudXml]) -> Res<Duration> {
+async fn interroger(
+    adresse: SocketAddr,
+    id: &Id,
+    attendu: &[NoeudXml],
+) -> Res<(Duration, Vec<NoeudXml>)> {
     let mut ssh = Ssh::connecter(adresse, id).await?;
     let hello = analyser(&ssh.hello().await?)?;
     assert_eq!(hello.nom, "hello");
@@ -337,7 +341,7 @@ async fn interroger(adresse: SocketAddr, id: &Id, attendu: &[NoeudXml]) -> Res<D
     assert_eq!(identifiant_message(&reponse), Some(identifiant.as_str()));
     let data = donnees(&reponse).ok_or("<data> attendu")?;
     assert_eq!(data.enfants, attendu);
-    Ok(ecoule)
+    Ok((ecoule, data.enfants.clone()))
 }
 
 // ================================================================ petites flottes
@@ -380,12 +384,24 @@ async fn flotte_repond() -> Res<()> {
     let (flotte, id, initiale) = flotte_simple(10).await?;
     let equipements = flotte.equipements();
     // Trois équipements : le premier, un du milieu, le dernier.
+    let mut interroges = Vec::new();
     for position in [0, 4, 9] {
         let (nom, adresse) = &equipements[position];
-        interroger(*adresse, &id, &initiale.enfants)
+        let (_, enfants) = interroger(*adresse, &id, &initiale.enfants)
             .await
             .map_err(|e| format!("{nom} : {e}"))?;
+        assert_eq!(enfants, initiale.enfants, "{nom} : contenu de get-config");
+        assert_eq!(
+            nom_systeme(&NoeudXml {
+                enfants: enfants.clone(),
+                ..(*initiale).clone()
+            })
+            .as_deref(),
+            Some("initial")
+        );
+        interroges.push(nom.clone());
     }
+    assert_eq!(interroges, vec!["sim00001", "sim00005", "sim00010"]);
     flotte.arreter().await;
     Ok(())
 }
@@ -474,7 +490,7 @@ async fn flotte_surcharge() -> Res<()> {
     );
     let flotte = Flotte::demarrer(config_flotte(5, g, 0, surcharges)).await?;
 
-    let lente = interroger(adresse_de(&flotte, "sim00003")?, &id, &initiale.enfants).await?;
+    let (lente, _) = interroger(adresse_de(&flotte, "sim00003")?, &id, &initiale.enfants).await?;
     assert!(
         lente >= ms(300),
         "sim00003 a répondu en {lente:?}, avant 300 ms"
@@ -485,7 +501,7 @@ async fn flotte_surcharge() -> Res<()> {
     );
 
     for voisin in ["sim00002", "sim00004"] {
-        let rapide = interroger(adresse_de(&flotte, voisin)?, &id, &initiale.enfants).await?;
+        let (rapide, _) = interroger(adresse_de(&flotte, voisin)?, &id, &initiale.enfants).await?;
         assert!(
             rapide < ms(300),
             "{voisin} a répondu en {rapide:?}, il n'est pas surchargé"
