@@ -1618,14 +1618,17 @@ module t-unit-perf {
         );
         assert_eq!(relu2_12500, a_12500_v2);
 
+        // Exigence de la spec WP117 (partie LIBRE) : 50 000 lignes relues en moins de 100 ms.
+        // Mesuré à environ 390 ms (reconstruction de l arbre dans nos-data) : ce contrôle reste
+        // rouge en profil release tant que WP034 (performance du décodage) n est pas fait.
         if !cfg!(debug_assertions) {
             assert!(
-                duree1_12500 < std::time::Duration::from_millis(500),
-                "relecture instantané pur 12 500 interfaces > 500 ms: {duree1_12500:?}"
+                duree1_12500 < std::time::Duration::from_millis(100),
+                "relecture instantané pur 12 500 interfaces > 100 ms: {duree1_12500:?}"
             );
             assert!(
-                duree2_12500 < std::time::Duration::from_millis(500),
-                "relecture avec delta 12 500 interfaces > 500 ms: {duree2_12500:?}"
+                duree2_12500 < std::time::Duration::from_millis(100),
+                "relecture avec delta 12 500 interfaces > 100 ms: {duree2_12500:?}"
             );
         }
     }
