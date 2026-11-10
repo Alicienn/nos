@@ -2105,6 +2105,27 @@ fn masquer_secrets(texte: &str, secrets: &[String]) -> String {
     })
 }
 
+/// Remplace chaque occurrence exacte (en octets) d'un secret par `***`, sans toucher au reste.
+fn masquer_secrets_octets(contenu: &[u8], secrets: &[String]) -> Vec<u8> {
+    let mut sortie = contenu.to_vec();
+    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+        let motif = secret.as_bytes();
+        let mut suite = Vec::with_capacity(sortie.len());
+        let mut i = 0;
+        while i < sortie.len() {
+            if sortie[i..].starts_with(motif) {
+                suite.extend_from_slice(b"***");
+                i += motif.len();
+            } else {
+                suite.push(sortie[i]);
+                i += 1;
+            }
+        }
+        sortie = suite;
+    }
+    sortie
+}
+
 /// Le nom d'une variable désigne-t-il un secret ?
 fn nom_secret(nom: &str) -> bool {
     let majuscules = nom.to_uppercase();
@@ -3166,7 +3187,9 @@ impl<'a> Moteur<'a> {
             .map_err(|e| execution(etape, format!("lancement de « {nom} » impossible : {e}")))?;
         // §17.2 : la sortie standard complète est capturée telle quelle, même en cas d'échec
         if let Some(vers) = &etape.capturer_sous {
-            self.ecrire_capture_octets(etape, vers, &sortie.stdout)?;
+            // §17.3 : un secret n'est jamais écrit dans une capture ; le reste est inchangé
+            let masque = masquer_secrets_octets(&sortie.stdout, &self.secrets);
+            self.ecrire_capture_octets(etape, vers, &masque)?;
         }
         let mut texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
         texte.push_str(&String::from_utf8_lossy(&sortie.stderr));
@@ -4191,6 +4214,26 @@ test -n \"$PATH\" || exit 5
         assert!(message.contains("recu:***"), "{message}");
         assert!(!message.contains("valeur-wp029-secrete"));
         assert!(!capture.unwrap().contains("valeur-wp029-secrete"));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_secret_masque_dans_la_capture() {
+        let mut env = BTreeMap::new();
+        env.insert("BANC_ZZ".to_string(), "valeur-wp029-secrete".to_string());
+        let (dossier, options) =
+            banc_programme("#!/bin/sh\nprintf 'a:%s:b\\n' \"$MOT_DE_PASSE\"\n", env);
+        let texte = format!(
+            "{}variables: {{MOT_DE_PASSE: '${{BANC_ZZ}}'}}\n",
+            avec("  - {nom: a, programme: {nom: nos-t}, capturer_sous: p.txt}\n")
+        );
+        let s = Scenario::analyser(&texte, &dossier).unwrap();
+        let r = s.executer(&options).await;
+        let capture = std::fs::read(options.dossier_captures.join("p.txt"));
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+        assert_eq!(capture.unwrap(), b"a:***:b\n".to_vec());
     }
 
     // exigence: BRIEF-SEC-5
