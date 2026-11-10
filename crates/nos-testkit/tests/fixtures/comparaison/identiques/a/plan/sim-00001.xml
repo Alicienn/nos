@@ -1,0 +1,8 @@
+<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+  <interfaces xmlns="urn:exemple:test:ifs">
+    <interface>
+      <name>e2</name>
+      <mtu>9000</mtu>
+    </interface>
+  </interfaces>
+</config>
