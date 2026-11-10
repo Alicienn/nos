@@ -769,6 +769,16 @@ mod tests {
     }
 
     #[test]
+    fn alea_suite_de_reference_splitmix64() {
+        // Valeurs publiées de SplitMix64 pour la graine 0 : l'aléa ne change pas d'une version
+        // à l'autre, donc les gigues et les configurations générées restent reproductibles.
+        let mut a = Alea::nouveau(0);
+        assert_eq!(a.suivant(), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(a.suivant(), 0x6E78_9E6A_A1B9_65F4);
+        assert_eq!(a.suivant(), 0x06C4_5D18_8009_454F);
+    }
+
+    #[test]
     fn alea_entre_borne_pleine_et_echangee() {
         let mut a = Alea::nouveau(3);
         // Intervalle complet de u64 : pas de débordement.
@@ -1003,6 +1013,54 @@ mod tests {
             } else {
                 assert_eq!(config.enfants.len(), 1);
             }
+        }
+    }
+
+    #[test]
+    fn generateur_nombre_de_lignes_exact_ou_depassement_minime() {
+        // Une entrée complète prend 6 lignes, `<data>` et `<interfaces>` 4 : le reste de la
+        // division par 6 donne le dépassement (0 pour un reste de 0, 3, 4 ou 5).
+        for cible in 10..=70usize {
+            let (config, _) = GenerateurConfig {
+                lignes_cible: cible,
+                graine: 8,
+            }
+            .generer();
+            let lignes = config.serialiser_indente().lines().count();
+            let attendu = match (cible - 4) % 6 {
+                1 | 2 => cible + 3 - (cible - 4) % 6,
+                _ => cible,
+            };
+            assert_eq!(lignes, attendu, "cible {cible}");
+        }
+    }
+
+    #[test]
+    fn generateur_feuilles_des_entrees() {
+        // 4 + 6 (pleine) + 3 (reste 3 : une entrée à une feuille) lignes.
+        let (config, _) = GenerateurConfig {
+            lignes_cible: 13,
+            graine: 1,
+        }
+        .generer();
+        let entrees = &config.enfants[0].enfants;
+        let feuilles: Vec<usize> = entrees.iter().map(|e| e.enfants.len()).collect();
+        assert_eq!(feuilles, vec![4, 1]);
+        let noms: Vec<&str> = entrees[0].enfants.iter().map(|f| f.nom.as_str()).collect();
+        assert_eq!(noms, vec!["nom", "mtu", "description", "actif"]);
+        // Reste de 4 : une entrée de 2 feuilles (nom, mtu) ; reste de 5 : 3 feuilles.
+        for (cible, attendu) in [(8usize, vec![2usize]), (9, vec![3])] {
+            let (config, _) = GenerateurConfig {
+                lignes_cible: cible,
+                graine: 1,
+            }
+            .generer();
+            let f: Vec<usize> = config.enfants[0]
+                .enfants
+                .iter()
+                .map(|e| e.enfants.len())
+                .collect();
+            assert_eq!(f, attendu, "cible {cible}");
         }
     }
 
