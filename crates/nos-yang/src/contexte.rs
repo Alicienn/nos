@@ -1,7 +1,7 @@
 //! Contexte YANG : construction, compilation et interrogation des modules (contrat de WP101).
 //!
 //! Le constructeur ne fait que **mémoriser** les demandes ; `compiler()` charge tout dans libyang
-//! (voir `liaison.rs`, seul fichier qui contient du code `unsafe`) puis copie le schéma dans une
+//! (voir `liaison.rs`, seul fichier autorisé à appeler du code C) puis copie le schéma dans une
 //! arène de données Rust. Aucun type de `yang3` n'apparaît dans une signature publique.
 //!
 //! # Vue d'ensemble

@@ -1687,6 +1687,7 @@ impl Extracteur {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contexte::{ConstructeurContexte, FormatSource};
 
     fn element(vecode: u32, message: &str, ligne: u64) -> ElementErreur {
         ElementErreur {
@@ -1917,5 +1918,479 @@ mod tests {
         assert!(reference(ptr::null::<u8>()).is_none());
         assert_eq!(chaine(ptr::null()), "");
         assert_eq!(chaine_opt(ptr::null()), None);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Tests de bout en bout sur des modules en ligne (libyang réel).
+    // -----------------------------------------------------------------------------------------
+
+    use crate::contexte::{ContexteYang, Identite};
+    use crate::schema::{GenreNoeud, GenreType, NoeudSchema, Plage};
+    use std::sync::Arc;
+
+    const RICHE: &str = r#"
+module m {
+  yang-version 1.1;
+  namespace "urn:m";
+  prefix m;
+  feature f1;
+  identity base-id;
+  identity d1 { base base-id; }
+  identity d2 { base d1; }
+  typedef dbl {
+    type decimal64 { fraction-digits 3; range "-5.5..5.5"; }
+    default "1.5";
+  }
+  container c {
+    leaf-list ll {
+      type uint8 { range "1..5|10"; }
+      default 3;
+      default 4;
+      max-elements 7;
+    }
+    leaf-list mn { type string; min-elements 2; }
+    leaf d { type dbl; }
+    leaf b { type binary { length "1..4"; } }
+    leaf s {
+      type string {
+        pattern '[a-z]+';
+        pattern '.*x.*' { modifier invert-match; }
+      }
+    }
+    leaf lr { type leafref { path "../ll"; } }
+    leaf u {
+      type union {
+        type leafref { path "../s"; }
+        type int16;
+      }
+    }
+    leaf e { type enumeration { enum a { value 5; } enum b; enum c; } }
+    leaf i { type instance-identifier { require-instance false; } }
+    leaf ident { type identityref { base base-id; } }
+    anyxml ax;
+    anydata ad;
+    list l {
+      key "k2 k1";
+      ordered-by user;
+      max-elements 3;
+      leaf k1 { type string; }
+      leaf other { type string; }
+      leaf k2 { type string; }
+    }
+    choice ch {
+      default short;
+      leaf short { type string; }
+      case alt { leaf a1 { type string; } }
+    }
+    notification n { leaf x { type string; } }
+    action act {
+      input { leaf i { type string; } }
+      output { leaf o { type string; } }
+    }
+    leaf mand { type string; mandatory true; }
+    leaf cond { when "../mand = 'x'"; type string; }
+  }
+  notification top-n;
+  rpc r;
+  rpc r2 { input { leaf a { type string; } } }
+}
+"#;
+
+    fn compiler_texte(texte: &str) -> ContexteYang {
+        ConstructeurContexte::nouveau()
+            .ajouter_module_texte(texte, FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap()
+    }
+
+    fn noeud<'c>(ctx: &'c ContexteYang, chemin: &str) -> NoeudSchema<'c> {
+        ctx.noeud(chemin).unwrap()
+    }
+
+    fn noms(v: &[NoeudSchema<'_>]) -> Vec<String> {
+        v.iter().map(|n| n.nom().to_owned()).collect()
+    }
+
+    fn parcourir<'c>(n: NoeudSchema<'c>, v: &mut Vec<NoeudSchema<'c>>) {
+        v.push(n);
+        for e in n.enfants() {
+            parcourir(e, v);
+        }
+    }
+
+    #[test]
+    fn schema_riche_nombres_et_defauts() {
+        let ctx = compiler_texte(RICHE);
+        let ll = noeud(&ctx, "/m:c/ll");
+        assert_eq!(ll.genre(), GenreNoeud::ListeFeuilles);
+        assert_eq!(ll.defauts(), ["3", "4"]);
+        assert_eq!(ll.min_elements(), 0);
+        assert_eq!(noeud(&ctx, "/m:c/mn").min_elements(), 2);
+        assert_eq!(noeud(&ctx, "/m:c/mn").max_elements(), None);
+        assert_eq!(ll.max_elements(), Some(7));
+        assert!(!ll.ordonne_par_utilisateur());
+        let t = ll.type_feuille().unwrap();
+        assert_eq!(t.genre(), GenreType::Uint8);
+        assert_eq!(t.plages(), [Plage::entiers(1, 5), Plage::entiers(10, 10)]);
+        let d = noeud(&ctx, "/m:c/d");
+        assert_eq!(d.defauts(), ["1.5"]);
+        let td = d.type_feuille().unwrap();
+        assert_eq!(td.genre(), GenreType::Decimal64 { chiffres: 3 });
+        assert_eq!(td.nom_typedef().as_deref(), Some("m:dbl"));
+        assert_eq!(
+            td.plages(),
+            [Plage {
+                min: crate::schema::Borne::Decimal {
+                    mantisse: -5500,
+                    chiffres: 3
+                },
+                max: crate::schema::Borne::Decimal {
+                    mantisse: 5500,
+                    chiffres: 3
+                },
+            }]
+        );
+        assert_eq!(d.canoniser("-5.500").unwrap().texte, "-5.5");
+        assert!(d.canoniser("5.501").is_err());
+        let b = noeud(&ctx, "/m:c/b").type_feuille().unwrap();
+        assert_eq!(b.genre(), GenreType::Binaire);
+        assert_eq!(b.longueurs(), [Plage::entiers(1, 4)]);
+        let e = noeud(&ctx, "/m:c/e").type_feuille().unwrap();
+        assert_eq!(
+            e.enumerations(),
+            [
+                ("a".to_owned(), 5),
+                ("b".to_owned(), 6),
+                ("c".to_owned(), 7)
+            ]
+        );
+        let i = noeud(&ctx, "/m:c/i").type_feuille().unwrap();
+        assert_eq!(i.genre(), GenreType::InstanceIdentifier);
+        assert!(!i.exige_instance());
+        assert_eq!(noeud(&ctx, "/m:c/ax").genre(), GenreNoeud::Anyxml);
+        assert_eq!(noeud(&ctx, "/m:c/ad").genre(), GenreNoeud::Anydata);
+        assert!(noeud(&ctx, "/m:c/mand").obligatoire());
+        assert!(noeud(&ctx, "/m:c/cond").a_condition_when());
+        assert!(!noeud(&ctx, "/m:c/mand").a_condition_when());
+    }
+
+    #[test]
+    fn schema_riche_motifs_leafref_union() {
+        let ctx = compiler_texte(RICHE);
+        let s = noeud(&ctx, "/m:c/s");
+        let motifs = s.type_feuille().unwrap().motifs();
+        assert_eq!(motifs.len(), 2);
+        assert_eq!(motifs[0].expression, "[a-z]+");
+        assert!(!motifs[0].inverse);
+        assert_eq!(motifs[1].expression, ".*x.*");
+        assert!(motifs[1].inverse);
+        assert_eq!(s.canoniser("abc").unwrap().texte, "abc");
+        assert!(s.canoniser("axc").is_err(), "motif inversé");
+        assert!(s.canoniser("ABC").is_err(), "premier motif");
+        assert!(s.canoniser("").is_err());
+        let lr = noeud(&ctx, "/m:c/lr");
+        let t = lr.type_feuille().unwrap();
+        assert_eq!(t.chemin_leafref().as_deref(), Some("../ll"));
+        assert_eq!(t.cible_leafref(), Some(noeud(&ctx, "/m:c/ll")));
+        let v = lr.canoniser("5").unwrap();
+        assert_eq!((v.texte.as_str(), v.genre), ("5", GenreType::Uint8));
+        assert!(lr.canoniser("11").is_err());
+        let u = noeud(&ctx, "/m:c/u");
+        let v = u.canoniser("abc").unwrap();
+        assert_eq!(v.genre, GenreType::Chaine);
+        assert_eq!(v.membre_union, Some(0));
+        let v = u.canoniser("123").unwrap();
+        assert_eq!(v.genre, GenreType::Int16);
+        assert_eq!(v.membre_union, Some(1));
+        let membres = u.type_feuille().unwrap().membres_union();
+        assert_eq!(membres.len(), 2);
+        assert_eq!(membres[0].genre(), GenreType::Leafref);
+        assert_eq!(membres[0].cible_leafref(), None);
+        assert_ne!(membres[0], membres[1]);
+        assert_eq!(membres[1], u.type_feuille().unwrap().membres_union()[1]);
+        let ident = noeud(&ctx, "/m:c/ident");
+        assert_eq!(ident.canoniser("m:d2").unwrap().texte, "m:d2");
+        assert_eq!(ident.canoniser("d1").unwrap().texte, "m:d1");
+        assert!(ident.canoniser("m:base-id").is_err());
+        assert!(ident.canoniser("m:d1:x").is_err());
+    }
+
+    #[test]
+    fn schema_riche_structure() {
+        let ctx = compiler_texte(RICHE);
+        let l = noeud(&ctx, "/m:c/l");
+        assert_eq!(noms(&l.cles()), ["k2", "k1"]);
+        assert_eq!(noms(&l.enfants()), ["k1", "other", "k2"]);
+        assert!(l.ordonne_par_utilisateur());
+        assert_eq!(l.max_elements(), Some(3));
+        assert!(noeud(&ctx, "/m:c/l/k1").est_cle());
+        assert!(!noeud(&ctx, "/m:c/l/other").est_cle());
+        let c = noeud(&ctx, "/m:c");
+        let ch = c.enfants().into_iter().find(|e| e.nom() == "ch").unwrap();
+        assert_eq!(ch.genre(), GenreNoeud::Choix);
+        assert_eq!(ch.cas_par_defaut().map(|x| x.nom()), Some("short"));
+        assert!(!ch.obligatoire());
+        assert_eq!(noms(&ch.enfants()), ["short", "alt"]);
+        let court = noeud(&ctx, "/m:c/short");
+        assert_eq!(
+            court.choix_parent().map(|(a, b)| (a.nom(), b.nom())),
+            Some(("ch", "short"))
+        );
+        let n = noeud(&ctx, "/m:c/n");
+        assert_eq!(n.genre(), GenreNoeud::Notification);
+        assert!(!n.est_config());
+        assert_eq!(n.parent_donnees(), Some(c));
+        assert_eq!(noms(&n.enfants()), ["x"]);
+        let act = noeud(&ctx, "/m:c/act");
+        assert_eq!(act.genre(), GenreNoeud::Action);
+        assert_eq!(noms(&act.enfants()), ["input", "output"]);
+        assert_eq!(
+            noeud(&ctx, "/m:c/act/output/o").chemin_schema(),
+            "/m:c/act/output/o"
+        );
+        // Actions et notifications viennent après les données.
+        let enfants = noms(&c.enfants());
+        let pos = |nom: &str| enfants.iter().position(|e| e == nom).unwrap();
+        assert!(pos("n") > pos("cond"));
+        assert!(pos("act") > pos("cond"));
+        assert!(pos("act") < pos("n"));
+        // rpc sans entrée ni sortie, rpc avec entrée seule, notification de premier niveau.
+        assert!(noeud(&ctx, "/m:r").enfants().is_empty());
+        assert_eq!(noeud(&ctx, "/m:r").genre(), GenreNoeud::Rpc);
+        assert_eq!(noms(&noeud(&ctx, "/m:r2").enfants()), ["input"]);
+        assert_eq!(noeud(&ctx, "/m:top-n").genre(), GenreNoeud::Notification);
+        assert!(noeud(&ctx, "/m:top-n").enfants().is_empty());
+        // Les racines ne contiennent ni rpc ni notification.
+        let racines: Vec<String> = ctx.racines().iter().map(|r| r.chemin_schema()).collect();
+        assert_eq!(racines, ["/m:c"]);
+        // Rangs : parcours préfixe, données puis rpc puis notifications.
+        let mut vus = Vec::new();
+        for r in ctx.racines() {
+            parcourir(r, &mut vus);
+        }
+        for nom in ["/m:r", "/m:r2", "/m:top-n"] {
+            parcourir(noeud(&ctx, nom), &mut vus);
+        }
+        for (i, n) in vus.iter().enumerate() {
+            assert_eq!(n.id().rang() as usize, i, "{}", n.chemin_schema());
+            assert_eq!(ctx.noeud_par_id(n.id()), Some(*n));
+        }
+        let hors = crate::contexte::IdNoeudSchema::nouveau(u32::try_from(vus.len()).unwrap() + 1);
+        assert_eq!(ctx.noeud_par_id(hors), None);
+        // Identités.
+        let base = Identite::nouvelle("m", "base-id");
+        assert_eq!(ctx.identites_derivees(&base).len(), 2);
+    }
+
+    #[test]
+    fn lecture_ne_change_rien() {
+        let ctx = compiler_texte(RICHE);
+        let avant = (ctx.modules(), ctx.empreinte());
+        for n in ["/m:c/s", "/m:c/lr", "/m:c/u", "/m:c/ident"] {
+            let x = noeud(&ctx, n);
+            let _ = x.canoniser("abc");
+            let _ = x.canoniser("m:d1");
+            let _ = x.type_feuille().map(|t| t.motifs());
+        }
+        assert!(ctx.noeud("/m:inconnu").is_err());
+        assert_eq!((ctx.modules(), ctx.empreinte()), avant);
+    }
+
+    #[test]
+    fn valeurs_extremes_sans_panique() {
+        let ctx = compiler_texte(RICHE);
+        let enorme = "a".repeat(1024 * 1024 + 1);
+        let limite = "é".repeat(100_000);
+        let entrees = [
+            "",
+            "\0",
+            "a\0",
+            "\u{1}",
+            "é",
+            "\u{10FFFF}",
+            "  ",
+            "-",
+            "+",
+            "0x",
+            enorme.as_str(),
+            limite.as_str(),
+        ];
+        let mut tous = Vec::new();
+        for r in ctx.racines() {
+            parcourir(r, &mut tous);
+        }
+        for n in tous {
+            for e in entrees {
+                let _ = n.canoniser(e);
+            }
+        }
+        assert!(matches!(
+            noeud(&ctx, "/m:c/s").canoniser(&enorme),
+            Err(ErreurYang::ValeurInvalide { .. })
+        ));
+    }
+
+    #[test]
+    fn motifs_en_parallele() {
+        let ctx = Arc::new(compiler_texte(RICHE));
+        std::thread::scope(|s| {
+            for fil in 0..8usize {
+                let ctx = Arc::clone(&ctx);
+                s.spawn(move || {
+                    let n = ctx.noeud("/m:c/s").unwrap();
+                    for i in 0..200usize {
+                        let bon = "abc".repeat(1 + (i + fil) % 5);
+                        assert!(n.canoniser(&bon).is_ok());
+                        assert!(n.canoniser("ABC").is_err());
+                        assert!(n.canoniser("xx").is_err());
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn fonctionnalites_sur_module_implemente_par_reference() {
+        let fa = "module fa { namespace \"urn:fa\"; prefix a; feature x; feature y;\n leaf lx { type string; }\n leaf ly { if-feature y; type string; } }";
+        let fb = "module fb { namespace \"urn:fb\"; prefix b; import fa { prefix a; }\n leaf r { type leafref { path \"/a:lx\"; } } }";
+        let base = || {
+            ConstructeurContexte::nouveau()
+                .ajouter_import_texte(fa, FormatSource::Yang)
+                .unwrap()
+                .ajouter_module_texte(fb, FormatSource::Yang)
+                .unwrap()
+        };
+        // fa est implémenté par la référence du leafref ; ses fonctionnalités s'activent.
+        let ctx = base()
+            .activer_fonctionnalites("fa", &["y"])
+            .compiler()
+            .unwrap();
+        let m = ctx.module("fa").unwrap();
+        assert!(m.implemente);
+        assert_eq!(m.fonctionnalites_actives, ["y"]);
+        assert!(ctx.noeud("/fa:ly").is_ok());
+        // Nom inconnu.
+        assert_eq!(
+            base()
+                .activer_fonctionnalites("fa", &["zz"])
+                .compiler()
+                .err(),
+            Some(ErreurYang::FonctionnaliteInconnue {
+                module: "fa".to_owned(),
+                nom: "zz".to_owned()
+            })
+        );
+        // Module absent.
+        assert_eq!(
+            base()
+                .activer_fonctionnalites("absent", &["x"])
+                .compiler()
+                .err(),
+            Some(ErreurYang::ModuleIntrouvable {
+                nom: "absent".to_owned(),
+                revision: None
+            })
+        );
+        // Module seulement importé : rien ne le force à être implémenté.
+        let seul =
+            "module fc { namespace \"urn:fc\"; prefix c; feature x; leaf l { type string; } }";
+        let fd = "module fd { namespace \"urn:fd\"; prefix d; import fc { prefix c; } leaf l { type string; } }";
+        let r = ConstructeurContexte::nouveau()
+            .ajouter_import_texte(seul, FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(fd, FormatSource::Yang)
+            .unwrap()
+            .activer_fonctionnalites("fc", &["x"])
+            .compiler();
+        assert!(matches!(r, Err(ErreurYang::Compilation { .. })), "{r:?}");
+        // Noms invalides.
+        let r = base().activer_fonctionnalites("fa", &["a\0b"]).compiler();
+        assert!(matches!(r, Err(ErreurYang::FonctionnaliteInconnue { .. })));
+        let r = base().activer_fonctionnalites("fa", &[""]).compiler();
+        assert!(matches!(r, Err(ErreurYang::FonctionnaliteInconnue { .. })));
+        let r = base()
+            .activer_fonctionnalites("1 mauvais", &["x"])
+            .compiler();
+        assert!(matches!(r, Err(ErreurYang::ModuleIntrouvable { .. })));
+    }
+
+    #[test]
+    fn import_et_sous_module_depuis_des_textes() {
+        let principal = "module p { namespace \"urn:p\"; prefix p;\n import t { prefix t; revision-date 2024-01-01; }\n include s;\n leaf f { type t:nom; } }";
+        let t = "module t { namespace \"urn:t\"; prefix t; revision 2024-01-01; typedef nom { type string { length 1..3; } } }";
+        let s = "submodule s { belongs-to p { prefix p; } leaf g { type string; } }";
+        let ctx = ConstructeurContexte::nouveau()
+            .ajouter_import_texte(t, FormatSource::Yang)
+            .unwrap()
+            .ajouter_import_texte(s, FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(principal, FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        let noms: Vec<String> = ctx.modules().into_iter().map(|m| m.nom).collect();
+        assert_eq!(noms, ["p", "t"]);
+        assert!(!ctx.module("t").unwrap().implemente);
+        assert_eq!(
+            ctx.module("p").unwrap().sous_modules,
+            [("s".to_owned(), None)]
+        );
+        let f = ctx.noeud("/p:f").unwrap();
+        assert_eq!(
+            f.type_feuille().unwrap().nom_typedef().as_deref(),
+            Some("t:nom")
+        );
+        assert!(ctx.noeud("/p:g").is_ok());
+        assert_eq!(f.canoniser("abc").unwrap().texte, "abc");
+        assert!(f.canoniser("abcd").is_err());
+    }
+
+    #[test]
+    fn module_yin_seul() {
+        let yin = "<module name=\"y\" xmlns=\"urn:ietf:params:xml:ns:yang:yin:1\">\n <namespace uri=\"urn:y\"/><prefix value=\"y\"/>\n <leaf name=\"f\"><type name=\"string\"/></leaf>\n</module>";
+        let ctx = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(yin, FormatSource::Yin)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        assert_eq!(ctx.module("y").unwrap().espace_de_noms, "urn:y");
+        assert!(ctx.noeud("/y:f").is_ok());
+    }
+
+    #[test]
+    fn modules_internes_listes_seulement_si_importes() {
+        let sans =
+            compiler_texte("module a { namespace \"urn:a\"; prefix a; leaf f { type string; } }");
+        let noms: Vec<String> = sans.modules().into_iter().map(|m| m.nom).collect();
+        assert_eq!(noms, ["a"]);
+        let avec = compiler_texte(
+            "module a { namespace \"urn:a\"; prefix a; import ietf-yang-types { prefix y; } leaf f { type y:counter32; } }",
+        );
+        let noms: Vec<String> = avec.modules().into_iter().map(|m| m.nom).collect();
+        assert_eq!(noms, ["a", "ietf-yang-types"]);
+        assert_ne!(sans.empreinte(), avec.empreinte());
+    }
+
+    #[test]
+    fn revision_deja_implementee_par_libyang() {
+        // `charger_module` d'une autre révision que le texte implémenté : libyang tranche.
+        let v1 = "module r { namespace \"urn:r\"; prefix r; revision 2023-01-01; leaf a { type string; } }";
+        let v2 = "module r { namespace \"urn:r\"; prefix r; revision 2024-01-01; leaf a { type string; } }";
+        let r = ConstructeurContexte::nouveau()
+            .ajouter_import_texte(v1, FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(v2, FormatSource::Yang)
+            .unwrap()
+            .charger_module("r", Some("2023-01-01"))
+            .unwrap()
+            .compiler();
+        assert!(
+            matches!(
+                r,
+                Err(ErreurYang::RevisionEnConflit { .. }) | Err(ErreurYang::Compilation { .. })
+            ),
+            "{r:?}"
+        );
     }
 }

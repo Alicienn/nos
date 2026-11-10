@@ -788,6 +788,9 @@ impl<'c> TypeFeuille<'c> {
 /// Valeur « pas de parent » dans l'index des enfants (nœuds de premier niveau).
 const SANS_PARENT: u32 = u32::MAX;
 
+/// Longueur maximale d'un chemin de schéma texte.
+const LONGUEUR_MAX_CHEMIN: usize = 4096;
+
 /// Taille maximale d'un texte à canoniser (1 Mio).
 const TAILLE_MAX_VALEUR: usize = 1024 * 1024;
 
@@ -1135,6 +1138,11 @@ type Pas<'a> = (Option<&'a str>, &'a str);
 
 /// Découpe un chemin de schéma texte en pas `(module, nom)`.
 fn analyser_chemin(chemin: &str) -> Result<Vec<Pas<'_>>, String> {
+    if chemin.len() > LONGUEUR_MAX_CHEMIN {
+        return Err(format!(
+            "le chemin dépasse la longueur maximale de {LONGUEUR_MAX_CHEMIN} octets"
+        ));
+    }
     if chemin.is_empty() {
         return Err("le chemin est vide".to_owned());
     }
@@ -1646,6 +1654,15 @@ mod tests {
         ] {
             assert!(analyser_chemin(mauvais).is_err(), "{mauvais:?}");
         }
+    }
+
+    #[test]
+    fn chemin_trop_long() {
+        let limite = format!("/m:{}", "a".repeat(LONGUEUR_MAX_CHEMIN - 3));
+        assert_eq!(limite.len(), LONGUEUR_MAX_CHEMIN);
+        assert!(analyser_chemin(&limite).is_ok());
+        let trop = format!("{limite}a");
+        assert!(analyser_chemin(&trop).is_err());
     }
 
     #[test]
