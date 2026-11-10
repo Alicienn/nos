@@ -588,3 +588,22 @@ def test_tests_complets_execution(tmp_path, cible):
     (tmp_path / "agentwork" / "reports" / "wp900.md").parent.mkdir(exist_ok=True)
     rapport(tmp_path, "wp900.md")
     assert e.lancer("-p", "essai", script=COMPLETS).returncode != 0
+
+
+def test_tests_attente_machine_exclus_par_test(tmp_path):
+    # exigence: BRIEF-TEST-1
+    (tmp_path / "crates" / "essai" / "tests").mkdir(parents=True)
+    (tmp_path / "crates" / "essai" / "tests" / "lent.rs").write_text("", encoding="utf-8")
+    liste = tmp_path / "attente.txt"
+    liste.write_text("# commentaire\ncrates/essai/tests/lent.rs::trop_lent   # raison\n\n"
+                     "crates/absent/tests/x.rs::y\n", encoding="utf-8")
+    entrees = tests_complets.tests_attente_machine(str(liste))
+    assert entrees == ["crates/essai/tests/lent.rs::trop_lent", "crates/absent/tests/x.rs::y"]
+    cmd = tests_complets.commande_rust(["--workspace"], [], str(tmp_path), entrees)
+    assert cmd[-2:] == ["-E", "not ((binary_id(essai::lent) & test(=trop_lent)))"]
+
+
+def test_tests_attente_machine_fichier_du_depot():
+    # exigence: BRIEF-TEST-1
+    entrees = tests_complets.tests_attente_machine()
+    assert "crates/nos-testkit/tests/sim_flotte.rs::flotte_mille" in entrees

@@ -272,8 +272,10 @@ validation humaine. Elles **priment** sur le reste du contrat et ne changent auc
 2. **Reprise d'une capture de config.** Une capture de config a pour racine `<data>`. Quand elle sert de contenu à un
    `edit-config` ou un `copy-config`, ce sont **les enfants** de `<data>` qui sont placés dans `<config>`. Un fichier
    dont la racine est `<config>` est repris de la même façon (enfants de `<config>`).
-3. **Action `programme`.** Le programme reçoit un environnement **minimal** : `PATH`, `HOME`, puis les variables
-   d'`OptionsExecution::environnement` et les variables résolues du scénario. Il n'hérite pas du reste de
+3. **Action `programme`.** Le programme reçoit un environnement **minimal** : `PATH`, `HOME` et `LANG` (lus dans
+   `OptionsExecution::environnement`, sinon dans le processus), puis les variables résolues du scénario (`variables`).
+   Les autres variables d'`OptionsExecution::environnement` servent à la substitution `${VAR}` mais **ne sont pas
+   transmises** (elles peuvent contenir des secrets ; correctif WP027, BRIEF-SEC-5). Il n'hérite pas du reste de
    l'environnement du processus (résultat reproductible). `sortie_contient` porte sur la sortie standard puis sur la
    sortie d'erreur, concaténées.
 4. **Refus de `nos-sim` sans identifiants** (§11, WP015). Le message d'erreur, sur la sortie d'erreur, cite le nom de

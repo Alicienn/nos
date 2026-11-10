@@ -1,0 +1,13 @@
+module ex-groupe {
+  yang-version 1.1;
+  namespace "urn:exemple:groupe";
+  prefix grp;
+
+  revision 2024-03-01;
+
+  grouping lien {
+    leaf debit {
+      type uint32;
+    }
+  }
+}

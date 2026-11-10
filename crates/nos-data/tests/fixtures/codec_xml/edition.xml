@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<racine xmlns="urn:nos:test:donnees" xmlns:n="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:y="urn:ietf:params:xml:ns:yang:1">
+  <nom-hote n:operation="replace">r2</nom-hote>
+  <note n:operation="delete"/>
+  <actif n:operation="remove">true</actif>
+  <interface n:operation="merge">
+    <mtu>9000</mtu>
+    <nom>ge0</nom>
+    <surveillance n:operation="create"/>
+    <groupes y:insert="first">g0</groupes>
+    <groupes y:insert="after" y:value="g1">g3</groupes>
+    <groupes n:operation="delete">g9</groupes>
+    <groupes n:operation="remove">g8</groupes>
+    <groupes n:operation="create" y:insert="last">g5</groupes>
+  </interface>
+  <interface n:operation="delete"><nom>ge1</nom></interface>
+  <interface n:operation="replace"><mtu>1500</mtu><nom>lo9</nom></interface>
+  <voisin n:operation="remove"><vrf>rouge</vrf><adresse>10.0.0.1</adresse></voisin>
+  <regle y:insert="first"><action>accepter</action><seq>5</seq></regle>
+  <regle y:insert="before" y:key="[seq='10']"><seq>7</seq><action>refuser</action></regle>
+  <regle n:operation="create" y:insert="last"><seq>50</seq><action>accepter</action></regle>
+</racine>

@@ -1,0 +1,28 @@
+# Profil de test d'une marque fictive. Aucun cible externe, aucun secret.
+nom: exemple
+marque: exemple
+modele: routeur-x1000
+famille: routeur-x
+versions_logiciel: ["1.2", "1.3"]
+niveau_support: communautaire
+reconnaissance:
+  - "urn:example:conf*"
+  - "urn:ietf:params:netconf:capability:candidate:1.0"
+modules:
+  source: get-schema
+  depart: ["example-conf"]
+  inclure: ["example-*"]
+  exclure: ["example-debug"]
+fonctionnalites:
+  example-conf: ["ipv6", "vlan"]
+datastore_cible: candidate
+verrouiller: true
+valider_avant_commit: true
+suppression: delete
+operation_par_defaut: replace
+filtres_lecture:
+  - '<conf xmlns="urn:example:conf"/>'
+delais:
+  connexion_s: 7
+  reponse_s: 42
+couleur_preferee: bleu

@@ -1,0 +1,1 @@
+<racine xmlns="urn:nos:test:donnees" xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0"><nom-hote nc:operation="frobnicate">r1</nom-hote></racine>

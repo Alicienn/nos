@@ -1,0 +1,9 @@
+module ex-biblio-nu {
+  yang-version 1.1;
+  namespace "urn:ex:biblio-nu";
+  prefix ebn;
+
+  typedef code2 {
+    type uint16;
+  }
+}
