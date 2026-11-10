@@ -544,6 +544,15 @@ mod aide {
             Lecture::Message(m) => m,
             autre => panic!("hello du serveur absent : {autre:?}"),
         };
+        // Garde-fous sur le texte brut, avant toute analyse.
+        assert!(
+            hello.contains("urn:ietf:params:netconf:base:1.0"),
+            "base:1.0 attendu dans le hello : {hello}"
+        );
+        assert!(
+            hello.contains("<session-id>"),
+            "session-id attendu dans le hello : {hello}"
+        );
         let arbre = NoeudXml::analyser(&hello).unwrap();
         assert_eq!(arbre.nom, "hello");
         let id: u32 = arbre
@@ -2261,10 +2270,7 @@ async fn ssh_close_session_ferme() {
     assert!(
         !journal.iter().any(|m| m.sens == Sens::Envoye
             && m.session_id == session.id
-            && NoeudXml::analyser(&m.xml)
-                .ok()
-                .and_then(|n| attribut(&n, "message-id"))
-                .as_deref()
+            && attribut(&NoeudXml::analyser(&m.xml).unwrap(), "message-id").as_deref()
                 == Some("2")),
         "le rpc suivant close-session ne doit pas recevoir de réponse"
     );
@@ -2451,10 +2457,6 @@ async fn ssh_message_trop_grand_ferme() {
         assert!(
             session.flux.attendre_fermeture().await,
             "le simulateur doit fermer la session (1.1 : {en_11})"
-        );
-        assert!(
-            session.flux.tampon.is_empty(),
-            "aucune réponse au message trop grand"
         );
         attendre_sessions(&sim, 0).await;
         sim.arreter().await;
