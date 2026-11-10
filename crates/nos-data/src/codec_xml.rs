@@ -16,9 +16,10 @@
 //!   `yang:key` / `yang:value` contient à la fois `'` et `"` (l'encodage échoue, voir
 //!   [`encoder_edition_xml`]) ; une édition non canonique.
 //!
-//! Précondition de [`encoder_xml`] : l'arbre respecte I1 (toutes ses valeurs sont conformes). Une
-//! valeur conforme ne peut pas être un `instance-identifier` qui contient `'` et `"` dans une même
-//! valeur de clé (M1 la refuse) : la sortie n'est donc jamais fausse.
+//! Précondition de [`encoder_xml`] : l'arbre respecte I1 (toutes ses valeurs sont conformes). M1 ne
+//! dit rien d'un `instance-identifier` dont une valeur de clé mêle `'` et `"` (non représentable en
+//! XPath 1.0) : `Valeur::conforme_a` de `nos-data` le refuse (`ValeurInvalide`), donc un arbre valide
+//! n'en contient pas et la sortie n'est jamais fausse.
 //!
 //! # Entrée
 //!
@@ -358,7 +359,9 @@ pub fn decoder_edition_xml_detaille(
 /// **Rend un `Result`** (écart avec une signature qui rendrait `String`, choix de WP102 : jamais de
 /// sortie fausse). Erreur `AttributInvalide { chemin, attribut: "key" | "value", valeur }` si une
 /// valeur de `yang:key` / `yang:value` contient à la fois `'` et `"` (non représentable en
-/// XPath 1.0). Une édition non canonique donne une sortie sans garantie. Vérifie I13.
+/// XPath 1.0), et `ValeurInvalide` si le texte d'une feuille `instance-identifier` mêle les deux
+/// sortes de guillemets dans une valeur de clé. Une édition non canonique donne une sortie sans
+/// garantie. Vérifie I13.
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{encoder_edition_xml, OptionsEncodage};
