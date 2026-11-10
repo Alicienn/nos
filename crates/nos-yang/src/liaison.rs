@@ -392,6 +392,31 @@ impl Liaison {
     }
 }
 
+#[cfg(test)]
+impl Liaison {
+    /// État du contexte : `(options, nombre de chemins de recherche, rappel d'import présent)`.
+    pub(crate) fn etat(&self) -> (u16, usize, bool) {
+        // SÛRETÉ : ctx est valide (I-ctx) ; lectures seules des options, de la liste des chemins
+        // (tableau terminé par un pointeur nul, ou pointeur nul) et du rappel d'import.
+        let (options, dirs, rappel) = unsafe {
+            let mut donnees: *mut c_void = ptr::null_mut();
+            (
+                ffi::ly_ctx_get_options(self.ctx),
+                ffi::ly_ctx_get_searchdirs(self.ctx),
+                ffi::ly_ctx_get_module_imp_clb(self.ctx, &mut donnees),
+            )
+        };
+        let mut n = 0;
+        if !dirs.is_null() {
+            // SÛRETÉ : le tableau renvoyé est terminé par un pointeur nul ; on s'arrête dessus.
+            while unsafe { !(*dirs.add(n)).is_null() } {
+                n += 1;
+            }
+        }
+        (options, n, rappel.is_some())
+    }
+}
+
 /// Résultat de la compilation.
 pub(crate) struct Compile {
     pub modules: Vec<InfoModule>,
@@ -2370,6 +2395,34 @@ module m {
         let noms: Vec<String> = avec.modules().into_iter().map(|m| m.nom).collect();
         assert_eq!(noms, ["a", "ietf-yang-types"]);
         assert_ne!(sans.empreinte(), avec.empreinte());
+    }
+
+    #[test]
+    fn le_contexte_est_fige_apres_compiler() {
+        let dossier =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contexte");
+        let apres = |c: ConstructeurContexte| {
+            let ctx = c.compiler().unwrap();
+            ctx.liaison().etat()
+        };
+        let avec_chemin = ConstructeurContexte::nouveau()
+            .chemin_recherche(&dossier)
+            .charger_module("ex-reseau", None)
+            .unwrap();
+        let (options, chemins, rappel) = apres(avec_chemin);
+        assert_eq!(chemins, 0, "aucun chemin de recherche après compiler()");
+        assert!(!rappel, "aucun rappel d'import après compiler()");
+        let attendu = (ffi::LY_CTX_DISABLE_SEARCHDIRS
+            | ffi::LY_CTX_DISABLE_SEARCHDIR_CWD
+            | ffi::LY_CTX_NO_YANGLIBRARY
+            | ffi::LY_CTX_SET_PRIV_PARSED) as u16;
+        assert_eq!(options & attendu, attendu);
+        let sans_chemin = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(RICHE, FormatSource::Yang)
+            .unwrap();
+        let (options, chemins, rappel) = apres(sans_chemin);
+        assert_eq!((chemins, rappel), (0, false));
+        assert_eq!(options & attendu, attendu);
     }
 
     #[test]
