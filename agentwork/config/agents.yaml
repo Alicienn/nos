@@ -1,82 +1,26 @@
-# Agent Capability & Rung Mapping Configuration
+# Agent Capability & Rung Mapping Configuration (NOS, WP002)
+# Brief : « Modèles IA : uniquement Claude. Aucun routeur de modèles tiers. »
+# Aucun repli vers codex, agy, gemini, claude-or ou un modèle local.
+# Le lanceur agentwork « claude » ne choisit pas de modèle : le modèle léger du rung 0 est choisi par
+# l'orchestrateur au lancement (outil Agent de Claude Code, paramètre model).
 
 profiles:
-  openrouter-first:
-    blocked_providers: []
-    rungs:
-      0:
-        purpose: "fast / mechanical / mini-code"
-        preferred: "claude-or:nemotron_super"
-        fallbacks: ["pi-code", "claude-local", "codex", "claude"]
-      1:
-        purpose: "standard implementation / unit tests / code"
-        preferred: "claude-or:nemotron_ultra"
-        fallbacks: ["claude-or:nemotron_super", "codex", "claude", "agy"]
-      2:
-        purpose: "complex dynamics / algorithms / strong"
-        preferred: "claude-or:nemotron_ultra"
-        fallbacks: ["claude", "codex", "agy"]
-      3:
-        purpose: "expert / architecture / security review"
-        preferred: "claude"
-        fallbacks: ["codex", "agy", "claude-or:nemotron_ultra"]
-
   sensitive:
-    blocked_providers: ["claude-or", "pi-fw", "openrouter"]
+    blocked_providers: ["claude-or", "pi-fw", "openrouter", "codex", "agy", "gemini", "claude-local", "pi-code"]
     rungs:
       0:
-        purpose: "fast / mechanical / mini-code"
-        preferred: "claude-local"
-        fallbacks: ["pi-code", "codex", "claude"]
+        purpose: "tâche mécanique (modèle Claude plus léger)"
+        preferred: "claude"
+        fallbacks: []
       1:
-        purpose: "standard implementation / unit tests / code"
-        preferred: "codex"
-        fallbacks: ["claude", "agy", "claude-local"]
+        purpose: "standard simple"
+        preferred: "claude"
+        fallbacks: []
       2:
-        purpose: "complex dynamics / algorithms / strong"
+        purpose: "complexe"
         preferred: "claude"
-        fallbacks: ["codex", "agy"]
+        fallbacks: []
       3:
-        purpose: "expert / architecture / security review"
+        purpose: "expert : contrats, cœur M2/M4/M7, sécurité, réplication, relecture"
         preferred: "claude"
-        fallbacks: ["codex", "agy"]
-
-  balanced:
-    blocked_providers: []
-    rungs:
-      0:
-        purpose: "fast / mechanical / mini-code"
-        preferred: "claude-local"
-        fallbacks: ["codex", "claude-or:nemotron_super", "pi-code"]
-      1:
-        purpose: "standard implementation / unit tests / code"
-        preferred: "codex"
-        fallbacks: ["claude", "claude-or:nemotron_ultra", "agy"]
-      2:
-        purpose: "complex dynamics / algorithms / strong"
-        preferred: "claude"
-        fallbacks: ["codex", "agy"]
-      3:
-        purpose: "expert / architecture / security review"
-        preferred: "claude"
-        fallbacks: ["codex", "agy"]
-
-  local-only:
-    blocked_providers: ["claude", "claude-or", "codex", "agy", "pi-fw"]
-    rungs:
-      0:
-        purpose: "fast / mechanical / mini-code"
-        preferred: "pi-code"
-        fallbacks: ["claude-local"]
-      1:
-        purpose: "standard implementation / unit tests / code"
-        preferred: "claude-local"
-        fallbacks: ["pi-code"]
-      2:
-        purpose: "complex dynamics / algorithms / strong"
-        preferred: "claude-local"
-        fallbacks: ["pi-code"]
-      3:
-        purpose: "expert / architecture / security review"
-        preferred: "claude-local"
-        fallbacks: ["pi-code"]
+        fallbacks: []

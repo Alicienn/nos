@@ -1,17 +1,11 @@
-# Project Configuration
+# Project Configuration (NOS, WP002)
 project:
-  name: "<PROJECT>"
+  name: "NOS"
   version: "0.1.0"
   repo_id: "de75a9b6-3252-4cda-88f3-71a765048d5e"  # Set by setup to a UUID if empty
 
-  # Routing profile (required, set at setup time):
-  #   openrouter-first : Heavily uses claude-or (free OpenRouter models) + local models;
-  #                      falls back to paid claude/codex/agy on repeated failure.
-  #   sensitive        : HARD-BLOCKS claude-or and third-party routers.
-  #                      Only approved_destinations and local Ollama allowed.
-  #   balanced         : Multi-vendor subscription CLIs + local models.
-  #   local-only       : Airgapped local Ollama only.
-  routing_profile: "balanced"
+  # sensitive : bloque claude-or et tout routeur tiers (brief : « aucun routeur de modèles tiers »).
+  routing_profile: "sensitive"
 
   # Isolation mode:
   #   auto              : best sandbox on THIS machine — Seatbelt (macOS) or bubblewrap (Linux);
@@ -22,15 +16,15 @@ project:
   # Also turn on Claude Code's own sandbox for claude* agents (macOS / Linux / WSL2; no effect on native Windows).
   claude_sandbox: false
 
-  # Driver preferences: auto | claude | claude-or | codex | agy | gemini | claude-local | pi-code
-  default_driver: "auto"
+  # Brief : « Modèles IA : uniquement Claude ».
+  default_driver: "claude"
 
   # Retry and escalation budget
   max_retries_per_rung: 2
   max_total_attempts_per_wp: 6
-  global_timeout_seconds: 14400  # 4 hours max per overall run
-  worker_timeout_seconds: 1800   # 30 mins max per single worker attempt
-  gate_timeout_seconds: 300      # 5 mins max per gate check (raise it for big Rust builds)
+  global_timeout_seconds: 86400   # 24 h par passe complète
+  worker_timeout_seconds: 7200    # 2 h par tentative (compilation Rust + cargo-mutants)
+  gate_timeout_seconds: 7200      # 2 h par portail (cargo-mutants, couverture, fuzzing 60 s par cible)
 
 protected_files:
   - "docs/design/DESIGN.md"
@@ -38,29 +32,33 @@ protected_files:
   - "agentwork/config/project.yaml"
   - "agentwork/config/agents.yaml"
   - "agentwork/config/harness-manifest.json"
+  - "contrats/**"
+  - "BRIEF-AGENTS.md"
+  - "outils/hooks/**"
+  - "CLAUDE.md"
+  - "AGENTS.md"
 
 # Languages whose anti-cheat checks and default commands are active.
-#   auto            : detect (Cargo.toml -> rust, pyproject.toml/setup.py/requirements.txt -> python)
-#   [python, rust]  : explicit list (remove one to switch it off)
 languages: auto
 
 verification:
   # When set, these replace the per-language defaults below in the FINAL gate.
   test_command: ""
   lint_command: ""
-  # Shell for Verify:/done_when/test commands: auto (bash or sh on POSIX, cmd on Windows) | bash | sh | cmd | powershell | pwsh
-  shell: "auto"
+  # Les done_when sont écrits pour bash (WSL2 / Linux).
+  shell: "bash"
   # Also run the project lint/test commands in every work-package gate (not only FINAL).
-  run_project_checks_per_task: false
+  run_project_checks_per_task: true
   # Fail the gate when a test that existed at the base commit disappears (deleted or renamed).
   forbid_test_removal: true
 
 python:
-  test_command: ""     # e.g. "python -m pytest -q"
-  lint_command: ""     # e.g. "ruff check ."
+  test_command: ""     # les outils Python portent leurs tests dans leurs done_when
+  lint_command: ""
 
 rust:
-  test_command: ""     # empty = "cargo nextest run" if cargo-nextest is installed, else "cargo test"
+  # Tous les tests du workspace, sauf les tests verrouillés en attente de leur WP de code (CATALOGUE §1.11).
+  test_command: "bash outils/verif-rouge/tests_complets.sh --workspace"
   fmt_command: "cargo fmt --all -- --check"
   clippy_command: "cargo clippy --all-targets -- -D warnings"
   # Anti-cheat analyzer: auto (syn helper, falls back to builtin) | syn | builtin
@@ -90,10 +88,23 @@ rust:
     - ".cargo/**"
     - "**/.cargo/**"
     - "deny.toml"
-  # Optional mutation testing of each work package's diff with cargo-mutants.
+  # Test de mutation : appliqué fichier par fichier par les done_when de chaque WP de code
+  # (cargo mutants -f <fichier> ... ; outils/verif-rouge/score_mutants.py, seuils 80 % cœur / 70 % autres,
+  # CATALOGUE §1.10) et par la CI (WP020). La mutation intégrée du portail est désactivée : elle lancerait
+  # cargo-mutants sur tout le diff avec les tests rouges en attente (§1.11) et échouerait à chaque WP
+  # (et sur chaque WP de contrat, sans tests). Écart à WP002 noté dans A-VALIDER-PAR-HUMAIN.md.
   mutants:
     enabled: false
-    min_kill_ratio: 0.8          # fraction of viable mutants the tests must catch
+    min_kill_ratio: 0.70
     count_timeouts_as_caught: true
     timeout_seconds: 3600
-    extra_args: ""               # e.g. "-j 4"
+    extra_args: "--test-tool=nextest"
+
+# Seuils du brief (lus par outils/ci/seuils.py, WP020).
+seuils:
+  crates_coeur: [nos-data, nos-txn, nos-services]
+  mutation_coeur: 0.80
+  mutation_autres: 0.70
+  couverture_lignes_coeur: 0.85
+  couverture_lignes_autres: 0.75
+  recul_mesures_max: 0.05
