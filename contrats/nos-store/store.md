@@ -234,3 +234,9 @@ Encadrement §4.2 ; corps : `version u64` (numéro du commit qui a écrit la con
 9. **Exigences RFC 8342 §5 et §5.1** : les identifiants `RFC8342-5` et `RFC8342-5.1` n'existent pas dans `connaissances/exigences/rfc/RFC8342.md` ; seuls `RFC8342-5.1.3-MUST-1` et `-2` y sont (cités ici).
 
 **Complexités** : `lire_config` O(taille de la config) ; `valider_commit` O(taille des différences + taille de la config décodée pour chaque équipement modifié) ; `journal` O(nombre de commits rendus) ; `lire_version` O(taille de la config × (1 + différences rejouées ≤ intervalle − 1)).
+
+> **Précision de l'orchestrateur (2026-11-10, relecture du contrat WP105)** : un changement
+> `Config { base: None }` dont la différence est **vide**, sur un équipement qui n'a pas de config, **crée une config
+> vide** : `lire_config` rend ensuite `Some` (arbre vide) avec pour version le numéro du commit, et `equipements()`
+> contient l'identifiant. C'est le cas du premier `sync-from` d'un équipement dont la configuration est vide. Hors de
+> ce cas, M4 et M5 n'envoient pas de différence vide.

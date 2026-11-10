@@ -17,6 +17,7 @@ nos-store = { path = "../nos-store" }
 nos-connect = { path = "../nos-connect" }
 nos-devices = { path = "../nos-devices" }
 tokio.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
