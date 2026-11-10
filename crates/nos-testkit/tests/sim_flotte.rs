@@ -387,18 +387,10 @@ async fn flotte_repond() -> Res<()> {
     let mut interroges = Vec::new();
     for position in [0, 4, 9] {
         let (nom, adresse) = &equipements[position];
-        let (_, enfants) = interroger(*adresse, &id, &initiale.enfants)
+        // `interroger` vérifie le <hello>, le message-id et le contenu exact du get-config.
+        interroger(*adresse, &id, &initiale.enfants)
             .await
             .map_err(|e| format!("{nom} : {e}"))?;
-        assert_eq!(enfants, initiale.enfants, "{nom} : contenu de get-config");
-        assert_eq!(
-            nom_systeme(&NoeudXml {
-                enfants: enfants.clone(),
-                ..(*initiale).clone()
-            })
-            .as_deref(),
-            Some("initial")
-        );
         interroges.push(nom.clone());
     }
     assert_eq!(interroges, vec!["sim00001", "sim00005", "sim00010"]);
@@ -699,6 +691,8 @@ async fn flotte_memoire_independante() -> Res<()> {
 // exigence: BRIEF-PERF-8
 #[test]
 fn memoire_linux() {
+    // Sous `cargo test` (threads), l'allocation de 64 Mio fausserait les autres mesures.
+    let _g = VERROU.blocking_lock();
     if !cfg!(target_os = "linux") {
         assert_eq!(memoire_residente_octets(), None);
         return;

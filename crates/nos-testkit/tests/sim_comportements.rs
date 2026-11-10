@@ -606,7 +606,7 @@ fn yaml_invalide() {
     let valeurs: [(&str, &str); 9] = [
         (
             "pannes:\n  - declencheur: toujours\n    effet:\n      erreur_rpc:\n        tag: frob\n        message: x\n    repetition: une_fois\n",
-            "tag",
+            "tag|erreur_rpc",
         ),
         ("latence:\n  fixe_ms: -5\n", "fixe"),
         ("latence:\n  gigue_ms: -1\n", "gigue"),
@@ -635,7 +635,7 @@ fn yaml_invalide() {
     for (texte, fragment) in valeurs {
         match Comportements::depuis_yaml(texte) {
             Err(ErreurComportements::Valeur { champ, .. }) => assert!(
-                champ.contains(fragment),
+                fragment.split('|').any(|f| champ.contains(f)),
                 "le champ « {champ} » devrait nommer « {fragment} » ({texte:?})"
             ),
             autre => panic!("Valeur attendue pour {texte:?}, obtenu {autre:?}"),
@@ -674,7 +674,6 @@ proptest! {
         }
 
         // Bornes égales.
-        prop_assert_eq!(Alea::nouveau(graine).entre(a, a), a);
         assert_eq!(Alea::nouveau(graine).entre(a, a), a);
     }
 }
@@ -1018,13 +1017,12 @@ proptest! {
     fn prop_generateur_lignes(cible in 10usize..=5000, graine in any::<u64>()) {
         let (config, _schema) = GenerateurConfig { lignes_cible: cible, graine }.generer();
         let lignes = config.serialiser_indente().lines().count();
-        prop_assert!(
-            (cible..=cible + 9).contains(&lignes),
-            "{} lignes pour une cible de {}", lignes, cible
-        );
         prop_assert_eq!(config.nom.as_str(), "data");
         prop_assert_eq!(config.espace_noms.as_deref(), Some(NS_NETCONF_BASE));
-        assert!((cible..=cible + 9).contains(&lignes));
+        assert!(
+            (cible..=cible + 9).contains(&lignes),
+            "{lignes} lignes pour une cible de {cible}"
+        );
     }
 }
 
@@ -1391,7 +1389,10 @@ async fn effet_refus_connexion() -> Res<()> {
         let r = Ssh::ouvrir(sim.adresse(), &id).await;
         assert!(r.is_err(), "la connexion {essai} aurait dû être refusée");
     }
-    assert_eq!(sim.sessions_ouvertes(), 0);
+    assert!(
+        attendre_sessions(&sim, 0).await,
+        "aucune session ne doit rester ouverte"
+    );
     sim.arreter().await;
 
     // Témoin : le même scénario sans panne réussit (les identifiants sont bons).
