@@ -744,6 +744,9 @@ impl<'c> TypeFeuille<'c> {
 
     /// Nœud désigné par le `path` d'un `leafref` (la cible directe) ; `None` sinon.
     ///
+    /// **Limite** : seule la cible d'un `leafref` de premier niveau d'une feuille est rendue ; la
+    /// cible d'un `leafref` **membre d'une union** (obtenu par `membres_union`) vaut `None`.
+    ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) { let _cible = t.cible_leafref(); }
     /// ```

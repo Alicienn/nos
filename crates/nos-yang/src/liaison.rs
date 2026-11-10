@@ -47,6 +47,11 @@ use crate::schema::{
 
 /// Référence vers une structure C, ou `None` si le pointeur est nul.
 ///
+/// **Invariant d'appel** (fonction privée, non marquée `unsafe` pour alléger les appelants) : `p`
+/// est nul ou vient du contexte libyang vivant (I-ctx), et la référence rendue n'est pas gardée
+/// au-delà de l'extraction ou de la fonction appelante. Ne jamais l'appeler avec un pointeur qui
+/// ne vient pas de libyang.
+///
 /// L'étendue `'a` est libre : l'appelant ne garde la référence que tant que le contexte (I-ctx)
 /// vit, c'est-à-dire pendant la fonction d'extraction.
 fn reference<'a, T>(p: *const T) -> Option<&'a T> {
@@ -58,6 +63,10 @@ fn reference<'a, T>(p: *const T) -> Option<&'a T> {
 
 /// Tableau dimensionné de libyang (`LY_ARRAY`) : le nombre d'éléments (`u64`) précède le premier
 /// élément. Pointeur nul : tranche vide.
+///
+/// **Invariant d'appel** : `tableau` est nul ou le premier élément d'un `LY_ARRAY` du contexte
+/// vivant (I-ctx) ; jamais un pointeur de tableau ordinaire. La tranche n'est pas gardée au-delà de
+/// l'extraction.
 fn tranche<'a, T>(tableau: *const T) -> &'a [T] {
     if tableau.is_null() {
         return &[];
@@ -88,6 +97,8 @@ fn chaine(p: *const c_char) -> String {
 }
 
 /// Copie une chaîne C (nulle : `None`).
+///
+/// **Invariant d'appel** : `p` est nul ou une chaîne C terminée par NUL du contexte vivant (I-ctx).
 fn chaine_opt(p: *const c_char) -> Option<String> {
     if p.is_null() {
         return None;
@@ -342,6 +353,10 @@ impl Liaison {
 
     /// Vérifie `texte` contre les motifs compilés à l'adresse `jeton` (tableau de motifs d'un type
     /// `string`). `motifs` donne le texte des expressions, dans le même ordre.
+    ///
+    /// **Le `jeton` vient du `Schema` (`DonneesType::jeton_motifs`) du même `ContexteYang` que cette
+    /// `Liaison`** : il n'est valable que tant que ce contexte vit, et ne doit jamais provenir d'un
+    /// autre contexte ni d'une valeur fabriquée.
     pub(crate) fn verifier_motifs(
         &self,
         jeton: usize,
@@ -372,6 +387,9 @@ impl Liaison {
             let correspond = r == ffi::LY_ERR::LY_SUCCESS;
             let refuse = r == ffi::LY_ERR::LY_ENOT;
             if !correspond && !refuse {
+                // libyang a pu journaliser une erreur : on l'efface (sous le verrou) pour ne pas
+                // la laisser s'accumuler dans le contexte partagé.
+                appel_err_clean(self.ctx);
                 return Err(format!(
                     "évaluation du motif « {expression} » impossible (limite de PCRE2 atteinte, code {r})"
                 ));
@@ -1100,6 +1118,9 @@ fn extraire(liaison: &Liaison) -> Result<(Vec<InfoModule>, Schema), ErreurYang> 
             }
         }
     }
+    if let Some(e) = extracteur.erreur.take() {
+        return Err(e);
+    }
     extracteur.resoudre_references();
     let Extracteur { noeuds, types, .. } = extracteur;
     let modules = couples.into_iter().map(|(i, _)| i).collect();
@@ -1230,7 +1251,15 @@ struct Extracteur {
     cibles: Vec<(u32, usize)>,
     /// `(choix, cas par défaut)` à résoudre à la fin.
     cas_defaut: Vec<(u32, usize)>,
+    /// Profondeur courante de nœuds et de types imbriqués.
+    profondeur_noeuds: usize,
+    profondeur_types: usize,
+    /// Première erreur de profondeur rencontrée.
+    erreur: Option<ErreurYang>,
 }
+
+/// Imbrication maximale acceptée (nœuds de schéma, types de membres d'union ou de leafref).
+const PROFONDEUR_MAX: usize = 256;
 
 impl Extracteur {
     fn nouveau(ctx: *const ffi::ly_ctx) -> Extracteur {
@@ -1242,6 +1271,9 @@ impl Extracteur {
             noeud_par_ptr: HashMap::new(),
             cibles: Vec::new(),
             cas_defaut: Vec::new(),
+            profondeur_noeuds: 0,
+            profondeur_types: 0,
+            erreur: None,
         }
     }
 
@@ -1405,6 +1437,28 @@ impl Extracteur {
 
     /// Ajoute le nœud `p` et son sous-arbre (parcours préfixe : le rang est l'indice).
     fn ajouter(&mut self, p: *const ffi::lysc_node, parent: Option<u32>) -> Option<u32> {
+        if self.profondeur_noeuds >= PROFONDEUR_MAX {
+            if self.erreur.is_none() {
+                let module = reference(p)
+                    .and_then(|n| reference(n.module))
+                    .map_or_else(String::new, |m| chaine(m.name));
+                self.erreur = Some(ErreurYang::Compilation {
+                    module,
+                    chemin: reference(p).map(|n| chaine(n.name)),
+                    message: format!(
+                        "imbrication de nœuds de schéma supérieure à {PROFONDEUR_MAX} niveaux"
+                    ),
+                });
+            }
+            return None;
+        }
+        self.profondeur_noeuds += 1;
+        let r = self.ajouter_interne(p, parent);
+        self.profondeur_noeuds -= 1;
+        r
+    }
+
+    fn ajouter_interne(&mut self, p: *const ffi::lysc_node, parent: Option<u32>) -> Option<u32> {
         let n = reference(p)?;
         let genre = genre_noeud(n)?;
         let nodetype = u32::from(n.nodetype);
@@ -1563,6 +1617,28 @@ impl Extracteur {
 
     /// Rang du type compilé `t` (créé au besoin).
     fn type_idx(
+        &mut self,
+        t: *const ffi::lysc_type,
+        parse: *const ffi::lysp_type,
+        module_noeud: &str,
+    ) -> u32 {
+        if self.profondeur_types >= PROFONDEUR_MAX {
+            if self.erreur.is_none() {
+                self.erreur = Some(ErreurYang::Compilation {
+                    module: module_noeud.to_owned(),
+                    chemin: None,
+                    message: format!("imbrication de types supérieure à {PROFONDEUR_MAX} niveaux"),
+                });
+            }
+            return 0;
+        }
+        self.profondeur_types += 1;
+        let r = self.type_idx_interne(t, parse, module_noeud);
+        self.profondeur_types -= 1;
+        r
+    }
+
+    fn type_idx_interne(
         &mut self,
         t: *const ffi::lysc_type,
         parse: *const ffi::lysp_type,
@@ -2423,6 +2499,60 @@ module m {
         let (options, chemins, rappel) = apres(sans_chemin);
         assert_eq!((chemins, rappel), (0, false));
         assert_eq!(options & attendu, attendu);
+    }
+
+    #[test]
+    fn compteur_des_tableaux_libyang() {
+        // Tableau synthétique : [compteur u64][éléments].
+        let tampon: Vec<u64> = vec![3, 10, 20, 30];
+        assert_eq!(tranche(tampon[1..].as_ptr()), [10, 20, 30]);
+        let vide: Vec<u64> = vec![0, 99];
+        assert!(tranche(vide[1..].as_ptr()).is_empty());
+        // Tableau réel : trois identités compilées dans le module.
+        let ctx = compiler_texte(
+            "module ids { namespace \"urn:ids\"; prefix i; identity a; identity b; identity c; leaf f { type string; } }",
+        );
+        let mut trouve = false;
+        for m in tous_les_modules(ctx.liaison().ctx) {
+            let module = reference(m).unwrap();
+            if chaine(module.name) == "ids" {
+                assert_eq!(tranche(module.identities).len(), 3);
+                trouve = true;
+            }
+        }
+        assert!(trouve);
+    }
+
+    fn module_imbrique(nom: &str, niveaux: usize) -> String {
+        let mut texte = format!("module {nom} {{ namespace \"urn:{nom}\"; prefix p;\n");
+        for i in 0..niveaux {
+            texte.push_str(&format!("container c{i} {{\n"));
+        }
+        texte.push_str("leaf f { type string; }\n");
+        texte.push_str(&"}".repeat(niveaux));
+        texte.push_str("\n}\n");
+        texte
+    }
+
+    #[test]
+    fn imbrication_trop_profonde_refusee() {
+        let texte = module_imbrique("prof", PROFONDEUR_MAX + 20);
+        let r = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(&texte, FormatSource::Yang)
+            .unwrap()
+            .compiler();
+        match r {
+            Err(ErreurYang::Compilation {
+                module, message, ..
+            }) => {
+                assert_eq!(module, "prof");
+                assert!(message.contains("256"), "{message}");
+            }
+            autre => panic!("{:?}", autre.map(|_| ())),
+        }
+        // Juste sous la limite : accepté.
+        let texte = module_imbrique("prof2", PROFONDEUR_MAX - 5);
+        assert!(compiler_texte(&texte).noeud("/prof2:c0").is_ok());
     }
 
     #[test]
