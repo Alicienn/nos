@@ -1,0 +1,1 @@
+<racine xmlns="urn:nos:test:donnees"><nom-hote>r1</nom-hote><inconnu><sous>1</sous><sous2 xmlns="urn:nos:test:inconnu"/></inconnu><actif>false</actif></racine>
