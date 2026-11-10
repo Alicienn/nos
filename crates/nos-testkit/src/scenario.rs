@@ -1991,6 +1991,33 @@ impl Scenario {
     }
 }
 
+/// Environnement transmis à un programme lancé par `programme` : `PATH`, `HOME` et `LANG` (pris
+/// dans `options`, puis dans le processus ; `PATH` et `HOME` ont une valeur par défaut), plus les
+/// variables que le scénario nomme explicitement. Rien d'autre : les secrets de l'environnement
+/// du processus n'atteignent pas l'enfant.
+fn environnement_programme(
+    options: &BTreeMap<String, String>,
+    nommees: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut environnement = BTreeMap::new();
+    for (cle, defaut) in [
+        ("PATH", Some("/usr/bin:/bin")),
+        ("HOME", Some("/tmp")),
+        ("LANG", None),
+    ] {
+        let valeur = options
+            .get(cle)
+            .cloned()
+            .or_else(|| std::env::var(cle).ok())
+            .or_else(|| defaut.map(str::to_string));
+        if let Some(valeur) = valeur {
+            environnement.insert(cle.to_string(), valeur);
+        }
+    }
+    environnement.extend(nommees.clone());
+    environnement
+}
+
 /// Un programme est autorisé s'il s'appelle `nos-...` et ne contient aucun séparateur.
 fn programme_autorise(nom: &str) -> bool {
     nom.starts_with("nos-")
@@ -3084,18 +3111,12 @@ impl<'a> Moteur<'a> {
         for argument in arguments {
             arguments_resolus.push(self.resoudre(argument, etape)?);
         }
-        // environnement minimal : PATH et HOME, puis les variables des options et du scénario
-        let mut environnement: BTreeMap<String, String> = BTreeMap::new();
-        environnement.insert(
-            "PATH".to_string(),
-            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
-        );
-        environnement.insert(
-            "HOME".to_string(),
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()),
-        );
-        environnement.extend(self.options.environnement.clone());
-        environnement.extend(self.scenario.variables.clone());
+        // environnement minimal : PATH, HOME, LANG, puis les variables nommées par le scénario
+        let mut nommees = BTreeMap::new();
+        for (cle, valeur) in &self.scenario.variables {
+            nommees.insert(cle.clone(), self.resoudre(valeur, etape)?);
+        }
+        let environnement = environnement_programme(&self.options.environnement, &nommees);
         let mut commande = tokio::process::Command::new(&chemin);
         commande
             .args(&arguments_resolus)
@@ -3950,6 +3971,79 @@ mod tests {
         assert!(o.environnement.contains_key("PATH"));
         assert!(!o.dossier_captures.as_os_str().is_empty());
         assert!(o.dossier_binaires.is_none());
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn programme_environnement_sans_secret() {
+        let mut options = BTreeMap::new();
+        options.insert("PATH".to_string(), "/chemin/test".to_string());
+        options.insert("SECRET_TOKEN".to_string(), "valeur-secrete".to_string());
+        options.insert("AWS_SECRET_ACCESS_KEY".to_string(), "autre".to_string());
+        let env = environnement_programme(&options, &BTreeMap::new());
+        assert!(!env.contains_key("SECRET_TOKEN"));
+        assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
+        assert!(env.values().all(|v| v != "valeur-secrete" && v != "autre"));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn programme_environnement_variable_nommee_et_path() {
+        let mut options = BTreeMap::new();
+        options.insert("PATH".to_string(), "/chemin/test".to_string());
+        let mut nommees = BTreeMap::new();
+        nommees.insert("NOS_SIM_MOT_DE_PASSE".to_string(), "x".to_string());
+        let env = environnement_programme(&options, &nommees);
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/chemin/test"));
+        assert_eq!(
+            env.get("NOS_SIM_MOT_DE_PASSE").map(String::as_str),
+            Some("x")
+        );
+        assert!(env.contains_key("HOME"));
+        assert!(env.keys().all(|k| matches!(
+            k.as_str(),
+            "PATH" | "HOME" | "LANG" | "NOS_SIM_MOT_DE_PASSE"
+        )));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_enfant_ne_voit_pas_les_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = std::env::temp_dir().join(aleatoire_hex("wp027-", 1));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let script = dossier.join("nos-env");
+        std::fs::write(
+            &script,
+            "#!/bin/sh
+test -z \"$SECRET_WP027\" || exit 3
+test \"$NOMMEE\" = ok || exit 4
+test -n \"$PATH\" || exit 5
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut environnement = BTreeMap::new();
+        environnement.insert("SECRET_WP027".to_string(), "s".to_string());
+        environnement.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+        let o = OptionsExecution {
+            dossier_captures: dossier.clone(),
+            environnement,
+            dossier_binaires: Some(dossier.clone()),
+        };
+        let texte = format!(
+            "{}variables: {{NOMMEE: ok}}
+",
+            avec(
+                "  - {nom: a, programme: {nom: nos-env}}
+"
+            )
+        );
+        let s = scenario(&texte).unwrap();
+        let r = s.executer(&o).await;
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(r.is_ok(), "{r:?}");
     }
 
     #[tokio::test]
