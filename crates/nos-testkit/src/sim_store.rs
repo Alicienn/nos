@@ -2826,6 +2826,63 @@ mod tests {
         assert_eq!(TOUS_LES_TAGS.len(), 20);
     }
 
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn operations_retirees_des_donnees_creees() {
+        let mut m = magasin();
+        appliquer(
+            &mut m,
+            "<item><a>1</a><b>x</b><c nc:operation=\"merge\" operation=\"garde\"/></item>",
+            OptionErreur::StopOnError,
+        )
+        .unwrap();
+        let data = m.instantane(Datastore::Running);
+        let c = data.enfants[0].enfants[0].enfant(Some(NS), "c").unwrap();
+        assert_eq!(c.attributs.len(), 1);
+        assert_eq!(c.attributs[0].nom, "operation");
+        assert_eq!(c.attributs[0].espace_noms, None);
+    }
+
+    // exigence: RFC6241-8.3.4.2-MUST-1
+    #[test]
+    fn candidate_egale_mais_distincte_n_est_pas_modifiee() {
+        let mut m = magasin();
+        m.editer(
+            1,
+            Datastore::Candidate,
+            &config("<tag>t</tag>"),
+            OperationDefaut::Merge,
+            OptionErreur::StopOnError,
+        )
+        .unwrap();
+        assert!(m.candidate_modifiee());
+        appliquer(&mut m, "<tag>t</tag>", OptionErreur::StopOnError).unwrap();
+        assert!(!m.candidate_modifiee());
+    }
+
+    // exigence: RFC6241-6.2.5-MUST-1
+    #[test]
+    fn filtre_feuille_en_tete_et_attribut_etranger() {
+        let d = donnees(&format!("<a xmlns=\"{NS}\">1</a><b xmlns=\"{NS}\"/>"));
+        let vide = filtre_de(&format!("<a xmlns=\"{NS}\">2</a>")).appliquer(&d);
+        assert!(vide.enfants.is_empty());
+        let un = filtre_de(&format!("<a xmlns=\"{NS}\">1</a>")).appliquer(&d);
+        assert_eq!(un.enfants.len(), 1);
+        let f = xml(&format!(
+            "<filter xmlns=\"{NS_NETCONF_BASE}\" foo=\"xpath\" xmlns:q=\"urn:q\" q:type=\"xpath\"/>"
+        ));
+        assert!(FiltreSousArbre::analyser(&f).is_ok());
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn noms_xml_inhabituels() {
+        assert!(NoeudXml::analyser("<_a/>").is_ok());
+        assert_eq!(xml("<éa>x</éa>").nom, "éa");
+        assert!(syntaxe("<-a/>"));
+        assert!(syntaxe("<.a/>"));
+    }
+
     fn donnees(contenu: &str) -> NoeudXml {
         xml(&format!(
             "<data xmlns=\"{NS_NETCONF_BASE}\">{contenu}</data>"

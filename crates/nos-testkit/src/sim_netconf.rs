@@ -2464,6 +2464,36 @@ mod tests {
         assert!(r.xml.unwrap().contains("message-id=\"3\""));
     }
 
+    // exigence: RFC6241-8.1-MUST-3
+    #[test]
+    fn hello_et_message_id_avec_espaces_de_noms() {
+        let p = processeur(&config());
+        let hello = format!(
+            "<hello xmlns=\"urn:x\"><capabilities><capability>{CAP_10}</capability></capabilities></hello>"
+        );
+        assert_eq!(
+            p.traiter_hello_client(&hello),
+            Err(ErreurHello::XmlInvalide)
+        );
+        let autre = format!("<autre xmlns=\"{BASE}\"><capabilities/></autre>");
+        assert_eq!(
+            p.traiter_hello_client(&autre),
+            Err(ErreurHello::XmlInvalide)
+        );
+        let r = p.traiter(
+            1,
+            &format!("<rpc xmlns=\"{BASE}\" xmlns:x=\"urn:z\" x:message-id=\"1\"><get/></rpc>"),
+        );
+        let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
+        assert_eq!(tags(&reponse), [TagErreur::MissingAttribute]);
+        let r = p.traiter(
+            1,
+            &format!("<rpc xmlns=\"{BASE}\" message-id=\"1\" autre=\"2\"><get/></rpc>"),
+        );
+        let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
+        assert!(reponse.enfant(Some(BASE), "data").is_some());
+    }
+
     // exigence: RFC6241-3-SHOULD-1
     #[test]
     fn version_de_session_et_message_illisible() {
