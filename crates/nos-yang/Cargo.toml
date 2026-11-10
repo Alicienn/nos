@@ -18,6 +18,7 @@ expect_used = "deny"
 [dependencies]
 yang3.workspace = true
 sha2.workspace = true
+quick-xml.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
