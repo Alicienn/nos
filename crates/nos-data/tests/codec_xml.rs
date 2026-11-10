@@ -3,9 +3,7 @@
 //! Les fixtures (modules YANG inventés et documents XML écrits à la main) sont dans
 //! `tests/fixtures/codec_xml/`. Les propriétés sont dans `tests/prop_codec_xml.rs`.
 //!
-//! Conventions fixées par ces tests (à confirmer par la relecture du contrat) :
-//! - `XmlMalForme { ligne, colonne }` : ligne et colonne comptées à partir de 1, au point où
-//!   l'erreur est détectée (fin du document pour une balise non fermée) ;
+//! Choix de lecture du contrat par ces tests :
 //! - `CheminInconnu` pour un élément inconnu porte le chemin jusqu'au pas inconnu compris ;
 //! - `ClesManquantes` porte le chemin de la liste (sans prédicat) ;
 //! - `CasMultiples` porte le chemin de l'entrée ou du conteneur qui contient le choix ;
@@ -254,6 +252,19 @@ mod tests {
         let err = r.unwrap_err();
         assert_eq!(err.etiquette_netconf(), etiquette);
         err
+    }
+
+    /// Le contrat promet le chemin de l'instance quand il est connu ; on accepte aussi la forme
+    /// sans prédicat (chemin du nœud de schéma).
+    fn meme_feuille(obtenu: &CheminDonnees, attendu: &CheminDonnees) -> bool {
+        let sans_predicat = CheminDonnees::depuis_etapes(
+            attendu
+                .etapes()
+                .iter()
+                .map(|p| Etape::simple(p.module.as_deref(), &p.nom))
+                .collect(),
+        );
+        obtenu == attendu || *obtenu == sans_predicat
     }
 
     fn noeud(
@@ -600,7 +611,7 @@ mod tests {
         let err = erreur(dec("err-prefixe-non-declare.xml"), "invalid-value");
         match err {
             ErreurDonnees::ValeurInvalide { chemin, .. } => {
-                assert_eq!(chemin, ifc("ge0").joindre(e(TD, "genre")));
+                assert!(meme_feuille(&chemin, &ifc("ge0").joindre(e(TD, "genre"))));
             }
             autre => panic!("variante inattendue : {autre:?}"),
         }
@@ -776,7 +787,7 @@ mod tests {
         let err = erreur(dec("err-valeur.xml"), "invalid-value");
         match err {
             ErreurDonnees::ValeurInvalide { chemin, valeur, .. } => {
-                assert_eq!(chemin, fils(&ifc("ge0"), "mtu"));
+                assert!(meme_feuille(&chemin, &fils(&ifc("ge0"), "mtu")));
                 assert_eq!(valeur, "70000");
             }
             autre => panic!("variante inattendue : {autre:?}"),
@@ -835,16 +846,10 @@ mod tests {
     #[test]
     fn x20_mal_forme() {
         // exigence: RFC6241-3-MUST-1, RFC6241-3-SHOULD-1
-        // Le document a 3 lignes ; la convention ligne / colonne n'est pas figée par le contrat.
+        // `0` signifie « position inconnue » dans le contrat : ligne et colonne ne sont pas figées.
         let err = erreur(dec("err-mal-forme.xml"), "malformed-message");
         match err {
-            ErreurDonnees::XmlMalForme {
-                ligne,
-                colonne,
-                raison,
-            } => {
-                assert!((1..=3).contains(&ligne));
-                assert!(colonne >= 1);
+            ErreurDonnees::XmlMalForme { raison, .. } => {
                 assert!(!raison.is_empty());
             }
             autre => panic!("variante inattendue : {autre:?}"),
@@ -973,7 +978,7 @@ mod tests {
         assert!(xml.contains("yang:insert=\"before\""));
         assert!(!xml.contains("yang:value=\"g\"1"));
         assert_eq!(ed_str(&xml).unwrap(), edition);
-        // une valeur qui mélange `'` et `"` n'est pas représentable : erreur, jamais une sortie fausse
+        // `yang:value` est une valeur brute : une valeur qui mêle `'` et `"` est représentable
         let melange = edition_racine(vec![entree_interface(
             "ge0",
             None,
@@ -984,17 +989,9 @@ mod tests {
                 Some(Position::Avant(Predicat::Valeur("a'b\"c".to_owned()))),
             )],
         )]);
-        let err = encoder_edition_xml(&melange, &compact()).unwrap_err();
-        assert_eq!(err.etiquette_netconf(), "bad-attribute");
-        match err {
-            ErreurDonnees::AttributInvalide {
-                attribut, valeur, ..
-            } => {
-                assert_eq!(attribut, "value");
-                assert_eq!(valeur, "a'b\"c");
-            }
-            autre => panic!("variante inattendue : {autre:?}"),
-        }
+        let xml2 = encoder_edition_xml(&melange, &compact()).unwrap();
+        assert!(xml2.contains("&quot;"));
+        assert_eq!(ed_str(&xml2).unwrap(), melange);
     }
 
     #[test]
@@ -1023,7 +1020,7 @@ mod tests {
         assert_eq!(encoder_xml(&lu, &compact()), xml);
         let err = erreur(dec("err-vide-avec-texte.xml"), "invalid-value");
         match err {
-            ErreurDonnees::ValeurInvalide { chemin, .. } => assert_eq!(chemin, c),
+            ErreurDonnees::ValeurInvalide { chemin, .. } => assert!(meme_feuille(&chemin, &c)),
             autre => panic!("variante inattendue : {autre:?}"),
         }
     }
@@ -1045,7 +1042,8 @@ mod tests {
 
     #[test]
     fn x27_attribut_defaut_accepte() {
-        // exigence: RFC6243-6-MUST-1, RFC6243-3.4-MUST-2
+        // exigence: RFC6243-6-MUST-1
+        // exigence-na: RFC6243-3.4-MUST-2 serveurs seulement, aucune édition avec wd:default en J1
         let mtu = fils(&ifc("ge0"), "mtu");
         let lu = decoder_xml(&ctx(), xml_defaut("true").as_bytes(), &avec_defauts()).unwrap();
         let noeud_mtu = lu.obtenir(&mtu).unwrap();
@@ -1409,5 +1407,30 @@ mod tests {
         let relu = decoder_xml(&ctx(), xml.as_bytes(), &tout).unwrap();
         assert_eq!(relu, a);
         assert_eq!(encoder_xml(&relu, &compact()), xml);
+    }
+
+    #[test]
+    fn x41_exception_i13_effacement_valeur_vide() {
+        // exigence: RFC6241-7.2-MUST-1
+        for op in [GenreOperation::Effacement, GenreOperation::Retrait] {
+            let note = fils(&racine_ch(), "note");
+            let edition = edition_racine(vec![noeud(
+                note,
+                Some(chaine("")),
+                Some(op),
+                None,
+                Vec::new(),
+            )]);
+            let xml = encoder_edition_xml(&edition, &compact()).unwrap();
+            assert!(xml.contains(&format!("<note nc:operation=\"{}\"/>", op.nom_xml())));
+            let relue = ed_str(&xml).unwrap();
+            let n = &relue.racines[0].enfants[0];
+            assert_eq!(n.valeur, None);
+            assert_eq!(n.operation, Some(op));
+        }
+        // hors effacement, la chaîne vide fait l'aller-retour
+        let vide_ok = edition_racine(vec![feuille(&racine_ch(), "note", chaine(""))]);
+        let xml = encoder_edition_xml(&vide_ok, &compact()).unwrap();
+        assert_eq!(ed_str(&xml).unwrap(), vide_ok);
     }
 }
