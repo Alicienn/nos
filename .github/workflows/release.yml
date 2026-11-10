@@ -1,0 +1,93 @@
+# Version signée (WP020) : binaires nos-server pour Linux x86_64 et arm64, SBOM CycloneDX, SHA256SUMS,
+# signatures cosign sans clé (identité OIDC de GitHub). Contrôlé par outils/ci/verifier_workflows.py.
+# La release est créée en brouillon : un humain la relit et la publie.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+# contents: write pour créer la release ; id-token: write pour la signature sans clé. Rien d'autre.
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  construire:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - cible: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - cible: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm # exécuteur ARM natif : pas de compilation croisée
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Outil de SBOM (version fixe)
+        run: cargo install --locked --root "$HOME/.nos-outils" cargo-cyclonedx --version 0.5.7
+      - name: Construction en mode release
+        env:
+          CIBLE: ${{ matrix.cible }}
+        run: cargo build --release --locked -p nos-server --target "$CIBLE"
+      - name: SBOM CycloneDX et mise en place
+        env:
+          CIBLE: ${{ matrix.cible }}
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          mkdir -p dist
+          cargo cyclonedx --format json --spec-version 1.5 --target "$CIBLE"
+          sbom="$(find crates/nos-server -maxdepth 1 -name '*.cdx.json' | head -n 1)"
+          test -n "$sbom"
+          cp "$sbom" "dist/nos-server-$CIBLE.cdx.json"
+          cp "target/$CIBLE/release/nos-server" "dist/nos-server-$CIBLE"
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: dist-${{ matrix.cible }}
+          path: dist
+          if-no-files-found: error
+
+  publier:
+    needs: construire
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4.3.0
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Sommes de contrôle
+        run: |
+          cd dist
+          sha256sum nos-server-* > SHA256SUMS
+          cat SHA256SUMS
+      - uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: "v2.4.3"
+      - name: Signature sans clé des binaires, du SBOM et des sommes
+        run: |
+          cd dist
+          for f in nos-server-* SHA256SUMS; do
+            case "$f" in *.sigstore.json) continue ;; esac
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+          ls -l
+      - name: Publication en brouillon de la release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ETIQUETTE: ${{ github.ref_name }}
+          DEPOT: ${{ github.repository }}
+        run: |
+          gh release create "$ETIQUETTE" dist/* --repo "$DEPOT" --title "$ETIQUETTE" --generate-notes --draft --verify-tag
