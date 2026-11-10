@@ -1694,6 +1694,16 @@ impl Scenario {
                 message,
             });
         };
+        for (nom, valeur) in &self.variables {
+            if nom_secret(nom) && !est_reference(valeur) {
+                pb(
+                    None,
+                    format!(
+                        "variables : « {nom} » est un secret, sa valeur doit être une référence ${{NOM}} (jamais un littéral)"
+                    ),
+                );
+            }
+        }
         for id in &self.exigences {
             if !exigence_valide(id) {
                 pb(None, format!("exigences : identifiant « {id} » mal formé"));
@@ -2304,6 +2314,15 @@ impl<'a> Moteur<'a> {
             .filter(|(nom, valeur)| nom_secret(nom) && !valeur.is_empty())
             .map(|(_, valeur)| valeur.clone())
             .collect();
+        // une variable de scénario au nom secret citant `${NOM}` : sa valeur résolue est masquée
+        for (nom, valeur) in &scenario.variables {
+            if nom_secret(nom)
+                && let Ok(resolue) = substituer(valeur, &|n| variables.get(n).cloned())
+                && !resolue.is_empty()
+            {
+                secrets.push(resolue);
+            }
+        }
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         secrets.dedup();
         Moteur {
@@ -2917,6 +2936,15 @@ impl<'a> Moteur<'a> {
     // --- captures -----------------------------------------------------------------------
 
     fn ecrire_capture(&self, etape: &Etape, vers: &str, contenu: &str) -> Result<(), Echec> {
+        self.ecrire_capture_octets(etape, vers, contenu.as_bytes())
+    }
+
+    fn ecrire_capture_octets(
+        &self,
+        etape: &Etape,
+        vers: &str,
+        contenu: &[u8],
+    ) -> Result<(), Echec> {
         let vers = self.resoudre(vers, etape)?;
         if !chemin_relatif_sur(&vers) {
             return Err(execution(
@@ -3117,9 +3145,12 @@ impl<'a> Moteur<'a> {
             nommees.insert(cle.clone(), self.resoudre(valeur, etape)?);
         }
         let environnement = environnement_programme(&self.options.environnement, &nommees);
+        // le dossier courant change : le binaire doit être désigné par un chemin absolu
+        let chemin = std::path::absolute(&chemin).unwrap_or(chemin);
         let mut commande = tokio::process::Command::new(&chemin);
         commande
             .args(&arguments_resolus)
+            .current_dir(&self.scenario.dossier)
             .env_clear()
             .envs(&environnement)
             .stdin(std::process::Stdio::null())
@@ -3133,6 +3164,10 @@ impl<'a> Moteur<'a> {
                 )
             })?
             .map_err(|e| execution(etape, format!("lancement de « {nom} » impossible : {e}")))?;
+        // §17.2 : la sortie standard complète est capturée telle quelle, même en cas d'échec
+        if let Some(vers) = &etape.capturer_sous {
+            self.ecrire_capture_octets(etape, vers, &sortie.stdout)?;
+        }
         let mut texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
         texte.push_str(&String::from_utf8_lossy(&sortie.stderr));
         let code = sortie.status.code().unwrap_or(-1);
@@ -4044,6 +4079,133 @@ test -n \"$PATH\" || exit 5
         let r = s.executer(&o).await;
         let _ = std::fs::remove_dir_all(&dossier);
         assert!(r.is_ok(), "{r:?}");
+    }
+
+    /// Dossier temporaire avec un script `nos-t` ; renvoie `(dossier, options)`.
+    #[cfg(unix)]
+    fn banc_programme(
+        script: &str,
+        environnement: BTreeMap<String, String>,
+    ) -> (PathBuf, OptionsExecution) {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = std::env::temp_dir().join(aleatoire_hex("wp029-", 1));
+        std::fs::create_dir_all(dossier.join("bin")).unwrap();
+        std::fs::create_dir_all(dossier.join("captures")).unwrap();
+        let chemin = dossier.join("bin").join("nos-t");
+        std::fs::write(&chemin, script).unwrap();
+        std::fs::set_permissions(&chemin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = OptionsExecution {
+            dossier_captures: dossier.join("captures"),
+            environnement,
+            dossier_binaires: Some(dossier.join("bin")),
+        };
+        (dossier, options)
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_dossier_courant_est_celui_du_scenario() {
+        let (dossier, options) = banc_programme("#!/bin/sh\ncat \"$1\"\n", BTreeMap::new());
+        let scen = dossier.join("scen");
+        std::fs::create_dir_all(&scen).unwrap();
+        std::fs::write(scen.join("donnee.txt"), "contenu-relatif").unwrap();
+        let texte = avec(
+            "  - {nom: a, programme: {nom: nos-t, arguments: [donnee.txt]}, attendu: {sortie_contient: [contenu-relatif]}}\n",
+        );
+        let s = Scenario::analyser(&texte, &scen).unwrap();
+        let r = s.executer(&options).await;
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_capture_la_sortie_standard_meme_en_echec() {
+        let (dossier, options) = banc_programme(
+            "#!/bin/sh\nprintf 'ligne1\\n\\000fin'\necho erreur >&2\nexit 3\n",
+            BTreeMap::new(),
+        );
+        let texte = avec(
+            "  - {nom: a, programme: {nom: nos-t}, capturer_sous: sous/p.txt, attendu: {code_sortie: 3}}\n",
+        );
+        let s = Scenario::analyser(&texte, &dossier).unwrap();
+        let r = s.executer(&options).await;
+        let capture = std::fs::read(options.dossier_captures.join("sous/p.txt"));
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+        assert_eq!(capture.unwrap(), b"ligne1\n\0fin".to_vec());
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_capture_hors_dossier_refusee() {
+        let (dossier, options) = banc_programme("#!/bin/sh\necho x\n", BTreeMap::new());
+        let mut refus = Vec::new();
+        for vers in ["../evade.txt", "/tmp/evade-wp029.txt"] {
+            let texte = avec(&format!(
+                "  - {{nom: a, programme: {{nom: nos-t}}, capturer_sous: '{vers}'}}\n"
+            ));
+            let s = Scenario::analyser(&texte, &dossier).unwrap();
+            refus.push((vers, s.executer(&options).await));
+        }
+        let evade =
+            dossier.join("evade.txt").exists() || Path::new("/tmp/evade-wp029.txt").exists();
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(!evade);
+        for (vers, r) in refus {
+            assert!(
+                matches!(r, Err(ErreurScenario::Execution { ref raison, .. }) if raison.contains("hors du dossier")),
+                "{vers} : {r:?}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_variable_citee_transmise_et_masquee() {
+        let mut env = BTreeMap::new();
+        env.insert("BANC_ZZ".to_string(), "valeur-wp029-secrete".to_string());
+        let (dossier, options) = banc_programme(
+            "#!/bin/sh\ntest \"$MOT_DE_PASSE\" = valeur-wp029-secrete || exit 4\necho \"recu:$MOT_DE_PASSE\" >&2\nexit 9\n",
+            env,
+        );
+        let texte = format!(
+            "{}variables: {{MOT_DE_PASSE: '${{BANC_ZZ}}'}}\n",
+            avec("  - {nom: a, programme: {nom: nos-t}, capturer_sous: p.txt}\n")
+        );
+        let s = Scenario::analyser(&texte, &dossier).unwrap();
+        let r = s.executer(&options).await;
+        let capture = std::fs::read_to_string(options.dossier_captures.join("p.txt"));
+        let _ = std::fs::remove_dir_all(&dossier);
+        let rapport = r.unwrap();
+        // le programme a bien reçu la valeur (code 9 et non 4), qui n'apparaît nulle part
+        let message = match &rapport.etapes[0].statut {
+            StatutEtape::Echouee(m) => m.clone(),
+            autre => format!("statut inattendu : {autre:?}"),
+        };
+        assert!(message.contains("code de sortie 9"), "{message}");
+        assert!(message.contains("recu:***"), "{message}");
+        assert!(!message.contains("valeur-wp029-secrete"));
+        assert!(!capture.unwrap().contains("valeur-wp029-secrete"));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn variable_secrete_litterale_refusee() {
+        let texte = format!(
+            "{}variables: {{MOT_DE_PASSE: en-clair, JETON: '${{OK}}'}}\n",
+            avec("  - {nom: a, attendre: {secondes: 0}}\n")
+        );
+        let p = messages(&problemes_de(&texte));
+        assert!(
+            p.contains("MOT_DE_PASSE") && p.contains("jamais un littéral"),
+            "{p}"
+        );
+        assert!(!p.contains("JETON"), "{p}");
     }
 
     #[tokio::test]
