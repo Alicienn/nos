@@ -4,6 +4,15 @@
 //! est donc l'égalité sémantique. Une `Valeur` n'entre dans un arbre que si elle est conforme au type
 //! de la feuille (invariant I1) ; toute vérification passe par `NoeudSchema::canoniser` de M1.
 //!
+//! # Aller-retour (I14)
+//!
+//! Pour toute valeur `v` issue de `Valeur::depuis_lexical(n, ..)` ou telle que `v.conforme_a(n)` réussit :
+//! `Valeur::depuis_lexical(n, &v.canonique()) == Ok(v)`. Cela vaut pour tous les types, dont :
+//! `union` (le même membre est retenu : `conforme_a` refuse une valeur dont la variante n'est pas
+//! celle que M1 retient pour sa forme canonique), `decimal64` (même `mantisse` et même `chiffres`),
+//! `identityref` (`module:nom`), `instance-identifier` (chemin normalisé) et `bits` (ordre des
+//! positions). `canonique` est donc injective sur les valeurs conformes à un même nœud.
+//!
 //! # Choix de la variante
 //!
 //! `Valeur::depuis_lexical` choisit la variante d'après `ValeurCanonique::genre` (le type

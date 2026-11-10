@@ -36,7 +36,9 @@ use crate::erreurs::ErreurDonnees;
 
 /// Prédicat d'un pas de chemin.
 ///
-/// L'ordre `Ord` est celui de la déclaration (`Aucun` < `Cles` < `Valeur`), puis celui du contenu.
+/// L'ordre `Ord` est celui de la déclaration (`Aucun` < `Cles` < `Valeur`), puis celui du contenu :
+/// pour `Cles`, les couples sont comparés dans l'ordre du vecteur (donc dans l'ordre de `key`), chaque
+/// couple par nom puis par valeur **textuelle**.
 ///
 /// ```
 /// use nos_data::chemin::Predicat;

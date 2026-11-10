@@ -2,8 +2,23 @@
 //!
 //! Quatre fonctions : [`decoder_xml`] et [`encoder_xml`] pour les arbres de données (`<data>`,
 //! `<config>`), [`decoder_edition_xml`] et [`encoder_edition_xml`] pour les éditions
-//! (`<edit-config>`). Invariant **I12** : `decoder_xml(encoder_xml(a)) == a`, et `encoder_xml` est
-//! stable (ré-encoder l'arbre décodé de la sortie donne les mêmes octets).
+//! (`<edit-config>`). Invariants :
+//!
+//! - **I12** `decoder_xml(encoder_xml(a)) == a`, et `encoder_xml` est stable (ré-encoder l'arbre
+//!   décodé de la sortie donne les mêmes octets). Le décodage se fait avec `portee: Tout` si l'arbre
+//!   contient des nœuds `config false` (avec `Config` ils sont refusés : `NoeudNonConfig`), et avec
+//!   `attribut_defaut: true` si l'encodage a eu `marquer_defauts: true` (les marques font alors
+//!   l'aller-retour) ;
+//! - **I13** pour une édition canonique `e` (voir `fusion.rs`) :
+//!   `decoder_edition_xml(schema, encoder_edition_xml(&e, o)?.as_bytes(), d) == e` (égalité de
+//!   `Edition`, c'est-à-dire des `racines`). Exceptions connues : un nœud `delete` / `remove` portant
+//!   `valeur: Some(Chaine(""))` (relu avec `None`, voir le décodeur) ; une édition dont une valeur de
+//!   `yang:key` / `yang:value` contient à la fois `'` et `"` (l'encodage échoue, voir
+//!   [`encoder_edition_xml`]) ; une édition non canonique.
+//!
+//! Précondition de [`encoder_xml`] : l'arbre respecte I1 (toutes ses valeurs sont conformes). Une
+//! valeur conforme ne peut pas être un `instance-identifier` qui contient `'` et `"` dans une même
+//! valeur de clé (M1 la refuse) : la sortie n'est donc jamais fausse.
 //!
 //! # Entrée
 //!
@@ -49,6 +64,19 @@
 //!   second reçoit le préfixe suivi de `2`, puis `3`... dans l'ordre de première utilisation. Dans un
 //!   `instance-identifier`, tous les noms (pas et clés des prédicats) sont préfixés. Une
 //!   `identityref` est écrite `préfixe:nom`.
+//! - **Préfixes réservés** : `nc`, `yang`, `wd`, `xml` et `xmlns` ne sont jamais attribués à un module.
+//!   Si le préfixe YANG d'un module est l'un d'eux (ou ressemble à un préfixe déjà pris dans la
+//!   même valeur), la règle de collision s'applique : on ajoute `2`, puis `3`... (`nc` donne `nc2`).
+//! - **`yang:key` et `yang:value`** (éditions) : leurs valeurs `identityref` s'écrivent `préfixe:nom`
+//!   et `instance-identifier` comme dans un texte de feuille (noms préfixés) ; les `xmlns:préfixe`
+//!   nécessaires sont déclarés **sur l'élément qui porte l'attribut** (donc triés avec ses autres
+//!   `xmlns:*`). Au décodage, les préfixes sont résolus avec les `xmlns` en portée sur cet élément et
+//!   traduits en `module:nom` avant `depuis_lexical`. Les noms de clés de `yang:key` sont écrits sans
+//!   préfixe ; au décodage, un préfixe doit désigner le module de la liste.
+//! - **Littéraux de `yang:key` / `yang:value`** : syntaxe XPath 1.0, sans échappement : valeur entre
+//!   apostrophes, ou entre guillemets si elle contient une apostrophe. Une valeur qui contient les
+//!   deux sortes de guillemets n'est pas représentable : au décodage `AttributInvalide` ; à
+//!   l'encodage `encoder_edition_xml` rend `Err(AttributInvalide)` (jamais une sortie fausse).
 //! - Les préfixes `nc` (`urn:ietf:params:xml:ns:netconf:base:1.0`), `yang`
 //!   (`urn:ietf:params:xml:ns:yang:1`) et `wd` (`urn:ietf:params:xml:ns:netconf:default:1.0`) sont
 //!   déclarés sur l'élément de premier niveau dont un descendant (ou lui-même) en a besoin.
@@ -73,6 +101,7 @@ use std::sync::Arc;
 use nos_yang::contexte::ContexteYang;
 
 use crate::arbre::ArbreDonnees;
+use crate::chemin::CheminDonnees;
 use crate::erreurs::ErreurDonnees;
 use crate::fusion::Edition;
 use crate::validation::Portee;
@@ -121,14 +150,17 @@ pub enum Enveloppe {
 pub struct OptionsDecodage {
     /// `Config` : un nœud `config false` est refusé (`NoeudNonConfig`). `Tout` : permis.
     pub portee: Portee,
-    /// Traitement des éléments et attributs inconnus.
+    /// Traitement des éléments et attributs inconnus. **Recommandation : `Rejeter` pour toute
+    /// synchronisation ou détection d'écarts** (un élément ignoré est une donnée perdue en silence) ;
+    /// `Ignorer` est réservé à l'exploration, avec les fonctions `*_detaille` qui rendent la liste
+    /// des éléments ignorés.
     pub inconnus: Inconnus,
-    /// Lire l'attribut `wd:default` (RFC 6243 §6, valeurs `true`, `false`, `1`, `0`, autre :
-    /// `AttributInvalide`). **Arbre** : `true` / `1` marque le nœud par `definir_defaut` (sa valeur
-    /// doit être un défaut effectif du nœud, sinon `ValeurInvalide`). **Édition** : `true` / `1`
-    /// demande le retour au défaut : même contrôle de la valeur, puis le nœud reçoit
-    /// `operation: Some(Retrait)` (choix de WP102, voir la proposition). Si `false`, l'attribut est
-    /// traité comme un attribut inconnu.
+    /// Lire l'attribut `wd:default` des **arbres** (RFC 6243 §6, valeurs `true`, `false`, `1`, `0`,
+    /// autre : `AttributInvalide`) : `true` / `1` marque le nœud par `definir_defaut` (sa valeur doit
+    /// être un défaut effectif du nœud, sinon `ValeurInvalide`). Si `false`, l'attribut est traité
+    /// comme un attribut inconnu. **Éditions** : en J1, `wd:default` est toujours refusé
+    /// (`AttributInconnu`), quelle que soit cette option (RFC 6243 §2.3.3 ne concerne que les
+    /// serveurs ; à reprendre si un équipement l'exige).
     pub attribut_defaut: bool,
     /// Imbrication maximale des éléments (l'enveloppe ne compte pas).
     pub profondeur_max: usize,
@@ -164,10 +196,43 @@ pub struct OptionsEncodage {
     pub marquer_defauts: bool,
 }
 
+/// Élément ou attribut ignoré par un décodage avec `Inconnus::Ignorer`.
+///
+/// ```
+/// use nos_data::chemin::CheminDonnees;
+/// use nos_data::codec_xml::ElementIgnore;
+///
+/// let e = ElementIgnore {
+///     parent: CheminDonnees::racine(),
+///     espace: "urn:autre".to_owned(),
+///     nom: "inconnu".to_owned(),
+///     est_attribut: false,
+/// };
+/// assert!(!e.est_attribut);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ElementIgnore {
+    /// Chemin du nœud qui contenait l'élément ignoré (pour un attribut : du nœud qui le portait ; la
+    /// racine pour un élément de premier niveau).
+    pub parent: CheminDonnees,
+    /// URI de l'espace de noms ; chaîne vide s'il n'y en a pas.
+    pub espace: String,
+    /// Nom local de l'élément ou de l'attribut.
+    pub nom: String,
+    /// `true` pour un attribut, `false` pour un élément.
+    pub est_attribut: bool,
+}
+
 /// Décode des données XML en arbre (règles d'entrée dans la documentation du module).
 ///
-/// Les nœuds `wd:default` ne sont lus que si `options.attribut_defaut`. Complexité O(taille du
-/// document) ; lecture en flux, la pile de contexte est bornée par `profondeur_max`.
+/// Ordre des contrôles pour chaque élément : espace de noms (`EspaceDeNomsInconnu`), nom
+/// (`CheminInconnu`), puis `NoeudNonConfig` (portée), puis `GenreIncompatible` (genre non pris en
+/// charge ou contenu incohérent), puis attributs, puis valeur (`ValeurInvalide`).
+///
+/// Les nœuds `wd:default` ne sont lus que si `options.attribut_defaut`. Avec `Inconnus::Ignorer`,
+/// les éléments et attributs ignorés ne sont pas signalés (voir [`decoder_xml_detaille`]).
+/// Complexité O(taille du document) ; lecture en flux, la pile de contexte est bornée par
+/// `profondeur_max`.
 ///
 /// Erreurs : `XmlMalForme`, `DoctypeInterdit`, `ProfondeurExcessive`, `EspaceDeNomsInconnu`,
 /// `CheminInconnu`, `ClesManquantes`, `ValeurInvalide`, `GenreIncompatible`, `ElementDuplique`,
@@ -189,8 +254,27 @@ pub fn decoder_xml(
     unimplemented!()
 }
 
+/// Comme [`decoder_xml`], et rend en plus la liste des éléments et attributs ignorés (toujours vide
+/// avec `Inconnus::Rejeter`), dans l'ordre du document.
+///
+/// ```no_run
+/// use nos_data::codec_xml::{decoder_xml_detaille, Inconnus, OptionsDecodage};
+/// # fn exemple(ctx: &std::sync::Arc<nos_yang::contexte::ContexteYang>, xml: &[u8]) -> Result<(), nos_data::erreurs::ErreurDonnees> {
+/// let opt = OptionsDecodage { inconnus: Inconnus::Ignorer, ..OptionsDecodage::default() };
+/// let (arbre, ignores) = decoder_xml_detaille(ctx, xml, &opt)?;
+/// println!("{} nœuds, {} ignorés", arbre.taille(), ignores.len());
+/// # Ok(()) }
+/// ```
+pub fn decoder_xml_detaille(
+    _schema: &Arc<ContexteYang>,
+    _octets: &[u8],
+    _options: &OptionsDecodage,
+) -> Result<(ArbreDonnees, Vec<ElementIgnore>), ErreurDonnees> {
+    unimplemented!()
+}
+
 /// Encode un arbre en XML canonique (règles de sortie dans la documentation du module). Ne peut pas
-/// échouer. Déterministe. Complexité O(n).
+/// échouer (précondition : I1, voir le module). Déterministe. Complexité O(n).
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{encoder_xml, OptionsEncodage};
@@ -209,16 +293,18 @@ pub fn encoder_xml(_arbre: &ArbreDonnees, _options: &OptionsEncodage) -> String 
 ///
 /// - attributs permis : `nc:operation` (espace de noms `urn:ietf:params:xml:ns:netconf:base:1.0`
 ///   obligatoire ; un `operation` sans espace de noms est un attribut inconnu), `yang:insert`,
-///   `yang:key`, `yang:value` (espace de noms `urn:ietf:params:xml:ns:yang:1`), et `wd:default` si
-///   `attribut_defaut` ;
+///   `yang:key`, `yang:value` (espace de noms `urn:ietf:params:xml:ns:yang:1`) ; `wd:default` est
+///   refusé (`AttributInconnu`, voir `OptionsDecodage::attribut_defaut`) ;
 /// - `operation` : `merge`, `replace`, `create`, `delete`, `remove` (sinon `AttributInvalide`) ;
 /// - `insert` : `first`, `last`, `before`, `after` (sinon `AttributInvalide`), permis seulement sur
 ///   une entrée de liste ou de liste de feuilles `ordered-by user` (sinon `AttributInconnu`) ;
 ///   `before` / `after` exigent `key` (liste) ou `value` (liste de feuilles) : `AttributManquant` ;
 ///   `key` ou `value` sans `before` / `after`, ou du mauvais genre : `AttributInconnu` ; `key` doit
 ///   donner exactement les clés de la liste sous la forme `[cle='v']...` (noms avec ou sans
-///   préfixe : le préfixe doit désigner le module de la liste), valeurs valides pour les types :
-///   sinon `AttributInvalide` ;
+///   préfixe : le préfixe doit désigner le module de la liste ; littéraux XPath 1.0 sans échappement
+///   ; valeurs `identityref` / `instance-identifier` traduites comme dans le texte d'une feuille),
+///   valeurs valides pour les types : sinon `AttributInvalide` (y compris pour une valeur qui
+///   mélange `'` et `"` dans un littéral) ;
 /// - l'attribut `operation` sur l'enveloppe elle-même est refusé (`AttributInconnu`) ;
 /// - les feuilles clés d'une entrée sont replacées en tête, dans l'ordre de `key` (E2) ; une clé
 ///   manquante : `ClesManquantes` ; le prédicat du chemin de l'entrée est construit à partir d'elles ;
@@ -227,7 +313,7 @@ pub fn encoder_xml(_arbre: &ArbreDonnees, _options: &OptionsEncodage) -> String 
 /// - la valeur de `yang:key` n'est contrôlée contre l'existence de l'entrée qu'à l'application
 ///   (`InstanceManquante`).
 ///
-/// L'édition rendue est canonique (voir `fusion.rs`).
+/// L'édition rendue est canonique (voir `fusion.rs`) et vérifie I13.
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{decoder_edition_xml, OptionsDecodage};
@@ -244,20 +330,45 @@ pub fn decoder_edition_xml(
     unimplemented!()
 }
 
+/// Comme [`decoder_edition_xml`], et rend en plus les éléments et attributs ignorés.
+///
+/// ```no_run
+/// use nos_data::codec_xml::{decoder_edition_xml_detaille, OptionsDecodage};
+/// # fn exemple(ctx: &std::sync::Arc<nos_yang::contexte::ContexteYang>, xml: &[u8]) -> Result<(), nos_data::erreurs::ErreurDonnees> {
+/// let (e, ignores) = decoder_edition_xml_detaille(ctx, xml, &OptionsDecodage::default())?;
+/// assert!(ignores.is_empty() || !e.est_vide() || e.est_vide());
+/// # Ok(()) }
+/// ```
+pub fn decoder_edition_xml_detaille(
+    _schema: &Arc<ContexteYang>,
+    _octets: &[u8],
+    _options: &OptionsDecodage,
+) -> Result<(Edition, Vec<ElementIgnore>), ErreurDonnees> {
+    unimplemented!()
+}
+
 /// Encode une édition en XML canonique : mêmes règles que [`encoder_xml`], plus `nc:operation`
 /// (valeur de `GenreOperation::nom_xml`), `yang:insert` (`first`, `last`, `before`, `after`) et
-/// `yang:key` (forme `[cle='v'][cle2='w']`, noms de clés **sans préfixe**, valeurs entre apostrophes
-/// ou, si elles en contiennent, entre guillemets échappés `&quot;` dans l'attribut) / `yang:value`
-/// (valeur canonique). Les enfants sont écrits dans l'ordre de `racines` / `enfants` ; le champ
-/// `marquer_defauts` est ignoré. Une valeur `None` donne un élément sans texte. Ne peut pas échouer
-/// (une édition non canonique donne une sortie sans garantie).
+/// `yang:key` (forme `[cle='v'][cle2='w']`, noms de clés **sans préfixe**, littéraux XPath 1.0 : entre
+/// apostrophes ou, si la valeur en contient une, entre guillemets ; le `"` est écrit `&quot;` dans
+/// l'attribut) / `yang:value` (valeur canonique). Les enfants sont écrits dans l'ordre de `racines`
+/// / `enfants` ; le champ `marquer_defauts` est ignoré. Une valeur `None` donne un élément sans
+/// texte.
+///
+/// **Rend un `Result`** (écart avec une signature qui rendrait `String`, choix de WP102 : jamais de
+/// sortie fausse). Erreur `AttributInvalide { chemin, attribut: "key" | "value", valeur }` si une
+/// valeur de `yang:key` / `yang:value` contient à la fois `'` et `"` (non représentable en
+/// XPath 1.0). Une édition non canonique donne une sortie sans garantie. Vérifie I13.
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{encoder_edition_xml, OptionsEncodage};
-/// # fn exemple(e: &nos_data::fusion::Edition) {
-/// let xml = encoder_edition_xml(e, &OptionsEncodage::default());
-/// # let _ = xml; }
+/// # fn exemple(e: &nos_data::fusion::Edition) -> Result<(), nos_data::erreurs::ErreurDonnees> {
+/// let xml = encoder_edition_xml(e, &OptionsEncodage::default())?;
+/// # let _ = xml; Ok(()) }
 /// ```
-pub fn encoder_edition_xml(_edition: &Edition, _options: &OptionsEncodage) -> String {
+pub fn encoder_edition_xml(
+    _edition: &Edition,
+    _options: &OptionsEncodage,
+) -> Result<String, ErreurDonnees> {
     unimplemented!()
 }

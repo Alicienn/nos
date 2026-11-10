@@ -15,8 +15,10 @@
 //! - **E2** un nœud de liste a pour premiers enfants ses feuilles clés, dans l'ordre de `key`, chacune
 //!   avec `operation: None`, `insertion: None`, `valeur: Some(..)` et le même contenu que le prédicat
 //!   du chemin ; les autres enfants suivent, dans l'ordre de l'édition ;
-//! - **E3** `valeur` est `Some` pour une feuille, une entrée de liste de feuilles (même valeur que le
-//!   prédicat) et — sauf `delete` / `remove` — pour toute feuille ; `None` pour conteneur et liste ;
+//! - **E3** `valeur` vaut `None` pour un conteneur et pour une liste ; pour une entrée de liste de
+//!   feuilles, `Some(v)` avec `v` égale à la valeur du prédicat du chemin ; pour une feuille, `Some(v)`,
+//!   sauf si l'opération portée par le nœud lui-même est `delete` ou `remove` : alors `None` est
+//!   permis (`None` signifie « quelle que soit sa valeur ») ;
 //! - **E4** les enfants d'un nœud ont des chemins deux à deux différents.
 //!
 //! `Edition::ajouter` et le décodeur XML produisent des éditions canoniques ; `appliquer_edition`
@@ -53,7 +55,7 @@ pub enum GenreOperation {
     /// `create`.
     Creation,
     /// `delete`.
-    Suppression,
+    Effacement,
     /// `remove`.
     Retrait,
 }
@@ -64,14 +66,14 @@ impl GenreOperation {
     /// ```
     /// use nos_data::fusion::GenreOperation;
     ///
-    /// assert_eq!(GenreOperation::Suppression.nom_xml(), "delete");
+    /// assert_eq!(GenreOperation::Effacement.nom_xml(), "delete");
     /// ```
     pub fn nom_xml(&self) -> &'static str {
         match self {
             GenreOperation::Fusion => "merge",
             GenreOperation::Remplacement => "replace",
             GenreOperation::Creation => "create",
-            GenreOperation::Suppression => "delete",
+            GenreOperation::Effacement => "delete",
             GenreOperation::Retrait => "remove",
         }
     }
@@ -90,7 +92,7 @@ impl GenreOperation {
             "merge" => Some(GenreOperation::Fusion),
             "replace" => Some(GenreOperation::Remplacement),
             "create" => Some(GenreOperation::Creation),
-            "delete" => Some(GenreOperation::Suppression),
+            "delete" => Some(GenreOperation::Effacement),
             "remove" => Some(GenreOperation::Retrait),
             _ => None,
         }
@@ -153,10 +155,10 @@ pub enum Suppression {
 }
 
 impl From<Suppression> for GenreOperation {
-    /// `Delete` donne `Suppression`, `Remove` donne `Retrait`.
+    /// `Delete` donne `Effacement`, `Remove` donne `Retrait`.
     fn from(s: Suppression) -> GenreOperation {
         match s {
-            Suppression::Delete => GenreOperation::Suppression,
+            Suppression::Delete => GenreOperation::Effacement,
             Suppression::Remove => GenreOperation::Retrait,
         }
     }
@@ -288,7 +290,7 @@ impl Edition {
     /// Erreurs : résolution du chemin ; `ElementDuplique` si un nœud existe déjà à ce chemin ;
     /// `ValeurInvalide` (valeur non conforme au type) ; `GenreIncompatible` (valeur sur un
     /// conteneur ou une liste ; `valeur: None` sur une feuille avec une opération autre que
-    /// `Suppression` / `Retrait` ; valeur différente du prédicat pour une entrée de liste de
+    /// `Effacement` / `Retrait` ; valeur différente du prédicat pour une entrée de liste de
     /// feuilles) ; `AttributInconnu { attribut: "insert" }` si le nœud n'est pas une entrée d'une
     /// liste ou liste de feuilles `ordered-by user` ; `AttributInvalide` pour une position dont le
     /// prédicat ne convient pas. Atomique.
@@ -327,7 +329,7 @@ impl Edition {
 /// | Opération | Nœud absent | Nœud présent |
 /// |---|---|---|
 /// | `merge` | créé (feuille : valeur écrite) | feuille : valeur remplacée ; conteneur, entrée : enfants fusionnés |
-/// | `replace` | créé | le sous-arbre est supprimé puis recréé avec le contenu de l'édition |
+/// | `replace` | créé | le sous-arbre est supprimé puis recréé avec le contenu de l'édition (voir ci-dessous pour les listes utilisateur et les conteneurs sans `presence`) |
 /// | `create` | créé | `DonneesExistantes` |
 /// | `delete` | `DonneesManquantes` | supprimé (avec son sous-arbre) |
 /// | `remove` | rien | supprimé |
@@ -336,9 +338,24 @@ impl Edition {
 /// - **Nœud marqué `est_defaut`** : traité comme **absent** (RFC 6243 §2.3.3) : `create` réussit,
 ///   `delete` donne `DonneesManquantes`, `merge` / `replace` écrivent une valeur explicite (la marque
 ///   disparaît).
-/// - **Conteneur sans `presence`** : existe si et seulement s'il a des enfants (I4) ; l'opération
-///   `create` sur un tel conteneur non vide donne `DonneesExistantes`. Un conteneur sans `presence`
-///   qui reste vide après l'édition n'est pas créé.
+/// - **Feuille avec `valeur: Some(x)` et opération `delete` / `remove`** (comportement RFC 6241 le
+///   plus strict) : la donnée visée est « la feuille avec la valeur `x` ». Si la feuille existe avec
+///   une autre valeur : `delete` donne `DonneesManquantes`, `remove` ne fait rien (la feuille est
+///   gardée, aucune erreur). Avec `valeur: None` ou une valeur égale : suppression normale. Une
+///   entrée de liste de feuilles est toujours identifiée par sa valeur.
+/// - **Conteneur sans `presence`** : existe si et seulement s'il a des enfants (I4). `create` : si le
+///   conteneur a des enfants, `DonneesExistantes`, sinon créé (il n'existe alors que si l'édition lui
+///   donne des enfants). `delete` : si le conteneur n'a aucun enfant, `DonneesManquantes`, sinon
+///   supprimé avec son contenu. `remove` : supprimé s'il a des enfants, sinon rien. `merge` : fusion
+///   des enfants. `replace` : le contenu actuel est supprimé, puis le contenu de l'édition est écrit
+///   (si l'édition n'a pas d'enfants, le conteneur disparaît). Un conteneur sans `presence` qui reste
+///   vide n'est jamais créé. **À vérifier au banc sur le SR OS** : beaucoup d'équipements voient ces
+///   conteneurs comme toujours présents (`create` en `data-exists`, `delete` sans erreur) ; l'écart ne
+///   concerne pas l'arbre de `nos-data`, qui suit I4.
+/// - **Héritage vers les enfants** : sans opération propre, un enfant hérite de l'opération effective de
+///   son parent, y compris `replace` (un enfant d'un `replace` agit donc comme `replace` sur un parent
+///   déjà vidé, ce qui revient à créer) et `create` (un enfant d'un `create` déjà fait ne peut pas
+///   exister : même résultat qu'une création).
 /// - **Opération `none` par défaut** : un nœud sans opération effective explicite doit exister
 ///   (sinon `DonneesManquantes`) ; une feuille avec valeur n'est pas modifiée.
 /// - **Choix** (RFC 7950 §7.9.5, I3) : créer ou écrire un nœud d'un cas supprime les nœuds des autres
@@ -346,7 +363,9 @@ impl Edition {
 /// - **Listes `ordered-by user`** (RFC 7950 §7.7.9, §7.8.6) : avec `merge` / `replace`, une entrée
 ///   absente est créée à la position demandée, une entrée présente est déplacée si une insertion est
 ///   donnée, sinon elle reste en place ; avec `create` sans insertion, l'entrée est ajoutée en
-///   dernier. Insertion sur une liste ou liste de feuilles `ordered-by system` :
+///   dernier. **`replace` d'une entrée existante sans insertion : elle garde sa place** (son contenu
+///   est remplacé) ; avec insertion, elle est remplacée puis déplacée. Insertion sur une liste ou liste
+///   de feuilles `ordered-by system` :
 ///   `AttributInconnu { attribut: "insert" }`. Entrée de référence absente : `InstanceManquante`
 ///   (étiquettes `bad-attribute` / `missing-instance`). Prédicat de référence qui ne convient pas :
 ///   `AttributInvalide`. Référence à l'entrée elle-même : `AttributInvalide`.
