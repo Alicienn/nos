@@ -13,8 +13,6 @@
 //! Les mots de passe sont tirés au hasard à l'exécution ; l'édition 2024 interdit `set_var`
 //! sans `unsafe` (`unsafe_code = "forbid"`), donc `Secret::nouveau` remplace `depuis_env`.
 //! Aucun test ne réserve de mémoire d'après une taille annoncée.
-//
-// exigence-na: RFC6241-8.1-MUST-1 le traitement complet du <hello> (capacités, session-id) est dans WP119T ; ici seul l'échange des deux <hello> est observé
 
 use std::collections::hash_map::RandomState;
 use std::future::Future;
@@ -1126,7 +1124,7 @@ async fn session_port_par_defaut_830() {
     let neuve = CibleSsh::nouvelle(
         "127.0.0.1",
         "u",
-        Authentification::MotDePasse(Secret::nouveau("x".to_owned())),
+        Authentification::MotDePasse(Secret::nouveau(aleatoire("m"))),
         VerificationHote::Empreinte(EMPREINTE_AUTRE.to_owned()),
     );
     assert_eq!(PORT_NETCONF_DEFAUT, 830);
