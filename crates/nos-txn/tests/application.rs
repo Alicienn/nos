@@ -322,6 +322,14 @@ impl Ctx {
         }
     }
 
+    /// Note une opération sans datastore (`commit`, `discard-changes`) dans les deux journaux.
+    fn noter_sans_ds(&self, op: &str) {
+        self.noter(op);
+        if let Ok(mut ops) = self.ops_ds.lock() {
+            ops.push(op.to_owned());
+        }
+    }
+
     /// Note l'opération (sans datastore) et sa forme `operation:datastore`.
     fn noter_ds(&self, op: &str, ds: IdDatastore) {
         self.noter(op);
@@ -417,7 +425,7 @@ impl SessionEquipement for Espion {
     }
 
     async fn valider_candidat(&mut self) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("commit");
+        self.ctx.noter_sans_ds("commit");
         let resultat = self.inner.valider_candidat().await;
         if resultat.is_ok() {
             self.ctx.commit_envoye.store(true, Ordering::SeqCst);
@@ -432,7 +440,7 @@ impl SessionEquipement for Espion {
     }
 
     async fn abandonner(&mut self) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("discard-changes");
+        self.ctx.noter_sans_ds("discard-changes");
         self.inner.abandonner().await
     }
 
