@@ -1209,3 +1209,54 @@ fn d30_edition_est_une_edition_du_meme_schema() {
     let e: Edition = diff(&a, &b).attendu().en_edition(Suppression::Delete);
     assert_eq!(e.empreinte_schema(), a.empreinte_schema());
 }
+
+// exigence: RFC7950-7.8.6-MUST-1
+#[test]
+fn d31_departage_ensembles_de_plusieurs_entrees() {
+    // Plus longues sous-suites communes : (1, 2) et (3, 4). L'ensemble {1, 2} est le plus petit :
+    // 1 et 2 restent en place, 3 et 4 sont déplacées (dans l'ordre de B).
+    let (a, b) = (regles(&[1, 2, 3, 4]), regles(&[3, 4, 1, 2]));
+    assert_eq!(
+        changements(&a, &b),
+        vec![
+            deplace(&r(3), pos_r(4), pos_r(4)),
+            deplace(&r(4), Position::Dernier, pos_r(1)),
+        ]
+    );
+    // Sens inverse : la règle est symétrique, {1, 2} reste en place, 3 et 4 sont déplacées.
+    assert_eq!(
+        changements(&b, &a),
+        vec![
+            deplace(&r(3), pos_r(4), pos_r(4)),
+            deplace(&r(4), pos_r(1), Position::Dernier),
+        ]
+    );
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn d32_chemins_touches_tri_textuel() {
+    let mut a = regles(&[9, 10]);
+    let mut b = regles(&[9, 10]);
+    for k in [9, 10] {
+        texte(&mut a, &format!("{}/action", r(k)), "accepter");
+        texte(&mut b, &format!("{}/action", r(k)), "refuser");
+    }
+    let d = diff(&a, &b).attendu();
+    // Ordre des changements : celui de B (9 puis 10).
+    assert_eq!(
+        chemins(&d),
+        vec![
+            p(&format!("{}/action", r(9))),
+            p(&format!("{}/action", r(10)))
+        ]
+    );
+    // Tri textuel : `[seq='10']` avant `[seq='9']`.
+    assert_eq!(
+        d.chemins_touches(),
+        vec![
+            p("/t-donnees:racine/regle[seq='10']/action"),
+            p("/t-donnees:racine/regle[seq='9']/action"),
+        ]
+    );
+}

@@ -840,7 +840,13 @@ fn q08(a: &ArbreDonnees, b: &ArbreDonnees) -> Result<(), TestCaseError> {
     let modifies = d
         .changements()
         .iter()
-        .filter(|c| matches!(c.genre, GenreChangement::ValeurModifiee { .. }))
+        .filter(|c| {
+            // Une entrée déplacée d'une liste de feuilles porte sa valeur (E3).
+            matches!(
+                c.genre,
+                GenreChangement::ValeurModifiee { .. } | GenreChangement::Deplace { .. }
+            )
+        })
         .map(|c| c.chemin.clone())
         .collect();
     let ctx08 = Contexte08 {
