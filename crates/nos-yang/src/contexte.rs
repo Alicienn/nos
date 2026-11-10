@@ -2111,6 +2111,125 @@ mod tests {
     }
 
     #[test]
+    fn taille_maximale_exacte_du_texte() {
+        let au_plus = " ".repeat(TAILLE_MAX_MODULE);
+        assert_eq!(TAILLE_MAX_MODULE, 16 * 1024 * 1024);
+        assert!(verifier_texte_module(&au_plus).is_ok());
+        let trop = " ".repeat(TAILLE_MAX_MODULE + 1);
+        assert!(matches!(
+            verifier_texte_module(&trop),
+            Err(ErreurYang::Syntaxe { ligne: None, .. })
+        ));
+        match verifier_texte_module("a\nb\0c") {
+            Err(ErreurYang::Syntaxe { ligne, .. }) => assert_eq!(ligne, Some(2)),
+            autre => panic!("{autre:?}"),
+        }
+        match verifier_texte_module("a\nb\nc\0") {
+            Err(ErreurYang::Syntaxe { ligne, .. }) => assert_eq!(ligne, Some(3)),
+            autre => panic!("{autre:?}"),
+        }
+    }
+
+    #[test]
+    fn taille_maximale_exacte_du_fichier() {
+        let dossier = std::env::temp_dir().join(format!("nos-yang-wp110-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let fichier = dossier.join("gros.yang");
+        let entete = "module gros { namespace \"urn:g\"; prefix g; }";
+        let mut exact = entete.to_owned();
+        exact.push_str(&" ".repeat(TAILLE_MAX_MODULE - entete.len()));
+        std::fs::write(&fichier, &exact).unwrap();
+        assert!(lire_fichier_module(&fichier).is_ok());
+        exact.push(' ');
+        std::fs::write(&fichier, &exact).unwrap();
+        assert!(matches!(
+            lire_fichier_module(&fichier),
+            Err(ErreurYang::Syntaxe { .. })
+        ));
+        std::fs::write(&fichier, [0xFF, 0xFE]).unwrap();
+        assert!(matches!(
+            lire_fichier_module(&fichier),
+            Err(ErreurYang::Syntaxe { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn commentaires_colles_aux_enonces() {
+        let (a, _) =
+            yang("/*a*/module m {\n/* c */ import t { prefix t; }//fin\ninclude s;\n}").unwrap();
+        let noms: Vec<&str> = a.dependances.iter().map(|d| d.nom.as_str()).collect();
+        assert_eq!(noms, ["t", "s"]);
+        match yang("module m {\n/* c */ prefix 'x;\n}") {
+            Err(ErreurYang::Syntaxe { ligne, .. }) => assert_eq!(ligne, Some(2)),
+            autre => panic!("{autre:?}"),
+        }
+        match yang("/* a */ /* b */\n// c\n\nbad bad bad }") {
+            Err(ErreurYang::Syntaxe { ligne, .. }) => assert!(ligne.is_some()),
+            autre => panic!("{autre:?}"),
+        }
+    }
+
+    fn info(nom: &str, revision: Option<&str>, implemente: bool) -> InfoModule {
+        InfoModule {
+            nom: nom.to_owned(),
+            revision: revision.map(str::to_owned),
+            espace_de_noms: format!("urn:{nom}"),
+            prefixe: "p".to_owned(),
+            version: VersionYang::V1_0,
+            implemente,
+            fonctionnalites_actives: Vec::new(),
+            deviations: Vec::new(),
+            sous_modules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn choix_du_module_implemente_sinon_le_plus_recent() {
+        let modules = vec![
+            info("a", Some("2023-01-01"), true),
+            info("a", Some("2024-01-01"), false),
+            info("b", Some("2023-01-01"), false),
+            info("b", Some("2024-01-01"), false),
+            info("c", Some("2023-01-01"), false),
+            info("c", Some("2024-01-01"), true),
+            info("d", None, false),
+            info("d", Some("2020-01-01"), false),
+        ];
+        let choix = choisir(&modules, |m| m.nom.as_str());
+        assert_eq!(choix["a"], 0, "l'implémenté, même plus ancien");
+        assert_eq!(choix["b"], 3, "le plus récent");
+        assert_eq!(choix["c"], 5);
+        assert_eq!(choix["d"], 7);
+        assert_eq!(choix.len(), 4);
+    }
+
+    #[test]
+    fn accesseurs_de_modules_et_debug() {
+        let ctx = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module q { namespace \"urn:q\"; prefix q; revision 2024-01-01; leaf f { type string; } }",
+                FormatSource::Yang,
+            )
+            .unwrap()
+            .compiler()
+            .unwrap();
+        assert_eq!(ctx.modules_ref(), ctx.modules().as_slice());
+        assert_eq!(ctx.modules_ref().len(), 1);
+        assert_eq!(ctx.module_ref("q"), ctx.modules().first());
+        assert!(ctx.module_ref("absent").is_none());
+        assert_eq!(
+            ctx.module_par_espace_de_noms("urn:q").map(|m| m.nom),
+            Some("q".to_owned())
+        );
+        assert_eq!(ctx.module_par_espace_de_noms("urn:autre"), None);
+        let texte = format!("{ctx:?}");
+        assert!(texte.contains("ContexteYang"));
+        assert!(texte.contains("noeuds"));
+        assert_eq!(ctx.identite("q", "x"), None);
+    }
+
+    #[test]
     fn identite_et_empreinte_publiques() {
         let id = IdNoeudSchema::nouveau(5);
         assert_eq!(id.rang(), 5);
