@@ -1386,3 +1386,230 @@ proptest! {
         prop_assert_eq!(jeu.empreinte(), jeu_simple().empreinte());
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Alignement sur le contrat corrigé (WP101, 63a1d8e) : jeu fermé, révision absente, API ajoutées
+// ---------------------------------------------------------------------------------------------
+
+/// Jeu de B01 réduit à `ex-biblio` : il importe `ex-biblio-types`, absent du jeu, donc **pas fermé**.
+fn jeu_non_ferme() -> JeuDeModules {
+    let mut entree = jeu_simple().entrees()[0].clone();
+    entree.deviations.clear();
+    JeuDeModules::depuis_entrees(vec![entree]).attendu()
+}
+
+/// Jeu avec un module importé sans révision (`ex-biblio-nu` n'a pas d'énoncé `revision`).
+fn jeu_import_sans_revision() -> JeuDeModules {
+    let mut nu = EntreeModule::nouvelle("ex-biblio-nu", None, Conformite::ImportSeulement);
+    nu.espace_de_noms = Some("urn:ex:biblio-nu".to_owned());
+    let mut uses =
+        EntreeModule::nouvelle("ex-biblio-uses", Some("2024-06-01"), Conformite::Implemente);
+    uses.espace_de_noms = Some("urn:ex:biblio-uses".to_owned());
+    JeuDeModules::depuis_entrees(vec![uses, nu]).attendu()
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b25_bibliotheque_du_contexte_a_toujours_l_empreinte_du_contexte() {
+    for jeu in [jeu_simple(), jeu_non_ferme(), jeu_avec_option_b()] {
+        let ctx = compiler(&jeu);
+        assert_eq!(ctx.bibliotheque().empreinte(), ctx.empreinte());
+    }
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b25_jeu_non_ferme_a_une_autre_empreinte_que_son_contexte() {
+    let jeu = jeu_non_ferme();
+    let ctx = compiler(&jeu);
+    // `ex-biblio-types` vient de la fermeture de la source, hors jeu : le contexte le liste.
+    assert!(ctx.module("ex-biblio-types").is_some());
+    assert_ne!(jeu.empreinte(), ctx.empreinte());
+    assert_eq!(ctx.bibliotheque().empreinte(), ctx.empreinte());
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b25_jeu_ferme_a_l_empreinte_de_son_contexte() {
+    for jeu in [jeu_simple(), jeu_avec_option_b()] {
+        let ctx = compiler(&jeu);
+        assert_eq!(jeu.empreinte(), ctx.empreinte());
+    }
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b26_import_sans_revision_ecrit_une_revision_vide() {
+    let jeu = jeu_import_sans_revision();
+    let ctx = compiler(&jeu);
+    let xml = ctx.bibliotheque_xml();
+    assert!(
+        xml.contains("<name>ex-biblio-nu</name><revision/>"),
+        "révision vide attendue pour l'import-only-module : {xml}"
+    );
+    let relu = JeuDeModules::depuis_bibliotheque_xml(xml.as_bytes(), RUNNING).attendu();
+    assert_eq!(relu, ctx.bibliotheque());
+    let nu = relu
+        .entrees()
+        .iter()
+        .find(|e| e.nom == "ex-biblio-nu")
+        .attendu();
+    assert_eq!(nu.revision, None);
+    assert_eq!(nu.conformite, Conformite::ImportSeulement);
+    let uses = relu
+        .entrees()
+        .iter()
+        .find(|e| e.nom == "ex-biblio-uses")
+        .attendu();
+    assert_eq!(uses.revision.as_deref(), Some("2024-06-01"));
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b26_jeu_ferme_avec_import_sans_revision() {
+    let jeu = jeu_import_sans_revision();
+    let ctx = compiler(&jeu);
+    assert!(existe(&ctx, "/ex-biblio-uses:racine-uses/valeur"));
+    assert!(!ctx.module("ex-biblio-nu").attendu().implemente);
+    assert_eq!(jeu.empreinte(), ctx.empreinte());
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b26_revision_vide_normalisee_en_absente() {
+    let jeu = JeuDeModules::depuis_entrees(vec![EntreeModule::nouvelle(
+        "ex-m",
+        Some(""),
+        Conformite::ImportSeulement,
+    )])
+    .attendu();
+    assert_eq!(jeu.entrees()[0].revision, None);
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b26_identifiants_invalides_refuses() {
+    for (nom, revision) in [
+        ("ex m", Some("2024-01-01")),
+        ("1ex", Some("2024-01-01")),
+        ("ex-m", Some("2024-13-45x")),
+        ("ex-m", Some("24-01-01")),
+    ] {
+        let e = echec(JeuDeModules::depuis_entrees(vec![EntreeModule::nouvelle(
+            nom,
+            revision,
+            Conformite::Implemente,
+        )]));
+        assert!(
+            matches!(e, ErreurYang::BibliothequeInvalide { .. }),
+            "{nom:?} {revision:?} : {e:?}"
+        );
+    }
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b27_definir_fonctionnalites_conserve_identifiant_et_format() {
+    let mut jeu = jeu_simple();
+    jeu.definir_fonctionnalites("ex-biblio", None, &["option-b", "option-a", "option-b"])
+        .attendu();
+    assert_eq!(
+        jeu.entrees()[0].fonctionnalites,
+        texte(&["option-a", "option-b"])
+    );
+    assert_eq!(jeu.entrees()[1], entrees_attendues_simple()[1]);
+    assert_eq!(jeu.entrees()[2], entrees_attendues_simple()[2]);
+    assert_eq!(jeu.identifiant_contenu(), Some("c-001"));
+    assert_eq!(jeu.format_source(), Some(FormatBibliotheque::Rfc8525));
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b27_definir_fonctionnalites_agit_sur_la_compilation() {
+    let mut jeu = jeu_simple();
+    jeu.definir_fonctionnalites("ex-biblio", Some("2024-04-01"), &["option-b"])
+        .attendu();
+    let ctx = compiler(&jeu);
+    assert!(!existe(&ctx, "/ex-biblio:racine/noeud-a"));
+    assert!(existe(&ctx, "/ex-biblio:racine/noeud-b"));
+    jeu.definir_fonctionnalites("ex-biblio", None, &[])
+        .attendu();
+    assert!(jeu.entrees()[0].fonctionnalites.is_empty());
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b27_definir_fonctionnalites_erreurs_laissent_le_jeu_inchange() {
+    let mut jeu = jeu_simple();
+    let avant = jeu.clone();
+
+    let e = echec(jeu.definir_fonctionnalites("ex-absent", None, &["x"]));
+    assert_eq!(
+        e,
+        ErreurYang::ModuleIntrouvable {
+            nom: "ex-absent".to_owned(),
+            revision: None,
+        }
+    );
+    let e = echec(jeu.definir_fonctionnalites("ex-biblio", Some("2000-01-01"), &["x"]));
+    assert_eq!(
+        e,
+        ErreurYang::ModuleIntrouvable {
+            nom: "ex-biblio".to_owned(),
+            revision: Some("2000-01-01".to_owned()),
+        }
+    );
+    // Entrée `ImportSeulement` : liste non vide refusée.
+    let e = echec(jeu.definir_fonctionnalites("ex-biblio-types", None, &["x"]));
+    assert!(
+        matches!(e, ErreurYang::BibliothequeInvalide { .. }),
+        "{e:?}"
+    );
+    // Nom de fonctionnalité invalide.
+    let e = echec(jeu.definir_fonctionnalites("ex-biblio", None, &["pas valide"]));
+    assert!(
+        matches!(e, ErreurYang::BibliothequeInvalide { .. }),
+        "{e:?}"
+    );
+    assert_eq!(jeu, avant);
+}
+
+// exigence: RFC7950-5.6.5-MUST-1
+#[test]
+fn b27_definir_fonctionnalites_revision_absente_designe_l_implementee() {
+    let mut jeu = JeuDeModules::depuis_entrees(vec![
+        EntreeModule::nouvelle("ex-m", Some("2024-01-01"), Conformite::ImportSeulement),
+        EntreeModule::nouvelle("ex-m", Some("2024-02-02"), Conformite::Implemente),
+    ])
+    .attendu();
+    jeu.definir_fonctionnalites("ex-m", None, &["f"]).attendu();
+    assert!(jeu.entrees()[0].fonctionnalites.is_empty());
+    assert_eq!(jeu.entrees()[1].fonctionnalites, texte(&["f"]));
+
+    // Deux candidates et aucune implémentée : ambigu.
+    let mut ambigu = JeuDeModules::depuis_entrees(vec![
+        EntreeModule::nouvelle("ex-m", Some("2024-01-01"), Conformite::ImportSeulement),
+        EntreeModule::nouvelle("ex-m", Some("2024-02-02"), Conformite::ImportSeulement),
+    ])
+    .attendu();
+    let avant = ambigu.clone();
+    let e = echec(ambigu.definir_fonctionnalites("ex-m", None, &[]));
+    assert!(
+        matches!(e, ErreurYang::BibliothequeInvalide { .. }),
+        "{e:?}"
+    );
+    assert_eq!(ambigu, avant);
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn b28_modules_par_reference() {
+    let ctx = compiler(&jeu_simple());
+    assert_eq!(ctx.modules_ref(), ctx.modules().as_slice());
+    assert_eq!(ctx.modules_ref().len(), 3);
+    for m in ctx.modules_ref() {
+        assert_eq!(ctx.module_ref(&m.nom), Some(m));
+        assert_eq!(ctx.module(&m.nom).as_ref(), Some(m));
+    }
+    assert_eq!(ctx.module_ref("ex-absent"), None);
+}
