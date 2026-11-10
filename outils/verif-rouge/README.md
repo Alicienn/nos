@@ -18,6 +18,12 @@ courant (le dépôt, ou un mini-workspace dans les tests) et marchent avec ou sa
 d'un bloc `proptest!`) porte `// exigence: <ID>[, <ID>...]` ou `// exigence-na: <ID> <raison>` dans les 5 lignes
 avant son attribut ou dans son corps ; (c) `cargo test ... --no-fail-fast`.
 
+La citation doit être sur sa **propre ligne** de commentaire : une citation sur la ligne du `}` du test précédent
+(`} // exigence: X`) n'est pas comptée pour le test suivant, et une citation dans le corps d'un test ne sert pas
+au suivant. Un `#[should_panic]` qui panique est « ok » pour libtest, donc compté comme test qui passe (code 1) ;
+un test qui s'arrête brutalement (le nombre de résultats diffère du nombre de tests annoncés) donne le code 1.
+En Python, un test `xfail` ou sauté est compté comme test qui ne tombe pas (code 1).
+
 | Code | Sens |
 |---|---|
 | 0 | au moins un test, aucun ne passe, aucun n'est ignoré |
@@ -33,7 +39,9 @@ Plusieurs `--test` : le code final est le plus grand. Mode Python : `py_compile`
 
 `score_mutants.py` : « mutants tués : c / t » ; les délais comptent comme tués, les mutants non viables sont
 ignorés ; code 0 si `t > 0` et `c >= seuil % de t`, 1 sinon, 2 si `<dossier>/mutants.out` manque (base de référence
-en échec). `mutation_python.py` copie le plus petit dossier commun aux sources et aux tests sous `target/`, écrit
+en échec) ou si le seuil est hors de 0..100. `mutation_python.py` distingue tests et sources par leur nom (un
+composant `tests`, ou `test_*.py`, `*_test.py`, `conftest.py` = test ; le reste = source), compte les mutants non
+vérifiés ou interrompus comme manqués, copie le plus petit dossier commun aux sources et aux tests sous `target/`, écrit
 un `pyproject.toml` pour `mutmut` et applique le même calcul. Version attendue : **mutmut 3.x** (installée avec
 `pip`, comme `pytest` et `coverage.py`). Python côté `nos-compat` : `grpcio`, `protobuf`, `pytest`, `coverage.py`,
 `mutmut` (BRIEF-TECH-16) ; aucune dépendance Cargo.

@@ -8,7 +8,9 @@
 
 Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//!`). Le contenu vient des WP suivants : chacun possède des fichiers précis, voir `agentwork/CATALOGUE.md` (§1.6 pour le plan des modules, §2 pour le WP propriétaire de chaque fichier).
 
-- `main.rs`
+- `lib.rs` (bibliothèque `nos_server` : déclare tous les modules ci-dessous ; un module non appelé depuis `main` ne
+  déclenche donc pas `dead_code`)
+- `main.rs` (binaire minimal qui utilise la bibliothèque)
 - `assemblage.rs`
 - `config.rs`
 - `observabilite.rs`

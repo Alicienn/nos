@@ -19,7 +19,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 - `notifications.rs`
 - `abonnements.rs`
 - `erreurs.rs`
-- `build.rs (racine de la crate, `fn main() {}` ici ; le code gRPC arrive avec WP510, WP511, WP612, WP811)`
+- `build.rs` (racine de la crate, `fn main() {}` ici ; le code gRPC arrive avec WP510)
 
 ## Tests
 

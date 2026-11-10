@@ -128,7 +128,9 @@ def test_outils_test():
         bancs = crate(c).get("bench", [])
         assert bancs and all(b.get("harness") is False for b in bancs), c
     nextest = lire(".config/nextest.toml")["profile"]
-    assert "not" in nextest["default"]["default-filter"] and "banc_" in nextest["default"]["default-filter"]
+    # Filtre exact (voir les commentaires de .config/nextest.toml) : exclut les binaires banc_*, et le banc criterion
+    # de nos-store qui rend le filtre valide tant qu'aucun fichier banc_*.rs n'existe.
+    assert nextest["default"]["default-filter"] == r"not binary_id(/::banc_[^:]*$|^nos-store::bench\/stockage$/)"
     assert nextest["banc"]["default-filter"] == "all()"
     fuzz = lire("fuzz/Cargo.toml")
     assert fuzz["package"]["metadata"]["cargo-fuzz"] is True
@@ -142,6 +144,7 @@ def test_testkit_independant():
     # exigence: BRIEF-BANC-2
     assert not [d for d in deps("nos-testkit") if d.startswith("nos-")]
     assert not [d for d in deps("nos-testkit", "build-dependencies") if d.startswith("nos-")]
+    assert not [d for d in deps("nos-testkit", "dev-dependencies") if d.startswith("nos-")]
     for c in PRODUIT:
         assert "nos-testkit" in deps(c, "dev-dependencies"), c
         assert "nos-testkit" not in deps(c), c

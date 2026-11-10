@@ -24,22 +24,27 @@ import tests_en_attente  # noqa: E402
 RE_TEST_RUST = re.compile(r"^crates/([^/]+)/tests/([^/]+)\.rs$")
 
 
-def filtre_nextest(liste: List[str]) -> Optional[str]:
-    """Expression `not (binary_id(...) | ...)` des fichiers Rust de la liste, ou None."""
+def filtre_nextest(liste: List[str], racine: str = ".") -> Optional[str]:
+    """Expression `not (binary_id(...) | ...)` des fichiers Rust de la liste, ou None.
+
+    Seuls les fichiers qui existent sous `racine` comptent : nextest refuse un `binary_id` qui ne correspond à rien
+    (« no binary IDs matched »), donc une faute de frappe dans un `locked_tests` ferait échouer toute la commande.
+    """
     ids = []
     for chemin in liste:
-        m = RE_TEST_RUST.match(chemin.replace("\\", "/"))
-        if m:
+        chemin = chemin.replace("\\", "/")
+        m = RE_TEST_RUST.match(chemin)
+        if m and os.path.isfile(os.path.join(racine, chemin)):
             ids.append(f"binary_id({m.group(1)}::{m.group(2)})")
     if not ids:
         return None
     return "not (" + " | ".join(ids) + ")"
 
 
-def commande_rust(options: List[str], liste: List[str]) -> List[str]:
+def commande_rust(options: List[str], liste: List[str], racine: str = ".") -> List[str]:
     """Commande cargo nextest complète."""
     cmd = ["cargo", "nextest", "run", *options, "--no-tests=pass"]
-    f = filtre_nextest(liste)
+    f = filtre_nextest(liste, racine)
     if f:
         cmd += ["-E", f]
     return cmd
@@ -64,7 +69,7 @@ def main(argv: List[str]) -> int:
             return 4
         cmd = commande_python(argv[1], liste)
     else:
-        cmd = commande_rust(argv, liste)
+        cmd = commande_rust(argv, liste, os.getcwd())
     if dry:
         print(" ".join(shlex.quote(a) for a in cmd))
         return 0

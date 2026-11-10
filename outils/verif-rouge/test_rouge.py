@@ -168,6 +168,60 @@ def test_plusieurs_tests_code_le_plus_grand(espace):
     assert p.returncode == 1, sortie(p)
 
 
+def test_arret_brutal(espace):
+    """Un test qui tue le processus : moins de résultats que de tests annoncés, code 1."""
+    espace.tests("cible", """\
+        use essai::rouge;
+
+        // exigence: BRIEF-TEST-1
+        #[test]
+        fn rapide() {
+            assert_eq!(rouge(), 1);
+        }
+
+        // exigence: BRIEF-TEST-1
+        #[test]
+        fn brutal() {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::process::abort();
+        }
+    """)
+    p = espace.rouge()
+    assert p.returncode == 1, sortie(p)
+    assert "interrompue" in p.stderr
+
+
+def test_should_panic_qui_panique_est_trop_faible(espace):
+    espace.tests("cible", """\
+        use essai::rouge;
+
+        // exigence: BRIEF-TEST-1
+        #[test]
+        #[should_panic]
+        fn panique() {
+            rouge();
+        }
+    """)
+    p = espace.rouge()
+    assert p.returncode == 1, sortie(p)
+    assert "panique" in p.stderr
+
+
+def test_should_panic_avec_mauvais_message_est_rouge(espace):
+    espace.tests("cible", """\
+        use essai::rouge;
+
+        // exigence: BRIEF-TEST-1
+        #[test]
+        #[should_panic(expected = "autre message")]
+        fn mauvais_message() {
+            rouge();
+        }
+    """)
+    p = espace.rouge()
+    assert p.returncode == 0, sortie(p)
+
+
 # ------------------------------------------------------------------ mode Python
 
 
@@ -221,6 +275,20 @@ def test_py_citation_manquante(tmp_path):
 def test_py_ne_compile_pas(tmp_path):
     f = fichier_py(tmp_path, "def test_a(:\n")
     assert lancer_py(tmp_path, f).returncode == 2
+
+
+def test_py_xfail_est_trop_faible(tmp_path):
+    f = fichier_py(tmp_path, """\
+        import pytest
+
+        # exigence: BRIEF-TEST-1
+        @pytest.mark.xfail(reason="attendu")
+        def test_a():
+            assert False
+    """)
+    p = lancer_py(tmp_path, f)
+    assert p.returncode == 1, sortie(p)
+    assert "test_a" in p.stderr
 
 
 def test_py_sauté_est_trop_faible(tmp_path):
@@ -284,6 +352,11 @@ def test_citation_dans_le_corps_et_tokio():
     assert rouge.tests_sans_citation_rust(src) == []
 
 
+def test_citation_sur_la_ligne_du_accolade_precedent_refusee():
+    src = "#[test]\nfn a() {\n    // exigence: BRIEF-TEST-1\n} // exigence: BRIEF-TEST-1\n#[test]\nfn b() {}\n"
+    assert rouge.tests_sans_citation_rust(src) == ["b"]
+
+
 def test_citation_mal_formee_refusee():
     src = "// exigence:\n#[test]\nfn a() {}\n// exigence-na: BRIEF-TEST-1\n#[test]\nfn b() {}\n"
     assert rouge.tests_sans_citation_rust(src) == ["a", "b"]
@@ -316,6 +389,15 @@ def test_score_mutants(tmp_path):
     assert score(vide, "80").returncode == 1
 
 
+def test_score_mutants_seuil_hors_bornes(tmp_path):
+    d = faux_mutants(tmp_path / "a", caught=10, timeout=0, missed=0)
+    assert score(d, "100").returncode == 0
+    assert score(d, "0").returncode == 0
+    for seuil in ("101", "-1", "1000"):
+        assert score(d, seuil).returncode == 2, seuil
+    assert score(d, "abc").returncode == 4
+
+
 def test_score_mutants_usage(tmp_path):
     p = subprocess.run([sys.executable, str(SCORE)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert p.returncode == 4
@@ -346,6 +428,16 @@ def test_mutation_python_comptage():
     assert mutation_python.verdict(2, 4, Fraction(50)) == 0
     assert mutation_python.verdict(2, 4, Fraction(51)) == 1
     assert mutation_python.verdict(0, 0, Fraction(0)) == 1
+
+
+def test_mutation_python_non_verifie_compte_comme_manque():
+    sortie_ = textwrap.dedent("""\
+        ncs.x.x_f__mutmut_1: killed
+        ncs.x.x_f__mutmut_2: not checked
+        ncs.x.x_f__mutmut_3: check was interrupted by user
+        ncs.x.x_f__mutmut_4: killed
+    """)
+    assert mutation_python.tues_et_total(mutation_python.analyser_sortie(sortie_)) == (2, 4)
 
 
 def test_mutation_python_avec_faux_mutmut(tmp_path):
@@ -449,8 +541,23 @@ def test_tests_en_attente_sans_rapport_du_t(tmp_path):
     assert liste_attente(depot) == []
 
 
+def test_tests_complets_fichier_inexistant_ignore(tmp_path):
+    """Une faute de frappe dans un locked_tests ne doit pas produire un binary_id que nextest rejetterait."""
+    depot = depot_factice(tmp_path)
+    assert tests_complets.filtre_nextest(["crates/essai/tests/cible.rs"], str(depot)) is None
+    (depot / "crates" / "essai" / "tests").mkdir(parents=True)
+    (depot / "crates" / "essai" / "tests" / "cible.rs").write_text("")
+    assert tests_complets.filtre_nextest(["crates/essai/tests/cible.rs", "crates/essai/tests/typo.rs"],
+                                         str(depot)) == "not (binary_id(essai::cible))"
+    p = subprocess.run(["bash", str(COMPLETS), "--dry-run", "-p", "essai"], cwd=depot, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True)
+    assert "typo" not in p.stdout
+
+
 def test_tests_complets_filtre(tmp_path):
     depot = depot_factice(tmp_path)
+    (depot / "crates" / "essai" / "tests").mkdir(parents=True)
+    (depot / "crates" / "essai" / "tests" / "cible.rs").write_text("")
     p = subprocess.run(["bash", str(COMPLETS), "--dry-run", "-p", "essai"], cwd=depot, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, text=True)
     assert p.returncode == 0, sortie(p)

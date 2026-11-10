@@ -2,15 +2,17 @@
 
 Usage : mutation_python.py --seuil <n> --tests <fichiers ou dossiers> <sources...> [--garder]
 
-Les éléments qui suivent --tests sont classés ainsi : un dossier nommé `tests`, un fichier test_*.py, *_test.py ou
-conftest.py est un test ; le reste est une source à muter. Les sources placées après les tests (ou avant --tests)
-sont aussi acceptées.
+Tous les chemins donnés (avec ou sans --tests, dans n'importe quel ordre) sont classés par leur nom, pas par leur
+position : est un TEST un chemin dont un composant s'appelle `tests`, ou un fichier test_*.py, *_test.py ou
+conftest.py ; tout le reste est une SOURCE à muter. Un fichier source ne doit donc pas se trouver sous un dossier
+`tests` ni s'appeler test_*.py. Il faut au moins un test et une source (sinon code 4).
 
 Le travail se fait dans une copie sous target/ : on copie le plus petit dossier commun aux sources et aux tests,
 on y écrit un pyproject.toml pour mutmut, puis on lance `python3 -m mutmut run` et `mutmut results --all true`.
 Version attendue : mutmut 3.x (README). Même calcul et mêmes codes que score_mutants.py : 0 si t > 0 et
 c >= seuil % de t ; 1 sinon ; 2 si mutmut ne s'exécute pas (mutmut absent, base de référence en échec) ;
-4 erreur d'usage. Les délais comptent comme tués ; les mutants ignorés ("skipped") ne comptent pas.
+4 erreur d'usage. Les délais comptent comme tués ; les mutants ignorés ("skipped") ne comptent pas ; les mutants
+survivants, sans test, suspects, "not checked" ou interrompus comptent comme manqués.
 """
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ from typing import Dict, List, Optional, Tuple
 
 RE_LIGNE = re.compile(r"^\s*(\S+):\s+(\S.*?)\s*$")
 TUES = {"killed", "timeout", "segfault", "caught"}
-MANQUES = {"survived", "no tests", "suspicious"}
+# Un mutant non vérifié ou interrompu n'a pas été tué : il compte comme manqué.
+MANQUES = {"survived", "no tests", "suspicious", "not checked", "check was interrupted by user"}
 IGNORES = {"skipped"}
 
 

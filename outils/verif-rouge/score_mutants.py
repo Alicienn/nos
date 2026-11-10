@@ -5,7 +5,7 @@ Usage : score_mutants.py <dossier> <seuil>
 Lit <dossier>/mutants.out/{caught,timeout,missed}.txt. Les délais comptent comme tués ; les mutants non viables
 (unviable.txt) sont ignorés. Affiche « mutants tués : c / t ».
 Codes : 0 si t > 0 et c >= seuil % de t ; 1 sinon ; 2 si le dossier ou les résultats manquent (la base de
-référence a échoué) ; 4 erreur d'usage.
+référence a échoué) ou si le seuil est hors de 0..100 ; 4 erreur d'usage (arguments, seuil illisible).
 """
 
 from __future__ import annotations
@@ -34,6 +34,9 @@ def main(argv: List[str]) -> int:
     except (ValueError, ZeroDivisionError):
         print(f"score_mutants : seuil illisible : {argv[1]}", file=sys.stderr)
         return 4
+    if not 0 <= seuil <= 100:
+        print(f"score_mutants : seuil hors de 0..100 : {argv[1]}", file=sys.stderr)
+        return 2
     sortie = os.path.join(dossier, "mutants.out")
     if not os.path.isdir(sortie):
         print(f"score_mutants : {sortie} introuvable (la base de référence a échoué ?)", file=sys.stderr)
