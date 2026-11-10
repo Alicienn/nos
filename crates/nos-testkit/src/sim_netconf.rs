@@ -342,7 +342,8 @@ impl ProcesseurNetconf {
     ///     "sim-00001",
     ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
     /// );
-    /// let magasin = Arc::new(Mutex::new(MagasinSimule::nouveau(SchemaLeger::vide(), None, true)));
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// let magasin = Arc::new(Mutex::new(m));
     /// let _p = ProcesseurNetconf::nouveau(magasin, &config);
     /// ```
     pub fn nouveau(

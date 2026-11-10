@@ -684,17 +684,22 @@ impl MagasinSimule {
     /// Entrées : le schéma léger, la configuration initiale (élément `<data>`, **partagée**
     /// par `Arc` : elle n'est copiée qu'à la première modification d'un datastore, ce qui
     /// permet à une flotte de partager une seule configuration) et la présence de
-    /// `candidate`. Une racine qui n'est pas `<data>` est traitée comme une `<data>` vide.
+    /// `candidate`.
+    ///
+    /// # Erreurs
+    ///
+    /// Une [`ErreurRpc`] `bad-element` (type `protocol`) si la racine de `config_initiale`
+    /// n'est pas `<data>`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let _m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true);
+    /// let _m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true).is_ok();
     /// ```
     pub fn nouveau(
         _schema: SchemaLeger,
         _config_initiale: Option<Arc<NoeudXml>>,
         _avec_candidate: bool,
-    ) -> MagasinSimule {
+    ) -> Result<MagasinSimule, ErreurRpc> {
         unimplemented!()
     }
 
@@ -708,7 +713,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, MagasinSimule, SchemaLeger};
-    /// let m = MagasinSimule::nouveau(SchemaLeger::vide(), None, false);
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, false) else { return };
     /// assert!(m.lire(Datastore::Running, None).is_ok());
     /// ```
     pub fn lire(
@@ -741,7 +746,7 @@ impl MagasinSimule {
     /// use nos_testkit::sim_store::{
     ///     Datastore, MagasinSimule, NoeudXml, OperationDefaut, OptionErreur, SchemaLeger,
     /// };
-    /// let mut m = MagasinSimule::nouveau(SchemaLeger::vide(), None, false);
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, false) else { return };
     /// let config = NoeudXml::element(None, "config");
     /// let r = m.editer(
     ///     1,
@@ -775,7 +780,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, MagasinSimule, SchemaLeger, SourceCopie};
-    /// let mut m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true);
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
     /// let r = m.copier(1, Datastore::Running, SourceCopie::Datastore(Datastore::Candidate));
     /// assert!(r.is_ok());
     /// ```
@@ -797,7 +802,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, MagasinSimule, SchemaLeger};
-    /// let mut m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true);
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
     /// assert!(m.supprimer(1, Datastore::Running).is_err());
     /// ```
     pub fn supprimer(&mut self, _session: u32, _ds: Datastore) -> Result<(), ErreurRpc> {
@@ -813,7 +818,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let mut m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true);
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
     /// assert!(m.valider_candidate(1).is_ok());
     /// ```
     pub fn valider_candidate(&mut self, _session: u32) -> Result<(), ErreurRpc> {
@@ -826,7 +831,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let mut m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true);
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
     /// m.abandonner_candidate(1);
     /// ```
     pub fn abandonner_candidate(&mut self, _session: u32) {
@@ -839,7 +844,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true);
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
     /// assert!(m.possede_candidate());
     /// ```
     pub fn possede_candidate(&self) -> bool {
@@ -850,7 +855,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true);
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
     /// assert!(!m.candidate_modifiee());
     /// ```
     pub fn candidate_modifiee(&self) -> bool {
@@ -869,7 +874,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, MagasinSimule, SchemaLeger};
-    /// let mut m = MagasinSimule::nouveau(SchemaLeger::vide(), None, false);
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, false) else { return };
     /// assert!(m.verrouiller(Datastore::Running, 1).is_ok());
     /// ```
     pub fn verrouiller(&mut self, _ds: Datastore, _session: u32) -> Result<(), ErreurRpc> {
@@ -887,7 +892,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, MagasinSimule, SchemaLeger};
-    /// let mut m = MagasinSimule::nouveau(SchemaLeger::vide(), None, false);
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, false) else { return };
     /// assert!(m.deverrouiller(Datastore::Running, 1).is_err());
     /// ```
     pub fn deverrouiller(&mut self, _ds: Datastore, _session: u32) -> Result<(), ErreurRpc> {
@@ -898,7 +903,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, MagasinSimule, SchemaLeger};
-    /// let m = MagasinSimule::nouveau(SchemaLeger::vide(), None, false);
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, false) else { return };
     /// assert_eq!(m.detenteur_verrou(Datastore::Running), None);
     /// ```
     pub fn detenteur_verrou(&self, _ds: Datastore) -> Option<u32> {
@@ -910,7 +915,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let mut m = MagasinSimule::nouveau(SchemaLeger::vide(), None, true);
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
     /// m.liberer_session(1);
     /// ```
     pub fn liberer_session(&mut self, _session: u32) {
@@ -922,7 +927,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, MagasinSimule, SchemaLeger};
-    /// let m = MagasinSimule::nouveau(SchemaLeger::vide(), None, false);
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, false) else { return };
     /// let _donnees = m.instantane(Datastore::Running);
     /// ```
     pub fn instantane(&self, _ds: Datastore) -> NoeudXml {
@@ -934,7 +939,7 @@ impl MagasinSimule {
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, MagasinSimule, SchemaLeger};
-    /// let m = MagasinSimule::nouveau(SchemaLeger::vide(), None, false);
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, false) else { return };
     /// let _n = m.nombre_lignes(Datastore::Running);
     /// ```
     pub fn nombre_lignes(&self, _ds: Datastore) -> usize {

@@ -43,6 +43,11 @@ use crate::sim_store::{Datastore, OperationDefaut, OptionErreur, TagErreur, Type
 /// puis environnement ; sinon [`ErreurScenario::VariableManquante`]).
 ///
 /// En YAML : `port: 830` (valeur) ou `port: "${PORT_NSO}"` (référence).
+///
+/// `Scenario::verifier` contrôle que chaque référence a exactement le motif `${NOM}`
+/// (`NOM` en `[A-Za-z_][A-Za-z0-9_]*`). Si la valeur résolue à l'exécution ne se convertit
+/// pas dans le type attendu (port « abc », délai négatif...), `executer` renvoie
+/// [`ErreurScenario::Execution`] (nom de l'étape et valeur fautive dans `raison`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValeurOuReference<T> {
     /// Valeur littérale.
@@ -248,12 +253,16 @@ pub struct ErreurAttendue {
 ///
 /// **Sémantique des comparaisons XML.** Le XML « observé » est le contenu de `<data>`
 /// (sans l'élément `<data>` lui-même) pour `get` et `get-config`, et le contenu de
-/// `<rpc-reply>` (sans l'élément lui-même) pour toute autre action.
-/// - `contient_xml` : le XML attendu est inclus dans le XML observé, par **inclusion de
-///   sous-arbre** après canonicalisation (chaque nœud attendu existe dans l'observé, avec
-///   ses attributs et son texte ; l'observé peut avoir des nœuds en plus) ;
-/// - `egal_xml` : égalité après canonicalisation (règles par défaut de
-///   `canonicaliser`) des deux contenus.
+/// `<rpc-reply>` (sans l'élément lui-même) pour toute autre action. Le XML attendu est un
+/// **élément racine** (un document XML) ; il est comparé à **chacun des enfants** du
+/// contenu observé, après canonicalisation (règles par défaut de `canonicaliser`) :
+/// - `contient_xml` réussit si la racine attendue est **incluse comme sous-arbre** dans l'un
+///   de ces enfants (même élément, mêmes attributs et texte ; chaque enfant attendu existe
+///   dans l'observé ; l'observé peut avoir des nœuds en plus) ;
+/// - `egal_xml` exige que le contenu observé ait **exactement un enfant** et qu'il soit égal
+///   (canonique) au XML attendu. Pour comparer plusieurs enfants à la fois, envelopper le
+///   XML attendu dans `<data>` : il est alors comparé au contenu observé entier, enveloppé
+///   de la même façon.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Attendu {
     /// La réponse est `<ok/>` ou des données sans `<rpc-error>` de sévérité `error`.
@@ -283,8 +292,8 @@ pub struct Etape {
     pub nom: String,
     /// Nom de la cible. Obligatoire pour les actions réseau (`connecter`, `rpc`,
     /// `get-config`, `edit-config`, `copy-config`, `delete-config`, `lock`, `unlock`, `get`,
-    /// `commit`, `discard-changes`, `close-session`, `kill-session`, `capturer`
-    /// de type `config`) : `verifier` l'exige seulement pour elles.
+    /// `commit`, `discard-changes`, `close-session`, `kill-session`, `capturer` de type
+    /// `config` ou `journal`) : `verifier` l'exige seulement pour elles.
     pub cible: Option<String>,
     /// Nom de la session (défaut `principale`).
     pub session: String,
@@ -382,7 +391,8 @@ impl Scenario {
     ///
     /// Vérifie : noms d'étapes uniques ; `cible` présente et connue pour les actions
     /// réseau ; sessions utilisées après leur `connecter` ; captures (`capture:...`)
-    /// utilisées après l'étape qui les écrit ; fichiers référencés présents (hors
+    /// utilisées après l'étape qui les écrit ; références `${NOM}` de
+    /// [`ValeurOuReference`] au bon motif ; fichiers référencés présents (hors
     /// `capture:`) ; identifiants d'exigence bien formés ; mots de passe en `${...}` ;
     /// programme `nos-*`. Un scénario sans problème donne une liste vide.
     ///
@@ -421,7 +431,8 @@ impl Scenario {
     /// # Erreurs
     ///
     /// [`ErreurScenario::VariableManquante`] (variable absente de `variables` et de
-    /// `options.environnement`), [`ErreurScenario::Execution`] (cible injoignable...) ou
+    /// `options.environnement`), [`ErreurScenario::Execution`] (cible injoignable, valeur
+    /// résolue qui ne se convertit pas, par exemple un port « abc ») ou
     /// [`ErreurScenario::Ecriture`] (capture impossible à écrire). Une attente non
     /// satisfaite n'est pas une erreur : elle est dans le rapport.
     ///

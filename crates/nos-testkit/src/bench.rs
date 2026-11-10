@@ -284,8 +284,9 @@ pub enum EtatObjectif {
 
 /// État de chaque objectif d'après des résultats, dans l'ordre des objectifs.
 ///
-/// Sortie : paires (`id` de l'objectif, état). La mesure d'un objectif est la [`Mesure`]
-/// dont l'`id` (identifiant unique) vaut `Objectif.mesure` ; son état se juge sur la
+/// Sortie : paires (`Objectif.mesure`, état), c'est-à-dire l'identifiant **unique** de la
+/// mesure et non l'`id` `BRIEF-PERF-n` de l'objectif. La mesure d'un objectif est la
+/// [`Mesure`] dont l'`id` (identifiant unique) vaut `Objectif.mesure` ; son état se juge sur la
 /// médiane : `Atteint` si elle respecte `seuil` selon `Objectif.sens` (égalité comprise),
 /// `NonAtteint` sinon, `NonMesure` si la mesure est absente ou sans échantillon.
 ///

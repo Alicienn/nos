@@ -238,7 +238,9 @@ impl Capture {
 /// Compare deux captures sur les aspects demandés.
 ///
 /// Les échanges sont les messages reçus par l'équipement (`Sens::Recu`), sans le `<hello>`,
-/// comparés **dans l'ordre**, après retrait des opérations de `operations_ignorees`. Un
+/// comparés **dans l'ordre**, après retrait des opérations de `operations_ignorees`. Seul
+/// le champ `xml` de chaque message est comparé (après canonicalisation) : `octets`,
+/// `session_id` et `instant_ms` sont **ignorés** (les trames 1.0 et 1.1 diffèrent). Un
 /// équipement présent d'un seul côté donne une différence au chemin `/`.
 ///
 /// ```no_run
