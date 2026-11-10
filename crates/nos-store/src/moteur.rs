@@ -1887,4 +1887,496 @@ mod tests {
             Some(b"fiche".to_vec())
         );
     }
+
+    #[test]
+    fn test_idequipement_display_fromstr_as_str() {
+        let id = IdEquipement::nouveau("r1").expect("id");
+        assert_eq!(id.as_str(), "r1");
+        assert_eq!(format!("{id}"), "r1");
+        let parsed: IdEquipement = "r1".parse().expect("parse");
+        assert_eq!(parsed, id);
+    }
+
+    #[test]
+    fn test_magasin_ouvrir_chemin_sans_parent() {
+        let nom = format!(
+            "store_sans_parent_{}_{}.nos",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let path = Path::new(&nom);
+        let m = Magasin::ouvrir(path, OptionsMagasin::default()).expect("ouvrir relatif");
+        assert_eq!(m.dernier_commit().expect("dernier"), None);
+        drop(m);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_magasin_verifier_base_existante_corrompue_ou_inconnue() {
+        let dir = std::env::temp_dir();
+        // 1. Table meta sans version_format
+        let p1 = dir.join(format!("test_meta_sans_vf_{}.nos", std::process::id()));
+        {
+            let db = redb::Database::create(&p1).expect("create");
+            let tx = db.begin_write().expect("tx");
+            let _ = tx.open_table(TABLE_META).expect("meta");
+            tx.commit().expect("commit");
+        }
+        let err1 = Magasin::ouvrir(&p1, OptionsMagasin::default()).unwrap_err();
+        assert!(matches!(
+            err1,
+            ErreurStockage::FormatInconnu {
+                trouvee: 0,
+                attendue: 1
+            }
+        ));
+        let _ = std::fs::remove_file(&p1);
+
+        // 2. Table meta avec version_format de mauvaise taille
+        let p2 = dir.join(format!("test_meta_bad_len_{}.nos", std::process::id()));
+        {
+            let db = redb::Database::create(&p2).expect("create");
+            let tx = db.begin_write().expect("tx");
+            {
+                let mut meta = tx.open_table(TABLE_META).expect("meta");
+                meta.insert("version_format", &[1u8, 2, 3, 4][..])
+                    .expect("insert");
+            }
+            tx.commit().expect("commit");
+        }
+        let err2 = Magasin::ouvrir(&p2, OptionsMagasin::default()).unwrap_err();
+        assert!(matches!(err2, ErreurStockage::Corrompu { .. }));
+        let _ = std::fs::remove_file(&p2);
+
+        // 3. Table meta avec version_format inconnue
+        let p3 = dir.join(format!("test_meta_bad_ver_{}.nos", std::process::id()));
+        {
+            let db = redb::Database::create(&p3).expect("create");
+            let tx = db.begin_write().expect("tx");
+            {
+                let mut meta = tx.open_table(TABLE_META).expect("meta");
+                meta.insert("version_format", &99u16.to_be_bytes()[..])
+                    .expect("insert");
+            }
+            tx.commit().expect("commit");
+        }
+        let err3 = Magasin::ouvrir(&p3, OptionsMagasin::default()).unwrap_err();
+        assert!(matches!(
+            err3,
+            ErreurStockage::FormatInconnu {
+                trouvee: 99,
+                attendue: 1
+            }
+        ));
+        let _ = std::fs::remove_file(&p3);
+    }
+
+    #[test]
+    fn test_magasin_etat_a_rouvrir() {
+        let m = Magasin::en_memoire().expect("en memoire");
+        let tx = m.ecriture().expect("tx");
+        tx.abandonner();
+
+        // Test flag a_rouvrir
+        m.a_rouvrir.store(true, Ordering::SeqCst);
+        let err_rouvrir = m.ecriture().unwrap_err();
+        assert!(matches!(err_rouvrir, ErreurStockage::Moteur { .. }));
+    }
+
+    #[test]
+    fn test_magasin_transaction_concurrente_entre_threads() {
+        let m = Arc::new(Magasin::en_memoire().expect("en memoire"));
+        let m_clone = Arc::clone(&m);
+        let (tx_start, rx_start) = std::sync::mpsc::channel();
+        let (tx_done, rx_done) = std::sync::mpsc::channel();
+
+        let handle = std::thread::spawn(move || {
+            let mut tx = m_clone.ecriture().expect("tx thread 1");
+            tx_start.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            tx.ajouter(ChangementEquipement::Fiche {
+                equipement: IdEquipement::nouveau("r1").unwrap(),
+                fiche: Some(b"fiche1".to_vec()),
+            })
+            .expect("ajout");
+            tx.valider("alice".to_owned(), "c1".to_owned(), Horodatage(1))
+                .expect("valider");
+            tx_done.send(()).unwrap();
+        });
+
+        rx_start.recv().unwrap();
+        // Deuxième thread attend que le premier finisse
+        let tx2 = m.ecriture().expect("tx thread 2");
+        rx_done.recv().unwrap();
+        handle.join().unwrap();
+        assert_eq!(tx2.numero(), NumeroCommit(2));
+        tx2.valider("bob".to_owned(), "c2".to_owned(), Horodatage(2))
+            .expect("valider");
+        assert_eq!(m.dernier_commit().expect("dernier"), Some(NumeroCommit(2)));
+    }
+
+    #[test]
+    fn test_magasin_ecriture_echec_au_milieu_ne_laisse_aucun_commit() {
+        let m = Magasin::en_memoire().expect("en memoire");
+        let id1 = IdEquipement::nouveau("r1").unwrap();
+        let id2 = IdEquipement::nouveau("inconnu").unwrap();
+
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    r#"module t-min { yang-version 1.1; namespace "urn:t"; prefix t; leaf x { type string; } }"#,
+                    nos_yang::contexte::FormatSource::Yang,
+                )
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        // 1. Transaction avec premier changement valide (fiche), puis un changement invalide (config sur id2 sans fiche)
+        let mut tx = m.ecriture().expect("tx");
+        tx.ajouter(ChangementEquipement::Fiche {
+            equipement: id1.clone(),
+            fiche: Some(b"f1".to_vec()),
+        })
+        .expect("ajout fiche valide");
+
+        let err = tx
+            .ajouter(ChangementEquipement::Config {
+                equipement: id2,
+                base: None,
+                difference: nos_data::diff::Difference::vide(ctx),
+            })
+            .unwrap_err();
+        assert!(matches!(err, ErreurStockage::EquipementInconnu { .. }));
+
+        // Abandon de la transaction
+        tx.abandonner();
+
+        // Le magasin ne contient aucune entrée et aucune fiche
+        assert_eq!(m.dernier_commit().expect("dernier"), None);
+        assert_eq!(m.lire_fiche(&id1).expect("fiche"), None);
+
+        // 2. Transaction via valider_commit avec auteur vide
+        let err2 = m
+            .valider_commit(NouveauCommit {
+                auteur: "".to_owned(),
+                message: "msg".to_owned(),
+                horodatage: Horodatage(10),
+                changements: vec![ChangementEquipement::Fiche {
+                    equipement: id1,
+                    fiche: Some(b"f1".to_vec()),
+                }],
+            })
+            .unwrap_err();
+        assert!(matches!(err2, ErreurStockage::IdentifiantInvalide { .. }));
+        assert_eq!(m.dernier_commit().expect("dernier"), None);
+    }
+
+    #[test]
+    fn test_magasin_configs_multiples_dans_meme_tx_et_fiches_existantes() {
+        let yang = r#"module test-cfg {
+            yang-version 1.1;
+            namespace "urn:test:cfg";
+            prefix tc;
+            container c { leaf v { type string; } }
+        }"#;
+        let c = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        let ctx = Arc::new(c);
+
+        let m = Magasin::en_memoire().expect("en memoire");
+        let id = IdEquipement::nouveau("r1").unwrap();
+
+        // Commit 1 : enregistre fiche
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "fiche".to_owned(),
+            horodatage: Horodatage(1),
+            changements: vec![ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche: Some(b"fiche".to_vec()),
+            }],
+        })
+        .expect("commit 1");
+
+        // Commit 2 : ouvre tx, applique une première config (charge la fiche depuis le magasin),
+        // puis applique une seconde config sur la même tx (utilise configs_modifiees)
+        let mut a1 = nos_data::arbre::ArbreDonnees::nouveau(Arc::clone(&ctx));
+        let chemin = nos_data::chemin::CheminDonnees::analyser("/test-cfg:c/v").unwrap();
+        a1.definir_texte(&chemin, "val1").unwrap();
+        let diff1 = nos_data::diff::diff(
+            &nos_data::arbre::ArbreDonnees::nouveau(Arc::clone(&ctx)),
+            &a1,
+        )
+        .unwrap();
+
+        let mut a2 = a1.clone();
+        a2.definir_texte(&chemin, "val2").unwrap();
+        let diff2 = nos_data::diff::diff(&a1, &a2).unwrap();
+
+        let mut tx = m.ecriture().expect("tx");
+        tx.ajouter(ChangementEquipement::Config {
+            equipement: id.clone(),
+            base: None,
+            difference: diff1,
+        })
+        .expect("ajout diff 1");
+
+        // Deuxième config dans la même transaction : base doit être la version en cours de la transaction
+        tx.ajouter(ChangementEquipement::Config {
+            equipement: id.clone(),
+            base: Some(NumeroCommit(2)),
+            difference: diff2,
+        })
+        .expect("ajout diff 2");
+
+        let n = tx
+            .valider("alice".to_owned(), "c2".to_owned(), Horodatage(2))
+            .expect("valider");
+        assert_eq!(n, NumeroCommit(2));
+
+        let lue = m.lire_config(&id, &ctx).expect("lire").expect("some");
+        assert_eq!(lue.version, NumeroCommit(2));
+        assert_eq!(lue.arbre, a2);
+    }
+
+    #[test]
+    fn test_magasin_table_versions_instantanes_et_retraits() {
+        let opt = OptionsMagasin {
+            intervalle_instantanes: 2,
+            cache_octets: 1024 * 1024,
+        };
+        let m = Magasin::en_memoire().expect("en memoire");
+        let m = Magasin {
+            db: m.db,
+            options: opt,
+            verrou: m.verrou,
+            a_rouvrir: m.a_rouvrir,
+        };
+
+        let yang = r#"module test-v {
+            yang-version 1.1;
+            namespace "urn:test:v";
+            prefix tv;
+            leaf l { type string; }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let id = IdEquipement::nouveau("r1").unwrap();
+        let chemin = nos_data::chemin::CheminDonnees::analyser("/test-v:l").unwrap();
+
+        // 1. Fiche seule -> balise 3
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "f".to_owned(),
+            horodatage: Horodatage(1),
+            changements: vec![ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche: Some(b"f1".to_vec()),
+            }],
+        })
+        .expect("c1");
+
+        // 2. Première config -> balise 1 (instantané)
+        let mut a1 = nos_data::arbre::ArbreDonnees::nouveau(Arc::clone(&ctx));
+        a1.definir_texte(&chemin, "1").unwrap();
+        let d1 = nos_data::diff::diff(
+            &nos_data::arbre::ArbreDonnees::nouveau(Arc::clone(&ctx)),
+            &a1,
+        )
+        .unwrap();
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "cfg1".to_owned(),
+            horodatage: Horodatage(2),
+            changements: vec![ChangementEquipement::Config {
+                equipement: id.clone(),
+                base: None,
+                difference: d1,
+            }],
+        })
+        .expect("c2");
+
+        // 3. Deuxième config -> balise 0 (delta)
+        let mut a2 = a1.clone();
+        a2.definir_texte(&chemin, "2").unwrap();
+        let d2 = nos_data::diff::diff(&a1, &a2).unwrap();
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "cfg2".to_owned(),
+            horodatage: Horodatage(3),
+            changements: vec![ChangementEquipement::Config {
+                equipement: id.clone(),
+                base: Some(NumeroCommit(2)),
+                difference: d2,
+            }],
+        })
+        .expect("c3");
+
+        // 4. Troisième config -> intervalle atteint -> balise 1 (instantané)
+        let mut a3 = a2.clone();
+        a3.definir_texte(&chemin, "3").unwrap();
+        let d3 = nos_data::diff::diff(&a2, &a3).unwrap();
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "cfg3".to_owned(),
+            horodatage: Horodatage(4),
+            changements: vec![ChangementEquipement::Config {
+                equipement: id.clone(),
+                base: Some(NumeroCommit(3)),
+                difference: d3,
+            }],
+        })
+        .expect("c4");
+
+        // 5. Retrait de fiche -> balise 2
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "retrait".to_owned(),
+            horodatage: Horodatage(5),
+            changements: vec![ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche: None,
+            }],
+        })
+        .expect("c5");
+
+        // 6. Retrait de fiche sur un équipement qui n'avait pas de config -> balise 3
+        let id_vide = IdEquipement::nouveau("r2").unwrap();
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "retrait vide".to_owned(),
+            horodatage: Horodatage(6),
+            changements: vec![ChangementEquipement::Fiche {
+                equipement: id_vide,
+                fiche: None,
+            }],
+        })
+        .expect("c6");
+
+        // 7. Ré-ajout fiche puis config -> balise 1 après retrait (balise 2 antérieure)
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "re-fiche".to_owned(),
+            horodatage: Horodatage(7),
+            changements: vec![ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche: Some(b"f1bis".to_vec()),
+            }],
+        })
+        .expect("c7");
+
+        let mut a4 = nos_data::arbre::ArbreDonnees::nouveau(Arc::clone(&ctx));
+        a4.definir_texte(&chemin, "re").unwrap();
+        let d4 = nos_data::diff::diff(
+            &nos_data::arbre::ArbreDonnees::nouveau(Arc::clone(&ctx)),
+            &a4,
+        )
+        .unwrap();
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "re-cfg".to_owned(),
+            horodatage: Horodatage(8),
+            changements: vec![ChangementEquipement::Config {
+                equipement: id,
+                base: None,
+                difference: d4,
+            }],
+        })
+        .expect("c8");
+
+        assert_eq!(m.dernier_commit().expect("dernier"), Some(NumeroCommit(8)));
+    }
+
+    #[test]
+    fn test_magasin_reconstruire_incoherences_detectees() {
+        let m = Magasin::en_memoire().expect("en memoire");
+        let id = IdEquipement::nouveau("r1").unwrap();
+        m.valider_commit(NouveauCommit {
+            auteur: "alice".to_owned(),
+            message: "c1".to_owned(),
+            horodatage: Horodatage(1),
+            changements: vec![ChangementEquipement::Fiche {
+                equipement: id,
+                fiche: Some(b"f".to_vec()),
+            }],
+        })
+        .expect("c1");
+
+        struct SchemaVide;
+        impl FournisseurSchemas for SchemaVide {
+            fn schema(&self, _emp: EmpreinteSchema) -> Option<Arc<ContexteYang>> {
+                None
+            }
+        }
+
+        // Altération directe de meta.dernier_index
+        {
+            let wtx = m.db.begin_write().unwrap();
+            {
+                let mut meta = wtx.open_table(TABLE_META).unwrap();
+                meta.insert("dernier_index", &42u64.to_be_bytes()[..])
+                    .unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+        let err = m.reconstruire_depuis_journal(&SchemaVide).unwrap_err();
+        assert!(matches!(err, ErreurStockage::Corrompu { .. }));
+
+        // Restauration dernier_index mais altération fiches
+        {
+            let wtx = m.db.begin_write().unwrap();
+            {
+                let mut meta = wtx.open_table(TABLE_META).unwrap();
+                meta.insert("dernier_index", &1u64.to_be_bytes()[..])
+                    .unwrap();
+                let mut fiches = wtx.open_table(TABLE_FICHES).unwrap();
+                fiches.remove("r1").unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+        let err2 = m.reconstruire_depuis_journal(&SchemaVide).unwrap_err();
+        assert!(matches!(err2, ErreurStockage::Corrompu { .. }));
+    }
+
+    #[test]
+    fn test_magasin_instantane_dernier_commit_corrompu_ou_zero() {
+        let m = Magasin::en_memoire().expect("en memoire");
+        // Insertion de dernier_index = 0 dans meta
+        {
+            let wtx = m.db.begin_write().unwrap();
+            {
+                let mut meta = wtx.open_table(TABLE_META).unwrap();
+                meta.insert("dernier_index", &0u64.to_be_bytes()[..])
+                    .unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+        let vue = m.lecture().unwrap();
+        assert_eq!(vue.dernier_commit().unwrap(), None);
+
+        // Insertion de dernier_index de taille invalide (ex: 3 octets)
+        {
+            let wtx = m.db.begin_write().unwrap();
+            {
+                let mut meta = wtx.open_table(TABLE_META).unwrap();
+                meta.insert("dernier_index", &[1u8, 2, 3][..]).unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+        let vue2 = m.lecture().unwrap();
+        let err = vue2.dernier_commit().unwrap_err();
+        assert!(matches!(err, ErreurStockage::Corrompu { .. }));
+    }
 }
