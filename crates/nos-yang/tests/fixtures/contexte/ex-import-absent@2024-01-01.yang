@@ -1,0 +1,17 @@
+module ex-import-absent {
+  yang-version 1.1;
+  namespace "urn:exemple:import-absent";
+  prefix ia;
+
+  import ex-inexistant {
+    prefix inex;
+  }
+
+  revision 2024-01-01;
+
+  container c {
+    leaf x {
+      type string;
+    }
+  }
+}
