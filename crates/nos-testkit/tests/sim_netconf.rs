@@ -37,7 +37,7 @@ use nos_testkit::sim_netconf::{
 };
 use nos_testkit::sim_store::{
     AttributXml, CheminLeger, Datastore, DefinitionListe, ErreurRpc, MagasinSimule,
-    NS_NETCONF_BASE, NoeudXml, SchemaLeger, TagErreur, TypeErreur,
+    NS_NETCONF_BASE, NoeudXml, SchemaLeger, Severite, TagErreur, TypeErreur,
 };
 use proptest::prelude::*;
 use russh::client::{self, Msg};
@@ -1232,6 +1232,12 @@ fn rpc_sans_message_id() {
     let message = format!("<rpc xmlns=\"{BASE}\">{GET_CONFIG_RUNNING}</rpc>");
     let (reponse, _) = b.brut(1, &message);
     // RFC 6241 §4.1 et annexe A : attribut obligatoire absent.
+    let erreurs_recues = erreurs(&reponse);
+    assert_eq!(erreurs_recues.len(), 1);
+    assert_eq!(erreurs_recues[0].tag, TagErreur::MissingAttribute);
+    assert_eq!(erreurs_recues[0].severite, Severite::Error);
+    assert!(reponse.enfant(Some(BASE), "ok").is_none());
+    assert!(reponse.enfant(Some(BASE), "data").is_none());
     verifier_erreur(&reponse, TagErreur::MissingAttribute);
 }
 
@@ -1264,7 +1270,13 @@ fn rpc_dtd_refusee() {
     let message = format!(
         "<!DOCTYPE rpc [<!ENTITY x \"y\">]><rpc xmlns=\"{BASE}\" message-id=\"1\">{GET_CONFIG_RUNNING}</rpc>"
     );
-    let (reponse, _) = b.brut(1, &message);
+    let (reponse, brute) = b.brut(1, &message);
+    let erreurs_recues = erreurs(&reponse);
+    assert_eq!(erreurs_recues.len(), 1);
+    assert_eq!(erreurs_recues[0].tag, TagErreur::MalformedMessage);
+    assert_eq!(erreurs_recues[0].type_erreur, TypeErreur::Rpc);
+    assert!(reponse.enfant(Some(BASE), "data").is_none());
+    assert!(!brute.fermer);
     verifier_erreur(&reponse, TagErreur::MalformedMessage);
 }
 
@@ -1718,20 +1730,21 @@ fn get_schema_inconnu() {
     let b = banc(&config_avec(|c| {
         c.modules = vec![module("essai", "2024-01-01")]
     }));
-    verifier_erreur(
-        &b.reponse(&get_schema("absent", "")),
-        TagErreur::InvalidValue,
-    );
-    // Version inconnue d'un module connu.
-    verifier_erreur(
-        &b.reponse(&get_schema("essai", "<version>1999-01-01</version>")),
-        TagErreur::InvalidValue,
-    );
-    // Format autre que yang.
-    verifier_erreur(
-        &b.reponse(&get_schema("essai", "<format>yin</format>")),
-        TagErreur::InvalidValue,
-    );
+    let demandes = [
+        get_schema("absent", ""),
+        // Version inconnue d'un module connu.
+        get_schema("essai", "<version>1999-01-01</version>"),
+        // Format autre que yang.
+        get_schema("essai", "<format>yin</format>"),
+    ];
+    for demande in &demandes {
+        let reponse = b.reponse(demande);
+        let liste = erreurs(&reponse);
+        assert_eq!(liste.len(), 1, "{demande}");
+        assert_eq!(liste[0].tag, TagErreur::InvalidValue, "{demande}");
+        assert_eq!(donnees_schema(&reponse), None, "{demande}");
+        verifier_erreur(&reponse, TagErreur::InvalidValue);
+    }
 }
 
 // exigence: RFC6022-2.1.3-MUST-1
@@ -1760,10 +1773,12 @@ fn get_schema_revision_ambigue() {
 fn get_schema_sans_modules() {
     // Contrat : sans module configuré, l'opération n'existe pas.
     let b = banc(&config_avec(|_| {}));
-    verifier_erreur(
-        &b.reponse(&get_schema("essai", "")),
-        TagErreur::OperationNotSupported,
-    );
+    let reponse = b.reponse(&get_schema("essai", ""));
+    let liste = erreurs(&reponse);
+    assert_eq!(liste.len(), 1);
+    assert_eq!(liste[0].tag, TagErreur::OperationNotSupported);
+    assert_eq!(donnees_schema(&reponse), None);
+    verifier_erreur(&reponse, TagErreur::OperationNotSupported);
 }
 
 // exigence: RFC6022-2.1.3-MUST-1, RFC6022-5-MUST-2, RFC6022-5-MUST-4
