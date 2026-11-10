@@ -1,0 +1,6 @@
+<yang-library xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
+  <module-set>
+    <name>commun</name>
+    <module>
+      <name>ex-biblio</name>
+      <revision>2024-04-01

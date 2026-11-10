@@ -1,0 +1,32 @@
+module ex-biblio {
+  yang-version 1.1;
+  namespace "urn:ex:biblio";
+  prefix eb;
+
+  include ex-biblio-sous;
+  import ex-biblio-types {
+    prefix ebt;
+  }
+
+  revision 2024-04-01;
+
+  feature option-a;
+  feature option-b;
+
+  container racine {
+    leaf toujours {
+      type ebt:code;
+    }
+    leaf noeud-a {
+      if-feature "option-a";
+      type string;
+    }
+    leaf noeud-b {
+      if-feature "option-b";
+      type string;
+    }
+    leaf supprime {
+      type string;
+    }
+  }
+}
