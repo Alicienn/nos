@@ -20,7 +20,7 @@ import tests_en_attente  # noqa: E402
 
 def main() -> int:
     liste = tests_en_attente.ecrire(os.getcwd())
-    filtre = tests_complets.filtre_nextest(liste, os.getcwd())
+    filtre = tests_complets.filtre_nextest(liste, os.getcwd(), tests_complets.tests_attente_machine())
     if filtre:
         print(filtre)
     return 0
