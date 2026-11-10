@@ -37,6 +37,10 @@ protected_files:
   - "outils/hooks/**"
   - "CLAUDE.md"
   - "AGENTS.md"
+  # Outils de contrôle, protégés après leur WP (relecture de WP002, question connue 3)
+  - "outils/verif-rouge/**"
+  - "outils/juridique/**"
+  - "outils/connaissances/**"
 
 # Languages whose anti-cheat checks and default commands are active.
 languages: auto
