@@ -40,7 +40,7 @@ protected_files:
   # Outils de contrôle, protégés après leur WP (relecture de WP002, question connue 3)
   - "outils/verif-rouge/**"
   - "outils/juridique/**"
-  # outils/connaissances/** : protection levée pendant WP024 (correctif), à remettre après sa fusion
+  - "outils/connaissances/**"
 
 # Languages whose anti-cheat checks and default commands are active.
 languages: auto
