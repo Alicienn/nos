@@ -957,10 +957,18 @@ impl ProcesseurNetconf {
             None | Some("stop-on-error") => OptionErreur::StopOnError,
             Some("continue-on-error") => OptionErreur::ContinueOnError,
             Some("rollback-on-error") => {
-                return Sortie::erreur(erreur_protocole(
-                    TagErreur::OperationNotSupported,
-                    "rollback-on-error n'est pas annoncé",
-                ));
+                // RFC 6241 §8.5 : l'option n'existe que si la capacité est annoncée.
+                if !self
+                    .capacites_supplementaires
+                    .iter()
+                    .any(|c| c == CAP_ROLLBACK_ON_ERROR)
+                {
+                    return Sortie::erreur(erreur_protocole(
+                        TagErreur::OperationNotSupported,
+                        "rollback-on-error n'est pas annoncé",
+                    ));
+                }
+                OptionErreur::RollbackOnError
             }
             Some(autre) => return Sortie::erreur(valeur_invalide("error-option", autre)),
         };
@@ -1189,6 +1197,7 @@ const NS_MONITORING: &str = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring
 const NS_YANG_LIBRARY: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-library";
 const CAP_CANDIDATE: &str = "urn:ietf:params:netconf:capability:candidate:1.0";
 const CAP_WRITABLE_RUNNING: &str = "urn:ietf:params:netconf:capability:writable-running:1.0";
+const CAP_ROLLBACK_ON_ERROR: &str = "urn:ietf:params:netconf:capability:rollback-on-error:1.0";
 
 /// Verrou d'un `Mutex` ; un verrou empoisonné (panique dans un autre fil) reste utilisable.
 fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2772,6 +2781,68 @@ mod tests {
             )),
             [TagErreur::OperationNotSupported]
         );
+    }
+
+    fn edition_rollback(annoncee: bool) -> ProcesseurNetconf {
+        let mut c = config();
+        c.running_modifiable = true;
+        if annoncee {
+            c.capacites_supplementaires = vec![CAP_ROLLBACK_ON_ERROR.to_string()];
+        }
+        processeur(&c)
+    }
+
+    fn edit_rollback(corps: &str) -> String {
+        format!(
+            "<edit-config><target><running/></target>             <error-option>rollback-on-error</error-option>             <config><top xmlns=\"{NS}\">{corps}</top></config></edit-config>"
+        )
+    }
+
+    // exigence: RFC6241-7.2-MUST-1
+    #[test]
+    fn rollback_on_error_annonce_edition_reussie() {
+        let p = edition_rollback(true);
+        assert!(
+            p.capacites_annoncees()
+                .iter()
+                .any(|c| c == CAP_ROLLBACK_ON_ERROR)
+        );
+        assert!(est_ok(&rpc(&p, 1, &edit_rollback("<x/>"))));
+        let running = p.magasin.lock().unwrap().instantane(Datastore::Running);
+        assert!(
+            running.enfant(Some(NS), "top").is_some(),
+            "édition appliquée"
+        );
+    }
+
+    // exigence: RFC6241-7.2-MUST-1
+    #[test]
+    fn rollback_on_error_annonce_echec_laisse_la_config_inchangee() {
+        let p = edition_rollback(true);
+        assert!(est_ok(&rpc(&p, 1, &edit_rollback("<x/>"))));
+        let avant = p.magasin.lock().unwrap().instantane(Datastore::Running);
+        // <a/> serait ajouté, puis <x/> en `create` échoue (data-exists) : rien ne doit rester.
+        let corps =
+            "<a/><x xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" nc:operation=\"create\"/>";
+        let reponse = rpc(&p, 1, &edit_rollback(corps));
+        assert_eq!(tags(&reponse), [TagErreur::DataExists]);
+        let apres = p.magasin.lock().unwrap().instantane(Datastore::Running);
+        assert_eq!(
+            apres, avant,
+            "la cible revient à son état d'avant l'édition"
+        );
+    }
+
+    // exigence: RFC6241-7.2-MUST-1
+    #[test]
+    fn rollback_on_error_non_annonce_est_refuse() {
+        let p = edition_rollback(false);
+        assert_eq!(
+            tags(&rpc(&p, 1, &edit_rollback("<x/>"))),
+            [TagErreur::OperationNotSupported]
+        );
+        let running = p.magasin.lock().unwrap().instantane(Datastore::Running);
+        assert!(running.enfant(Some(NS), "top").is_none(), "rien d'appliqué");
     }
 
     // exigence: RFC6241-7.3-MUST-1
