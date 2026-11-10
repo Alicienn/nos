@@ -1,0 +1,5 @@
+module t-res-nc {
+  yang-version 1.1; namespace "urn:nos:test:reserve-nc"; prefix nc;
+  import t-donnees { prefix td; }
+  identity special { base td:type-if; }
+}

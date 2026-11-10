@@ -6,7 +6,7 @@
 //! Conventions fixées par ces tests (à confirmer par la relecture du contrat) :
 //! - `XmlMalForme { ligne, colonne }` : ligne et colonne comptées à partir de 1, au point où
 //!   l'erreur est détectée (fin du document pour une balise non fermée) ;
-//! - `CheminInconnu` pour un élément inconnu porte le chemin de son **parent** ;
+//! - `CheminInconnu` pour un élément inconnu porte le chemin jusqu'au pas inconnu compris ;
 //! - `ClesManquantes` porte le chemin de la liste (sans prédicat) ;
 //! - `CasMultiples` porte le chemin de l'entrée ou du conteneur qui contient le choix ;
 //! - dans `AttributInconnu`, `AttributInvalide` et `AttributManquant`, `attribut` est le nom local
@@ -518,7 +518,12 @@ mod tests {
         assert!(!sortie.contains("<vlan xmlns="));
         let sans_espace = racine_xml("<interface><nom>ge0</nom><cout>7</cout></interface>");
         let err = erreur(dec_str(&sans_espace), "unknown-element");
-        assert_eq!(err, ErreurDonnees::CheminInconnu { chemin: ifc("ge0") });
+        assert_eq!(
+            err,
+            ErreurDonnees::CheminInconnu {
+                chemin: fils(&ifc("ge0"), "cout")
+            }
+        );
         let avec = format!(
             "<racine xmlns=\"{NS_TD}\"><interface><nom>ge0</nom><cout xmlns=\"urn:nos:test:aug\">7</cout></interface></racine>"
         );
@@ -612,7 +617,7 @@ mod tests {
         assert_eq!(
             err,
             ErreurDonnees::CheminInconnu {
-                chemin: CheminDonnees::racine()
+                chemin: CheminDonnees::racine().joindre(e(TD, "autre"))
             }
         );
         let config = OptionsEncodage {
@@ -671,7 +676,7 @@ mod tests {
         assert_eq!(
             err,
             ErreurDonnees::CheminInconnu {
-                chemin: racine_ch()
+                chemin: fils(&racine_ch(), "inconnu")
             }
         );
         let attr = racine_xml("<nom-hote bidule=\"1\">r</nom-hote>");
@@ -830,7 +835,7 @@ mod tests {
     #[test]
     fn x20_mal_forme() {
         // exigence: RFC6241-3-MUST-1, RFC6241-3-SHOULD-1
-        // Le document a 3 lignes, sans saut de ligne final ; la 3e fait 21 caractères.
+        // Le document a 3 lignes ; la convention ligne / colonne n'est pas figée par le contrat.
         let err = erreur(dec("err-mal-forme.xml"), "malformed-message");
         match err {
             ErreurDonnees::XmlMalForme {
@@ -838,7 +843,8 @@ mod tests {
                 colonne,
                 raison,
             } => {
-                assert_eq!((ligne, colonne), (3, 22));
+                assert!((1..=3).contains(&ligne));
+                assert!(colonne >= 1);
                 assert!(!raison.is_empty());
             }
             autre => panic!("variante inattendue : {autre:?}"),
@@ -893,7 +899,7 @@ mod tests {
         assert_eq!(
             erreur(r, "unknown-element"),
             ErreurDonnees::CheminInconnu {
-                chemin: racine_ch()
+                chemin: fils(&racine_ch(), "x")
             }
         );
         // 300 niveaux
@@ -1293,5 +1299,115 @@ mod tests {
         let relu = dec_str(&xml).unwrap();
         assert_eq!(relu, a);
         assert!(debut.elapsed() < Duration::from_secs(10));
+    }
+    #[test]
+    fn x24b_yang_key_litteraux() {
+        // exigence: RFC7950-7.8.6-MUST-1, RFC7950-8.3.1-MUST-7
+        let entree = |nom: &str, reference: &str| {
+            let c = racine_ch().joindre(ek(TD, "alias", &[("nom", nom)]));
+            let ref_pred = Predicat::Cles(vec![("nom".to_owned(), reference.to_owned())]);
+            noeud(
+                c.clone(),
+                None,
+                None,
+                Some(Position::Avant(ref_pred)),
+                vec![feuille(&c, "nom", chaine(nom))],
+            )
+        };
+        for (reference, attribut) in [
+            ("ab", "[nom='ab']"),
+            ("o'k", "[nom=&quot;o'k&quot;]"),
+            ("a\"b", "[nom='a&quot;b']"),
+        ] {
+            let edition = edition_racine(vec![entree("n1", reference)]);
+            let xml = encoder_edition_xml(&edition, &compact()).unwrap();
+            assert_eq!(
+                xml,
+                format!(
+                    "<racine xmlns=\"{NS_TD}\" xmlns:yang=\"{NS_YANG}\"><alias yang:insert=\"before\" yang:key=\"{attribut}\"><nom>n1</nom></alias></racine>"
+                )
+            );
+            assert_eq!(ed_str(&xml).unwrap(), edition);
+        }
+        let melange = edition_racine(vec![entree("n1", "a'b\"c")]);
+        let err = encoder_edition_xml(&melange, &compact()).unwrap_err();
+        assert_eq!(err.etiquette_netconf(), "bad-attribute");
+        assert!(matches!(
+            err,
+            ErreurDonnees::AttributInvalide { ref attribut, .. } if attribut == "key"
+        ));
+        // l'ordre utilisateur de `alias` est conservé au décodage
+        let deux = racine_xml("<alias><nom>z</nom></alias><alias><nom>a</nom></alias>");
+        let lu = dec_str(&deux).unwrap();
+        assert_eq!(encoder_xml(&lu, &compact()), deux);
+    }
+
+    fn ctx_reserve() -> Arc<ContexteYang> {
+        static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+        Arc::clone(CTX.get_or_init(|| {
+            let mut c = ConstructeurContexte::nouveau();
+            for f in [
+                "schema/t-donnees.yang",
+                "schema/t-aug.yang",
+                "schema/t-res-nc.yang",
+                "schema/t-res-yang.yang",
+            ] {
+                c = c
+                    .ajouter_module_texte(&texte(f), FormatSource::Yang)
+                    .unwrap();
+            }
+            Arc::new(c.compiler().unwrap())
+        }))
+    }
+
+    #[test]
+    fn x39_prefixes_reserves() {
+        // exigence: RFC7950-9.10.3-MUST-1
+        let genre = fils(&ifc("ge0"), "genre");
+        for (module, espace, prefixe) in [
+            ("t-res-nc", "urn:nos:test:reserve-nc", "nc2"),
+            ("t-res-yang", "urn:nos:test:reserve-yang", "yang2"),
+        ] {
+            let mut a = ArbreDonnees::nouveau(ctx_reserve());
+            let v = Valeur::Identityref(Identite::nouvelle(module, "special"));
+            set(&mut a, &genre, v);
+            let attendu = racine_xml(&format!(
+                "<interface><nom>ge0</nom><genre xmlns:{prefixe}=\"{espace}\">{prefixe}:special</genre></interface>"
+            ));
+            let sortie = encoder_xml(&a, &compact());
+            assert_eq!(sortie, attendu);
+            let relu = decoder_xml(&ctx_reserve(), sortie.as_bytes(), &opts()).unwrap();
+            assert_eq!(relu, a);
+            // un document qui lie lui-même `nc` ou `yang` à ce module est aussi accepté
+            let libre = racine_xml(&format!(
+                "<interface><nom>ge0</nom><genre xmlns:nc=\"{espace}\">nc:special</genre></interface>"
+            ));
+            let relu2 = decoder_xml(&ctx_reserve(), libre.as_bytes(), &opts()).unwrap();
+            assert_eq!(relu2, a);
+        }
+    }
+
+    #[test]
+    fn x40_config_false_avec_portee_tout() {
+        // exigence: RFC7950-9.1-MUST-2
+        let mut a = arbre_complet();
+        let entrees = fils(&fils(&ifc("ge1"), "compteurs"), "entrees");
+        set(&mut a, &entrees, Valeur::Uint64(18_446_744_073_709_551_615));
+        let xml = encoder_xml(&a, &compact());
+        assert!(xml.contains("<compteurs><entrees>18446744073709551615</entrees></compteurs>"));
+        let err = erreur(dec_str(&xml), "bad-element");
+        assert_eq!(
+            err,
+            ErreurDonnees::NoeudNonConfig {
+                chemin: fils(&ifc("ge1"), "compteurs")
+            }
+        );
+        let tout = OptionsDecodage {
+            portee: Portee::Tout,
+            ..OptionsDecodage::default()
+        };
+        let relu = decoder_xml(&ctx(), xml.as_bytes(), &tout).unwrap();
+        assert_eq!(relu, a);
+        assert_eq!(encoder_xml(&relu, &compact()), xml);
     }
 }

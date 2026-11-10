@@ -37,5 +37,6 @@ module t-donnees {
       leaf cible { type instance-identifier; } }
     leaf-list serveurs { type string; ordered-by user; default "ntp1"; default "ntp2"; }
     leaf-list ports-libres { type uint16; }
+    list alias { key nom; ordered-by user; leaf nom { type string; } leaf cible { type string; } }
   }
 }

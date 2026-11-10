@@ -17,6 +17,7 @@ mod tests {
     };
     use nos_data::fusion::{Edition, GenreOperation, Insertion, NoeudEdition};
     use nos_data::valeur::Valeur;
+    use nos_data::validation::Portee;
     use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource, Identite};
     use proptest::prelude::*;
 
@@ -52,6 +53,14 @@ mod tests {
             cases: 256,
             failure_persistence: None,
             ..ProptestConfig::default()
+        }
+    }
+
+    /// Décodage avec les nœuds `config false` (I12).
+    fn tout() -> OptionsDecodage {
+        OptionsDecodage {
+            portee: Portee::Tout,
+            ..OptionsDecodage::default()
         }
     }
 
@@ -138,6 +147,7 @@ mod tests {
         surveillance: Option<Option<u8>>,
         mode: (u8, u16, BTreeSet<u16>),
         cout: Option<u32>,
+        compteur: Option<u64>,
     }
 
     fn iface() -> impl Strategy<Value = Iface> {
@@ -162,6 +172,7 @@ mod tests {
                 proptest::collection::btree_set(any::<u16>(), 0..4),
             ),
             proptest::option::of(any::<u32>()),
+            proptest::option::of(any::<u64>()),
         );
         (a, b).prop_map(|(a, b)| Iface {
             desc: a.0,
@@ -178,6 +189,7 @@ mod tests {
             surveillance: b.4,
             mode: b.5,
             cout: b.6,
+            compteur: b.7,
         })
     }
 
@@ -320,6 +332,10 @@ mod tests {
                 }
             }
             _ => {}
+        }
+        if let Some(n) = i.compteur {
+            let c2 = fils(&fils(&c, "compteurs"), "entrees");
+            set(a, &c2, Valeur::Uint64(n));
         }
         if let Some(n) = i.cout {
             set(a, &c.joindre(e(TA, "cout")), Valeur::Uint32(n));
@@ -652,7 +668,7 @@ mod tests {
             let a = construire(&s, false);
             for o in [compact(), indente()] {
                 let xml = encoder_xml(&a, &o);
-                let relu = decoder_xml(&ctx(), xml.as_bytes(), &OptionsDecodage::default());
+                let relu = decoder_xml(&ctx(), xml.as_bytes(), &tout());
                 prop_assert_eq!(relu, Ok(a.clone()));
             }
         }
@@ -662,10 +678,10 @@ mod tests {
             // exigence: RFC7950-9.1-MUST-2, RFC7950-7.7.8-MUST-1
             let a = construire(&s, false);
             let xml = encoder_xml(&a, &compact());
-            let relu = decoder_xml(&ctx(), xml.as_bytes(), &OptionsDecodage::default()).unwrap();
+            let relu = decoder_xml(&ctx(), xml.as_bytes(), &tout()).unwrap();
             prop_assert_eq!(encoder_xml(&relu, &compact()), xml.clone());
             let ind = encoder_xml(&a, &indente());
-            let relu_ind = decoder_xml(&ctx(), ind.as_bytes(), &OptionsDecodage::default()).unwrap();
+            let relu_ind = decoder_xml(&ctx(), ind.as_bytes(), &tout()).unwrap();
             prop_assert_eq!(encoder_xml(&relu_ind, &indente()), ind);
             let autre_ordre = construire(&s, true);
             prop_assert_eq!(encoder_xml(&autre_ordre, &compact()), xml);
