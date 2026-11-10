@@ -7,12 +7,20 @@
 //! # Ordre des enfants (déterministe)
 //!
 //! `enfants()` et `enfants_donnees()` rendent, dans cet ordre :
-//! 1. les enfants définis par **le même module que le parent** (sous-modules compris), dans l'ordre
-//!    du schéma compilé : ordre du fichier, `uses` développés sur place ;
-//! 2. puis les enfants ajoutés par un `augment` d'**un autre module**, groupés par nom de module
-//!    (ordre croissant), et dans l'ordre de définition à l'intérieur d'un module.
+//! 1. les nœuds définis par le **module principal** du parent : ordre du texte, `uses` développés
+//!    sur place (le module d'un nœud venu d'un `grouping` est celui qui fait le `uses`, pas celui
+//!    qui définit le `grouping`) ;
+//! 2. puis ceux définis par ses **sous-modules**, dans l'ordre des `include` du module, chacun dans
+//!    l'ordre de son texte ;
+//! 3. puis ceux ajoutés par un `augment` **du même module** (module principal puis sous-modules,
+//!    dans l'ordre du texte) ;
+//! 4. puis ceux ajoutés par un `augment` d'**un autre module**, groupés par nom de module
+//!    (ordre croissant), et dans l'ordre précédent à l'intérieur d'un module.
 //!
-//! Cet ordre ne dépend donc jamais de l'ordre de chargement des modules.
+//! Dans chaque groupe, les `Action` puis les `Notification` imbriquées viennent **après** les
+//! nœuds de données. Cet ordre ne dépend jamais de l'ordre de chargement des modules ni du
+//! processus (WP110 le garantit, au besoin en retriant les enfants de libyang). C'est aussi
+//! l'ordre qui définit le rang des [`IdNoeudSchema`].
 //!
 //! # Nœuds « de données »
 //!
@@ -263,8 +271,8 @@ impl<'c> NoeudSchema<'c> {
         unimplemented!()
     }
 
-    /// Nom du module qui **définit** le nœud (celui de l'`augment` le cas échéant ; un
-    /// sous-module compte pour son module).
+    /// Nom du module qui **définit** le nœud : celui de l'`augment` le cas échéant ; un sous-module
+    /// compte pour son module ; pour un nœud issu d'un `grouping`, le module qui fait le `uses`.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { assert_eq!(n.module(), "ex-reseau"); }
@@ -315,7 +323,7 @@ impl<'c> NoeudSchema<'c> {
     }
 
     /// Parent direct dans le schéma, **sans sauter** les `Choix` et `Cas`. `None` pour un nœud de
-    /// premier niveau d'un module (donnée, `rpc` ou `notification`).
+    /// premier niveau d'un module (donnée, `rpc` ou `notification`). Temps constant.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { let _p = n.parent(); }
@@ -356,7 +364,7 @@ impl<'c> NoeudSchema<'c> {
         unimplemented!()
     }
 
-    /// Enfant de données de nom `nom`. `module: None` signifie « le même module que ce nœud » (règle
+    /// Enfant de données de nom `nom` (temps constant en moyenne : index par nom). `module: None` signifie « le même module que ce nœud » (règle
     /// des chemins sans préfixe) ; `Some(m)` exige le module `m`. Les `Choix` et `Cas` ne sont
     /// jamais rendus (les parcourir par [`NoeudSchema::enfants`]).
     ///
@@ -406,7 +414,8 @@ impl<'c> NoeudSchema<'c> {
     }
 
     /// `true` si le nœud porte **explicitement** `mandatory true` (`Feuille`, `Choix`, `Anydata`,
-    /// `Anyxml`). Ne calcule pas l'obligation transitive d'un conteneur (c'est le travail de la
+    /// `Anyxml`). Une clé de liste n'est pas `obligatoire()` pour autant (elle l'est par nature : utiliser
+    /// `est_cle`). Ne calcule pas l'obligation transitive d'un conteneur (c'est le travail de la
     /// validation, M2, à partir de ceci et de `min_elements`).
     ///
     /// ```no_run
@@ -482,7 +491,8 @@ impl<'c> NoeudSchema<'c> {
         unimplemented!()
     }
 
-    /// Type d'une `Feuille` ou d'une `ListeFeuilles` ; `None` pour tout autre genre.
+    /// Type d'une `Feuille` ou d'une `ListeFeuilles` ; `None` pour tout autre genre. Temps
+    /// constant (poignée, aucune copie des restrictions).
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { let _t = n.type_feuille(); }
@@ -499,17 +509,30 @@ impl<'c> NoeudSchema<'c> {
     /// | Type | Accepté | Forme canonique |
     /// |---|---|---|
     /// | entiers | `[+-]?[0-9]+` (décimal seulement : `0x10` est refusé), dans le type et les plages | décimal, sans `+` ni zéro de tête, `-0` devient `0` |
-    /// | `decimal64` | `[+-]?[0-9]+(\.[0-9]+)?`, au plus `chiffres` décimales, dans les plages | au moins un chiffre avant et après la virgule, zéros finaux retirés mais une décimale gardée (`7` donne `7.0`, `1.50` donne `1.5`, `-0.0` donne `0.0`) |
+    /// | `decimal64` | `[+-]?[0-9]+(\.[0-9]+)?` ; au plus `fraction-digits` décimales **significatives** (zéros finaux en trop tolérés : `1.500` à 2 chiffres donne `1.5`, mais `1.234` à 2 chiffres est refusé) ; valeur dans les plages et dans les bornes de `i64` mis à l'échelle | voir la règle ci-dessous |
     /// | `string` | longueur **en caractères** (pas en octets) dans les `length`, tous les `pattern` respectés (`invert-match` compris), uniquement des caractères autorisés par XML 1.0 (donc pas de NUL) | inchangée |
     /// | `boolean` | `true` ou `false` exactement | inchangée |
     /// | `enumeration` | un nom exact (casse comprise) | le nom |
     /// | `bits` | noms séparés par des espaces ASCII (vide accepté), sans doublon, tous connus | noms triés par position croissante, séparés par un espace |
-    /// | `binary` | base64 standard (RFC 4648 §4) avec remplissage, espaces ASCII ignorés, longueur décodée dans les `length` | base64 sans espace |
+    /// | `binary` | base64 standard (RFC 4648 §4) avec remplissage, espaces ASCII ignorés, bits de remplissage **à zéro** (sinon refusé), longueur décodée dans les `length` | base64 sans espace |
     /// | `empty` | chaîne vide seulement | chaîne vide |
     /// | `identityref` | `module:identite` dérivée strictement de **toutes** les bases (la base elle-même est refusée) ; sans préfixe, tolérée si l'identité est celle du module du nœud | `module:identite` |
     /// | `leafref` | valide pour le type réel de la cible ; l'existence de la cible n'est **pas** vérifiée (J2) | celle du type réel |
-    /// | `union` | premier membre, dans l'ordre, qui accepte | celle de ce membre |
+    /// | `union` | premier membre, dans l'ordre, qui accepte (un `leafref` vers une feuille `union` : le type effectif de la cible, `membre_union` rendu `None`) | celle de ce membre |
     /// | `instance-identifier` | syntaxe RFC 7950 §9.13 avec des **noms de modules** comme préfixes, dont chaque pas désigne un nœud du schéma (l'existence de l'instance n'est pas vérifiée) | inchangée (M2 normalise via `CheminDonnees`) |
+    ///
+    /// **Forme canonique `decimal64`** (RFC 7950 §9.3.2) : partie entière sans zéro de tête (un seul
+    /// `0` si elle est nulle), sans `+`, signe `-` seulement si la valeur est non nulle, partie
+    /// décimale sans zéro final mais d'**au moins un** chiffre. Exemples : `007.50` donne `7.5` ;
+    /// `+1.5` donne `1.5` ; `00.5` donne `0.5` ; `-0.0` donne `0.0` ; `-0` donne `0.0` ; `7` donne
+    /// `7.0` ; `1.50` donne `1.5` ; `-12.340` donne `-12.34`. Le nombre de décimales est borné par
+    /// `fraction-digits` du type : à 2 chiffres, `1.234` est refusé, `1.20` et `1.200` sont
+    /// acceptés. Refus aussi de `.5`, `1.`, `1e3`, `NaN`, d'un espace, d'une chaîne vide.
+    ///
+    /// **Limites** : un texte de plus de 1 Mio (1 048 576 octets) est refusé (`ValeurInvalide`,
+    /// avant tout appel à libyang) ; l'évaluation d'un `pattern` est bornée en temps et en
+    /// mémoire (limite de correspondance de PCRE2) : dépassement, `ValeurInvalide` avec une raison
+    /// qui cite le motif et la limite.
     ///
     /// Erreurs : `ValeurInvalide { chemin: chemin_schema(), valeur: texte, raison }`, `raison`
     /// nommant la règle violée (plage avec ses bornes, longueur, motif, nom inconnu...). Un nœud qui
@@ -531,6 +554,10 @@ impl<'c> NoeudSchema<'c> {
 }
 
 /// Type d'une feuille : restrictions **effectives** après résolution des `typedef`.
+///
+/// `Send + Sync`. `==` compare l'**identité** du type compilé dans un même contexte (même type
+/// de la même feuille ou du même membre), pas l'égalité structurelle de deux types écrits
+/// séparément qui seraient identiques.
 ///
 /// ```no_run
 /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
