@@ -21,8 +21,9 @@ mod tests {
     use nos_data::arbre::{ArbreDonnees, Position};
     use nos_data::chemin::{CheminDonnees, Etape, Predicat};
     use nos_data::codec_xml::{
-        Enveloppe, Inconnus, OptionsDecodage, OptionsEncodage, decoder_edition_xml, decoder_xml,
-        encoder_edition_xml, encoder_xml,
+        ElementIgnore, Enveloppe, Inconnus, OptionsDecodage, OptionsEncodage, decoder_edition_xml,
+        decoder_edition_xml_detaille, decoder_xml, decoder_xml_detaille, encoder_edition_xml,
+        encoder_xml,
     };
     use nos_data::erreurs::ErreurDonnees;
     use nos_data::fusion::{Edition, GenreOperation, Insertion, NoeudEdition};
@@ -324,7 +325,7 @@ mod tests {
 
     /// L'édition de `edition.xml`, écrite par littéraux.
     fn edition_attendue() -> Edition {
-        use GenreOperation::{Creation, Fusion, Remplacement, Retrait, Suppression};
+        use GenreOperation::{Creation, Effacement, Fusion, Remplacement, Retrait};
         let r = racine_ch();
         let ge0 = ifc("ge0");
         let voisin = r.joindre(ek(
@@ -340,7 +341,7 @@ mod tests {
                 None,
                 Vec::new(),
             ),
-            noeud(fils(&r, "note"), None, Some(Suppression), None, Vec::new()),
+            noeud(fils(&r, "note"), None, Some(Effacement), None, Vec::new()),
             noeud(
                 fils(&r, "actif"),
                 Some(Valeur::Booleen(true)),
@@ -367,12 +368,12 @@ mod tests {
                         None,
                         Some(Position::Apres(Predicat::Valeur("g1".to_owned()))),
                     ),
-                    entree_groupes(&ge0, "g9", Some(Suppression), None),
+                    entree_groupes(&ge0, "g9", Some(Effacement), None),
                     entree_groupes(&ge0, "g8", Some(Retrait), None),
                     entree_groupes(&ge0, "g5", Some(Creation), Some(Position::Dernier)),
                 ],
             ),
-            entree_interface("ge1", Some(Suppression), Vec::new()),
+            entree_interface("ge1", Some(Effacement), Vec::new()),
             entree_interface(
                 "lo9",
                 Some(Remplacement),
@@ -692,6 +693,49 @@ mod tests {
         let attr = racine_xml("<nom-hote bidule=\"1\">r1</nom-hote><actif>false</actif>");
         let lu2 = decoder_xml(&ctx(), attr.as_bytes(), &ignorer()).unwrap();
         assert_eq!(lu2, arbre_r1());
+        // la version détaillée liste ce qui a été ignoré, dans l'ordre du document
+        let (lu3, ignores) =
+            decoder_xml_detaille(&ctx(), &octets("err-element-inconnu.xml"), &ignorer()).unwrap();
+        assert_eq!(lu3, arbre_r1());
+        assert_eq!(
+            ignores,
+            vec![ElementIgnore {
+                parent: racine_ch(),
+                espace: NS_TD.to_owned(),
+                nom: "inconnu".to_owned(),
+                est_attribut: false,
+            }]
+        );
+        let (_, ignores2) = decoder_xml_detaille(&ctx(), attr.as_bytes(), &ignorer()).unwrap();
+        assert_eq!(
+            ignores2,
+            vec![ElementIgnore {
+                parent: fils(&racine_ch(), "nom-hote"),
+                espace: String::new(),
+                nom: "bidule".to_owned(),
+                est_attribut: true,
+            }]
+        );
+        let (_, rien) = decoder_xml_detaille(
+            &ctx(),
+            attr.replace(" bidule=\"1\"", "").as_bytes(),
+            &opts(),
+        )
+        .unwrap();
+        assert!(rien.is_empty());
+        let (ed, ignores3) =
+            decoder_edition_xml_detaille(&ctx(), &octets("err-espace-inconnu.xml"), &ignorer())
+                .unwrap();
+        assert_eq!(ed.racines[0].enfants.len(), 2);
+        assert_eq!(
+            ignores3,
+            vec![ElementIgnore {
+                parent: racine_ch(),
+                espace: "urn:nos:test:inconnu".to_owned(),
+                nom: "etranger".to_owned(),
+                est_attribut: false,
+            }]
+        );
     }
 
     #[test]
@@ -918,14 +962,33 @@ mod tests {
                 ),
             ],
         )]);
-        let xml = encoder_edition_xml(&edition, &compact());
-        assert_eq!(
-            xml,
-            format!(
-                "<racine xmlns=\"{NS_TD}\" xmlns:yang=\"{NS_YANG}\"><interface><nom>ge0</nom><groupes yang:insert=\"after\" yang:value=\"g&quot;1\">g2</groupes><groupes yang:insert=\"before\" yang:value=\"g'1\">g3</groupes></interface></racine>"
-            )
-        );
+        let xml = encoder_edition_xml(&edition, &compact()).unwrap();
+        assert!(xml.contains("yang:insert=\"after\""));
+        assert!(xml.contains("yang:insert=\"before\""));
+        assert!(!xml.contains("yang:value=\"g\"1"));
         assert_eq!(ed_str(&xml).unwrap(), edition);
+        // une valeur qui mélange `'` et `"` n'est pas représentable : erreur, jamais une sortie fausse
+        let melange = edition_racine(vec![entree_interface(
+            "ge0",
+            None,
+            vec![entree_groupes(
+                &ge0,
+                "g2",
+                None,
+                Some(Position::Avant(Predicat::Valeur("a'b\"c".to_owned()))),
+            )],
+        )]);
+        let err = encoder_edition_xml(&melange, &compact()).unwrap_err();
+        assert_eq!(err.etiquette_netconf(), "bad-attribute");
+        match err {
+            ErreurDonnees::AttributInvalide {
+                attribut, valeur, ..
+            } => {
+                assert_eq!(attribut, "value");
+                assert_eq!(valeur, "a'b\"c");
+            }
+            autre => panic!("variante inattendue : {autre:?}"),
+        }
     }
 
     #[test]
@@ -994,6 +1057,15 @@ mod tests {
                 attribut: "default".to_owned()
             }
         );
+        // dans une édition, `wd:default` est toujours refusé (même avec l'option)
+        let r = decoder_edition_xml(&ctx(), xml_defaut("true").as_bytes(), &avec_defauts());
+        assert_eq!(
+            erreur_ed(r, "unknown-attribute"),
+            ErreurDonnees::AttributInconnu {
+                chemin: mtu.clone(),
+                attribut: "default".to_owned()
+            }
+        );
         let r = decoder_xml(&ctx(), xml_defaut("peut-etre").as_bytes(), &avec_defauts());
         assert_eq!(
             erreur(r, "bad-attribute"),
@@ -1048,7 +1120,7 @@ mod tests {
     #[test]
     fn x30_encoder_edition_octet_pres() {
         // exigence: RFC6241-7.2-MUST-1, RFC6241-7.2-MUST-2
-        let sortie = encoder_edition_xml(&edition_attendue(), &compact());
+        let sortie = encoder_edition_xml(&edition_attendue(), &compact()).unwrap();
         assert_eq!(sortie, texte("edition-attendue.xml"));
         let relue = ed_str(&sortie).unwrap();
         assert_eq!(relue, edition_attendue());

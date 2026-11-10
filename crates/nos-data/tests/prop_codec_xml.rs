@@ -419,7 +419,7 @@ mod tests {
             1 => Some(GenreOperation::Fusion),
             2 => Some(GenreOperation::Remplacement),
             3 => Some(GenreOperation::Creation),
-            4 => Some(GenreOperation::Suppression),
+            4 => Some(GenreOperation::Effacement),
             _ => Some(GenreOperation::Retrait),
         }
     }
@@ -485,7 +485,7 @@ mod tests {
         let op_nom = operation(*op);
         let efface = matches!(
             op_nom,
-            Some(GenreOperation::Suppression | GenreOperation::Retrait)
+            Some(GenreOperation::Effacement | GenreOperation::Retrait)
         );
         let valeur = if efface && *sans_valeur {
             None
@@ -506,11 +506,14 @@ mod tests {
                 sous.push(feuille(&c, "mtu", Valeur::Uint16(m)));
             }
             for (valeur, (op, pos, reference)) in &i.groupes {
-                let reference = if reference == valeur {
+                let mut reference = if reference == valeur {
                     format!("{reference}z")
                 } else {
                     reference.clone()
                 };
+                if reference.contains('\'') && reference.contains('"') {
+                    reference = reference.replace('\'', "");
+                }
                 sous.push(noeud(
                     c.joindre(ev(TD, "groupes", valeur)),
                     Some(chaine(valeur)),
@@ -673,7 +676,7 @@ mod tests {
             // exigence: RFC6241-7.2-MUST-1, RFC6241-7.2-MUST-2, RFC7950-7.7.9-MUST-1, RFC7950-7.8.6-MUST-1
             let edition = construire_edition(&s);
             for o in [compact(), indente()] {
-                let xml = encoder_edition_xml(&edition, &o);
+                let xml = encoder_edition_xml(&edition, &o).unwrap();
                 let relue = decoder_edition_xml(&ctx(), xml.as_bytes(), &OptionsDecodage::default());
                 match relue {
                     Ok(r) => prop_assert_eq!(r.racines, edition.racines.clone()),
