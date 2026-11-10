@@ -236,20 +236,11 @@ impl Compilees {
     }
 
     fn est_normal(&self, noeud: &NoeudXml) -> bool {
-        noeud
-            .texte
-            .as_deref()
-            .is_none_or(|t| !t.is_empty() && t.trim() == t)
+        noeud.texte.as_deref().is_none_or(|t| t.trim() == t)
             && noeud
                 .attributs
                 .iter()
                 .all(|a| !self.attributs.contains(&a.nom))
-            && noeud.attributs.windows(2).all(|w| match w {
-                [x, y] => {
-                    (&x.espace_noms, &x.nom, &x.valeur) <= (&y.espace_noms, &y.nom, &y.valeur)
-                }
-                _ => true,
-            })
             && noeud.enfants.iter().all(|c| self.est_normal(c))
     }
 
@@ -1603,6 +1594,103 @@ mod tests {
         let d = seq(&["1", "3"]);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].nature, Nature::AbsentDansA);
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn liste_ordonnee_seulement_au_chemin_demande() {
+        let regles = ReglesComparaison {
+            listes_ordonnees: vec!["/acl/regles".into()],
+            ..ReglesComparaison::default()
+        };
+        let modele = |ordre: &[&str]| {
+            let corps: String = ordre.iter().map(|r| format!("<r><i>{r}</i></r>")).collect();
+            xml(&format!("<d><autre><regles>{corps}</regles></autre></d>"))
+        };
+        let d = comparer_xml(
+            Aspect::Config,
+            EQ,
+            &modele(&["1", "2"]),
+            &modele(&["2", "1"]),
+            &regles,
+        );
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn appariement_cles_et_rangs_limites() {
+        let e = |n: &str, v: &str| format!("<e><n>{n}</n><v>{v}</v></e>");
+        let doc = |entrees: &[String]| format!("<d><l>{}</l></d>", entrees.concat());
+        // Un frère d'un côté, deux de l'autre : rien n'est perdu.
+        let d = comparer(&doc(&[e("x", "1")]), &doc(&[e("x", "1"), e("y", "2")]));
+        assert_eq!(chemins(&d), vec!["/l/e[n='y']".to_string()], "{d:?}");
+        assert_eq!(d[0].nature, Nature::AbsentDansA);
+        // Clé unique d'un côté, dupliquée de l'autre (dans les deux sens).
+        let un = doc(&[e("x", "1")]);
+        let deux = doc(&[e("x", "1"), e("x", "2")]);
+        let d = comparer(&un, &deux);
+        assert_eq!(chemins(&d), vec!["/l/e[2]".to_string()], "{d:?}");
+        assert_eq!(d[0].nature, Nature::AbsentDansA);
+        let d = comparer(&deux, &un);
+        assert_eq!(chemins(&d), vec!["/l/e[2]".to_string()], "{d:?}");
+        assert_eq!(d[0].nature, Nature::AbsentDansB);
+        // Le tri canonique rend l'appariement par rang indépendant de l'ordre.
+        let sans_cle = |a: &str, b: &str| {
+            format!("<d><l><e><s><x>{a}</x></s></e><e><s><x>{b}</x></s></e></l></d>")
+        };
+        assert!(comparer(&sans_cle("2", "1"), &sans_cle("1", "2")).is_empty());
+        let d = comparer(&sans_cle("2", "1"), &sans_cle("1", "3"));
+        assert_eq!(chemins(&d), vec!["/l/e[2]/s/x".to_string()], "{d:?}");
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn liste_ordonnee_choisie_par_predicat() {
+        let regles = ReglesComparaison {
+            listes_ordonnees: vec!["/acl[nom='x']/regles".into()],
+            ..ReglesComparaison::default()
+        };
+        let acl = |nom: &str, ordre: &[&str]| {
+            let corps: String = ordre.iter().map(|r| format!("<r><i>{r}</i></r>")).collect();
+            format!("<acl><nom>{nom}</nom><regles>{corps}</regles></acl>")
+        };
+        let doc = |x: &[&str], y: &[&str]| xml(&format!("<d>{}{}</d>", acl("x", x), acl("y", y)));
+        let d = comparer_xml(
+            Aspect::Config,
+            EQ,
+            &doc(&["1", "2"], &["1", "2"]),
+            &doc(&["2", "1"], &["2", "1"]),
+            &regles,
+        );
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].nature, Nature::OrdreDifferent);
+        assert_eq!(d[0].chemin, "/acl[nom='x']/regles");
+        // Une autre valeur de la clé, ou un autre enfant de même texte, ne suffit pas.
+        let autre = xml(
+            "<d><acl><nom>y</nom><regles><r><i>1</i></r><r><i>2</i></r></regles></acl><acl><autre>x</autre><regles><r><i>1</i></r><r><i>2</i></r></regles></acl></d>",
+        );
+        let inverse = xml(
+            "<d><acl><nom>y</nom><regles><r><i>2</i></r><r><i>1</i></r></regles></acl><acl><autre>x</autre><regles><r><i>2</i></r><r><i>1</i></r></regles></acl></d>",
+        );
+        let d = comparer_xml(Aspect::Config, EQ, &autre, &inverse, &regles);
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    // exigence: BRIEF-BANC-3
+    #[test]
+    fn charger_ignore_les_dossiers_nommes_comme_un_fichier() {
+        let dossier = std::env::temp_dir().join(format!("nos-wp018-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        std::fs::create_dir_all(dossier.join("config").join("faux.xml")).unwrap();
+        std::fs::write(dossier.join("config").join("sim-1.xml"), "<data/>").unwrap();
+        std::fs::write(dossier.join("config").join("notes.txt"), "pas du xml").unwrap();
+        let capture = Capture::charger(&dossier).unwrap();
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert_eq!(
+            capture.config.keys().cloned().collect::<Vec<_>>(),
+            vec!["sim-1".to_string()]
+        );
     }
 
     fn msg(sens: Sens, xml: &str) -> MessageJournal {
