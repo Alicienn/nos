@@ -33,6 +33,9 @@ développées par `outils/exigences/ids.py` (`developper`).
   groupe NSO qui n'a pas encore d'exigence, une section ou un intervalle RFC ou brief sans MUST ni SHOULD
   (`RFC6241-8.2` par exemple).
 - Une référence invalide, une RFC inconnue ou un identifiant précis inconnu dans une spec est une **erreur**.
+- Avec `--jalon`, un périmètre vide (aucune spec `WP<N>*.md`, ou aucune avec un champ `exigences:`) est une
+  **erreur** (code 1).
+- Une exigence NSO dont la colonne `jalon` n'est ni `J1` à `J8` ni `après v1.0` est une **erreur** (code 1).
 
 ## Citations reconnues
 
@@ -51,14 +54,20 @@ ignoré.
 - `exigence-na` exige une raison non vide (sinon erreur, et l'exigence reste non couverte). L'exigence passe en
   « non applicable » : elle ne bloque pas, et le rapport donne la raison et l'emplacement pour la validation
   humaine du jalon. Une exigence à la fois citée et déclarée non applicable compte comme couverte.
-- `exigence: —` (ou `-`, `aucune`) dit explicitement qu'un test ne couvre aucune exigence : ni couverture ni
-  erreur.
+- `exigence: —` (ou `–`, `-`, `aucune`) dit explicitement qu'un test ne couvre aucune exigence. Admis
+  **seulement** dans les fichiers sous `outils/` (ni couverture ni erreur) ; ailleurs (`crates/`, `fuzz/`,
+  `tests/`) c'est l'erreur « citation sans exigence » (code 1).
+- **Seuls les tests couvrent.** Les citations dans `crates/**/tests/**`, `fuzz/**`, `tests/bout-en-bout/**`,
+  `outils/**/test_*.py` et `crates/nos-compat/python/tests/**` couvrent. Une citation dans `crates/**/src/**`
+  est lue et contrôlée (identifiant connu et précis) mais ne couvre pas : tout `src/` compte comme code de
+  production, les modules `#[cfg(test)]` ne sont pas distingués. L'exigence reste non couverte et le rapport la
+  liste aussi sous « Citées seulement dans le code, sans test ».
 - Les citations des specs (`agentwork/packages/`), des rapports et de `connaissances/` ne comptent pas.
 
 ## Rapport
 
 Markdown sans date, donc identique d'une exécution à l'autre. Rubriques : Résumé, Non couvertes MUST, Non
-couvertes SHOULD, Non applicables, Couvertes, Références non développées, Erreurs. Les exigences non couvertes
+couvertes SHOULD, Non applicables, Couvertes, Citées seulement dans le code sans test, Références non développées, Erreurs. Les exigences non couvertes
 portent le texte (RFC et brief seulement) et les specs qui les citent. Le texte des exigences NSO n'apparaît
 jamais. Les couvertes donnent le nombre de citations et les trois premiers emplacements.
 

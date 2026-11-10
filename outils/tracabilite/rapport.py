@@ -32,6 +32,7 @@ RUBRIQUES = (
     "Non couvertes SHOULD",
     "Non applicables",
     "Couvertes",
+    "Citées seulement dans le code, sans test",
     "Références non développées",
     "Erreurs",
 )
@@ -51,6 +52,7 @@ class Resultat:
         self.exigences: dict = {}  # id -> ids.Exigence
         self.couvertes: dict[str, list[citations.Citation]] = {}
         self.non_applicables: dict[str, list[citations.Citation]] = {}
+        self.dans_le_code: dict[str, list[citations.Citation]] = {}  # citées seulement dans crates/**/src
         self.non_developpees: set[str] = set()
         self.erreurs: set[str] = set()
         self.compte = {"total": 0, "couvertes": 0, "na": 0, "non_couvertes": 0, "must": 0}
@@ -107,6 +109,14 @@ def charger_exigences(racine: Path, res: Resultat) -> list[str]:
         res.erreurs.add(f"{nom}:{p.ligne}: fichier d'exigences : {p.raison}")
     for e in exigences:
         res.exigences.setdefault(e.id, e)
+        if e.kind == "nso":
+            valeur = e.champs.get("jalon", "").strip()
+            if not (re.fullmatch(r"J[1-8]", valeur) or valeur == "après v1.0"):
+                try:
+                    nom = Path(e.fichier).relative_to(racine).as_posix()
+                except ValueError:
+                    nom = str(e.fichier)
+                res.erreurs.add(f"{nom}:{e.ligne}: jalon NSO invalide pour {e.id} : {valeur!r} (J1 à J8 ou « après v1.0 »)")
     return list(res.exigences)
 
 
@@ -115,7 +125,9 @@ def classer_citations(toutes: list[citations.Citation], res: Resultat) -> None:
     groupes = (ids.RE_REF_RFC, ids.RE_REF_BRIEF_THEME, ids.RE_REF_BRIEF_INTERVALLE, ids.RE_REF_NSO, ids.RE_REF_GNMI)
     for c in toutes:
         lieu = emplacement(c)
-        if c.id == "":
+        if c.sorte == citations.SANS_EXIGENCE:
+            res.erreurs.add(f"{lieu}: citation sans exigence (« aucune exigence » n'est admis que sous outils/)")
+        elif c.id == "":
             res.erreurs.add(f"{lieu}: citation vide ({c.sorte}: sans identifiant)")
         elif ids.est_valide(c.id):
             if c.id not in res.exigences:
@@ -125,8 +137,10 @@ def classer_citations(toutes: list[citations.Citation], res: Resultat) -> None:
                     res.erreurs.add(f"{lieu}: exigence-na sans raison : {c.id}")
                 else:
                     res.non_applicables.setdefault(c.id, []).append(c)
-            else:
+            elif citations.est_test(c.fichier):
                 res.couvertes.setdefault(c.id, []).append(c)
+            else:  # code de production : ne couvre pas
+                res.dans_le_code.setdefault(c.id, []).append(c)
         elif any(g.fullmatch(c.id) for g in groupes):
             res.erreurs.add(f"{lieu}: citation trop large : {c.id} (citer un identifiant précis)")
         else:
@@ -140,10 +154,13 @@ def jalon_nso(exigence) -> int | None:
 
 def porter(racine: Path, jalon: int, connus: list[str], res: Resultat) -> None:
     """Périmètre du jalon : références des en-têtes des specs ``WP<jalon>*.md``, développées."""
+    specs_du_jalon = 0
+    specs_avec_liste = 0
     for chemin in sorted((racine / "agentwork" / "packages").glob("WP*.md")):
         m = RE_SPEC.match(chemin.name)
         if not m or int(m.group(1)) != jalon:
             continue
+        specs_du_jalon += 1
         nom_wp = chemin.name.split("-", 1)[0]
         relatif = chemin.relative_to(racine).as_posix()
         try:
@@ -157,6 +174,7 @@ def porter(racine: Path, jalon: int, connus: list[str], res: Resultat) -> None:
         trouve = citations.liste_exigences(lignes[1:fin])
         if trouve is None:
             continue
+        specs_avec_liste += 1
         no, refs = trouve
         no += 1
         for ref in refs:
@@ -176,6 +194,13 @@ def porter(racine: Path, jalon: int, connus: list[str], res: Resultat) -> None:
             for i in developpe:
                 res.portee.add(i)
                 res.origines.setdefault(i, set()).add(nom_wp)
+    if specs_du_jalon == 0:
+        res.erreurs.add(f"agentwork/packages: périmètre vide : aucune spec WP{jalon}*.md pour J{jalon}")
+    elif specs_avec_liste == 0:
+        res.erreurs.add(
+            f"agentwork/packages: périmètre vide : aucune des {specs_du_jalon} specs de J{jalon} "
+            "n'a de champ exigences:"
+        )
 
 
 # --- calcul et écriture -------------------------------------------------------------------------
@@ -277,10 +302,15 @@ def ecrire(res: Resultat, toutes: bool) -> str:
     out.append("")
 
     out += [f"## {RUBRIQUES[5]}", ""]
-    out += [f"- {r}" for r in sorted(res.non_developpees)] or ["aucune"]
+    code_seul = [i for i in res.listes["must"] + res.listes["should"] if i in res.dans_le_code]
+    out += [f"- `{i}` — {_lieux(res.dans_le_code[i])}" for i in sorted(code_seul, key=cle_id)] or ["aucune"]
     out.append("")
 
     out += [f"## {RUBRIQUES[6]}", ""]
+    out += [f"- {r}" for r in sorted(res.non_developpees)] or ["aucune"]
+    out.append("")
+
+    out += [f"## {RUBRIQUES[7]}", ""]
     out += [f"- {e}" for e in sorted(res.erreurs)] or ["aucune"]
     out.append("")
     return "\n".join(out)

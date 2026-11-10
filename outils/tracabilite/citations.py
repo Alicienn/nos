@@ -21,8 +21,22 @@ from typing import Iterable, NamedTuple
 
 EXIGENCE = "exigence"
 EXIGENCE_NA = "exigence-na"
-# Valeurs qui disent « ce test ne couvre aucune exigence » (usage existant dans les tests de WP003).
+SANS_EXIGENCE = "sans-exigence"  # « aucune exigence » écrit hors de `outils/` : erreur
+# Valeurs qui disent « ce test ne couvre aucune exigence » (usage existant dans les tests de WP003) ;
+# admises seulement dans les fichiers sous `outils/`.
 AUCUNE = {"—", "–", "-", "aucune"}
+
+
+def est_test(fichier: str) -> bool:
+    """Vrai si une citation dans ce fichier (chemin relatif) vaut couverture : un test, pas du code de production.
+
+    Couvrent : `crates/**/tests/**`, `fuzz/**`, `tests/bout-en-bout/**`, `outils/**/test_*.py` et
+    `crates/nos-compat/python/tests/**`. Tout `crates/**/src/**` est du code de production (les modules
+    `#[cfg(test)]` de `src/` ne sont pas distingués).
+    """
+    if "/src/" in fichier:
+        return False
+    return fichier.startswith(("crates/", "fuzz/", "tests/", "outils/"))
 
 # Emplacements des citations, relatifs à la racine du dépôt (FIXÉ par la spec de WP012).
 MOTIFS = {
@@ -118,7 +132,9 @@ def citations_des_lignes(lignes: Iterable[str], sorte_fichier: str, fichier: str
         if not m:
             continue
         valeur = m.group(2)
-        if valeur in AUCUNE:  # « aucune exigence » écrit explicitement : ni couverture ni erreur
+        if valeur in AUCUNE:  # « aucune exigence » écrit explicitement
+            if not fichier.startswith("outils/"):  # admis seulement dans les outils
+                trouvees.append(Citation("", SANS_EXIGENCE, fichier, no))
             continue
         if m.group(1):  # exigence-na: <ID> <raison>
             morceaux = valeur.split(None, 1)
