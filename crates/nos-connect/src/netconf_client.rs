@@ -166,7 +166,7 @@ impl Capacites {
                 _ => {}
             }
 
-            if base == CAP_MONITORING || uri.starts_with(CAP_MONITORING) {
+            if base == CAP_MONITORING {
                 c.monitoring = true;
             }
 
@@ -982,35 +982,40 @@ impl ClientNetconf {
     ) -> Result<Vec<u8>, ErreurConnexion> {
         let nom_ds = self.verifier_datastore(source, "get-config")?;
 
-        let mut corps = format!("<get-config><source><{nom_ds}/></source>");
+        let mut corps = format!("<get-config><source><{nom_ds}/></source>").into_bytes();
         if let Some(f) = filtre {
-            let corps_filtre = self.formater_filtre(f, "get-config")?;
-            corps.push_str(&corps_filtre);
+            self.ecrire_filtre(&mut corps, f, "get-config")?;
         }
-        corps.push_str("</get-config>");
+        corps.extend_from_slice(b"</get-config>");
 
-        let reponse_rpc = self.executer_rpc("get-config", corps.as_bytes()).await?;
+        let reponse_rpc = self.executer_rpc("get-config", &corps).await?;
         extraire_data_avec_namespaces(&reponse_rpc, &self.nom_equipement, "get-config")
     }
 
     /// `<get>` (RFC 6241 §7.7) : configuration et état. Rend l'intérieur de `<data>`.
     pub async fn get(&mut self, filtre: Option<&Filtre>) -> Result<Vec<u8>, ErreurConnexion> {
-        let mut corps = "<get>".to_owned();
+        let mut corps = b"<get>".to_vec();
         if let Some(f) = filtre {
-            let corps_filtre = self.formater_filtre(f, "get")?;
-            corps.push_str(&corps_filtre);
+            self.ecrire_filtre(&mut corps, f, "get")?;
         }
-        corps.push_str("</get>");
+        corps.extend_from_slice(b"</get>");
 
-        let reponse_rpc = self.executer_rpc("get", corps.as_bytes()).await?;
+        let reponse_rpc = self.executer_rpc("get", &corps).await?;
         extraire_data_avec_namespaces(&reponse_rpc, &self.nom_equipement, "get")
     }
 
-    fn formater_filtre(&self, f: &Filtre, op: &str) -> Result<String, ErreurConnexion> {
+    fn ecrire_filtre(
+        &self,
+        buf: &mut Vec<u8>,
+        f: &Filtre,
+        op: &str,
+    ) -> Result<(), ErreurConnexion> {
         match f {
             Filtre::SousArbre(octets) => {
-                let contenu = String::from_utf8_lossy(octets);
-                Ok(format!("<filter type=\"subtree\">{contenu}</filter>"))
+                buf.extend_from_slice(b"<filter type=\"subtree\">");
+                buf.extend_from_slice(octets);
+                buf.extend_from_slice(b"</filter>");
+                Ok(())
             }
             Filtre::XPath(select) => {
                 if !self.capacites.xpath {
@@ -1023,7 +1028,10 @@ impl ClientNetconf {
                     });
                 }
                 let echappe = echapper_attribut(select);
-                Ok(format!("<filter type=\"xpath\" select=\"{echappe}\"/>"))
+                buf.extend_from_slice(
+                    format!("<filter type=\"xpath\" select=\"{echappe}\"/>").as_bytes(),
+                );
+                Ok(())
             }
         }
     }
@@ -1426,6 +1434,9 @@ fn extraire_erreurs_rpc(xml: &[u8]) -> Result<Vec<ErreurRpc>, ErreurConnexion> {
     let mut buf = Vec::new();
     let mut erreurs = Vec::new();
     let mut dans_rpc_error = false;
+    let mut profondeur = 0usize;
+    let mut profondeur_rpc_reply: Option<usize> = None;
+    let mut profondeur_rpc_error: Option<usize> = None;
 
     let mut champ_courant: Option<String> = None;
     let mut texte_courant = String::new();
@@ -1450,8 +1461,15 @@ fn extraire_erreurs_rpc(xml: &[u8]) -> Result<Vec<ErreurRpc>, ErreurConnexion> {
             Ok(Event::Start(ref e)) => {
                 let local = e.local_name();
                 let nom_local = local.as_ref().to_owned();
-                if nom_local == "rpc-error" {
+
+                if profondeur_rpc_reply.is_none() && local.as_ref() == "rpc-reply" {
+                    profondeur_rpc_reply = Some(profondeur);
+                } else if !dans_rpc_error
+                    && profondeur_rpc_reply == Some(profondeur.saturating_sub(1))
+                    && local.as_ref() == "rpc-error"
+                {
                     dans_rpc_error = true;
+                    profondeur_rpc_error = Some(profondeur);
                     cur_type = TypeErreurRpc::Application;
                     cur_tag = EtiquetteRpc::OperationFailed;
                     cur_sev = SeveriteRpc::Error;
@@ -1462,7 +1480,7 @@ fn extraire_erreurs_rpc(xml: &[u8]) -> Result<Vec<ErreurRpc>, ErreurConnexion> {
                     dans_error_info = false;
                 } else if dans_rpc_error {
                     if !dans_error_info {
-                        if nom_local == "error-info" {
+                        if local.as_ref() == "error-info" {
                             dans_error_info = true;
                         } else {
                             champ_courant = Some(nom_local);
@@ -1483,6 +1501,37 @@ fn extraire_erreurs_rpc(xml: &[u8]) -> Result<Vec<ErreurRpc>, ErreurConnexion> {
                     } else {
                         element_info_profondeur += 1;
                     }
+                }
+                profondeur += 1;
+            }
+            Ok(Event::Empty(ref e)) => {
+                let local = e.local_name();
+                if !dans_rpc_error
+                    && profondeur_rpc_reply == Some(profondeur.saturating_sub(1))
+                    && local.as_ref() == "rpc-error"
+                {
+                    erreurs.push(ErreurRpc {
+                        type_erreur: TypeErreurRpc::Application,
+                        etiquette: EtiquetteRpc::OperationFailed,
+                        severite: SeveriteRpc::Error,
+                        etiquette_app: None,
+                        chemin: None,
+                        message: None,
+                        info: Vec::new(),
+                    });
+                } else if dans_rpc_error && dans_error_info && element_info_profondeur == 0 {
+                    let nom_local = local.as_ref().to_owned();
+                    let mut ns = None;
+                    for a in e.attributes().flatten() {
+                        if a.key.as_ref() == "xmlns" {
+                            ns = Some(a.value.as_ref().to_owned());
+                        }
+                    }
+                    cur_info.push(ElementInfo {
+                        nom: nom_local,
+                        espace_de_noms: ns,
+                        contenu: String::new(),
+                    });
                 }
             }
             Ok(Event::Text(ref e)) => {
@@ -1507,10 +1556,15 @@ fn extraire_erreurs_rpc(xml: &[u8]) -> Result<Vec<ErreurRpc>, ErreurConnexion> {
                 }
             }
             Ok(Event::End(ref e)) => {
+                profondeur = profondeur.saturating_sub(1);
                 let local = e.local_name();
-                let nom_local = local.as_ref().to_owned();
-                if nom_local == "rpc-error" {
+
+                if dans_rpc_error
+                    && profondeur_rpc_error == Some(profondeur)
+                    && local.as_ref() == "rpc-error"
+                {
                     dans_rpc_error = false;
+                    profondeur_rpc_error = None;
                     erreurs.push(ErreurRpc {
                         type_erreur: cur_type.clone(),
                         etiquette: cur_tag.clone(),
@@ -1546,7 +1600,7 @@ fn extraire_erreurs_rpc(xml: &[u8]) -> Result<Vec<ErreurRpc>, ErreurConnexion> {
                                 });
                             }
                             texte_courant.clear();
-                        } else if nom_local == "error-info" {
+                        } else if local.as_ref() == "error-info" {
                             dans_error_info = false;
                         }
                     } else if let Some(ref c) = champ_courant {
@@ -1591,14 +1645,60 @@ fn verifier_reponse_ok(
     nom_equipement: &str,
     op: &str,
 ) -> Result<(), ErreurConnexion> {
-    let texte = std::str::from_utf8(reponse).map_err(|e| ErreurConnexion::XmlInvalide {
-        raison: format!("UTF-8 invalide : {e}"),
+    let texte = std::str::from_utf8(reponse).map_err(|e| ErreurConnexion::Operation {
+        equipement: nom_equipement.to_owned(),
+        operation: op.to_owned(),
+        source: Box::new(ErreurConnexion::XmlInvalide {
+            raison: format!("UTF-8 invalide : {e}"),
+        }),
     })?;
 
-    if texte.contains("<ok/>")
-        || texte.contains("<ok />")
-        || (texte.contains("<ok>") && texte.contains("</ok>"))
-    {
+    let mut reader = Reader::from_str(texte);
+    let mut buf = Vec::new();
+    let mut profondeur = 0usize;
+    let mut profondeur_rpc_reply: Option<usize> = None;
+    let mut ok_trouve = false;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                let local = e.local_name();
+                if profondeur_rpc_reply.is_none() && local.as_ref() == "rpc-reply" {
+                    profondeur_rpc_reply = Some(profondeur);
+                } else if profondeur_rpc_reply == Some(profondeur.saturating_sub(1))
+                    && local.as_ref() == "ok"
+                {
+                    ok_trouve = true;
+                }
+                profondeur += 1;
+            }
+            Ok(Event::Empty(ref e)) => {
+                let local = e.local_name();
+                if profondeur_rpc_reply == Some(profondeur.saturating_sub(1))
+                    && local.as_ref() == "ok"
+                {
+                    ok_trouve = true;
+                }
+            }
+            Ok(Event::End(_)) => {
+                profondeur = profondeur.saturating_sub(1);
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(ErreurConnexion::Operation {
+                    equipement: nom_equipement.to_owned(),
+                    operation: op.to_owned(),
+                    source: Box::new(ErreurConnexion::XmlInvalide {
+                        raison: format!("erreur XML : {e}"),
+                    }),
+                });
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    if ok_trouve {
         Ok(())
     } else {
         Err(ErreurConnexion::Operation {
@@ -1736,36 +1836,70 @@ fn extraire_data_avec_namespaces(
     let mut data_start_pos = 0;
     let mut data_end_pos = 0;
 
+    let mut profondeur = 0usize;
+    let mut profondeur_rpc_reply: Option<usize> = None;
+    let mut profondeur_data_direct: Option<usize> = None;
+
     loop {
         let pos_avant = reader.buffer_position() as usize;
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
                 let local = e.local_name();
-                if local.as_ref() == "rpc-reply" || local.as_ref() == "data" {
+                let est_rpc_reply = local.as_ref() == "rpc-reply";
+                let est_data = local.as_ref() == "data";
+
+                if profondeur_rpc_reply.is_none() && est_rpc_reply {
+                    profondeur_rpc_reply = Some(profondeur);
                     for attr in e.attributes().flatten() {
                         let k = attr.key.as_ref();
                         if k == "xmlns" || k.starts_with("xmlns:") {
                             namespaces_herites.insert(k.to_owned(), attr.value.as_ref().to_owned());
                         }
                     }
+                } else if est_data && !data_trouve {
+                    let est_data_direct = (profondeur_rpc_reply.is_none() && profondeur == 0)
+                        || profondeur_rpc_reply == Some(profondeur.saturating_sub(1));
+                    if est_data_direct {
+                        data_trouve = true;
+                        profondeur_data_direct = Some(profondeur);
+                        data_start_pos = reader.buffer_position() as usize;
+                        for attr in e.attributes().flatten() {
+                            let k = attr.key.as_ref();
+                            if k == "xmlns" || k.starts_with("xmlns:") {
+                                namespaces_herites
+                                    .insert(k.to_owned(), attr.value.as_ref().to_owned());
+                            }
+                        }
+                    }
                 }
 
-                if local.as_ref() == "data" {
-                    data_trouve = true;
-                    data_start_pos = reader.buffer_position() as usize;
-                }
+                profondeur += 1;
             }
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
-                if local.as_ref() == "data" {
-                    data_trouve = true;
-                    data_vide = true;
-                    break;
+                let est_data = local.as_ref() == "data";
+
+                if est_data && !data_trouve {
+                    let est_data_direct = (profondeur_rpc_reply.is_none() && profondeur == 0)
+                        || profondeur_rpc_reply == Some(profondeur.saturating_sub(1));
+                    if est_data_direct {
+                        data_trouve = true;
+                        data_vide = true;
+                        for attr in e.attributes().flatten() {
+                            let k = attr.key.as_ref();
+                            if k == "xmlns" || k.starts_with("xmlns:") {
+                                namespaces_herites
+                                    .insert(k.to_owned(), attr.value.as_ref().to_owned());
+                            }
+                        }
+                        break;
+                    }
                 }
             }
             Ok(Event::End(ref e)) => {
+                profondeur = profondeur.saturating_sub(1);
                 let local = e.local_name();
-                if local.as_ref() == "data" {
+                if profondeur_data_direct == Some(profondeur) && local.as_ref() == "data" {
                     data_end_pos = pos_avant;
                     break;
                 }
@@ -2153,6 +2287,7 @@ impl Connecteur for ConnecteurNetconf {
 mod tests {
     use super::*;
 
+    // exigence: RFC6241-4.3-MUST-1
     #[test]
     fn rpc_error_sans_optionnels_puis_complete() {
         let minimal = concat!(
@@ -2212,6 +2347,7 @@ mod tests {
         );
     }
 
+    // exigence: RFC6241-8-MUST-1
     #[test]
     fn extraction_module_revision_avec_amp_et_parametres() {
         let hello = concat!(
@@ -2239,6 +2375,7 @@ mod tests {
         );
     }
 
+    // exigence: RFC6241-8-MUST-1
     #[test]
     fn capacites_annonce_et_depuis_uris() {
         let uris = vec![
@@ -2273,6 +2410,7 @@ mod tests {
         assert!(Capacites::depuis_uris(&pct_mal).is_err());
     }
 
+    // exigence: RFC6241-4.3-MUST-1
     #[test]
     fn conversions_etiquettes_et_options() {
         assert_eq!(EtiquetteRpc::depuis_texte("in-use"), EtiquetteRpc::InUse);
@@ -2381,6 +2519,7 @@ mod tests {
         assert_eq!(OptionTest::TestOnly.chaine(), "test-only");
     }
 
+    // exigence: RFC6022-2.1.3-MUST-1
     #[test]
     fn extraction_texte_schema_et_cdata() {
         let xml_cdata = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><data xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\"><![CDATA[module test {}]]></data></rpc-reply>";
@@ -2396,6 +2535,7 @@ mod tests {
         assert_eq!(corps, b"<ok/>");
     }
 
+    // exigence-na: architecture constructeurs du connecteur
     #[test]
     fn connecteur_netconf_constructeurs() {
         use std::time::Duration;
@@ -2416,6 +2556,7 @@ mod tests {
         assert_eq!(conn._capacites_client, caps);
     }
 
+    // exigence: RFC6241-7.2-MUST-1
     #[test]
     fn injection_namespaces_et_echappement() {
         let parent =
@@ -2438,6 +2579,7 @@ mod tests {
         assert_eq!(enrichie_vide, "<config xmlns:a=\"urn:a\"/>");
     }
 
+    // exigence-na: architecture accesseurs client et trait SessionEquipement
     #[tokio::test]
     async fn client_netconf_accesseurs_et_session_trait() {
         use std::time::Duration;
@@ -2472,6 +2614,7 @@ mod tests {
         verifier_trait(&mut client);
     }
 
+    // exigence: RFC6241-4.1-MUST-2
     #[test]
     fn verifier_reponse_ok_et_erreurs() {
         let ok_xml = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><ok/></rpc-reply>";
@@ -2484,6 +2627,56 @@ mod tests {
         assert!(verifier_reponse_ok(vide_xml, "eq", "test").is_err());
     }
 
+    // exigence: RFC6241-7.2-MUST-1
+    #[test]
+    fn extraire_data_avec_namespaces_imbriques() {
+        let parent = concat!(
+            "<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\">",
+            "<data>",
+            "<interfaces xmlns=\"urn:ietf:params:xml:ns:yang:ietf-interfaces\">",
+            "<interface>",
+            "<name>eth0</name>",
+            "<data>valeur-imbriquee</data>",
+            "<data/>",
+            "</interface>",
+            "</interfaces>",
+            "</data>",
+            "</rpc-reply>"
+        );
+        let extrait = extraire_data_avec_namespaces(parent.as_bytes(), "eq", "get").unwrap();
+        let s = String::from_utf8(extrait).unwrap();
+        assert!(s.contains("<interfaces"));
+        assert!(s.contains("<name>eth0</name>"));
+        assert!(s.contains("<data>valeur-imbriquee</data>"));
+        assert!(s.contains("<data/>"));
+
+        // Un <data/> enfant direct rend une charge vide
+        let vide_direct = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><data/></rpc-reply>";
+        let res_vide = extraire_data_avec_namespaces(vide_direct, "eq", "get").unwrap();
+        assert!(res_vide.is_empty());
+    }
+
+    // exigence: RFC6241-4.1-MUST-2
+    #[test]
+    fn verifier_reponse_ok_prefixed_et_rpc_error_dans_data() {
+        // Préfixe nc:ok/ permis
+        let ok_pref = b"<nc:rpc-reply xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><nc:ok/></nc:rpc-reply>";
+        assert!(verifier_reponse_ok(ok_pref, "eq", "test").is_ok());
+
+        // <ok/> dans <data> ne doit pas être pris pour un succès
+        let faux_ok = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><data><ok/></data></rpc-reply>";
+        assert!(verifier_reponse_ok(faux_ok, "eq", "test").is_err());
+
+        // <rpc-error> dans <data> ne doit pas compter comme erreur RPC
+        let faux_err = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><data><system><rpc-error><error-message>fake</error-message></rpc-error></system></data></rpc-reply>";
+        let errs = extraire_erreurs_rpc(faux_err).expect("analyse valide");
+        assert!(
+            errs.is_empty(),
+            "un <rpc-error> imbriqué dans <data> ne doit pas compter"
+        );
+    }
+
+    // exigence: BRIEF-TEST-3
     #[tokio::test]
     async fn client_netconf_toutes_operations_session() {
         use std::time::Duration;

@@ -239,6 +239,12 @@ pub async fn telecharger_schema<S: SessionEquipement>(
     session.obtenir_schema(identifiant, version, "yang").await
 }
 
+/// Plafond maximal du nombre de modules traités dans le cache (protection DoS contre les équipements hostiles).
+pub const PLAFOND_MODULES: usize = 4_096;
+
+/// Plafond maximal d'octets cumulés de modèles YANG traités dans le cache (64 Mio, protection DoS).
+pub const PLAFOND_OCTETS: usize = 64 * 1024 * 1024;
+
 /// Lit le jeu de modules de l'équipement.
 pub async fn lire_bibliotheque<S: SessionEquipement>(
     session: &mut S,
@@ -247,9 +253,10 @@ pub async fn lire_bibliotheque<S: SessionEquipement>(
     let mut biblio_lue: Option<JeuDeModules> = None;
 
     let essais: Vec<&str> = match caps.bibliotheque {
-        Some(IdentifiantBibliotheque::Rfc8525 { .. }) => vec!["yang-library"],
+        Some(IdentifiantBibliotheque::Rfc8525 { .. }) | None => {
+            vec!["yang-library", "modules-state"]
+        }
         Some(IdentifiantBibliotheque::Rfc7895 { .. }) => vec!["modules-state"],
-        None => vec!["yang-library", "modules-state"],
     };
 
     for essai in essais {
@@ -289,7 +296,9 @@ pub async fn lire_bibliotheque<S: SessionEquipement>(
 
     match (biblio_lue, jeu_hello) {
         (Some(mut biblio), Ok(hello)) => {
-            let _ = biblio.completer_avec(&hello);
+            biblio
+                .completer_avec(&hello)
+                .map_err(ErreurConnexion::Schema)?;
             Ok(biblio)
         }
         (Some(biblio), Err(_)) => Ok(biblio),
@@ -327,22 +336,42 @@ impl CacheSchemas {
 
     /// Télécharge dans le cache les modules du jeu qui n'y sont pas, avec leurs dépendances, et
     /// rend le **nombre de fichiers écrits**.
+    ///
+    /// # Limites (protection DoS)
+    ///
+    /// Pour éviter qu'un équipement hostile ne serve indéfiniment des modules ou ne sature les ressources,
+    /// deux plafonds stricts sont appliqués :
+    /// - [`PLAFOND_MODULES`] : au plus 4 096 modules traités ; au-delà, rend
+    ///   [`ErreurConnexion::OperationRefusee`].
+    /// - [`PLAFOND_OCTETS`] : au plus 64 Mio d'octets de schémas cumulés ; au-delà, rend
+    ///   [`ErreurConnexion::MessageTropGrand`].
     pub async fn remplir<S: SessionEquipement>(
         &mut self,
         session: &mut S,
         jeu: &JeuDeModules,
     ) -> Result<usize, ErreurConnexion> {
         let mut fichiers_ecrits = 0;
+        let mut total_octets = 0usize;
         let mut file_a_traiter: VecDeque<(String, Option<String>)> = VecDeque::new();
         let mut deja_vus: HashSet<(String, Option<String>)> = HashSet::new();
 
         // Ajoute toutes les entrées du jeu et leurs sous-modules
         for e in jeu.entrees() {
+            if deja_vus.len() >= PLAFOND_MODULES {
+                return Err(ErreurConnexion::OperationRefusee {
+                    raison: format!("plafond du nombre de modules ({PLAFOND_MODULES}) dépassé"),
+                });
+            }
             valider_nom_et_revision(&e.nom, e.revision.as_deref())?;
             file_a_traiter.push_back((e.nom.clone(), e.revision.clone()));
             deja_vus.insert((e.nom.clone(), e.revision.clone()));
 
             for (sm_nom, sm_rev) in &e.sous_modules {
+                if deja_vus.len() >= PLAFOND_MODULES {
+                    return Err(ErreurConnexion::OperationRefusee {
+                        raison: format!("plafond du nombre de modules ({PLAFOND_MODULES}) dépassé"),
+                    });
+                }
                 valider_nom_et_revision(sm_nom, sm_rev.as_deref())?;
                 if deja_vus.insert((sm_nom.clone(), sm_rev.clone())) {
                     file_a_traiter.push_back((sm_nom.clone(), sm_rev.clone()));
@@ -362,10 +391,18 @@ impl CacheSchemas {
 
             let texte_yang = if chemin_cible.exists() {
                 // Déjà présent dans le cache
-                fs::read_to_string(&chemin_cible).map_err(|e| ErreurConnexion::Io {
-                    chemin: chemin_cible.clone(),
-                    message: e.to_string(),
-                })?
+                let contenu =
+                    fs::read_to_string(&chemin_cible).map_err(|e| ErreurConnexion::Io {
+                        chemin: chemin_cible.clone(),
+                        message: e.to_string(),
+                    })?;
+                if total_octets.saturating_add(contenu.len()) > PLAFOND_OCTETS {
+                    return Err(ErreurConnexion::MessageTropGrand {
+                        limite: PLAFOND_OCTETS,
+                    });
+                }
+                total_octets = total_octets.saturating_add(contenu.len());
+                contenu
             } else {
                 // Téléchargement nécessaire
                 if !session.capacites().monitoring {
@@ -377,6 +414,13 @@ impl CacheSchemas {
                 let contenu = session
                     .obtenir_schema(&nom, revision.as_deref(), "yang")
                     .await?;
+
+                if total_octets.saturating_add(contenu.len()) > PLAFOND_OCTETS {
+                    return Err(ErreurConnexion::MessageTropGrand {
+                        limite: PLAFOND_OCTETS,
+                    });
+                }
+                total_octets = total_octets.saturating_add(contenu.len());
 
                 // Vérifie que le texte s'analyse et correspond au module demandé
                 let analyse = analyser_module(&contenu, FormatSource::Yang)
@@ -420,7 +464,7 @@ impl CacheSchemas {
                 // Si aucune révision n'est spécifiée dans l'import/include, chercher la plus récente
                 if dep_rev.is_none() {
                     if schemas_distants.is_none() && session.capacites().monitoring {
-                        schemas_distants = Some(lister_schemas(session).await.unwrap_or_default());
+                        schemas_distants = Some(lister_schemas(session).await?);
                     }
                     if let Some(liste) = &schemas_distants {
                         let mut revisions_candidates: Vec<&String> = liste
@@ -436,6 +480,13 @@ impl CacheSchemas {
                 }
 
                 if deja_vus.insert((dep_nom.clone(), dep_rev.clone())) {
+                    if deja_vus.len() > PLAFOND_MODULES {
+                        return Err(ErreurConnexion::OperationRefusee {
+                            raison: format!(
+                                "plafond du nombre de modules ({PLAFOND_MODULES}) dépassé"
+                            ),
+                        });
+                    }
                     valider_nom_et_revision(&dep_nom, dep_rev.as_deref())?;
                     file_a_traiter.push_back((dep_nom, dep_rev));
                 }
@@ -696,6 +747,7 @@ mod tests {
         (p.clone(), Nettoyeur(p))
     }
 
+    // exigence: RFC6022-2.1.3-MUST-1
     #[test]
     fn schema_distant_est_yang() {
         let s_yang = SchemaDistant {
@@ -720,6 +772,7 @@ mod tests {
         assert!(!s_autre.est_yang());
     }
 
+    // exigence: RFC7895-2.1.2-MUST-1
     #[test]
     fn validation_nom_et_revision() {
         assert!(valider_nom_et_revision("mon-module", Some("2024-01-01")).is_ok());
@@ -735,6 +788,7 @@ mod tests {
         assert!(valider_nom_et_revision("module", Some("2024-01-01a")).is_err());
     }
 
+    // exigence: BRIEF-JUR-5
     #[test]
     fn nom_fichier_cache_sans_revision() {
         let nom = "ex-simple";
@@ -755,6 +809,7 @@ mod tests {
         assert_eq!(nom_fichier_avec, "ex-simple@2024-01-01.yang");
     }
 
+    // exigence: BRIEF-JUR-5
     #[test]
     fn detection_depot_chemin_relatif() {
         // Le dossier de travail actuel contient un dépôt (.git et crates/)
@@ -766,6 +821,7 @@ mod tests {
         );
     }
 
+    // exigence: NSO-DEVICE-SCHEMAS-03
     #[test]
     fn cache_resolution_texte_module() {
         let (dir_path, _nettoyeur) = creer_repertoire_temp();
@@ -930,6 +986,7 @@ mod tests {
         }
     }
 
+    // exigence: NSO-DEVICE-SCHEMAS-04
     #[tokio::test]
     async fn lister_et_telecharger_schemas_session() {
         let mut session = MockSession {
@@ -1028,5 +1085,189 @@ mod tests {
             telecharger_schema(&mut session_sans_mon, "mod-a", None).await,
             Err(ErreurConnexion::CapaciteAbsente { .. })
         ));
+    }
+
+    // exigence: RFC7895-2.1.2-MUST-1
+    #[tokio::test]
+    async fn lire_bibliotheque_repli_modules_state() {
+        use nos_yang::bibliotheque::IdentifiantBibliotheque;
+        use std::collections::VecDeque;
+
+        struct MockSessionRepli {
+            caps: Capacites,
+            reponses: VecDeque<Result<Vec<u8>, ErreurConnexion>>,
+        }
+
+        impl SessionEquipement for MockSessionRepli {
+            fn capacites(&self) -> &Capacites {
+                &self.caps
+            }
+            fn est_utilisable(&self) -> bool {
+                true
+            }
+            fn reglages(&self) -> Option<&ReglagesEffectifs> {
+                None
+            }
+            async fn lire_config(
+                &mut self,
+                _source: IdDatastore,
+                _filtre: Option<&Filtre>,
+            ) -> Result<Vec<u8>, ErreurConnexion> {
+                Ok(Vec::new())
+            }
+            async fn lire_etat(
+                &mut self,
+                _filtre: Option<&Filtre>,
+            ) -> Result<Vec<u8>, ErreurConnexion> {
+                self.reponses.pop_front().unwrap_or(Ok(Vec::new()))
+            }
+            async fn obtenir_schema(
+                &mut self,
+                _id: &str,
+                _ver: Option<&str>,
+                _fmt: &str,
+            ) -> Result<String, ErreurConnexion> {
+                Ok("module m {}".to_owned())
+            }
+            async fn editer(
+                &mut self,
+                _cible: IdDatastore,
+                _config: &[u8],
+                _options: &OptionsEdition,
+            ) -> Result<(), ErreurConnexion> {
+                Ok(())
+            }
+            async fn verrouiller(&mut self, _cible: IdDatastore) -> Result<(), ErreurConnexion> {
+                Ok(())
+            }
+            async fn deverrouiller(&mut self, _cible: IdDatastore) -> Result<(), ErreurConnexion> {
+                Ok(())
+            }
+            async fn valider(&mut self, _source: IdDatastore) -> Result<(), ErreurConnexion> {
+                Ok(())
+            }
+            async fn valider_candidat(&mut self) -> Result<(), ErreurConnexion> {
+                Ok(())
+            }
+            async fn abandonner(&mut self) -> Result<(), ErreurConnexion> {
+                Ok(())
+            }
+            async fn fermer(self) -> Result<(), ErreurConnexion> {
+                Ok(())
+            }
+        }
+
+        let caps = Capacites {
+            bibliotheque: Some(IdentifiantBibliotheque::Rfc8525 {
+                revision: "2019-01-04".to_owned(),
+                content_id: "id1".to_owned(),
+            }),
+            ..Default::default()
+        };
+
+        // 1er appel (yang-library): erreur RPC
+        // 2ème appel (modules-state): succès RFC 7895
+        let xml_modules_state = concat!(
+            "<data><modules-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-library\">",
+            "<module-set-id>ms1</module-set-id>",
+            "<module>",
+            "<name>mod-fallback</name>",
+            "<revision>2024-01-01</revision>",
+            "<namespace>urn:fb</namespace>",
+            "<conformance-type>implement</conformance-type>",
+            "</module>",
+            "</modules-state></data>"
+        );
+
+        let mut session = MockSessionRepli {
+            caps,
+            reponses: VecDeque::from([
+                Err(ErreurConnexion::Rpc {
+                    equipement: "pe1".to_owned(),
+                    erreurs: vec![],
+                }),
+                Ok(xml_modules_state.as_bytes().to_vec()),
+            ]),
+        };
+
+        let jeu = lire_bibliotheque(&mut session)
+            .await
+            .expect("repli modules-state réussi");
+        assert!(jeu.entrees().iter().any(|e| e.nom == "mod-fallback"));
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[tokio::test]
+    async fn cache_remplir_plafond_modules() {
+        let (dir_path, _nettoyeur) = creer_repertoire_temp();
+        let mut cache = CacheSchemas::nouveau(dir_path).expect("cache");
+
+        let mut entrees = Vec::new();
+        for i in 0..=(PLAFOND_MODULES + 1) {
+            entrees.push(nos_yang::bibliotheque::EntreeModule {
+                nom: format!("mod-{i}"),
+                revision: Some("2024-01-01".to_owned()),
+                espace_de_noms: Some(format!("urn:mod-{i}")),
+                conformite: nos_yang::bibliotheque::Conformite::Implemente,
+                fonctionnalites: Vec::new(),
+                deviations: Vec::new(),
+                sous_modules: Vec::new(),
+                emplacements: Vec::new(),
+            });
+        }
+        let jeu = JeuDeModules::depuis_entrees(entrees).expect("jeu valide");
+
+        let mut session = MockSession {
+            caps: Capacites {
+                monitoring: true,
+                ..Capacites::default()
+            },
+            etat_reponse: None,
+            schema_reponse: None,
+        };
+
+        let res = cache.remplir(&mut session, &jeu).await;
+        assert!(
+            matches!(res, Err(ErreurConnexion::OperationRefusee { .. })),
+            "doit refuser le dépassement du nombre maximal de modules"
+        );
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[tokio::test]
+    async fn cache_remplir_plafond_octets() {
+        let (dir_path, _nettoyeur) = creer_repertoire_temp();
+        let mut cache = CacheSchemas::nouveau(dir_path).expect("cache");
+
+        let entree = nos_yang::bibliotheque::EntreeModule {
+            nom: "grand-mod".to_owned(),
+            revision: Some("2024-01-01".to_owned()),
+            espace_de_noms: Some("urn:grand".to_owned()),
+            conformite: nos_yang::bibliotheque::Conformite::Implemente,
+            fonctionnalites: Vec::new(),
+            deviations: Vec::new(),
+            sous_modules: Vec::new(),
+            emplacements: Vec::new(),
+        };
+        let jeu = JeuDeModules::depuis_entrees(vec![entree]).expect("jeu valide");
+
+        let mut gros_yang = "module grand-mod { yang-version 1.1; namespace \"urn:grand\"; prefix g; revision 2024-01-01; /* ".to_string();
+        gros_yang.push_str(&"x".repeat(PLAFOND_OCTETS + 1024));
+        gros_yang.push_str(" */ }");
+
+        let mut session = MockSession {
+            caps: Capacites {
+                monitoring: true,
+                ..Capacites::default()
+            },
+            etat_reponse: None,
+            schema_reponse: Some(Ok(gros_yang)),
+        };
+
+        let res = cache.remplir(&mut session, &jeu).await;
+        assert!(
+            matches!(res, Err(ErreurConnexion::MessageTropGrand { limite }) if limite == PLAFOND_OCTETS),
+            "doit refuser le dépassement de taille totale de modules"
+        );
     }
 }
