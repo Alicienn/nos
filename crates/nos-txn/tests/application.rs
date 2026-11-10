@@ -1270,9 +1270,9 @@ async fn application_verification_echouee() {
         return;
     };
     let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    // l'équipement accepte puis ignore une feuille : la relecture ne lui ressemble pas
+    // l'équipement accepte puis laisse une feuille de côté : la relecture ne lui ressemble pas
     let sim = banc.sim;
-    let ignore = data(vec![conf(
+    let perdue = data(vec![conf(
         "routeur",
         &[
             ("eth0", "ignoree", 1500),
@@ -1281,7 +1281,7 @@ async fn application_verification_echouee() {
         ],
     )]);
     banc.rappel_apres_commit(Arc::new(move || {
-        sim.remplacer_config(Datastore::Running, ignore.clone());
+        sim.remplacer_config(Datastore::Running, perdue.clone());
     }));
     let plan = banc.plan_vers(&config_voulue());
     let avant = banc.etat();
@@ -2070,7 +2070,7 @@ async fn application_refuse_apres_echec_modifie() {
     };
     let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
     let sim = banc.sim;
-    let ignore = data(vec![conf(
+    let perdue = data(vec![conf(
         "routeur",
         &[
             ("eth0", "ignoree", 1500),
@@ -2079,7 +2079,7 @@ async fn application_refuse_apres_echec_modifie() {
         ],
     )]);
     banc.rappel_apres_commit(Arc::new(move || {
-        sim.remplacer_config(Datastore::Running, ignore.clone());
+        sim.remplacer_config(Datastore::Running, perdue.clone());
     }));
     let plan = banc.plan_vers(&config_voulue());
     let premier = echec(banc.appliquer(&plan).await);
