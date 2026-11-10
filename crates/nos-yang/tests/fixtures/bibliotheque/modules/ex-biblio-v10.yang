@@ -1,0 +1,24 @@
+module ex-biblio-v10 {
+  yang-version 1;
+  namespace "urn:ex:biblio-v10";
+  prefix ebv;
+
+  revision 2023-05-05;
+
+  feature f1;
+  feature f2;
+
+  container racine-v10 {
+    leaf toujours-v10 {
+      type string;
+    }
+    leaf par-f1 {
+      if-feature f1;
+      type string;
+    }
+    leaf par-f2 {
+      if-feature f2;
+      type string;
+    }
+  }
+}

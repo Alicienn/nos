@@ -1,0 +1,22 @@
+module ex-augment {
+  yang-version 1.1;
+  namespace "urn:exemple:augment";
+  prefix aug;
+
+  import ex-reseau {
+    prefix res;
+    revision-date 2024-02-01;
+  }
+
+  description "Augmente le modèle réseau de test (contenu inventé).";
+
+  revision 2024-03-01 {
+    description "Révision de test.";
+  }
+
+  augment "/res:reseau/res:interface" {
+    leaf cout {
+      type uint32;
+    }
+  }
+}
