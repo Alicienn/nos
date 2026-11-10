@@ -1,0 +1,6 @@
+<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+  <system xmlns="urn:exemple:test:sys">
+    <nom>r1</nom>
+    <horloge>10:00</horloge>
+  </system>
+</data>

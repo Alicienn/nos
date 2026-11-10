@@ -1,0 +1,10 @@
+<c:config xmlns:c="urn:ietf:params:xml:ns:netconf:base:1.0">
+  <if:interfaces xmlns:if="urn:exemple:test:ifs">
+    <if:interface>
+      <if:name>e2</if:name>
+      <if:mtu>
+        9000
+      </if:mtu>
+    </if:interface>
+  </if:interfaces>
+</c:config>

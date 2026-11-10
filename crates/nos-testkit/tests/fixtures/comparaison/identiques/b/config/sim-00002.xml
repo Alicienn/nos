@@ -1,0 +1,6 @@
+<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+  <s:system xmlns:s="urn:exemple:test:sys">
+    <s:nom>  r2  </s:nom>
+    <s:banniere>essai</s:banniere>
+  </s:system>
+</data>

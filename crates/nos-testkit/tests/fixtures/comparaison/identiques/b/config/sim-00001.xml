@@ -1,0 +1,12 @@
+<nc:data xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:i="urn:exemple:test:ifs">
+  <i:interfaces>
+    <i:interface>
+      <i:name>e2</i:name>
+      <i:mtu>1500 </i:mtu>
+    </i:interface>
+    <i:interface>
+      <i:name>e1</i:name>
+      <i:mtu> 1500</i:mtu>
+    </i:interface>
+  </i:interfaces>
+</nc:data>
