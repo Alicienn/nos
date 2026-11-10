@@ -29,28 +29,38 @@
 //!
 //! # Étapes selon les réglages effectifs
 //!
+//! `ControlerSynchro` est le `get-config` de `running` (racines du profil) fait **avant** l'envoi,
+//! juste après le `lock` quand il y en a un ; `appliquer_plan` le compare à la copie A comme
+//! `comparer` (WP105) et refuse en cas d'écart (`HorsSynchro`, `NSO-TXN-HORSBANDE-01`).
+//!
 //! | `reglages.cible` | `verrouiller` | `valider` | Étapes, dans l'ordre |
 //! |---|---|---|---|
-//! | `Candidate` | oui | oui | `Verrouiller(C)`, `Editer(C)`, `Valider(C)`, `ValiderCandidat`, `Deverrouiller(C)` |
-//! | `Candidate` | oui | non | `Verrouiller(C)`, `Editer(C)`, `ValiderCandidat`, `Deverrouiller(C)` |
-//! | `Candidate` | non | oui | `Editer(C)`, `Valider(C)`, `ValiderCandidat` |
-//! | `Candidate` | non | non | `Editer(C)`, `ValiderCandidat` |
-//! | `Running` | oui | (ignoré) | `Verrouiller(R)`, `Editer(R)`, `Deverrouiller(R)` |
-//! | `Running` | non | (ignoré) | `Editer(R)` |
+//! | `Candidate` | oui | oui | `Verrouiller(C)`, `ControlerSynchro`, `Editer(C)`, `Valider(C)`, `ValiderCandidat`, `Deverrouiller(C)` |
+//! | `Candidate` | oui | non | `Verrouiller(C)`, `ControlerSynchro`, `Editer(C)`, `ValiderCandidat`, `Deverrouiller(C)` |
+//! | `Candidate` | non | (tout) | **refusée en J1** (voir ci-dessous) |
+//! | `Running` | oui | (ignoré) | `Verrouiller(R)`, `ControlerSynchro`, `Editer(R)`, `Deverrouiller(R)` |
+//! | `Running` | non | (ignoré) | `ControlerSynchro`, `Editer(R)` |
 //!
 //! `valider` vaut « le profil le veut **et** `:validate` est annoncée » (calculé par
-//! `ReglagesEffectifs`). Aucune étape `Valider` en cible `Running` en J1. Une cible autre que
-//! `Running` ou `Candidate` est refusée : [`ErreurTxn::Equipement`] (`ProfilIncompatible`). Un profil
-//! incompatible avec les capacités est refusé plus tôt, par `reglages_effectifs` (WP104).
+//! `ReglagesEffectifs`). Aucune étape `Valider` en cible `Running` en J1. Une seule étape `Editer` par
+//! plan. Cible `Candidate` **sans verrou** : refusée (sans le verrou, une session coupée laisse
+//! `candidate` modifié, car seule la libération d'un verrou abandonne les changements, RFC 6241
+//! §8.3.5.2) : [`ErreurTxn::Equipement`] (`ProfilIncompatible`). Une cible autre que `Running` ou
+//! `Candidate` est refusée de la même façon. Un profil incompatible avec les capacités est refusé plus
+//! tôt, par `reglages_effectifs` (WP104).
+//!
+//! La **relecture** finale n'est pas une étape du plan : `appliquer_plan` la fait juste après le point
+//! d'effet (`ValiderCandidat`, ou `Editer` sur `running`), **avant** tout `Deverrouiller`.
 //!
 //! # Empreinte ([`EmpreintePlan`])
 //!
-//! SHA-256 (FIPS 180-4, écrit dans `nos-txn`, aucune dépendance nouvelle) de la suite d'octets :
-//! `"nos-txn-plan-v1"` (15 octets ASCII), puis `lp(équipement)`, `version_base` (`u64` petit-boutiste),
-//! `lp(cible.nom())`, `lp(operation_defaut.nom_xml())`, nombre d'étapes (`u32` petit-boutiste), pour
-//! chaque étape un octet de genre (1 `Verrouiller`, 2 `Editer`, 3 `Valider`, 4 `ValiderCandidat`,
-//! 5 `Deverrouiller`) suivi de `lp(datastore.nom())` sauf pour le genre 4, puis `lp(charge)`, où
-//! `lp(x)` est la longueur de `x` en `u32` petit-boutiste suivie de ses octets. L'identifiant de
+//! SHA-256 (FIPS 180-4, crate `sha2` du workspace) de la suite d'octets :
+//! `"nos-txn-plan-v2"` (15 octets ASCII), puis `lp(équipement)`, `version_base` (`u64`
+//! petit-boutiste), `lp(cible.nom())`, `lp(operation_defaut.nom_xml())`, `lp(empreinte du schéma, 32
+//! octets)`, `lp(mode_defauts.parametre())`, nombre d'étapes (`u32` petit-boutiste), pour chaque étape un
+//! octet de genre (1 `Verrouiller`, 2 `Editer`, 3 `Valider`, 4 `ValiderCandidat`, 5 `Deverrouiller`,
+//! 6 `ControlerSynchro`) suivi de `lp(datastore.nom())` sauf pour les genres 4 et 6, puis `lp(charge)`,
+//! où `lp(x)` est la longueur de `x` en `u32` petit-boutiste suivie de ses octets. L'identifiant de
 //! transaction n'en fait pas partie. Mêmes entrées, même empreinte, sur toutes les machines et d'un
 //! processus à l'autre (aucun hachage aléatoire de `std`).
 
@@ -58,19 +68,20 @@ use std::fmt;
 use std::str::FromStr;
 
 use nos_data::arbre::{ArbreDonnees, IdDatastore};
+use nos_data::defauts::ModeDefauts;
 use nos_data::diff::Difference;
 use nos_data::fusion::{Edition, OperationParDefaut};
 use nos_devices::inventaire::Inventaire;
 use nos_store::moteur::{ConfigStockee, IdEquipement, Magasin, NumeroCommit};
-use nos_yang::contexte::ContexteYang;
+use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
 use std::sync::Arc;
 
 use nos_connect::profil::ReglagesEffectifs;
 
 use crate::erreurs::ErreurTxn;
 use crate::suivi::{
-    ETENDUE_COMMIT, ETENDUE_DEVERROUILLAGE, ETENDUE_ENVOI, ETENDUE_VALIDATION, ETENDUE_VERROU,
-    IdTransaction,
+    ETENDUE_COMMIT, ETENDUE_CONTROLE_SYNCHRO, ETENDUE_DEVERROUILLAGE, ETENDUE_ENVOI,
+    ETENDUE_VALIDATION, ETENDUE_VERROU, IdTransaction,
 };
 
 /// Ce qu'on veut obtenir sur l'équipement.
@@ -97,9 +108,9 @@ pub enum CibleModification {
 
 /// Une étape du plan, dans l'ordre d'exécution. Une seule étape `Editer` par plan en J1.
 ///
-/// `Display` : l'opération NETCONF puis le datastore (`lock candidate`, `edit-config candidate`,
-/// `validate candidate`, `commit`, `unlock candidate`) ; c'est le texte de la ligne `étapes` de
-/// [`Plan::afficher`].
+/// `Display` : l'opération NETCONF puis le datastore (`lock candidate`, `get-config running`,
+/// `edit-config candidate`, `validate candidate`, `commit`, `unlock candidate`) ; c'est le texte de la
+/// ligne `étapes` de [`Plan::afficher`].
 ///
 /// ```
 /// use nos_data::arbre::IdDatastore;
@@ -115,6 +126,8 @@ pub enum CibleModification {
 pub enum EtapePlan {
     /// `lock` du datastore.
     Verrouiller(IdDatastore),
+    /// `get-config` de `running` (racines du profil) comparé à la copie A : écart → `HorsSynchro`.
+    ControlerSynchro,
     /// `edit-config` du datastore avec [`Plan::charge`] ; `default-operation` vient de
     /// [`Plan::operation_defaut`] ; `test-option` et `error-option` sont absents en J1.
     Editer(IdDatastore),
@@ -127,7 +140,7 @@ pub enum EtapePlan {
 }
 
 impl EtapePlan {
-    /// Nom de l'opération NETCONF : `lock`, `edit-config`, `validate`, `commit`, `unlock`. Sert à
+    /// Nom de l'opération NETCONF : `lock`, `get-config`, `edit-config`, `validate`, `commit`, `unlock`. Sert à
     /// comparer les étapes du plan aux messages réellement envoyés (invariant P2).
     ///
     /// ```
@@ -138,6 +151,7 @@ impl EtapePlan {
     pub fn operation_netconf(&self) -> &'static str {
         match self {
             EtapePlan::Verrouiller(_) => "lock",
+            EtapePlan::ControlerSynchro => "get-config",
             EtapePlan::Editer(_) => "edit-config",
             EtapePlan::Valider(_) => "validate",
             EtapePlan::ValiderCandidat => "commit",
@@ -145,8 +159,8 @@ impl EtapePlan {
         }
     }
 
-    /// Nom de l'étendue de suivi de l'étape (`verrou`, `envoi`, `validation`, `commit`,
-    /// `deverrouillage`).
+    /// Nom de l'étendue de suivi de l'étape (`verrou`, `controle_synchro`, `envoi`, `validation`,
+    /// `commit`, `deverrouillage`).
     ///
     /// ```
     /// use nos_data::arbre::IdDatastore;
@@ -157,6 +171,7 @@ impl EtapePlan {
     pub fn etendue(&self) -> &'static str {
         match self {
             EtapePlan::Verrouiller(_) => ETENDUE_VERROU,
+            EtapePlan::ControlerSynchro => ETENDUE_CONTROLE_SYNCHRO,
             EtapePlan::Editer(_) => ETENDUE_ENVOI,
             EtapePlan::Valider(_) => ETENDUE_VALIDATION,
             EtapePlan::ValiderCandidat => ETENDUE_COMMIT,
@@ -174,8 +189,32 @@ impl fmt::Display for EtapePlan {
             | EtapePlan::Valider(d)
             | EtapePlan::Deverrouiller(d) => write!(f, "{} {}", self.operation_netconf(), d.nom()),
             EtapePlan::ValiderCandidat => f.write_str("commit"),
+            EtapePlan::ControlerSynchro => f.write_str("get-config running"),
         }
     }
+}
+
+/// Indice du **point d'effet** dans `etapes` : la première étape `ValiderCandidat`, sinon la première
+/// `Editer(Running)` ; `None` s'il n'y en a pas (plan vide). C'est l'envoi de cette étape qui peut
+/// changer `running` : avant, un échec laisse `running` intact.
+///
+/// ```
+/// use nos_data::arbre::IdDatastore::{Candidate, Running};
+/// use nos_txn::plan::{indice_point_effet, EtapePlan::*};
+///
+/// assert_eq!(indice_point_effet(&[Verrouiller(Candidate), ControlerSynchro, Editer(Candidate), ValiderCandidat]), Some(3));
+/// assert_eq!(indice_point_effet(&[ControlerSynchro, Editer(Running)]), Some(1));
+/// assert_eq!(indice_point_effet(&[]), None);
+/// ```
+pub fn indice_point_effet(etapes: &[EtapePlan]) -> Option<usize> {
+    etapes
+        .iter()
+        .position(|e| matches!(e, EtapePlan::ValiderCandidat))
+        .or_else(|| {
+            etapes
+                .iter()
+                .position(|e| matches!(e, EtapePlan::Editer(IdDatastore::Running)))
+        })
 }
 
 /// Empreinte d'un plan : 32 octets (SHA-256, voir la documentation du module).
@@ -253,7 +292,7 @@ impl FromStr for EmpreintePlan {
 /// }
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Plan {
     /// Identifiant de la transaction (nouveau à chaque calcul, voir `IdTransaction::nouveau`).
     pub id: IdTransaction,
@@ -280,6 +319,30 @@ pub struct Plan {
     /// (ajout du contrat WP106 : le plan est autonome, ce que l'on envoie ne dépend pas des
     /// réglages présents plus tard). Fait partie de l'empreinte.
     pub operation_defaut: OperationParDefaut,
+    /// Empreinte du schéma de la copie et de la config voulue (ajout du contrat WP106). Fait partie
+    /// de l'empreinte ; `appliquer_plan` refuse un schéma d'options différent.
+    pub empreinte_schema: EmpreinteSchema,
+    /// Mode `with-defaults` utilisé pour normaliser au calcul (ajout du contrat WP106) ; la
+    /// vérification (`ControlerSynchro`, relecture) utilise **celui-ci**, pas celui des options. Fait
+    /// partie de l'empreinte.
+    pub mode_defauts: ModeDefauts,
+}
+
+impl fmt::Debug for Plan {
+    /// Identifiants, version, étapes, empreinte et **tailles** seulement (nombre de changements,
+    /// nombre d'octets de la charge) : jamais le contenu de la configuration.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Plan")
+            .field("id", &self.id)
+            .field("equipement", &self.equipement)
+            .field("version_base", &self.version_base)
+            .field("cible", &self.cible)
+            .field("changements", &self.difference.changements().len())
+            .field("octets_charge", &self.charge.len())
+            .field("etapes", &self.etapes)
+            .field("empreinte", &self.empreinte)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Plan {
@@ -380,7 +443,8 @@ impl Plan {
 /// # Erreurs
 ///
 /// [`ErreurTxn::ValidationRefusee`] (avec tous les chemins fautifs) ; [`ErreurTxn::Donnees`]
-/// (`SchemaDifferent`, encodage) ; [`ErreurTxn::Equipement`] (cible de réglages inconnue).
+/// (`SchemaDifferent`, encodage) ; [`ErreurTxn::Equipement`] (`ProfilIncompatible` : cible `Candidate`
+/// sans verrou, ou cible autre que `Candidate` et `Running`).
 ///
 /// ```no_run
 /// use nos_connect::profil::ReglagesEffectifs;
@@ -412,6 +476,9 @@ pub fn calculer_plan(
 /// 3. B : `Voulue(b)` → `b` ; `Edition(e)` → copie de A puis
 ///    `appliquer_edition(.., OperationParDefaut::Fusion)` (erreur → [`ErreurTxn::Donnees`]) ;
 /// 4. [`calculer_plan`] avec la version de la copie comme `version_base`.
+///
+/// Les erreurs de `nos-devices` et du magasin sont rangées **explicitement** dans `Equipement` et
+/// `Stockage` (aucun `From`).
 ///
 /// Les `reglages` viennent de l'appelant, qui les calcule sans connexion par
 /// `Equipement::reglages_hors_ligne(&profil)` (WP105 ; `CapacitesInconnues` tant qu'aucun `<hello>`

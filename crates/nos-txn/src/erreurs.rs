@@ -12,7 +12,9 @@
 //! | `EmpreinteDifferente` | l'empreinte attendue n'est pas celle du plan ; aucune connexion | inchangé |
 //! | `PlanPerime` | la copie n'est plus à la version de base ; aucune connexion | inchangé |
 //! | `EquipementDifferent` | le plan n'est pas celui de l'équipement fourni ; aucune connexion | inchangé |
-//! | `EchecEquipement` | une étape a échoué (connexion, verrou, envoi, validation, commit) | selon le champ `effet` |
+//! | `HorsSynchro` | l'équipement ne correspond plus à la copie (étape `ControlerSynchro`) ; rien n'est envoyé | inchangé |
+//! | `TransactionInachevee` | une transaction précédente sur cet équipement n'a pas été close ; aucune connexion | inchangé |
+//! | `EchecEquipement` | une étape a échoué (connexion, verrou, contrôle, envoi, validation, commit) | selon le champ `effet` |
 //! | `VerificationEchouee` | la relecture diffère de la config voulue | **modifié** |
 //! | `ApplicationNonVerifiee` | l'équipement a confirmé, la relecture a échoué | **modifié** |
 //! | `CopieNonEnregistree` | l'équipement est modifié et vérifié, le magasin a refusé | **modifié** |
@@ -22,7 +24,13 @@
 //! | `EmpreinteInvalide`, `IdentifiantInvalide` | texte mal formé | inchangé |
 //!
 //! Quand l'effet n'est pas « inchangé », le remède est le même : `check-sync` (WP122) pour voir l'écart,
-//! puis `sync-from` (WP121) pour que la copie reprenne l'état de l'équipement.
+//! puis `sync-from` (WP121) pour que la copie reprenne l'état de l'équipement. Le `Display` d'un effet
+//! `Incertain` ou `Modifie` le dit.
+//!
+//! Aucune conversion automatique (`From`) n'existe pour `ErreurDonnees`, `ErreurEquipement` ni
+//! `ErreurStockage` : après le point d'effet, une erreur de ces types ne doit **jamais** devenir une
+//! variante « avant contact ». `appliquer_plan` range une `ErreurDonnees` de la relecture dans
+//! `ApplicationNonVerifiee` (via `ErreurEquipement::Donnees`).
 //!
 //! ```
 //! use nos_txn::erreurs::{EffetSurEquipement, ErreurTxn};
@@ -43,6 +51,7 @@ use nos_store::moteur::{IdEquipement, NumeroCommit};
 use thiserror::Error;
 
 use crate::plan::{EmpreintePlan, EtapePlan};
+use crate::suivi::IdTransaction;
 
 /// Ce que l'équipement a pu devenir quand une transaction échoue.
 ///
@@ -79,31 +88,39 @@ impl EffetSurEquipement {
         }
     }
 
-    /// Effet d'un échec de `etape` avec l'erreur `source` (fonction pure, table du contrat §4.3) :
+    /// Effet d'un échec de l'étape d'indice `indice` de `etapes` avec l'erreur `source` (fonction
+    /// pure). Le **point d'effet** est [`indice_point_effet`](crate::plan::indice_point_effet) (`ValiderCandidat`, ou `Editer` sur
+    /// `running`). Règle, dans cet ordre :
     ///
-    /// - rien n'a été envoyé (`CapaciteAbsente`, `OperationRefusee`, `SessionFermee` comme cause) :
-    ///   `Inchange` ;
-    /// - `Verrouiller`, `Valider`, `Deverrouiller`, et `Editer` sur `candidate` : `Inchange`
-    ///   (`running` n'est pas touché ; `candidate` est nettoyé) ;
-    /// - `ValiderCandidat` : `Inchange` si la cause est une `<rpc-error>` (`RFC6241-8.3.4.1-MUST-1` :
-    ///   `running` reste inchangé), sinon `Incertain` ;
-    /// - `Editer` sur `running` : `Incertain` (application partielle possible).
+    /// 1. pas de point d'effet, ou `indice` hors de `etapes` : `Inchange` ;
+    /// 2. `indice` **après** le point d'effet : `Modifie`, quelle que soit la cause (un `unlock` qui
+    ///    suit un `commit` réussi n'est jamais « inchangé ») ;
+    /// 3. `indice` **avant** le point d'effet : `Inchange` (`running` n'est pas touché ; `candidate`
+    ///    est nettoyé) ;
+    /// 4. **au** point d'effet : `Inchange` si rien n'est parti (`CapaciteAbsente`, `OperationRefusee`,
+    ///    `SessionFermee` comme cause) ou, pour `ValiderCandidat`, si la cause est une `<rpc-error>`
+    ///    (`RFC6241-8.3.4.1-MUST-1` : `running` reste inchangé) ; sinon `Incertain` (délai, coupure,
+    ///    réponse illisible ; `Editer` sur `running` avec `<rpc-error>`, application partielle
+    ///    possible).
     ///
     /// ```no_run
     /// use nos_connect::erreurs::ErreurConnexion;
-    /// use nos_data::arbre::IdDatastore;
+    /// use nos_data::arbre::IdDatastore::Candidate;
     /// use nos_txn::erreurs::EffetSurEquipement;
-    /// use nos_txn::plan::EtapePlan;
+    /// use nos_txn::plan::EtapePlan::*;
     ///
-    /// let e = EffetSurEquipement::pour_echec(&EtapePlan::ValiderCandidat, &ErreurConnexion::SessionFermee);
-    /// assert_eq!(e, EffetSurEquipement::Inchange);
-    /// let e = EffetSurEquipement::pour_echec(
-    ///     &EtapePlan::Editer(IdDatastore::Running),
-    ///     &ErreurConnexion::Rpc { equipement: "r1".to_owned(), erreurs: Vec::new() },
-    /// );
-    /// assert_eq!(e, EffetSurEquipement::Incertain);
+    /// let etapes = [Verrouiller(Candidate), ControlerSynchro, Editer(Candidate), ValiderCandidat, Deverrouiller(Candidate)];
+    /// // commit refusé par une <rpc-error> : running inchangé
+    /// let rpc = ErreurConnexion::Rpc { equipement: "r1".to_owned(), erreurs: Vec::new() };
+    /// assert_eq!(EffetSurEquipement::pour_echec(&etapes, 3, &rpc), EffetSurEquipement::Inchange);
+    /// // unlock après le commit : modifié
+    /// assert_eq!(EffetSurEquipement::pour_echec(&etapes, 4, &rpc), EffetSurEquipement::Modifie);
     /// ```
-    pub fn pour_echec(_etape: &EtapePlan, _source: &ErreurConnexion) -> EffetSurEquipement {
+    pub fn pour_echec(
+        _etapes: &[EtapePlan],
+        _indice: usize,
+        _source: &ErreurConnexion,
+    ) -> EffetSurEquipement {
         unimplemented!("WP124")
     }
 }
@@ -124,11 +141,12 @@ pub enum ErreurTxn {
     #[error("configuration voulue refusée : {0}")]
     ValidationRefusee(RapportValidation),
 
-    /// Erreur de `nos-data` : schémas différents (`SchemaDifferent`), édition inapplicable
+    /// Erreur de `nos-data` **avant tout contact avec l'équipement** (pas de `From` : après le point
+    /// d'effet, voir `ApplicationNonVerifiee`) : schémas différents (`SchemaDifferent`), édition inapplicable
     /// (`appliquer_edition`), encodage impossible de `edit-config` (`AttributInvalide`, car
     /// `encoder_edition_xml` rend un `Result`), différence inapplicable.
     #[error("données : {0}")]
-    Donnees(#[from] ErreurDonnees),
+    Donnees(ErreurDonnees),
 
     /// `empreinte_attendue` (celle que l'utilisateur a vue) n'est pas celle du plan. Aucune connexion.
     #[error("empreinte du plan : attendue {attendue}, calculée {calculee}")]
@@ -154,10 +172,15 @@ pub enum ErreurTxn {
         actuelle: Option<NumeroCommit>,
     },
 
-    /// Une étape a échoué sur l'équipement. `etape` est le nom de l'étendue de suivi (`connexion`,
-    /// `verrou`, `envoi`, `validation`, `commit`) ; `source` garde les `<rpc-error>` ; `effet` dit
-    /// si `running` a pu changer. La copie et l'historique sont **inchangés** dans tous les cas.
-    #[error("équipement {equipement} : échec à l'étape {etape} ({}) : {source}", .effet.etiquette())]
+    /// Une étape a échoué sur l'équipement. `etape` est le nom de l'étendue de suivi (constantes
+    /// `ETENDUE_*` : `connexion`, `verrou`, `controle_synchro`, `envoi`, `validation`, `commit`) ;
+    /// `source` garde les `<rpc-error>` ; `effet` dit si `running` a pu changer. La copie de config
+    /// est **inchangée** dans tous les cas. `appliquer_plan` ne produit jamais `Modifie` ici (les
+    /// échecs après le point d'effet sont des avertissements ou `ApplicationNonVerifiee`).
+    ///
+    /// Le texte dit, selon l'effet, `l'équipement est inchangé`, ou `l'état de l'équipement est
+    /// inconnu : lancer check-sync`, ou `l'équipement a été modifié : lancer check-sync`.
+    #[error("équipement {equipement} : échec à l'étape {etape} : {source} ; {}", conseil_effet(.effet))]
     EchecEquipement {
         /// Équipement concerné.
         equipement: IdEquipement,
@@ -165,7 +188,7 @@ pub enum ErreurTxn {
         etape: String,
         /// Erreur de `nos-connect`.
         source: Box<ErreurConnexion>,
-        /// Effet possible sur `running` ([`EffetSurEquipement::pour_echec`]). Jamais `Modifie`.
+        /// Effet possible sur `running` ([`EffetSurEquipement::pour_echec`]).
         effet: EffetSurEquipement,
     },
 
@@ -186,9 +209,36 @@ pub enum ErreurTxn {
     Stockage(#[source] ErreurStockage),
 
     /// Erreur de `nos-devices` avant tout contact avec l'équipement (identifiants absents, profil
-    /// incompatible, inventaire illisible).
+    /// incompatible, inventaire illisible). Pas de `From` : construire avec `Box::new`.
     #[error("{0}")]
     Equipement(Box<ErreurEquipement>),
+
+    /// Ajout du contrat WP106 (étape `ControlerSynchro`) : la lecture de l'équipement avant l'envoi
+    /// diffère de la copie gardée (modification faite hors de l'outil, `NSO-TXN-HORSBANDE-01`). Rien
+    /// n'a été envoyé ; le nettoyage habituel (`unlock`) a eu lieu. `difference` va de la copie vers
+    /// l'équipement (`+` : sur l'équipement seulement). Remède : `sync-from`, puis recalculer le plan.
+    #[error("équipement {equipement} : hors synchro, l'équipement diffère de la copie ({} changement(s)) ; rien n'a été envoyé, lancer sync-from puis recalculer le plan", .difference.changements().len())]
+    HorsSynchro {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Écart entre la copie et la lecture de l'équipement.
+        difference: Difference,
+    },
+
+    /// Ajout du contrat WP106 (marqueur d'intention) : une transaction précédente sur cet équipement
+    /// a commencé et n'a jamais été close (arrêt brutal, futur abandonné, autre transaction en cours).
+    /// Aucune connexion. Remède : `check-sync`, puis `sync-from`.
+    #[error(
+        "équipement {equipement} : la transaction {transaction} (commit {commit}) n'est pas close ; lancer check-sync puis sync-from"
+    )]
+    TransactionInachevee {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Transaction non close.
+        transaction: IdTransaction,
+        /// Commit de son marqueur de début.
+        commit: NumeroCommit,
+    },
 
     /// L'équipement n'est pas dans l'inventaire.
     #[error("équipement {equipement} : inconnu de l'inventaire")]
@@ -258,10 +308,11 @@ pub enum ErreurTxn {
     },
 }
 
-impl From<ErreurEquipement> for ErreurTxn {
-    /// Range l'erreur dans [`ErreurTxn::Equipement`].
-    fn from(e: ErreurEquipement) -> ErreurTxn {
-        ErreurTxn::Equipement(Box::new(e))
+fn conseil_effet(effet: &EffetSurEquipement) -> &'static str {
+    match effet {
+        EffetSurEquipement::Inchange => "l'équipement est inchangé",
+        EffetSurEquipement::Incertain => "l'état de l'équipement est inconnu : lancer check-sync",
+        EffetSurEquipement::Modifie => "l'équipement a été modifié : lancer check-sync",
     }
 }
 
@@ -274,7 +325,8 @@ fn texte_version(v: &Option<NumeroCommit>) -> String {
 
 impl ErreurTxn {
     /// Ce que l'équipement a pu devenir (colonne « Effet » du tableau du module) : `Inchange` pour
-    /// toutes les variantes d'avant contact ; le champ `effet` pour `EchecEquipement` ; `Modifie` pour
+    /// toutes les variantes d'avant contact (dont `HorsSynchro` et `TransactionInachevee`) ; le champ
+    /// `effet` pour `EchecEquipement` ; `Modifie` pour
     /// `VerificationEchouee`, `ApplicationNonVerifiee` et `CopieNonEnregistree`.
     ///
     /// ```

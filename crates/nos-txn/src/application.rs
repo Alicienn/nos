@@ -1,8 +1,10 @@
 //! Application d'un plan à un équipement (contrat de WP106, réalisation WP124).
 //!
-//! [`appliquer_plan`] envoie **exactement** les octets du plan, vérifie par relecture, puis enregistre
-//! la nouvelle config. La copie n'est écrite qu'**après** la confirmation de l'équipement : le magasin
-//! ne contient jamais un état que l'équipement n'a pas accepté (`NSO-TXN-ATOMIQUE-02`).
+//! [`appliquer_plan`] contrôle l'équipement, envoie **exactement** les octets du plan, vérifie par
+//! relecture, puis enregistre la nouvelle config. La copie de config n'est écrite qu'**après** la
+//! confirmation de l'équipement : le magasin ne contient jamais un état que l'équipement n'a pas
+//! accepté (`NSO-TXN-ATOMIQUE-02`). Un marqueur d'intention écrit avant la connexion permet de
+//! retrouver une transaction interrompue.
 //!
 //! # Ordre exact
 //!
@@ -10,29 +12,54 @@
 //!
 //! 1. `plan.equipement == eq.id`, sinon [`ErreurTxn::EquipementDifferent`] ;
 //! 2. `options.auteur` non vide (sinon `Stockage(IdentifiantInvalide)`, la même erreur que le magasin
-//!    donnerait à la fin, mais avant tout envoi) ; `options.schema.empreinte()` égale à celle de
-//!    `plan.voulue` (sinon `Donnees(SchemaDifferent)`) ;
+//!    donnerait à la fin, mais avant tout envoi) ; `options.schema.empreinte()` égale à
+//!    `plan.empreinte_schema` (sinon `Donnees(SchemaDifferent)`) ;
 //! 3. `empreinte_attendue` (si donnée) égale à `plan.empreinte`, sinon `EmpreinteDifferente` ;
 //! 4. `magasin.lire_config(&plan.equipement, &options.schema)` : copie absente ou version
 //!    différente de `plan.version_base` → `PlanPerime` ; erreur du magasin → `Stockage` ; la copie lue
-//!    (A) est gardée pour l'étape 9 ;
+//!    (A) est gardée pour le contrôle de synchro et le commit final ;
 //! 5. plan vide → `RapportApplication { resultat: RienAFaire, .. }` ; aucune connexion, aucun commit ;
-//! 6. `Inventaire::cible_ssh(eq)` (variable d'identifiants absente → `Equipement`), puis
-//!    `connecteur.ouvrir(&cible, Some(observateur))` ; échec → `EchecEquipement { etape: "connexion",
-//!    effet: Inchange }` ;
-//! 7. les `etapes` du plan, une à une, dans l'ordre ; `Editer` envoie `plan.charge` tel quel avec
-//!    `OptionsEdition { operation_defaut: Some(plan.operation_defaut), test: None, erreur: None }` ;
-//! 8. relecture : `lire_config_equipement(&plan.equipement, &mut session, &options.reglages,
-//!    &options.schema)` (même décodage que M5) ; puis **fermeture de la session** (`close-session`,
-//!    une seule fois, sur tous les chemins ; une erreur de fermeture est un `WARN` sans effet) ;
-//!    puis `comparer(&plan.voulue, &lue, options.reglages.mode_defauts)` (WP105) :
-//!    - différence non vide → `VerificationEchouee { difference }` ;
-//! 9. différence vide → commit du magasin : `NouveauCommit { auteur, message:
-//!    message_de_commit(&options.message, plan.id), horodatage, changements: [Config { equipement,
-//!    base: Some(plan.version_base), difference: diff(A, lue) }] }`. Copie et version sont écrites
-//!    ensemble par le magasin (M1). Succès → `Applique(numero)`. Échec → `CopieNonEnregistree`.
+//! 6. `transactions_inachevees(magasin, Some(&eq.id))` non vide → `TransactionInachevee` ;
+//! 7. `Inventaire::cible_ssh(eq)` (variable d'identifiants absente → `Equipement`) ;
+//! 8. **marqueur de début** : commit du magasin **sans changement**, message
+//!    [`message_debut`](crate::suivi::message_debut), auteur et horodatage des options. Échec →
+//!    `Stockage` (effet `Inchange`, rien n'a été envoyé) ;
 //!
-//! Le commit du magasin se fait avec `diff(A, lue)` et **non** `plan.difference` : cette dernière est
+//! puis, avec connexion :
+//!
+//! 9. `connecteur.ouvrir(&cible, Some(observateur))` ; échec → `EchecEquipement { etape:
+//!    "connexion", effet: Inchange }` ;
+//! 10. les `etapes` du plan, une à une, dans l'ordre :
+//!     - `ControlerSynchro` : `lire_config_equipement(&plan.equipement, &mut session,
+//!       &options.reglages, &options.schema)` (même décodage que M5, racines du profil), puis
+//!       `comparer(&copie A, &lue, plan.mode_defauts)` (WP105). Différence non vide → `HorsSynchro`.
+//!       Erreur de lecture : `Connexion { source }` → `EchecEquipement { etape: "controle_synchro",
+//!       effet: Inchange }` ; `Donnees { source }` → `EchecEquipement` avec
+//!       `ErreurConnexion::Donnees(source)` ; autre → `Equipement` ; toujours `Inchange` ;
+//!     - `Editer` envoie `plan.charge` tel quel avec `OptionsEdition { operation_defaut:
+//!       Some(plan.operation_defaut), test: None, erreur: None }` ;
+//! 11. **relecture** juste après l'étape du point d'effet ([`indice_point_effet`](crate::plan::indice_point_effet)) et **avant** tout
+//!     `Deverrouiller` du plan : `lire_config_equipement` (mêmes arguments), puis
+//!     `comparer(&plan.voulue, &lue, plan.mode_defauts)`. Les étapes restantes (`Deverrouiller`)
+//!     suivent. Une erreur de la relecture, **y compris `ErreurDonnees`**, devient
+//!     `ApplicationNonVerifiee { source: ErreurEquipement }` (une `ErreurDonnees` est rangée dans
+//!     `ErreurEquipement::Donnees`) ; jamais une variante « avant contact » ;
+//! 12. fermeture de la session (`close-session`, une seule fois, sur tous les chemins ; une erreur de
+//!     fermeture est un `WARN` sans effet) ;
+//! 13. différence de la comparaison non vide → `VerificationEchouee { difference }` (de la config
+//!     voulue vers la relecture) ;
+//! 14. différence vide → commit du magasin : `NouveauCommit { auteur, message:
+//!     message_de_commit(&options.message, plan.id), horodatage, changements: [Config { equipement,
+//!     base: Some(plan.version_base), difference: diff(A, lue) }] }`. Copie et version sont écrites
+//!     ensemble par le magasin (M1). Succès → `Applique(numero)` ; ce commit clôt aussi le marqueur.
+//!     Échec → `CopieNonEnregistree`.
+//!
+//! Sur **chaque** échec après l'étape 8, un commit de clôture ([`message_echec`](crate::suivi::message_echec),
+//! sans changement) est écrit **au mieux** (une erreur d'écriture est un `WARN`, elle ne remplace
+//! pas l'erreur d'origine). Un échec rendu à l'appelant est donc toujours enregistré avec son effet ;
+//! une transaction dont le début n'a aucune clôture est inachevée (arrêt brutal ou futur abandonné).
+//!
+//! Le commit final se fait avec `diff(A, lue)` et **non** `plan.difference` : cette dernière est
 //! calculée entre formes normalisées (sans valeurs par défaut) et ne s'applique pas toujours,
 //! strictement, à une copie qui contient des valeurs par défaut ; `diff(A, lue)` s'applique par
 //! construction. Conséquence (invariant P7) : après `Applique`, la copie est **égale à la relecture**,
@@ -40,66 +67,75 @@
 //!
 //! # Séquences par type de datastore
 //!
-//! Cible `candidate`, avec verrou et `validate` (les messages sont ceux de `nos-connect` §2.3) :
+//! Cible `candidate` (toujours avec verrou), avec `validate` (messages de `nos-connect` §2.3) :
 //!
 //! ```text
-//! (hello)  lock(candidate)  edit-config(candidate, charge)  validate(candidate)  commit
-//!          unlock(candidate)  get-config(running, filtres du profil)  close-session
+//! (hello)  lock(candidate)  get-config(running)  edit-config(candidate, charge)  validate(candidate)
+//!          commit  get-config(running)  unlock(candidate)  close-session
 //! ```
 //!
-//! Cible `running` sans verrou : `(hello) edit-config(running, charge) get-config close-session`.
-//! Avec verrou : `lock(running)` avant, `unlock(running)` après `edit-config`.
+//! Cible `running` sans verrou : `(hello) get-config edit-config(running, charge) get-config
+//! close-session`. Avec verrou : `lock(running)` avant le premier `get-config`, `unlock(running)`
+//! après la relecture.
 //!
 //! # Point d'effet et nettoyage
 //!
-//! Le **point d'effet** est le moment où `running` peut changer : l'envoi de `commit` (cible
-//! `candidate`) ou l'envoi de `edit-config` (cible `running`). Avant lui, un échec laisse `running`
-//! intact ; après lui, plus rien n'est annulé.
+//! Le **point d'effet** est l'envoi de `commit` (cible `candidate`) ou de `edit-config` (cible
+//! `running`) : [`indice_point_effet`](crate::plan::indice_point_effet). Avant lui, un échec laisse `running` intact ; après lui,
+//! plus rien n'est annulé.
 //!
-//! - échec **avant** le point d'effet : [`nettoyage_apres_echec`] (`discard-changes` si
-//!   `candidate` a été touché, puis `unlock` si le verrou a été pris), seulement si
-//!   `session.est_utilisable()` ; sinon la fermeture rend le verrou, et RFC 6241 §8.3.5.2 veut que les
-//!   changements non validés de `candidate` soient alors abandonnés (seulement si le verrou était
-//!   tenu : sans verrou, `candidate` peut rester modifié et le `lock` suivant sera refusé tant
-//!   qu'on ne l'a pas vidé, `RFC6241-7.5-MUST-4`) ;
-//! - échec **du** point d'effet : si la cause est une `<rpc-error>` et la cible `candidate`,
-//!   `running` est inchangé (`RFC6241-8.3.4.1-MUST-1`) et le nettoyage a lieu ; sinon l'effet est
-//!   `Incertain`, aucun nettoyage n'est possible (session inutilisable), la session est fermée ;
-//! - échec d'un `unlock` **après** le point d'effet : le changement est appliqué ; c'est un
-//!   avertissement (`WARN`, [`RapportApplication::avertissements`]) et la transaction continue (la
-//!   fermeture rend le verrou) ; si la session est devenue inutilisable, la relecture échoue :
-//!   `ApplicationNonVerifiee` ;
+//! - échec **avant** le point d'effet : [`nettoyage_apres_echec`] (`discard-changes` si `candidate`
+//!   a été touché, puis `unlock`), seulement si `session.est_utilisable()` ; sinon la fermeture rend
+//!   le verrou et, `candidate` étant toujours verrouillé, les changements non validés sont abandonnés
+//!   (RFC 6241 §8.3.5.2) ;
+//! - échec **du** point d'effet : voir [`pour_echec`](crate::erreurs::EffetSurEquipement::pour_echec) : `<rpc-error>` sur
+//!   `commit` → `running` inchangé (`RFC6241-8.3.4.1-MUST-1`), nettoyage ; sinon `Incertain`,
+//!   aucun nettoyage possible (session inutilisable), session fermée ;
+//! - échec d'un `unlock` du plan **après** la relecture, ou d'un `unlock` / `discard-changes` de
+//!   nettoyage : avertissement (`WARN`, [`RapportApplication::avertissements`] sur un succès) ; la
+//!   fermeture de la session rend le verrou ;
 //! - jamais de nouvelle tentative automatique d'une étape qui modifie l'équipement.
 //!
-//! Dans tous les cas d'échec la copie et l'historique sont **inchangés** et l'erreur rendue dit si
+//! Dans tous les cas d'échec la copie de config est **inchangée** et l'erreur rendue dit si
 //! l'équipement l'est ([`ErreurTxn::effet_sur_equipement`]).
 //!
-//! # Pannes entre l'équipement et le magasin
+//! # Pannes
 //!
-//! | Instant de la panne | Équipement | Copie | Issue |
-//! |---|---|---|---|
-//! | avant l'envoi de `commit` (connexion coupée, `lock` refusé, `<rpc-error>`) | inchangé | inchangée | `EchecEquipement`, effet `Inchange` |
-//! | `commit` envoyé, réponse `<rpc-error>` | inchangé | inchangée | `EchecEquipement { etape: "commit" }`, `Inchange` |
-//! | `commit` envoyé, pas de réponse exploitable (délai, coupure) | **peut-être modifié** | inchangée | `EchecEquipement { etape: "commit" }`, `Incertain` |
-//! | `commit` confirmé, coupure à `unlock` | modifié | inchangée → mise à jour si la relecture passe | avertissement |
-//! | `commit` confirmé, relecture impossible | modifié | inchangée | `ApplicationNonVerifiee` |
-//! | relecture différente de la config voulue | modifié | inchangée | `VerificationEchouee` |
-//! | commit du magasin refusé (`BaseObsolete`, `Donnees`, disque plein, magasin « à rouvrir ») | modifié, vérifié | inchangée (certain pour `BaseObsolete`, `Donnees`, `SchemaIncompatible` ; sinon à relire après réouverture) | `CopieNonEnregistree` |
-//! | arrêt brutal du processus entre la confirmation et le commit du magasin | modifié | inchangée | aucune erreur rendue : l'étendue `transaction` s'arrête sans `enregistrement` (visible dans les journaux) ; `check-sync` montre l'écart |
+//! | Panne | Équipement | Copie | Issue | Remède |
+//! |---|---|---|---|---|
+//! | marqueur de début refusé par le magasin | inchangé (rien d'envoyé) | inchangée | `Stockage` | rouvrir le magasin |
+//! | connexion impossible, clé d'hôte, authentification | inchangé | inchangée | `EchecEquipement(connexion)`, `Inchange` | corriger, relancer |
+//! | délai ou refus sur `lock` | inchangé | inchangée | `EchecEquipement(verrou)`, `Inchange` ; session fermée (délai) ou `<rpc-error>` sans nettoyage de verrou | relancer |
+//! | lecture de contrôle différente de la copie | inchangé | inchangée | `HorsSynchro` ; `unlock` | `sync-from`, nouveau plan |
+//! | lecture de contrôle illisible (coupure, XML, hors schéma) | inchangé | inchangée | `EchecEquipement(controle_synchro)`, `Inchange` | relancer |
+//! | `<rpc-error>` à `edit-config` ou `validate` | inchangé | inchangée | `EchecEquipement`, `Inchange` ; `discard-changes` puis `unlock` | corriger |
+//! | coupure ou délai à `edit-config` ou `validate` | inchangé (verrou rendu à la fermeture, `candidate` abandonné) | inchangée | `EchecEquipement`, `Inchange` | relancer |
+//! | `discard-changes` de nettoyage échoue | inchangé | inchangée | l'erreur d'origine ; `WARN` ; `unlock` tenté puis fermeture (le verrou rendu abandonne `candidate`) | relancer |
+//! | `unlock` de nettoyage échoue | inchangé | inchangée | l'erreur d'origine ; `WARN` ; fermeture | relancer |
+//! | `commit` refusé (`<rpc-error>`) | inchangé | inchangée | `EchecEquipement(commit)`, `Inchange` | corriger |
+//! | `commit` sans réponse exploitable (délai, coupure) | **peut-être modifié** | inchangée | `EchecEquipement(commit)`, `Incertain` ; clôture « effet incertain » | `check-sync`, puis `sync-from` si écart |
+//! | `commit` confirmé, relecture impossible | modifié | inchangée | `ApplicationNonVerifiee` | `sync-from` |
+//! | `commit` confirmé, relecture décodable mais `ErreurDonnees` | modifié | inchangée | `ApplicationNonVerifiee` (`ErreurEquipement::Donnees`) | `sync-from` |
+//! | relecture différente de la config voulue | modifié | inchangée | `VerificationEchouee` | `compare-config`, `sync-from` |
+//! | `unlock` du plan échoue après la relecture | modifié et vérifié | écrite | succès avec avertissement | aucun |
+//! | magasin : `BaseObsolete`, `Donnees`, `SchemaIncompatible` | modifié, vérifié | **certainement** inchangée | `CopieNonEnregistree` | `sync-from` |
+//! | magasin : disque plein, `Moteur` « à rouvrir », `Io` | modifié, vérifié | **à relire** après réouverture (ancienne ou nouvelle, jamais intermédiaire) | `CopieNonEnregistree` | rouvrir, `check-sync` |
+//! | arrêt brutal entre la confirmation et le commit final | modifié | inchangée | rien d'envoyé à l'appelant ; marqueur de début sans clôture | `transactions_inachevees`, `check-sync`, `sync-from` ; `appliquer_plan` refuse (`TransactionInachevee`) |
+//! | deux `appliquer_plan` simultanés sur le même équipement | le second : `lock` refusé (`LockDenied`) | inchangée par le second | `EchecEquipement(verrou)` ; ou, dans la fenêtre avant le marqueur, `TransactionInachevee` pour le second ; ou `CopieNonEnregistree(BaseObsolete)` si le verrou n'a pas joué (cible `running` sans verrou) | relancer |
 //!
-//! Le remède des trois dernières lignes d'issue d'erreur est le même : `check-sync` puis `sync-from`.
-//! `NSO-TXN-ATOMIQUE-03` (« réponse d'erreur et absence de réponse traitées de la même façon ») est
-//! tenu pour la copie (jamais écrite dans les deux cas) ; le retour en arrière **de l'équipement**
-//! sur silence n'existe pas en J1 (il demande le commit confirmé, J2, WP217) : l'erreur le dit
-//! (`Incertain`) au lieu de le taire.
+//! `NSO-TXN-ATOMIQUE-03` (« réponse d'erreur et absence de réponse traitées de la même façon ») n'est
+//! tenu que **partiellement** : la copie de config n'est jamais écrite dans les deux cas, et l'erreur est
+//! typée ; le retour en arrière **de l'équipement** sur silence n'existe pas en J1 (il demande le commit
+//! confirmé, J2, WP217) : l'erreur le dit (`Incertain`) au lieu de le taire.
 //!
 //! # Annulation du futur
 //!
-//! L'appelant ne doit pas abandonner le futur de `appliquer_plan` en cours de route. S'il le fait : la
-//! session est détruite (le transport se ferme, le verrou est rendu), aucun commit du magasin n'a
-//! lieu ; si c'était après l'envoi de `commit`, l'effet est `Incertain` sans qu'aucune erreur soit
-//! rendue. Le commit du magasin est un appel bloquant sans point d'attente : il ne peut pas être
-//! interrompu à moitié par une annulation. Aucune tâche détachée n'est lancée.
+//! Dès le point d'effet, `appliquer_plan` arme une **garde `Drop`** : si le futur est abandonné avant
+//! la fin de la relecture, la garde émet un événement `ERROR` (`effet = incertain`, `etape` = étape
+//! en cours, `equipement`) et n'écrit **pas** de clôture (le marqueur de début reste sans clôture :
+//! la transaction est inachevée, visible par `transactions_inachevees`). La session est détruite (le
+//! transport se ferme, le verrou est rendu). Le commit du magasin est un appel bloquant sans point
+//! d'attente : une annulation ne peut pas le couper en deux. Aucune tâche détachée n'est lancée.
 //!
 //! # Réutilisation et délais
 //!
@@ -231,21 +267,33 @@ pub enum ResultatApplication {
 /// let m = MessageEnvoye { etape: None, octets: b"<hello/>".to_vec() };
 /// assert!(m.etape.is_none());
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MessageEnvoye {
-    /// Étape du plan qui a produit ce message ; `None` pour le `<hello>`, la relecture et
-    /// `close-session`.
+    /// Étape du plan qui a produit ce message (`ControlerSynchro` compris) ; `None` pour le `<hello>`,
+    /// la relecture finale et `close-session`.
     pub etape: Option<EtapePlan>,
     /// Message complet (enveloppe `<rpc>` comprise). Contient la configuration envoyée : ne jamais
     /// le journaliser.
     pub octets: Vec<u8>,
 }
 
+impl std::fmt::Debug for MessageEnvoye {
+    /// L'étape et la **taille** seulement : les octets contiennent la configuration et ne sont jamais
+    /// affichés.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessageEnvoye")
+            .field("etape", &self.etape)
+            .field("octets", &self.octets.len())
+            .finish()
+    }
+}
+
 /// Rapport d'une application réussie ou sans objet. Un échec est une [`ErreurTxn`], sans rapport (sa
 /// chronologie se lit dans les étendues `tracing`).
 ///
 /// Sur `Applique`, `envoye` est, dans l'ordre : le `<hello>` (`None`), un message par étape du plan
-/// (`Some(étape)`), la relecture (`None`), `close-session` (`None`). Sur `RienAFaire` : vide.
+/// (`Some(étape)`), avec la relecture (`None`) insérée juste après l'étape du point d'effet et avant
+/// les `Deverrouiller`, puis `close-session` (`None`). Sur `RienAFaire` : vide.
 ///
 /// ```no_run
 /// # fn exemple(rapport: nos_txn::application::RapportApplication) {
@@ -255,7 +303,7 @@ pub struct MessageEnvoye {
 /// }
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RapportApplication {
     /// Identifiant de la transaction (celui du plan).
     pub id: IdTransaction,
@@ -268,6 +316,24 @@ pub struct RapportApplication {
     /// Avertissements sans conséquence sur le résultat (par exemple un `unlock` refusé après un
     /// `commit` réussi). Textes sans contenu de configuration. Ajout du contrat WP106.
     pub avertissements: Vec<String>,
+}
+
+impl std::fmt::Debug for RapportApplication {
+    /// Identifiant, résultat et **tailles** (nombre et total d'octets des messages, nombre
+    /// d'événements et d'avertissements) : jamais le contenu des messages.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RapportApplication")
+            .field("id", &self.id)
+            .field("resultat", &self.resultat)
+            .field("messages", &self.envoye.len())
+            .field(
+                "octets_envoyes",
+                &self.envoye.iter().map(|m| m.octets.len()).sum::<usize>(),
+            )
+            .field("etapes_suivies", &self.chronologie.0.len())
+            .field("avertissements", &self.avertissements.len())
+            .finish()
+    }
 }
 
 /// Une opération de nettoyage après un échec.
@@ -315,9 +381,11 @@ pub fn nettoyage_apres_echec(_etapes: &[EtapePlan], _echec: usize) -> Vec<Nettoy
 /// sont décrits dans la documentation du module. Résumé :
 ///
 /// - contrôles sans connexion (équipement, options, empreinte, version de base, plan vide) ;
-/// - ouverture de la session avec un `ObservateurEchanges` ; exécution des `etapes` ; relecture ;
-///   fermeture ; comparaison ; commit du magasin **en dernier** ;
-/// - la copie et l'historique ne changent que si le résultat est `Applique`.
+/// - marqueur de début, puis ouverture de la session avec un `ObservateurEchanges` ; exécution des
+///   `etapes` (contrôle de synchro avant l'envoi) ; relecture avant les `unlock` ; fermeture ;
+///   comparaison ; commit du magasin **en dernier** ;
+/// - la copie de config ne change que si le résultat est `Applique` ; les commits de marqueur
+///   (début, clôture) ne portent aucun changement de config.
 ///
 /// # Erreurs
 ///

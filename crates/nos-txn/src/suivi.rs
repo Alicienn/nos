@@ -17,13 +17,14 @@
 //! | [`ETENDUE_CONTROLE_PLAN`] | `controle_plan` | empreinte attendue, plan et équipement concordants, copie à la version de base, plan vide ou non |
 //! | [`ETENDUE_CONNEXION`] | `connexion` | ouverture de la session (SSH, `<hello>`) |
 //! | [`ETENDUE_VERROU`] | `verrou` | étape `Verrouiller` |
+//! | [`ETENDUE_CONTROLE_SYNCHRO`] | `controle_synchro` | étape `ControlerSynchro` (`get-config` de contrôle, comparé à la copie) |
 //! | [`ETENDUE_ENVOI`] | `envoi` | étape `Editer` (`edit-config`) |
 //! | [`ETENDUE_VALIDATION`] | `validation` | étape `Valider` (`validate`) |
 //! | [`ETENDUE_COMMIT`] | `commit` | étape `ValiderCandidat` (`commit`) |
 //! | [`ETENDUE_DEVERROUILLAGE`] | `deverrouillage` | étape `Deverrouiller`, ou `unlock` de nettoyage après un échec |
 //! | [`ETENDUE_ABANDON`] | `abandon` | `discard-changes` de nettoyage après un échec (ajout du contrat WP106) |
 //! | [`ETENDUE_RELECTURE`] | `relecture` | `get-config` de vérification |
-//! | [`ETENDUE_ENREGISTREMENT`] | `enregistrement` | commit du magasin (M3) |
+//! | [`ETENDUE_ENREGISTREMENT`] | `enregistrement` | commit du magasin (M3), et marqueurs de début et de clôture |
 //!
 //! Le calcul du plan ([`calculer_plan`](crate::plan::calculer_plan)) est pur : il n'ouvre aucune étendue.
 //! La fermeture de la session (`close-session`) se fait dans l'étendue racine, sans étendue propre ;
@@ -53,6 +54,17 @@
 //! [`IdTransaction::depuis_message`] le relit. C'est ce qui relie une version de l'historique à ses
 //! étendues `tracing` (`BRIEF-SIG-3`, `BRIEF-SIG-4`).
 //!
+//! # Marqueur d'intention
+//!
+//! Avant d'ouvrir la connexion, `appliquer_plan` écrit un commit **sans changement** dont le message
+//! est [`message_debut`] ; sur chaque échec il écrit au mieux un commit de clôture
+//! ([`message_echec`]) ; le commit final de succès ([`message_de_commit`]) clôt aussi. Une
+//! transaction dont le début n'a aucune clôture est **inachevée** (arrêt brutal, futur abandonné) :
+//! [`transactions_inachevees`] la rend, `check-sync` la signale et `appliquer_plan` refuse de
+//! continuer tant qu'elle n'est pas résolue. Les marqueurs ne portent aucun changement de config.
+//! Une transaction inachevée est résolue par une clôture, ou par un commit `sync-from <équipement>`
+//! (message de WP105) postérieur au début.
+//!
 //! ```
 //! use nos_txn::suivi::{message_de_commit, IdTransaction};
 //!
@@ -69,7 +81,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::erreurs::ErreurTxn;
+use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
+
+use crate::erreurs::{EffetSurEquipement, ErreurTxn};
+use crate::plan::EmpreintePlan;
 
 /// Nom de l'étendue racine d'une transaction.
 pub const ETENDUE_TRANSACTION: &str = "transaction";
@@ -79,6 +94,8 @@ pub const ETENDUE_CONTROLE_PLAN: &str = "controle_plan";
 pub const ETENDUE_CONNEXION: &str = "connexion";
 /// Étendue de l'étape `Verrouiller` (`lock`).
 pub const ETENDUE_VERROU: &str = "verrou";
+/// Étendue de l'étape `ControlerSynchro` : `get-config` de contrôle avant l'envoi.
+pub const ETENDUE_CONTROLE_SYNCHRO: &str = "controle_synchro";
 /// Étendue de l'étape `Editer` (`edit-config`).
 pub const ETENDUE_ENVOI: &str = "envoi";
 /// Étendue de l'étape `Valider` (`validate`).
@@ -120,9 +137,11 @@ pub const RESULTAT_ECHEC: &str = "echec";
 ///
 /// `Display` : 16 chiffres hexadécimaux minuscules, complétés par des zéros à gauche.
 /// [`IdTransaction::nouveau`] rend des identifiants **strictement croissants** dans un processus ;
-/// la valeur est `secondes Unix de la première demande × 2^32 + compteur` : deux processus lancés à
-/// des secondes différentes ne partagent aucun identifiant tant que chacun en crée moins de 2^32
-/// (l'identifiant se retrouve dans l'historique du magasin, voir [`message_de_commit`]).
+/// la valeur est `(32 bits mélangeant les nanosecondes Unix de la première demande et le numéro du
+/// processus) × 2^32 + compteur`. L'unicité **garantie** est celle du processus (compteur) ; entre
+/// deux commandes lancées dans la même seconde, les nanosecondes et le pid les distinguent (collision
+/// possible seulement si les 32 bits mélangés coïncident, environ une chance sur 4 milliards).
+/// L'identifiant se retrouve dans l'historique du magasin, voir [`message_de_commit`].
 ///
 /// ```
 /// use nos_txn::suivi::IdTransaction;
@@ -150,11 +169,13 @@ impl IdTransaction {
         static BASE: OnceLock<u64> = OnceLock::new();
         static COMPTEUR: AtomicU64 = AtomicU64::new(0);
         let base = *BASE.get_or_init(|| {
-            let secondes = SystemTime::now()
+            let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
+                .map(|d| d.as_nanos() as u64)
                 .unwrap_or(0);
-            secondes << 32
+            let pid = u64::from(std::process::id());
+            let haut = (nanos ^ pid.wrapping_mul(0x9E37_79B1)) & 0xFFFF_FFFF;
+            haut << 32
         });
         IdTransaction(base.wrapping_add(COMPTEUR.fetch_add(1, Ordering::Relaxed)))
     }
@@ -181,25 +202,28 @@ impl IdTransaction {
         self.0
     }
 
-    /// Relit l'identifiant écrit par [`message_de_commit`] : la **dernière** ligne du message doit
-    /// être exactement `transaction ` suivi de 16 chiffres hexadécimaux (minuscules ou majuscules) ;
-    /// sinon `None`. Aucune autre ligne n'est regardée (un message d'utilisateur qui contient lui-même
-    /// `transaction …` plus haut ne trompe pas la lecture).
+    /// Relit l'identifiant écrit par [`message_de_commit`] (commit de succès) : la **dernière** ligne
+    /// du message, sans les sauts de ligne finaux, doit être exactement `transaction ` suivi de 16
+    /// chiffres hexadécimaux (minuscules ou majuscules) ; sinon `None`. Aucune autre ligne n'est
+    /// regardée. Ne reconnaît pas les marqueurs de début et d'échec : voir [`analyser_message`].
     ///
     /// ```
     /// use nos_txn::suivi::IdTransaction;
     ///
     /// assert_eq!(
-    ///     IdTransaction::depuis_message("sync-from r1\n\ntransaction 00000000000000ff"),
+    ///     IdTransaction::depuis_message("sync-from r1\n\ntransaction 00000000000000ff\n"),
     ///     Some(IdTransaction::depuis_valeur(255))
     /// );
     /// assert_eq!(IdTransaction::depuis_message("sans identifiant"), None);
     /// ```
     pub fn depuis_message(message: &str) -> Option<IdTransaction> {
-        let derniere = message.rsplit('\n').next()?;
-        derniere
-            .strip_prefix("transaction ")
-            .and_then(|hex| hex.parse::<IdTransaction>().ok())
+        match analyser_message(message)? {
+            MarqueTransaction {
+                id,
+                genre: GenreMarque::Succes,
+            } => Some(id),
+            _ => None,
+        }
     }
 }
 
@@ -253,6 +277,186 @@ pub fn message_de_commit(message: &str, id: IdTransaction) -> String {
     } else {
         format!("{message}\n\ntransaction {id}")
     }
+}
+
+/// Message du commit de **début** (marqueur d'intention) :
+/// `transaction <id> : début (équipement <équipement>, empreinte <64 chiffres hexadécimaux>)`, une
+/// seule ligne. Écrit avant l'ouverture de la connexion, dans un commit sans changement.
+///
+/// ```
+/// use nos_store::moteur::IdEquipement;
+/// use nos_txn::plan::EmpreintePlan;
+/// use nos_txn::suivi::{message_debut, IdTransaction};
+///
+/// # fn exemple() -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let m = message_debut(
+///     IdTransaction::depuis_valeur(1),
+///     &IdEquipement::nouveau("r1")?,
+///     &EmpreintePlan::depuis_octets([0; 32]),
+/// );
+/// assert!(m.starts_with("transaction 0000000000000001 : début (équipement r1, empreinte 00"));
+/// # Ok(()) }
+/// ```
+pub fn message_debut(
+    id: IdTransaction,
+    equipement: &IdEquipement,
+    empreinte: &EmpreintePlan,
+) -> String {
+    format!("transaction {id} : début (équipement {equipement}, empreinte {empreinte})")
+}
+
+/// Message du commit de **clôture sur échec** : `transaction <id> : échec (effet <étiquette>)`, où
+/// l'étiquette est celle de [`EffetSurEquipement::etiquette`]. Écrit au mieux (une erreur d'écriture
+/// est un `WARN`, jamais un remplacement de l'erreur d'origine).
+///
+/// ```
+/// use nos_txn::erreurs::EffetSurEquipement;
+/// use nos_txn::suivi::{message_echec, IdTransaction};
+///
+/// assert_eq!(
+///     message_echec(IdTransaction::depuis_valeur(1), EffetSurEquipement::Incertain),
+///     "transaction 0000000000000001 : échec (effet incertain)"
+/// );
+/// ```
+pub fn message_echec(id: IdTransaction, effet: EffetSurEquipement) -> String {
+    format!("transaction {id} : échec (effet {})", effet.etiquette())
+}
+
+/// Nature d'un message de commit relié à une transaction.
+///
+/// ```
+/// use nos_txn::suivi::GenreMarque;
+///
+/// assert_ne!(GenreMarque::Succes, GenreMarque::Echec { effet: "inchange".to_owned() });
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenreMarque {
+    /// Marqueur de début ([`message_debut`]).
+    Debut {
+        /// Équipement visé (texte, tel qu'écrit).
+        equipement: String,
+        /// Empreinte du plan (64 chiffres hexadécimaux, telle qu'écrite).
+        empreinte: String,
+    },
+    /// Clôture sur échec ([`message_echec`]).
+    Echec {
+        /// Étiquette de l'effet (`inchange`, `incertain`, `modifie`).
+        effet: String,
+    },
+    /// Commit de succès ([`message_de_commit`]).
+    Succes,
+}
+
+/// Une transaction reconnue dans le message d'un commit.
+///
+/// ```
+/// use nos_txn::suivi::{analyser_message, GenreMarque, IdTransaction};
+///
+/// let m = analyser_message("transaction 0000000000000002 : échec (effet modifie)");
+/// assert_eq!(
+///     m.map(|m| (m.id, m.genre)),
+///     Some((IdTransaction::depuis_valeur(2), GenreMarque::Echec { effet: "modifie".to_owned() }))
+/// );
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarqueTransaction {
+    /// Identifiant de transaction.
+    pub id: IdTransaction,
+    /// Début, échec ou succès.
+    pub genre: GenreMarque,
+}
+
+/// Reconnaît, dans la **dernière ligne** d'un message de commit (sauts de ligne finaux ignorés), un
+/// des trois formats : `transaction <id>` (succès), `transaction <id> : début (équipement <eq>,
+/// empreinte <hex>)`, `transaction <id> : échec (effet <effet>)`. Tout autre texte : `None`.
+///
+/// ```
+/// use nos_txn::suivi::{analyser_message, GenreMarque};
+///
+/// assert!(analyser_message("rien").is_none());
+/// let m = analyser_message("j1\n\ntransaction 0000000000000003");
+/// assert_eq!(m.map(|m| m.genre), Some(GenreMarque::Succes));
+/// ```
+pub fn analyser_message(message: &str) -> Option<MarqueTransaction> {
+    let ligne = message.trim_end_matches(['\n', '\r']).rsplit('\n').next()?;
+    let reste = ligne.strip_prefix("transaction ")?;
+    if reste.len() < 16 || !reste.is_char_boundary(16) {
+        return None;
+    }
+    let (hex, suite) = reste.split_at(16);
+    let id = hex.parse::<IdTransaction>().ok()?;
+    let genre = if suite.is_empty() {
+        GenreMarque::Succes
+    } else if let Some(corps) = suite
+        .strip_prefix(" : début (équipement ")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let (equipement, empreinte) = corps.split_once(", empreinte ")?;
+        GenreMarque::Debut {
+            equipement: equipement.to_owned(),
+            empreinte: empreinte.to_owned(),
+        }
+    } else {
+        let effet = suite
+            .strip_prefix(" : échec (effet ")
+            .and_then(|s| s.strip_suffix(')'))?;
+        GenreMarque::Echec {
+            effet: effet.to_owned(),
+        }
+    };
+    Some(MarqueTransaction { id, genre })
+}
+
+/// Une transaction commencée et jamais close.
+///
+/// ```no_run
+/// # fn exemple(t: nos_txn::suivi::TransactionInachevee) {
+/// println!("{} sur {} depuis le commit {}", t.id, t.equipement, t.commit);
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransactionInachevee {
+    /// Identifiant de la transaction.
+    pub id: IdTransaction,
+    /// Équipement visé.
+    pub equipement: IdEquipement,
+    /// Empreinte du plan annoncée au début.
+    pub empreinte: EmpreintePlan,
+    /// Commit du marqueur de début.
+    pub commit: NumeroCommit,
+    /// Auteur du marqueur de début.
+    pub auteur: String,
+    /// Heure du marqueur de début.
+    pub horodatage: Horodatage,
+}
+
+/// Les transactions inachevées, du plus récent au plus ancien, éventuellement limitées à un
+/// équipement. Lit le journal (`Magasin::journal`, du plus récent au plus ancien) ; ne modifie rien.
+///
+/// Un marqueur de début est **clos** si un commit **postérieur** a pour dernière ligne un succès ou un
+/// échec de la même transaction, ou si son message commence par `sync-from <équipement> :` (la copie
+/// a été relue sur l'équipement). Un message illisible est ignoré. Complexité `O(nombre de commits)`
+/// en J1 (point ouvert : index).
+///
+/// # Erreurs
+///
+/// [`ErreurTxn::Stockage`] (lecture du journal).
+///
+/// ```no_run
+/// use nos_store::moteur::Magasin;
+/// use nos_txn::suivi::transactions_inachevees;
+///
+/// # fn exemple(magasin: &Magasin) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// for t in transactions_inachevees(magasin, None)? {
+///     println!("transaction {} inachevée sur {}", t.id, t.equipement);
+/// }
+/// # Ok(()) }
+/// ```
+pub fn transactions_inachevees(
+    _magasin: &Magasin,
+    _equipement: Option<&IdEquipement>,
+) -> Result<Vec<TransactionInachevee>, ErreurTxn> {
+    unimplemented!("WP124")
 }
 
 /// Une étape de la chronologie.
