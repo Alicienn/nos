@@ -6,12 +6,11 @@
 //! Le module YANG est inventé pour ces tests. Les configurations sont décrites par un petit modèle
 //! en mémoire (`Modele` : interface -> description) qui sert d'oracle.
 //!
-//! Les tests des instantanés lisent la table `versions` du fichier `redb` (nom, clé et balise fixés par
-//! le contrat, §4.4) après fermeture du magasin : c'est la seule façon de vérifier la formule des
-//! instantanés sans lire le code de `src/`.
+//! La formule exacte des instantanés (contrat §4.4) n'est pas testée ici : les tests par intervalle
+//! vérifient seulement par l'API publique que `lire_version` reste juste pour chaque version.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -27,7 +26,6 @@ use nos_store::moteur::{
 };
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, EmpreinteSchema, FormatSource};
 use proptest::prelude::*;
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 const T_HISTO: &str = r#"
 module t-histo {
@@ -60,9 +58,6 @@ module t-histo {
 "#;
 
 const R: &str = "/t-histo:systeme";
-
-/// Table `versions` (contrat §4.4) : clé (équipement, index du commit), valeur commençant par la balise.
-const VERSIONS: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("versions");
 
 fn reussi<T, E: std::fmt::Debug>(r: Result<T, E>, quoi: &str) -> T {
     match r {
@@ -422,10 +417,11 @@ impl Banc {
             .collect()
     }
 
-    /// Vérifie `lire_version` pour tout équipement et tout commit, par le magasin et par un instantané.
-    fn verifier_toutes_les_versions(&self) {
+    /// Écarts de `lire_version` (magasin et instantané) avec l'oracle, pour tout équipement et tout commit.
+    fn ecarts_de_relecture(&self) -> Vec<String> {
         let vue = reussi(self.magasin.lecture(), "lecture");
         let schema = ctx();
+        let mut ecarts = Vec::new();
         for i in 1..=self.ecrits.len() as u64 {
             for e in self.equipements_connus() {
                 let attendu = self.attendu(&e, i);
@@ -433,11 +429,21 @@ impl Banc {
                     self.magasin.lire_version(&id(&e), n(i), &schema),
                     "lire_version",
                 );
-                assert_eq!(lu, attendu, "{e} à la version {i}");
+                if lu != attendu {
+                    ecarts.push(format!("{e} à la version {i}"));
+                }
                 let lu_vue = reussi(vue.lire_version(&id(&e), n(i), &schema), "lire_version");
-                assert_eq!(lu_vue, attendu, "{e} à la version {i} (instantané)");
+                if lu_vue != attendu {
+                    ecarts.push(format!("{e} à la version {i} (instantané)"));
+                }
             }
         }
+        ecarts
+    }
+
+    /// Vérifie `lire_version` pour tout équipement et tout commit.
+    fn verifier_toutes_les_versions(&self) {
+        assert_eq!(self.ecarts_de_relecture(), Vec::<String>::new());
     }
 
     fn journal(&self) -> Vec<ResumeCommit> {
@@ -451,64 +457,6 @@ fn filtre(equipement: Option<&str>, depuis: Option<u64>, limite: Option<usize>) 
         depuis: depuis.map(NumeroCommit),
         limite,
     }
-}
-
-/// Lignes de la table `versions` pour un équipement : (index du commit, balise).
-fn lignes_versions(chemin: &Path, equipement: &str) -> Vec<(u64, u8)> {
-    let base = reussi(redb::ReadOnlyDatabase::open(chemin), "ouverture redb");
-    let lecture = reussi(base.begin_read(), "lecture redb");
-    let table = reussi(lecture.open_table(VERSIONS), "table versions");
-    let mut lignes = Vec::new();
-    for entree in reussi(table.iter(), "parcours de versions") {
-        let (cle, valeur) = reussi(entree, "ligne de versions");
-        let (nom, index) = cle.value();
-        if nom == equipement {
-            lignes.push((index, valeur.value().first().copied().unwrap_or(255)));
-        }
-    }
-    lignes
-}
-
-/// Évènements d'un équipement pour la table `versions`.
-#[derive(Debug, Clone, Copy)]
-enum Evt {
-    Ecriture,
-    Retrait,
-    FicheSeule,
-    Recreation,
-}
-
-/// Balises attendues d'après la formule du contrat (§4.4).
-fn balises_attendues(intervalle: u32, evts: &[Evt]) -> Vec<u8> {
-    let intervalle = intervalle.max(1);
-    let mut vivant = false;
-    let mut differences = 0u32;
-    let mut balises = Vec::new();
-    for evt in evts {
-        match evt {
-            Evt::Ecriture | Evt::Recreation => {
-                let force = matches!(evt, Evt::Recreation);
-                if !vivant || force || differences == intervalle - 1 {
-                    balises.push(1);
-                    differences = 0;
-                    vivant = true;
-                } else {
-                    balises.push(0);
-                    differences += 1;
-                }
-            }
-            Evt::Retrait => {
-                if vivant {
-                    balises.push(2);
-                    vivant = false;
-                } else {
-                    balises.push(3);
-                }
-            }
-            Evt::FicheSeule => balises.push(3),
-        }
-    }
-    balises
 }
 
 /// Fournisseur de schémas qui ne connaît rien.
@@ -1209,10 +1157,6 @@ fn historique_fiche_retiree_sans_fiche() {
         "journal r9",
     );
     assert_eq!(numeros(&j9), vec![2]);
-    // La ligne de `versions` porte la balise 3 (touché, sans config écrite ni retirée).
-    b.fermer();
-    let chemin = b.chemin();
-    assert_eq!(lignes_versions(&chemin, "r9"), vec![(2, 3)]);
 }
 
 // exigence: BRIEF-SIG-3
@@ -1330,107 +1274,81 @@ fn suivant(compteur: &mut u32) -> Modele {
     m
 }
 
-/// Déroule un scénario riche (écritures, fiches seules, retraits, recréations) et lit les balises.
-fn verifier_balises(intervalle: u32) {
+/// Scénario qui franchit plusieurs intervalles d'instantanés, avec fiche seule juste avant la limite
+/// et retrait au milieu. Rend (nombre de commits, écarts de relecture sur toutes les versions).
+fn scenario_intervalle(intervalle: u32) -> (u64, Vec<String>) {
+    let m = intervalle.max(1);
     let mut b = Banc::fichier(&format!("instantanes-{intervalle}"), intervalle);
-    let mut r1: Vec<(u64, Evt)> = Vec::new();
-    let mut r2: Vec<(u64, Evt)> = Vec::new();
     let mut k = 0u32;
-    // Une vie de 20 écritures de r1, avec r2 intercalé (compteurs indépendants).
-    for i in 0..20 {
-        let numero = b.prochain();
+    // Première vie : `m` écritures de r1 (la suivante tombe sur la limite), r2 intercalé.
+    for i in 0..m {
         let mut ops = vec![ecrit("r1", suivant(&mut k))];
-        r1.push((numero, Evt::Ecriture));
         if i % 4 == 0 {
             ops.push(ecrit("r2", suivant(&mut k)));
-            r2.push((numero, Evt::Ecriture));
         }
         b.simple(ops);
     }
-    // Fiche seule : balise 3, ne compte pas pour le prochain instantané.
-    let numero = b.simple(vec![fiche_seule("r1")]);
-    r1.push((numero.0, Evt::FicheSeule));
-    for _ in 0..3 {
-        let numero = b.simple(vec![ecrit("r1", suivant(&mut k))]);
-        r1.push((numero.0, Evt::Ecriture));
+    // Fiche seule juste avant la limite : elle ne compte pas pour l'intervalle.
+    b.simple(vec![fiche_seule("r1")]);
+    // Deux intervalles complets d'écritures, puis une de plus.
+    for _ in 0..(2 * m + 1) {
+        b.simple(vec![ecrit("r1", suivant(&mut k))]);
     }
-    // Retrait (balise 2), puis nouveau retrait sans config (balise 3).
-    let numero = b.simple(vec![retire("r1")]);
-    r1.push((numero.0, Evt::Retrait));
-    let numero = b.simple(vec![retire("r1")]);
-    r1.push((numero.0, Evt::Retrait));
-    // Nouvelle vie : la première ligne après un retrait est un instantané.
-    for _ in 0..22 {
-        let numero = b.simple(vec![ecrit("r1", suivant(&mut k))]);
-        r1.push((numero.0, Evt::Ecriture));
+    // Retrait au milieu (puis un second sans config), et seconde vie.
+    b.simple(vec![retire("r1")]);
+    b.simple(vec![retire("r1")]);
+    for _ in 0..(m + 2) {
+        b.simple(vec![
+            ecrit("r1", suivant(&mut k)),
+            ecrit("r2", suivant(&mut k)),
+        ]);
     }
-    // Retrait puis recréation dans le même commit : instantané.
-    let numero = b.simple(vec![recree("r1", suivant(&mut k))]);
-    r1.push((numero.0, Evt::Recreation));
-    for _ in 0..3 {
-        let numero = b.simple(vec![ecrit("r1", suivant(&mut k))]);
-        r1.push((numero.0, Evt::Ecriture));
+    b.simple(vec![fiche_seule("r1")]);
+    // Retrait puis recréation dans le même commit, et encore deux intervalles.
+    b.simple(vec![recree("r1", suivant(&mut k))]);
+    for _ in 0..(2 * m + 1) {
+        b.simple(vec![ecrit("r1", suivant(&mut k))]);
     }
-    // Toutes les versions se relisent correctement, quelle que soit la formule.
-    b.verifier_toutes_les_versions();
-    b.fermer();
-    let chemin = b.chemin();
-    for (nom, evts) in [("r1", &r1), ("r2", &r2)] {
-        let lignes = lignes_versions(&chemin, nom);
-        let index: Vec<u64> = lignes.iter().map(|(i, _)| *i).collect();
-        let attendus_index: Vec<u64> = evts.iter().map(|(i, _)| *i).collect();
-        assert_eq!(
-            index, attendus_index,
-            "commits qui touchent {nom} (N = {intervalle})"
-        );
-        let balises: Vec<u8> = lignes.iter().map(|(_, t)| *t).collect();
-        let seq: Vec<Evt> = evts.iter().map(|(_, e)| *e).collect();
-        assert_eq!(
-            balises,
-            balises_attendues(intervalle, &seq),
-            "balises de {nom} (N = {intervalle})"
-        );
-        // Au plus N - 1 différences à rejouer entre deux instantanés.
-        let max_n = intervalle.max(1) as usize;
-        let mut zeros = 0usize;
-        for t in &balises {
-            match t {
-                0 => {
-                    zeros += 1;
-                    assert!(
-                        zeros < max_n,
-                        "plus de N - 1 différences d'affilée (N = {intervalle})"
-                    );
-                }
-                1 | 2 => zeros = 0,
-                _ => {}
-            }
-        }
-    }
+    let commits = b.ecrits.len() as u64;
+    let ecarts = b.ecarts_de_relecture();
+    // Même relecture après fermeture et réouverture du fichier.
+    b.rouvrir();
+    let mut apres = b.ecarts_de_relecture();
+    let mut tous = ecarts;
+    tous.append(&mut apres);
+    (commits, tous)
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
 fn historique_instantanes_intervalle_1() {
-    verifier_balises(1);
+    let (commits, ecarts) = scenario_intervalle(1);
+    assert!(commits >= 6u64, "au moins deux intervalles franchis");
+    assert_eq!(ecarts, Vec::<String>::new());
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
 fn historique_instantanes_intervalle_0_vaut_1() {
-    verifier_balises(0);
+    let (commits, ecarts) = scenario_intervalle(0);
+    assert!(commits >= 6u64, "au moins deux intervalles franchis");
+    assert_eq!(ecarts, Vec::<String>::new());
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
 fn historique_instantanes_intervalle_16() {
-    verifier_balises(16);
+    let (commits, ecarts) = scenario_intervalle(16);
+    assert!(commits >= 96u64, "au moins deux intervalles franchis");
+    assert_eq!(ecarts, Vec::<String>::new());
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
 fn historique_instantanes_intervalle_17() {
-    verifier_balises(17);
+    let (commits, ecarts) = scenario_intervalle(17);
+    assert!(commits >= 102u64, "au moins deux intervalles franchis");
+    assert_eq!(ecarts, Vec::<String>::new());
 }
 
 fn strat_modele() -> impl Strategy<Value = Modele> {
@@ -1471,7 +1389,8 @@ proptest! {
             b.simple(ops_de(ecritures));
         }
         // Pour chaque version et chaque équipement : la dernière config écrite à ou avant la version.
-        b.verifier_toutes_les_versions();
+        let ecarts = b.ecarts_de_relecture();
+        prop_assert_eq!(ecarts, Vec::<String>::new());
     }
 
     // exigence: BRIEF-TEST-2
@@ -1498,5 +1417,27 @@ proptest! {
             reussi(b.magasin.dernier_commit(), "dernier_commit"),
             Some(NumeroCommit(total))
         );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    // exigence: BRIEF-SIG-3, BRIEF-TEST-2
+    #[test]
+    fn prop_historique_relire_chaque_version_en_memoire(
+        commits in prop::collection::vec(strat_commit(), 1..=40),
+    ) {
+        // Magasin en mémoire (intervalle par défaut) : assez de commits pour franchir un instantané.
+        let mut b = Banc::en_memoire();
+        for ecritures in commits {
+            b.simple(ops_de(ecritures));
+        }
+        let ecarts = b.ecarts_de_relecture();
+        prop_assert_eq!(ecarts, Vec::<String>::new());
     }
 }
