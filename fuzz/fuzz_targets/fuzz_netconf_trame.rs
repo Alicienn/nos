@@ -4,14 +4,28 @@ use libfuzzer_sys::fuzz_target;
 use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames, encoder_trame};
 
 fn verifier_mode(data: &[u8], mode: ModeTrames, largeur: usize) {
-    let mut decodeur = DecodeurTrames::nouveau(mode);
-    let mut messages = Vec::new();
+    let mut decodeur_entier = DecodeurTrames::nouveau(mode);
+    let resultat_entier = decodeur_entier.pousser(data);
+
+    let mut decodeur_fragmente = DecodeurTrames::nouveau(mode);
+    let mut resultat_fragmente = Ok(Vec::new());
     for morceau in data.chunks(largeur) {
-        match decodeur.pousser(morceau) {
-            Ok(mut recus) => messages.append(&mut recus),
-            Err(_) => return,
+        match decodeur_fragmente.pousser(morceau) {
+            Ok(mut recus) => {
+                if let Ok(messages) = &mut resultat_fragmente {
+                    messages.append(&mut recus);
+                }
+            }
+            Err(erreur) => {
+                resultat_fragmente = Err(erreur);
+                break;
+            }
         }
     }
+    assert_eq!(resultat_entier, resultat_fragmente);
+    let Ok(messages) = resultat_entier else {
+        return;
+    };
 
     for message in messages {
         let trame = encoder_trame(&message, mode);
