@@ -2298,6 +2298,8 @@ mod tests {
             assert_eq!(d.pousser(octets), Err(attendu), "{octets:?}");
         }
         let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 1 << 20);
+        let mut dix = DecodeurTrames::nouveau(VersionBase::V1_1, 1 << 20);
+        assert!(dix.pousser(b"\n#1234567890").unwrap().is_empty());
         assert!(d.pousser(b"\n#1234").unwrap().is_empty());
         assert!(d.pousser(b"\n").unwrap().is_empty());
     }
