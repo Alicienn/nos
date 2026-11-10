@@ -1,0 +1,17 @@
+module ex-biblio-uses {
+  yang-version 1.1;
+  namespace "urn:ex:biblio-uses";
+  prefix ebu;
+
+  import ex-biblio-nu {
+    prefix ebn;
+  }
+
+  revision 2024-06-01;
+
+  container racine-uses {
+    leaf valeur {
+      type ebn:code2;
+    }
+  }
+}
