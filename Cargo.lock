@@ -3307,6 +3307,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "axum",
+ "nos-connect",
  "nos-data",
  "nos-devices",
  "nos-services",
