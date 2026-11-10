@@ -615,14 +615,17 @@ fn valider_encadrement<'a>(
     }
 
     let len = u32::from_le_bytes([octets[2], octets[3], octets[4], octets[5]]) as usize;
-    if 6 + len + 4 != octets.len() {
+    let taille_attendue = 6usize.checked_add(len).and_then(|t| t.checked_add(4));
+    if taille_attendue != Some(octets.len()) {
         return Err(ErreurStockage::Corrompu {
             table: table.to_owned(),
             cle: cle.to_owned(),
             raison: format!(
                 "longueur annoncée ({} + 10 = {}) différente de la taille réelle ({})",
                 len,
-                len + 10,
+                taille_attendue
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "dépassement".to_owned()),
                 octets.len()
             ),
         });
@@ -873,7 +876,8 @@ pub fn decoder_entree(
         match tag {
             0x01 => {
                 let eq_txt = lecteur.lire_texte()?;
-                let equipement = IdEquipement::nouveau(eq_txt)?;
+                let equipement =
+                    IdEquipement::nouveau(eq_txt).map_err(|e| lecteur.corrompu(e.to_string()))?;
                 let base = lecteur.lire_option(|l| Ok(NumeroCommit(l.lire_u64()?)))?;
 
                 let etiquette = lecteur.lire_texte()?;
@@ -963,7 +967,8 @@ pub fn decoder_entree(
             }
             0x02 => {
                 let eq_txt = lecteur.lire_texte()?;
-                let equipement = IdEquipement::nouveau(eq_txt)?;
+                let equipement =
+                    IdEquipement::nouveau(eq_txt).map_err(|e| lecteur.corrompu(e.to_string()))?;
                 let fiche = lecteur.lire_option(|l| Ok(l.lire_octets_empruntes()?.to_vec()))?;
                 changements.push(ChangementEnregistre::Fiche { equipement, fiche });
             }
@@ -1036,7 +1041,8 @@ pub fn decoder_resume(octets: &[u8]) -> Result<ResumeCommit, ErreurStockage> {
     let mut equipements = Vec::with_capacity(n_eq);
     for _ in 0..n_eq {
         let eq_txt = lecteur.lire_texte()?;
-        equipements.push(IdEquipement::nouveau(eq_txt)?);
+        equipements
+            .push(IdEquipement::nouveau(eq_txt).map_err(|e| lecteur.corrompu(e.to_string()))?);
     }
 
     Ok(ResumeCommit {
@@ -1615,8 +1621,16 @@ mod tests {
 
         // Erreur si version inconnue
         let mut bad_ver = octets_cfg.clone();
-        bad_ver[4] = 99;
-        assert!(decoder_config(&eq, &bad_ver, &ctx).is_err());
+        bad_ver[0] = 99;
+        bad_ver[1] = 0;
+        let err = decoder_config(&eq, &bad_ver, &ctx).unwrap_err();
+        assert!(matches!(
+            err,
+            ErreurStockage::FormatInconnu {
+                trouvee: 99,
+                attendue: VERSION_FORMAT
+            }
+        ));
     }
 
     #[test]
@@ -1672,5 +1686,81 @@ mod tests {
         etat.appliquer(&e2, &VideFournisseur).unwrap();
         assert_eq!(etat.dernier_index(), 2);
         assert!(etat.fiches().is_empty());
+    }
+
+    #[test]
+    fn test_champ_octets_longueurs_0_et_1() {
+        let mut buf = Vec::new();
+        ecrire_octets(&mut buf, b"").unwrap();
+        ecrire_octets(&mut buf, b"a").unwrap();
+
+        let mut lecteur = Lecteur::nouveau(&buf, "test", "octets".to_owned());
+        let o0 = lecteur.lire_octets_empruntes().unwrap();
+        assert_eq!(o0, b"");
+        let o1 = lecteur.lire_octets_empruntes().unwrap();
+        assert_eq!(o1, b"a");
+        assert_eq!(lecteur.restant(), 0);
+    }
+
+    #[test]
+    fn test_deux_ordres_insertion_memes_octets() {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+        let yang = r#"module test-ordre {
+            yang-version 1.1;
+            namespace "urn:test:ordre";
+            prefix to;
+            container root {
+                presence "root";
+                leaf a { type string; }
+                leaf b { type string; }
+            }
+        }"#;
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let mut a1 = ArbreDonnees::nouveau(ctx.clone());
+        let p_root = CheminDonnees::analyser("/test-ordre:root").unwrap();
+        let p_a = CheminDonnees::analyser("/test-ordre:root/a").unwrap();
+        let p_b = CheminDonnees::analyser("/test-ordre:root/b").unwrap();
+
+        a1.creer(&p_root).unwrap();
+        a1.definir_texte(&p_b, "val_b").unwrap();
+        a1.definir_texte(&p_a, "val_a").unwrap();
+
+        let mut a2 = ArbreDonnees::nouveau(ctx.clone());
+        a2.creer(&p_root).unwrap();
+        a2.definir_texte(&p_a, "val_a").unwrap();
+        a2.definir_texte(&p_b, "val_b").unwrap();
+
+        let octets1 = encoder_arbre(&a1).unwrap();
+        let octets2 = encoder_arbre(&a2).unwrap();
+        assert_eq!(octets1, octets2);
+    }
+
+    #[test]
+    fn test_decodage_id_equipement_invalide_donne_corrompu() {
+        let mut corps = Vec::new();
+        ecrire_u64(&mut corps, 1);
+        ecrire_u64(&mut corps, 0);
+        ecrire_texte(&mut corps, "alice").unwrap();
+        ecrire_texte(&mut corps, "msg").unwrap();
+        ecrire_u64(&mut corps, 100);
+        ecrire_u32(&mut corps, 1);
+        ecrire_texte(&mut corps, "bad/id").unwrap();
+
+        let mut encadre = Vec::new();
+        ecrire_u16(&mut encadre, VERSION_FORMAT);
+        ecrire_u32(&mut encadre, corps.len() as u32);
+        encadre.extend_from_slice(&corps);
+        let crc = somme_controle(&encadre);
+        ecrire_u32(&mut encadre, crc);
+
+        let err = decoder_resume(&encadre).unwrap_err();
+        assert!(matches!(err, ErreurStockage::Corrompu { .. }));
     }
 }

@@ -42,12 +42,33 @@ use crate::format::{
     ChangementEnregistre, CommitEnregistre, EntreeJournal, FournisseurSchemas, VERSION_FORMAT,
 };
 
-pub(crate) const TABLE_JOURNAL: TableDefinition<u64, &[u8]> = TableDefinition::new("journal");
-pub(crate) const TABLE_CONFIGS: TableDefinition<&str, &[u8]> = TableDefinition::new("configs");
-pub(crate) const TABLE_FICHES: TableDefinition<&str, &[u8]> = TableDefinition::new("fiches");
-pub(crate) const TABLE_META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+pub(crate) const TABLE_JOURNAL: TableDefinition<u64, &[u8]> =
+    TableDefinition::new(crate::format::TABLE_JOURNAL);
+pub(crate) const TABLE_CONFIGS: TableDefinition<&str, &[u8]> =
+    TableDefinition::new(crate::format::TABLE_CONFIGS);
+pub(crate) const TABLE_FICHES: TableDefinition<&str, &[u8]> =
+    TableDefinition::new(crate::format::TABLE_FICHES);
+pub(crate) const TABLE_META: TableDefinition<&str, &[u8]> =
+    TableDefinition::new(crate::format::TABLE_META);
 pub(crate) const TABLE_VERSIONS: TableDefinition<(&str, u64), &[u8]> =
-    TableDefinition::new("versions");
+    TableDefinition::new(crate::format::TABLE_VERSIONS);
+
+#[derive(Debug, Clone, Copy)]
+struct SuiviEquipement {
+    a_config: bool,
+    zeros_consecutifs: u32,
+    est_premier: bool,
+}
+
+fn est_disque_plein_storage(e: &redb::StorageError) -> bool {
+    if let redb::StorageError::Io(io_err) = e
+        && io_err.kind() == std::io::ErrorKind::StorageFull
+    {
+        return true;
+    }
+    let msg = e.to_string();
+    msg.contains("No space") || msg.contains("space")
+}
 
 /// Identifiant d'équipement : 1 à 64 caractères parmi `[A-Za-z0-9._-]`.
 ///
@@ -413,7 +434,7 @@ fn initialiser_base(db: &redb::Database) -> Result<(), ErreurStockage> {
                     message: format!("création table meta : {e}"),
                 })?;
         table_meta
-            .insert("version_format", &VERSION_FORMAT.to_be_bytes()[..])
+            .insert("version_format", &VERSION_FORMAT.to_le_bytes()[..])
             .map_err(|e| ErreurStockage::Moteur {
                 message: format!("écriture version_format : {e}"),
             })?;
@@ -443,11 +464,11 @@ fn verifier_base_existante(
         })?;
 
     let rx = ro_db.begin_read().map_err(|e| ErreurStockage::Moteur {
-        message: format!("erreur begin_read : {e}"),
+        message: format!("erreur begin_read sur {} : {e}", chemin.display()),
     })?;
 
     let tables_res = rx.list_tables().map_err(|e| ErreurStockage::Moteur {
-        message: format!("erreur list_tables : {e}"),
+        message: format!("erreur list_tables sur {} : {e}", chemin.display()),
     })?;
     let mut tables = Vec::new();
     for h in tables_res {
@@ -498,7 +519,7 @@ fn verifier_base_existante(
                     ),
                 });
             }
-            let version = u16::from_be_bytes([octets[0], octets[1]]);
+            let version = u16::from_le_bytes([octets[0], octets[1]]);
             if version != VERSION_FORMAT {
                 return Err(ErreurStockage::FormatInconnu {
                     trouvee: version,
@@ -572,7 +593,10 @@ impl Magasin {
                         message: format!("fichier déjà ouvert ailleurs : {}", chemin.display()),
                     },
                     autre => ErreurStockage::Moteur {
-                        message: format!("impossible de créer la base : {autre}"),
+                        message: format!(
+                            "impossible de créer la base sur {} : {autre}",
+                            chemin.display()
+                        ),
                     },
                 })?;
             initialiser_base(&db)?;
@@ -753,8 +777,8 @@ impl Magasin {
             fiches_modifiees: BTreeMap::new(),
             configs_modifiees: BTreeMap::new(),
             fiches_initiales: HashMap::new(),
-            configs_initiales: HashMap::new(),
-            abandonnee: false,
+            configs_retirees: std::collections::BTreeSet::new(),
+            configs_retirees_puis_recreees: std::collections::BTreeSet::new(),
         })
     }
 
@@ -838,19 +862,27 @@ impl Magasin {
                 cle: "configs".to_owned(),
                 raison: e.to_string(),
             })?;
+        let mut der_cle = String::from("(debut)");
         let iter = table_configs.iter().map_err(|e| ErreurStockage::Corrompu {
             table: "configs".to_owned(),
-            cle: "configs".to_owned(),
+            cle: der_cle.clone(),
             raison: e.to_string(),
         })?;
         let mut ids = Vec::new();
         for ligne in iter {
             let (cle, _) = ligne.map_err(|e| ErreurStockage::Corrompu {
                 table: "configs".to_owned(),
-                cle: "configs".to_owned(),
+                cle: der_cle.clone(),
                 raison: e.to_string(),
             })?;
-            ids.push(IdEquipement::nouveau(cle.value())?);
+            der_cle = cle.value().to_string();
+            let id_eq =
+                IdEquipement::nouveau(cle.value()).map_err(|e| ErreurStockage::Corrompu {
+                    table: "configs".to_owned(),
+                    cle: cle.value().to_string(),
+                    raison: e.to_string(),
+                })?;
+            ids.push(id_eq);
         }
         ids.sort();
         Ok(ids)
@@ -870,21 +902,38 @@ impl Magasin {
                     raison: e.to_string(),
                 })?;
 
+        let mut index_journal_attendu: u64 = 1;
         let iter = table_journal.iter().map_err(|e| ErreurStockage::Corrompu {
             table: "journal".to_owned(),
-            cle: "journal".to_owned(),
+            cle: index_journal_attendu.to_string(),
             raison: e.to_string(),
         })?;
 
         let mut etat = crate::format::EtatApplique::vide();
+        let mut suivi_map: HashMap<IdEquipement, SuiviEquipement> = HashMap::new();
+        let mut versions_attendues: BTreeMap<(String, u64), Vec<u8>> = BTreeMap::new();
+        let intervalle = self.options.intervalle_instantanes.max(1);
 
         for ligne in iter {
             let (cle, octets) = ligne.map_err(|e| ErreurStockage::Corrompu {
                 table: "journal".to_owned(),
-                cle: "ligne".to_owned(),
+                cle: index_journal_attendu.to_string(),
                 raison: e.to_string(),
             })?;
-            let entree = crate::format::decoder_entree(octets.value(), schemas)?;
+            index_journal_attendu = cle.value().saturating_add(1);
+            let entree =
+                crate::format::decoder_entree(octets.value(), schemas).map_err(|e| match e {
+                    ErreurStockage::Corrompu {
+                        table,
+                        cle: c,
+                        raison,
+                    } if c == "entree" => ErreurStockage::Corrompu {
+                        table,
+                        cle: cle.value().to_string(),
+                        raison,
+                    },
+                    autre => autre,
+                })?;
             if entree.index != cle.value() {
                 return Err(ErreurStockage::Corrompu {
                     table: "journal".to_owned(),
@@ -897,6 +946,86 @@ impl Magasin {
                 });
             }
             etat.appliquer(&entree, schemas)?;
+
+            let mut equipements_touches = std::collections::BTreeSet::new();
+            for ch in &entree.commit.changements {
+                equipements_touches.insert(ch.equipement().clone());
+            }
+
+            for eq in equipements_touches {
+                let suivi = suivi_map.entry(eq.clone()).or_insert(SuiviEquipement {
+                    a_config: false,
+                    zeros_consecutifs: 0,
+                    est_premier: true,
+                });
+                let avait_config = suivi.a_config;
+                let mut retiree_puis_recreee = false;
+                let mut modifie_config = false;
+                let mut retire_config = false;
+
+                for ch in &entree.commit.changements {
+                    if ch.equipement() == &eq {
+                        match ch {
+                            ChangementEnregistre::Fiche { fiche, .. } => {
+                                if fiche.is_none() {
+                                    retire_config = true;
+                                    modifie_config = false;
+                                }
+                            }
+                            ChangementEnregistre::Config { .. } => {
+                                if retire_config && avait_config {
+                                    retiree_puis_recreee = true;
+                                }
+                                modifie_config = true;
+                                retire_config = false;
+                            }
+                        }
+                    }
+                }
+
+                if modifie_config {
+                    let est_instantane = retiree_puis_recreee
+                        || suivi.est_premier
+                        || suivi.zeros_consecutifs >= intervalle.saturating_sub(1);
+                    if est_instantane {
+                        suivi.est_premier = false;
+                        suivi.zeros_consecutifs = 0;
+                        suivi.a_config = true;
+                        let config_rejouee =
+                            etat.configs()
+                                .get(&eq)
+                                .ok_or_else(|| ErreurStockage::Corrompu {
+                                    table: "configs".to_owned(),
+                                    cle: eq.to_string(),
+                                    raison: "config absente après rejeu".to_owned(),
+                                })?;
+                        let octets_cfg = crate::format::encoder_config(
+                            config_rejouee.version,
+                            config_rejouee.empreinte_schema,
+                            &config_rejouee.arbre,
+                        )?;
+                        let mut val = Vec::with_capacity(1 + octets_cfg.len());
+                        val.push(1u8);
+                        val.extend_from_slice(&octets_cfg);
+                        versions_attendues.insert((eq.to_string(), entree.index), val);
+                    } else {
+                        suivi.est_premier = false;
+                        suivi.zeros_consecutifs += 1;
+                        suivi.a_config = true;
+                        versions_attendues.insert((eq.to_string(), entree.index), vec![0u8]);
+                    }
+                } else if retire_config {
+                    suivi.a_config = false;
+                    let balise = if avait_config { 2u8 } else { 3u8 };
+                    if balise == 2 {
+                        suivi.est_premier = true;
+                        suivi.zeros_consecutifs = 0;
+                    }
+                    versions_attendues.insert((eq.to_string(), entree.index), vec![balise]);
+                } else {
+                    versions_attendues.insert((eq.to_string(), entree.index), vec![3u8]);
+                }
+            }
         }
 
         let dernier_commit = vue.dernier_commit()?;
@@ -938,18 +1067,20 @@ impl Magasin {
                     cle: "configs".to_owned(),
                     raison: e.to_string(),
                 })?;
+        let mut der_cle_cfg = String::from("(debut)");
         let iter_configs = table_configs.iter().map_err(|e| ErreurStockage::Corrompu {
             table: "configs".to_owned(),
-            cle: "configs".to_owned(),
+            cle: der_cle_cfg.clone(),
             raison: e.to_string(),
         })?;
         let mut configs_stockees_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for ligne in iter_configs {
             let (cle, val) = ligne.map_err(|e| ErreurStockage::Corrompu {
                 table: "configs".to_owned(),
-                cle: "configs".to_owned(),
+                cle: der_cle_cfg.clone(),
                 raison: e.to_string(),
             })?;
+            der_cle_cfg = cle.value().to_string();
             configs_stockees_map.insert(cle.value().to_string(), val.value().to_vec());
         }
 
@@ -999,6 +1130,67 @@ impl Magasin {
             }
         }
 
+        let table_versions =
+            vue.rx
+                .open_table(TABLE_VERSIONS)
+                .map_err(|e| ErreurStockage::Corrompu {
+                    table: "versions".to_owned(),
+                    cle: "versions".to_owned(),
+                    raison: e.to_string(),
+                })?;
+        let mut der_cle_ver = String::from("(debut)");
+        let iter_versions = table_versions
+            .iter()
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "versions".to_owned(),
+                cle: der_cle_ver.clone(),
+                raison: e.to_string(),
+            })?;
+        let mut versions_stockees_map: BTreeMap<(String, u64), Vec<u8>> = BTreeMap::new();
+        for ligne in iter_versions {
+            let (cle_guard, val) = ligne.map_err(|e| ErreurStockage::Corrompu {
+                table: "versions".to_owned(),
+                cle: der_cle_ver.clone(),
+                raison: e.to_string(),
+            })?;
+            let (eq_str, num) = cle_guard.value();
+            der_cle_ver = format!("({eq_str}, {num})");
+            versions_stockees_map.insert((eq_str.to_string(), num), val.value().to_vec());
+        }
+
+        if versions_stockees_map.len() != versions_attendues.len() {
+            return Err(ErreurStockage::Corrompu {
+                table: "versions".to_owned(),
+                cle: "taille".to_owned(),
+                raison: format!(
+                    "nombre de lignes dans versions ({}) différent du rejeu ({})",
+                    versions_stockees_map.len(),
+                    versions_attendues.len()
+                ),
+            });
+        }
+
+        for (cle, val_attendue) in &versions_attendues {
+            let val_stockee =
+                versions_stockees_map
+                    .get(cle)
+                    .ok_or_else(|| ErreurStockage::Corrompu {
+                        table: "versions".to_owned(),
+                        cle: format!("({}, {})", cle.0, cle.1),
+                        raison: format!(
+                            "ligne ({}, {}) absente de la table versions",
+                            cle.0, cle.1
+                        ),
+                    })?;
+            if val_stockee != val_attendue {
+                return Err(ErreurStockage::Corrompu {
+                    table: "versions".to_owned(),
+                    cle: format!("({}, {})", cle.0, cle.1),
+                    raison: "contenu de la table versions différent du rejeu".to_owned(),
+                });
+            }
+        }
+
         Ok(())
     }
 }
@@ -1026,12 +1218,12 @@ pub struct TransactionEcriture<'a> {
     magasin: &'a Magasin,
     _garde: GardeEcrivain<'a>,
     numero: NumeroCommit,
-    changements: Vec<ChangementEquipement>,
+    changements: Vec<ChangementEnregistre>,
     fiches_modifiees: BTreeMap<IdEquipement, Option<Vec<u8>>>,
     configs_modifiees: BTreeMap<IdEquipement, Option<ConfigStockee>>,
     fiches_initiales: HashMap<IdEquipement, Option<Vec<u8>>>,
-    configs_initiales: HashMap<IdEquipement, Option<ConfigStockee>>,
-    abandonnee: bool,
+    configs_retirees: std::collections::BTreeSet<IdEquipement>,
+    configs_retirees_puis_recreees: std::collections::BTreeSet<IdEquipement>,
 }
 
 impl TransactionEcriture<'_> {
@@ -1061,20 +1253,45 @@ impl TransactionEcriture<'_> {
     /// # Ok(()) }
     /// ```
     pub fn ajouter(&mut self, changement: ChangementEquipement) -> Result<(), ErreurStockage> {
-        if self.abandonnee {
-            return Err(ErreurStockage::Moteur {
-                message: "transaction d'écriture déjà abandonnée".to_owned(),
-            });
-        }
-
-        match &changement {
+        match changement {
             ChangementEquipement::Fiche { equipement, fiche } => {
-                self.fiches_modifiees
-                    .insert(equipement.clone(), fiche.clone());
                 if fiche.is_none() {
+                    let avait_config = match self.configs_modifiees.get(&equipement) {
+                        Some(c_opt) => c_opt.is_some(),
+                        None => {
+                            let rx = self.magasin.db.begin_read().map_err(|e| {
+                                ErreurStockage::Moteur {
+                                    message: format!(
+                                        "lecture vérification config {equipement} : {e}"
+                                    ),
+                                }
+                            })?;
+                            let table = rx.open_table(TABLE_CONFIGS).map_err(|e| {
+                                ErreurStockage::Corrompu {
+                                    table: "configs".to_owned(),
+                                    cle: equipement.to_string(),
+                                    raison: e.to_string(),
+                                }
+                            })?;
+                            table
+                                .get(equipement.as_str())
+                                .map_err(|e| ErreurStockage::Corrompu {
+                                    table: "configs".to_owned(),
+                                    cle: equipement.to_string(),
+                                    raison: e.to_string(),
+                                })?
+                                .is_some()
+                        }
+                    };
+                    if avait_config {
+                        self.configs_retirees.insert(equipement.clone());
+                    }
                     self.configs_modifiees.insert(equipement.clone(), None);
                 }
-                self.changements.push(changement);
+                self.fiches_modifiees
+                    .insert(equipement.clone(), fiche.clone());
+                self.changements
+                    .push(ChangementEnregistre::Fiche { equipement, fiche });
                 Ok(())
             }
             ChangementEquipement::Config {
@@ -1082,15 +1299,15 @@ impl TransactionEcriture<'_> {
                 base,
                 difference,
             } => {
-                let a_fiche = if let Some(f_opt) = self.fiches_modifiees.get(equipement) {
+                let a_fiche = if let Some(f_opt) = self.fiches_modifiees.get(&equipement) {
                     f_opt.is_some()
                 } else {
-                    if !self.fiches_initiales.contains_key(equipement) {
-                        let f = self.magasin.lire_fiche(equipement)?;
+                    if !self.fiches_initiales.contains_key(&equipement) {
+                        let f = self.magasin.lire_fiche(&equipement)?;
                         self.fiches_initiales.insert(equipement.clone(), f);
                     }
                     self.fiches_initiales
-                        .get(equipement)
+                        .get(&equipement)
                         .and_then(|f| f.as_ref())
                         .is_some()
                 };
@@ -1101,19 +1318,17 @@ impl TransactionEcriture<'_> {
                     });
                 }
 
-                let config_actuelle = if let Some(c_opt) = self.configs_modifiees.get(equipement) {
+                let config_actuelle = if let Some(c_opt) = self.configs_modifiees.get(&equipement) {
                     c_opt.clone()
                 } else {
-                    let c = self.magasin.lire_config(equipement, difference.schema())?;
-                    self.configs_initiales.insert(equipement.clone(), c.clone());
-                    c
+                    self.magasin.lire_config(&equipement, difference.schema())?
                 };
 
                 let version_actuelle = config_actuelle.as_ref().map(|c| c.version);
-                if *base != version_actuelle {
+                if base != version_actuelle {
                     return Err(ErreurStockage::BaseObsolete {
                         equipement: equipement.clone(),
-                        attendue: *base,
+                        attendue: base,
                         actuelle: version_actuelle,
                     });
                 }
@@ -1128,7 +1343,7 @@ impl TransactionEcriture<'_> {
                             });
                         }
                         if !difference.est_vide() {
-                            nos_data::diff::appliquer(&mut c.arbre, difference)
+                            nos_data::diff::appliquer(&mut c.arbre, &difference)
                                 .map_err(ErreurStockage::Donnees)?;
                         }
                         c.version = self.numero;
@@ -1137,7 +1352,7 @@ impl TransactionEcriture<'_> {
                     None => {
                         let mut arbre = ArbreDonnees::nouveau(difference.schema().clone());
                         if !difference.est_vide() {
-                            nos_data::diff::appliquer(&mut arbre, difference)
+                            nos_data::diff::appliquer(&mut arbre, &difference)
                                 .map_err(ErreurStockage::Donnees)?;
                         }
                         ConfigStockee {
@@ -1148,9 +1363,20 @@ impl TransactionEcriture<'_> {
                     }
                 };
 
+                if self.configs_retirees.contains(&equipement) {
+                    self.configs_retirees_puis_recreees
+                        .insert(equipement.clone());
+                }
+
                 self.configs_modifiees
                     .insert(equipement.clone(), Some(nouvelle_config));
-                self.changements.push(changement);
+                let empreinte = difference.empreinte_schema();
+                self.changements.push(ChangementEnregistre::Config {
+                    equipement,
+                    base,
+                    empreinte_schema: empreinte,
+                    difference,
+                });
                 Ok(())
             }
         }
@@ -1167,16 +1393,11 @@ impl TransactionEcriture<'_> {
     /// # Ok(()) }
     /// ```
     pub fn valider(
-        mut self,
+        self,
         auteur: String,
         message: String,
         horodatage: Horodatage,
     ) -> Result<NumeroCommit, ErreurStockage> {
-        if self.abandonnee {
-            return Err(ErreurStockage::Moteur {
-                message: "transaction d'écriture déjà abandonnée".to_owned(),
-            });
-        }
         if auteur.is_empty() {
             return Err(ErreurStockage::IdentifiantInvalide {
                 valeur: auteur,
@@ -1184,33 +1405,11 @@ impl TransactionEcriture<'_> {
             });
         }
 
-        let mut changements_enregistres = Vec::with_capacity(self.changements.len());
-        for ch in self.changements {
-            match ch {
-                ChangementEquipement::Fiche { equipement, fiche } => {
-                    changements_enregistres.push(ChangementEnregistre::Fiche { equipement, fiche });
-                }
-                ChangementEquipement::Config {
-                    equipement,
-                    base,
-                    difference,
-                } => {
-                    let empreinte = difference.empreinte_schema();
-                    changements_enregistres.push(ChangementEnregistre::Config {
-                        equipement,
-                        base,
-                        empreinte_schema: empreinte,
-                        difference,
-                    });
-                }
-            }
-        }
-
         let commit = CommitEnregistre {
             auteur,
             message,
             horodatage,
-            changements: changements_enregistres,
+            changements: self.changements,
         };
 
         let entree = EntreeJournal {
@@ -1229,42 +1428,69 @@ impl TransactionEcriture<'_> {
                 message: format!("impossible d'ouvrir la transaction d'écriture : {e}"),
             })?;
 
+        let convertir_erreur_insert =
+            |magasin: &Magasin, e: redb::StorageError, operation: &str| -> ErreurStockage {
+                magasin.a_rouvrir.store(true, Ordering::SeqCst);
+                let msg = format!("{operation} : {e}");
+                if est_disque_plein_storage(&e) {
+                    ErreurStockage::EspaceInsuffisant { message: msg }
+                } else {
+                    ErreurStockage::Moteur { message: msg }
+                }
+            };
+
+        let convertir_erreur_table =
+            |magasin: &Magasin, e: redb::TableError, operation: &str| -> ErreurStockage {
+                magasin.a_rouvrir.store(true, Ordering::SeqCst);
+                let msg = format!("{operation} : {e}");
+                if let redb::TableError::Storage(storage) = &e
+                    && est_disque_plein_storage(storage)
+                {
+                    return ErreurStockage::EspaceInsuffisant { message: msg };
+                }
+                ErreurStockage::Moteur { message: msg }
+            };
+
         {
-            let mut table_journal =
-                write_tx
-                    .open_table(TABLE_JOURNAL)
-                    .map_err(|e| ErreurStockage::Moteur {
-                        message: format!("accès table journal : {e}"),
-                    })?;
+            let mut table_journal = write_tx
+                .open_table(TABLE_JOURNAL)
+                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table journal"))?;
             table_journal
                 .insert(self.numero.0, octets_entree.as_slice())
-                .map_err(|e| ErreurStockage::Moteur {
-                    message: format!("écriture journal {}: {e}", self.numero.0),
+                .map_err(|e| {
+                    convertir_erreur_insert(
+                        self.magasin,
+                        e,
+                        &format!("écriture journal {}", self.numero.0),
+                    )
                 })?;
         }
 
         {
-            let mut table_fiches =
-                write_tx
-                    .open_table(TABLE_FICHES)
-                    .map_err(|e| ErreurStockage::Moteur {
-                        message: format!("accès table fiches : {e}"),
-                    })?;
+            let mut table_fiches = write_tx
+                .open_table(TABLE_FICHES)
+                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table fiches"))?;
             for (eq, fiche_opt) in &self.fiches_modifiees {
                 match fiche_opt {
                     Some(octets) => {
                         table_fiches
                             .insert(eq.as_str(), octets.as_slice())
-                            .map_err(|e| ErreurStockage::Moteur {
-                                message: format!("insertion fiche {eq} : {e}"),
+                            .map_err(|e| {
+                                convertir_erreur_insert(
+                                    self.magasin,
+                                    e,
+                                    &format!("insertion fiche {eq}"),
+                                )
                             })?;
                     }
                     None => {
-                        table_fiches
-                            .remove(eq.as_str())
-                            .map_err(|e| ErreurStockage::Moteur {
-                                message: format!("suppression fiche {eq} : {e}"),
-                            })?;
+                        table_fiches.remove(eq.as_str()).map_err(|e| {
+                            convertir_erreur_insert(
+                                self.magasin,
+                                e,
+                                &format!("suppression fiche {eq}"),
+                            )
+                        })?;
                     }
                 }
             }
@@ -1272,12 +1498,9 @@ impl TransactionEcriture<'_> {
 
         let mut octets_configs_ecrites: HashMap<IdEquipement, Vec<u8>> = HashMap::new();
         {
-            let mut table_configs =
-                write_tx
-                    .open_table(TABLE_CONFIGS)
-                    .map_err(|e| ErreurStockage::Moteur {
-                        message: format!("accès table configs : {e}"),
-                    })?;
+            let mut table_configs = write_tx
+                .open_table(TABLE_CONFIGS)
+                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table configs"))?;
             for (eq, config_opt) in &self.configs_modifiees {
                 match config_opt {
                     Some(config) => {
@@ -1288,17 +1511,23 @@ impl TransactionEcriture<'_> {
                         )?;
                         table_configs
                             .insert(eq.as_str(), octets.as_slice())
-                            .map_err(|e| ErreurStockage::Moteur {
-                                message: format!("insertion config {eq} : {e}"),
+                            .map_err(|e| {
+                                convertir_erreur_insert(
+                                    self.magasin,
+                                    e,
+                                    &format!("insertion config {eq}"),
+                                )
                             })?;
                         octets_configs_ecrites.insert(eq.clone(), octets);
                     }
                     None => {
-                        table_configs
-                            .remove(eq.as_str())
-                            .map_err(|e| ErreurStockage::Moteur {
-                                message: format!("suppression config {eq} : {e}"),
-                            })?;
+                        table_configs.remove(eq.as_str()).map_err(|e| {
+                            convertir_erreur_insert(
+                                self.magasin,
+                                e,
+                                &format!("suppression config {eq}"),
+                            )
+                        })?;
                     }
                 }
             }
@@ -1315,54 +1544,81 @@ impl TransactionEcriture<'_> {
         let intervalle = self.magasin.options.intervalle_instantanes.max(1);
 
         {
-            let mut table_versions =
-                write_tx
-                    .open_table(TABLE_VERSIONS)
-                    .map_err(|e| ErreurStockage::Moteur {
-                        message: format!("accès table versions : {e}"),
-                    })?;
+            let mut table_versions = write_tx
+                .open_table(TABLE_VERSIONS)
+                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table versions"))?;
 
             for eq in equipements_touches.keys() {
                 let range = table_versions
                     .range((eq.as_str(), 0)..=(eq.as_str(), self.numero.0.saturating_sub(1)))
-                    .map_err(|e| ErreurStockage::Moteur {
-                        message: format!("parcours versions antérieures {eq} : {e}"),
+                    .map_err(|e| {
+                        convertir_erreur_insert(
+                            self.magasin,
+                            e,
+                            &format!("parcours versions antérieures {eq}"),
+                        )
                     })?;
 
-                let mut versions_anterieures = Vec::new();
-                for r in range {
-                    let (cle_guard, val) = r.map_err(|e| ErreurStockage::Moteur {
-                        message: format!("lecture version {eq} : {e}"),
+                let mut zeros_consecutifs = 0u32;
+                let mut est_premier = true;
+                let mut avait_config = false;
+
+                for r in range.rev() {
+                    let (cle_guard, val) = r.map_err(|e| {
+                        convertir_erreur_insert(self.magasin, e, &format!("lecture version {eq}"))
                     })?;
                     let (_, num) = cle_guard.value();
                     let octets = val.value();
-                    let balise = if octets.is_empty() { 0u8 } else { octets[0] };
-                    versions_anterieures.push((num, balise));
-                }
+                    let balise = if octets.is_empty() {
+                        return Err(ErreurStockage::Corrompu {
+                            table: "versions".to_owned(),
+                            cle: format!("({}, {})", eq, num),
+                            raison: "enregistrement de version vide".to_owned(),
+                        });
+                    } else {
+                        octets[0]
+                    };
 
-                if let Some(Some(_)) = self.configs_modifiees.get(eq) {
-                    let mut zeros_consecutifs = 0u32;
-                    let mut est_premier = true;
-                    for (_, b) in versions_anterieures.iter().rev() {
-                        if *b == 3 {
-                            continue;
-                        }
-                        if *b == 2 {
-                            est_premier = true;
-                            break;
-                        }
-                        if *b == 1 {
-                            est_premier = false;
-                            break;
-                        }
-                        if *b == 0 {
+                    match balise {
+                        0 => {
                             est_premier = false;
                             zeros_consecutifs = zeros_consecutifs.saturating_add(1);
                         }
+                        1 => {
+                            est_premier = false;
+                            avait_config = true;
+                            break;
+                        }
+                        2 => {
+                            est_premier = true;
+                            avait_config = false;
+                            break;
+                        }
+                        3 => {
+                            // Fiche seule : ne compte pas
+                        }
+                        inconnue => {
+                            return Err(ErreurStockage::Corrompu {
+                                table: "versions".to_owned(),
+                                cle: format!("({}, {})", eq, num),
+                                raison: format!(
+                                    "balise inconnue {} dans la table versions",
+                                    inconnue
+                                ),
+                            });
+                        }
                     }
+                }
 
-                    let est_instantane =
-                        est_premier || zeros_consecutifs >= intervalle.saturating_sub(1);
+                if zeros_consecutifs > 0 && !avait_config {
+                    avait_config = true;
+                }
+
+                if let Some(Some(_)) = self.configs_modifiees.get(eq) {
+                    let force_instantane = self.configs_retirees_puis_recreees.contains(eq);
+                    let est_instantane = force_instantane
+                        || est_premier
+                        || zeros_consecutifs >= intervalle.saturating_sub(1);
 
                     let octets_cfg = octets_configs_ecrites
                         .get(eq)
@@ -1379,56 +1635,59 @@ impl TransactionEcriture<'_> {
 
                     table_versions
                         .insert((eq.as_str(), self.numero.0), donnee.as_slice())
-                        .map_err(|e| ErreurStockage::Moteur {
-                            message: format!("insertion version {eq} : {e}"),
+                        .map_err(|e| {
+                            convertir_erreur_insert(
+                                self.magasin,
+                                e,
+                                &format!("insertion version {eq}"),
+                            )
                         })?;
                 } else if let Some(None) = self.configs_modifiees.get(eq) {
-                    let avait_config = versions_anterieures
-                        .iter()
-                        .rev()
-                        .find(|(_, b)| *b != 3)
-                        .map(|(_, b)| *b == 0 || *b == 1)
-                        .unwrap_or(false);
-
                     let balise = if avait_config { 2u8 } else { 3u8 };
                     table_versions
                         .insert((eq.as_str(), self.numero.0), &[balise][..])
-                        .map_err(|e| ErreurStockage::Moteur {
-                            message: format!("insertion version retrait {eq} : {e}"),
+                        .map_err(|e| {
+                            convertir_erreur_insert(
+                                self.magasin,
+                                e,
+                                &format!("insertion version retrait {eq}"),
+                            )
                         })?;
                 } else {
                     table_versions
                         .insert((eq.as_str(), self.numero.0), &[3u8][..])
-                        .map_err(|e| ErreurStockage::Moteur {
-                            message: format!("insertion version fiche {eq} : {e}"),
+                        .map_err(|e| {
+                            convertir_erreur_insert(
+                                self.magasin,
+                                e,
+                                &format!("insertion version fiche {eq}"),
+                            )
                         })?;
                 }
             }
         }
 
         {
-            let mut table_meta =
-                write_tx
-                    .open_table(TABLE_META)
-                    .map_err(|e| ErreurStockage::Moteur {
-                        message: format!("accès table meta : {e}"),
-                    })?;
+            let mut table_meta = write_tx
+                .open_table(TABLE_META)
+                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table meta"))?;
             table_meta
-                .insert("dernier_index", &self.numero.0.to_be_bytes()[..])
-                .map_err(|e| ErreurStockage::Moteur {
-                    message: format!("mise à jour dernier_index : {e}"),
+                .insert("dernier_index", &self.numero.0.to_le_bytes()[..])
+                .map_err(|e| {
+                    convertir_erreur_insert(self.magasin, e, "mise à jour dernier_index")
                 })?;
         }
 
         match write_tx.commit() {
-            Ok(()) => {
-                self.abandonnee = true;
-                Ok(self.numero)
-            }
+            Ok(()) => Ok(self.numero),
             Err(e) => {
                 self.magasin.a_rouvrir.store(true, Ordering::SeqCst);
+                let plein = match &e {
+                    redb::CommitError::Storage(storage) => est_disque_plein_storage(storage),
+                    _ => false,
+                };
                 let msg = e.to_string();
-                if msg.contains("No space") || msg.contains("space") {
+                if plein || msg.contains("No space") || msg.contains("space") {
                     Err(ErreurStockage::EspaceInsuffisant { message: msg })
                 } else {
                     Err(ErreurStockage::Moteur { message: msg })
@@ -1445,9 +1704,7 @@ impl TransactionEcriture<'_> {
     /// tx.abandonner();
     /// # }
     /// ```
-    pub fn abandonner(mut self) {
-        self.abandonnee = true;
-    }
+    pub fn abandonner(self) {}
 }
 
 /// Vue figée de l'état du magasin (instantané `redb`).
@@ -1560,19 +1817,26 @@ impl Instantane<'_> {
                     cle: "fiches".to_owned(),
                     raison: e.to_string(),
                 })?;
+        let mut der_cle = String::from("(debut)");
         let iter = table_fiches.iter().map_err(|e| ErreurStockage::Corrompu {
             table: "fiches".to_owned(),
-            cle: "fiches".to_owned(),
+            cle: der_cle.clone(),
             raison: e.to_string(),
         })?;
         let mut fiches = Vec::new();
         for ligne in iter {
             let (cle, val) = ligne.map_err(|e| ErreurStockage::Corrompu {
                 table: "fiches".to_owned(),
-                cle: "fiche".to_owned(),
+                cle: der_cle.clone(),
                 raison: e.to_string(),
             })?;
-            let id_eq = IdEquipement::nouveau(cle.value())?;
+            der_cle = cle.value().to_string();
+            let id_eq =
+                IdEquipement::nouveau(cle.value()).map_err(|e| ErreurStockage::Corrompu {
+                    table: "fiches".to_owned(),
+                    cle: cle.value().to_string(),
+                    raison: e.to_string(),
+                })?;
             fiches.push((id_eq, val.value().to_vec()));
         }
         fiches.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1615,7 +1879,7 @@ impl Instantane<'_> {
                         raison: format!("taille invalide {} octets pour dernier_index", b.len()),
                     });
                 }
-                let idx = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+                let idx = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
                 if idx == 0 {
                     Ok(None)
                 } else {
@@ -1958,7 +2222,7 @@ mod tests {
             let tx = db.begin_write().expect("tx");
             {
                 let mut meta = tx.open_table(TABLE_META).expect("meta");
-                meta.insert("version_format", &99u16.to_be_bytes()[..])
+                meta.insert("version_format", &99u16.to_le_bytes()[..])
                     .expect("insert");
             }
             tx.commit().expect("commit");
@@ -2326,7 +2590,7 @@ mod tests {
             let wtx = m.db.begin_write().unwrap();
             {
                 let mut meta = wtx.open_table(TABLE_META).unwrap();
-                meta.insert("dernier_index", &42u64.to_be_bytes()[..])
+                meta.insert("dernier_index", &42u64.to_le_bytes()[..])
                     .unwrap();
             }
             wtx.commit().unwrap();
@@ -2339,7 +2603,7 @@ mod tests {
             let wtx = m.db.begin_write().unwrap();
             {
                 let mut meta = wtx.open_table(TABLE_META).unwrap();
-                meta.insert("dernier_index", &1u64.to_be_bytes()[..])
+                meta.insert("dernier_index", &1u64.to_le_bytes()[..])
                     .unwrap();
                 let mut fiches = wtx.open_table(TABLE_FICHES).unwrap();
                 fiches.remove("r1").unwrap();
@@ -2358,7 +2622,7 @@ mod tests {
             let wtx = m.db.begin_write().unwrap();
             {
                 let mut meta = wtx.open_table(TABLE_META).unwrap();
-                meta.insert("dernier_index", &0u64.to_be_bytes()[..])
+                meta.insert("dernier_index", &0u64.to_le_bytes()[..])
                     .unwrap();
             }
             wtx.commit().unwrap();
@@ -2378,5 +2642,311 @@ mod tests {
         let vue2 = m.lecture().unwrap();
         let err = vue2.dernier_commit().unwrap_err();
         assert!(matches!(err, ErreurStockage::Corrompu { .. }));
+    }
+
+    #[test]
+    fn test_meta_petits_boutistes() {
+        let dir = std::env::temp_dir();
+        let p = dir.join(format!("test_meta_le_{}.nos", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+
+        {
+            let m = Magasin::ouvrir(&p, OptionsMagasin::default()).unwrap();
+            let mut tx = m.ecriture().unwrap();
+            tx.ajouter(ChangementEquipement::Fiche {
+                equipement: IdEquipement::nouveau("r1").unwrap(),
+                fiche: Some(b"f".to_vec()),
+            })
+            .unwrap();
+            tx.valider("alice".to_owned(), "c1".to_owned(), Horodatage(1))
+                .unwrap();
+
+            // Vérification directe des octets dans redb : tout doit être en petit-boutiste
+            let rx = m.db.begin_read().unwrap();
+            let table = rx.open_table(TABLE_META).unwrap();
+            let vf_octets = table
+                .get("version_format")
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec();
+            assert_eq!(vf_octets, VERSION_FORMAT.to_le_bytes().to_vec());
+            let di_octets = table
+                .get("dernier_index")
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec();
+            assert_eq!(di_octets, 1u64.to_le_bytes().to_vec());
+        }
+
+        // Si version_format est écrite en gros-boutiste [0, 1] au lieu de [1, 0],
+        // from_le_bytes donne 256, ce qui doit échouer avec FormatInconnu { trouvee: 256, attendue: 1 }
+        {
+            let db = redb::Database::open(&p).unwrap();
+            let wtx = db.begin_write().unwrap();
+            {
+                let mut meta = wtx.open_table(TABLE_META).unwrap();
+                meta.insert("version_format", &1u16.to_be_bytes()[..])
+                    .unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+
+        let err = Magasin::ouvrir(&p, OptionsMagasin::default()).unwrap_err();
+        assert!(matches!(
+            err,
+            ErreurStockage::FormatInconnu {
+                trouvee: 256,
+                attendue: 1
+            }
+        ));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn test_retrait_puis_recreation_meme_commit_force_instantane() {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+        let yang = r#"module test-inst {
+            yang-version 1.1;
+            namespace "urn:test:inst";
+            prefix ti;
+            container c {
+                presence "oui";
+                leaf val { type string; }
+            }
+        }"#;
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let m = Magasin::en_memoire().unwrap();
+        let eq = IdEquipement::nouveau("pe1").unwrap();
+
+        // Commit 1: Fiche Some et Config
+        let chem_c = nos_data::chemin::CheminDonnees::analyser("/test-inst:c").unwrap();
+        let mut arbre = ArbreDonnees::nouveau(ctx.clone());
+        arbre.creer(&chem_c).unwrap();
+        let diff1 = nos_data::diff::diff(&ArbreDonnees::nouveau(ctx.clone()), &arbre).unwrap();
+
+        let mut tx1 = m.ecriture().unwrap();
+        tx1.ajouter(ChangementEquipement::Fiche {
+            equipement: eq.clone(),
+            fiche: Some(b"fiche1".to_vec()),
+        })
+        .unwrap();
+        tx1.ajouter(ChangementEquipement::Config {
+            equipement: eq.clone(),
+            base: None,
+            difference: diff1.clone(),
+        })
+        .unwrap();
+        tx1.valider("alice".to_owned(), "c1".to_owned(), Horodatage(1))
+            .unwrap();
+
+        // Commit 2: Fiche None, Fiche Some, Config base None
+        let mut tx2 = m.ecriture().unwrap();
+        tx2.ajouter(ChangementEquipement::Fiche {
+            equipement: eq.clone(),
+            fiche: None,
+        })
+        .unwrap();
+        tx2.ajouter(ChangementEquipement::Fiche {
+            equipement: eq.clone(),
+            fiche: Some(b"fiche2".to_vec()),
+        })
+        .unwrap();
+        tx2.ajouter(ChangementEquipement::Config {
+            equipement: eq.clone(),
+            base: None,
+            difference: diff1,
+        })
+        .unwrap();
+        let num2 = tx2
+            .valider("alice".to_owned(), "migration".to_owned(), Horodatage(2))
+            .unwrap();
+        assert_eq!(num2, NumeroCommit(2));
+
+        // Vérification dans table_versions : doit être balise 1 (instantané)
+        let rx = m.db.begin_read().unwrap();
+        let table_ver = rx.open_table(TABLE_VERSIONS).unwrap();
+        let octets = table_ver
+            .get((eq.as_str(), 2))
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        assert_eq!(octets[0], 1u8); // Balise 1 : instantané forcé
+    }
+
+    #[test]
+    fn test_reconstruction_detecte_corruption_versions() {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+        let yang = r#"module test-rec {
+            yang-version 1.1;
+            namespace "urn:test:rec";
+            prefix tr;
+            leaf dummy { type string; }
+        }"#;
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let m = Magasin::en_memoire().unwrap();
+        let eq = IdEquipement::nouveau("r1").unwrap();
+        let mut tx = m.ecriture().unwrap();
+        tx.ajouter(ChangementEquipement::Fiche {
+            equipement: eq.clone(),
+            fiche: Some(b"f1".to_vec()),
+        })
+        .unwrap();
+        tx.valider("alice".to_owned(), "c1".to_owned(), Horodatage(1))
+            .unwrap();
+
+        // Reconstruction normale : Ok
+        m.reconstruire_depuis_journal(&ctx).unwrap();
+
+        // Altération directe de table_versions
+        {
+            let wtx = m.db.begin_write().unwrap();
+            {
+                let mut table_ver = wtx.open_table(TABLE_VERSIONS).unwrap();
+                table_ver.remove((eq.as_str(), 1)).unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+
+        let err = m.reconstruire_depuis_journal(&ctx).unwrap_err();
+        match err {
+            ErreurStockage::Corrompu { table, .. } => {
+                assert_eq!(table, "versions");
+            }
+            autre => panic!("attendu Corrompu versions, reçu : {autre:?}"),
+        }
+    }
+
+    #[test]
+    fn test_id_equipement_invalide_sur_disque_donne_corrompu() {
+        let m = Magasin::en_memoire().unwrap();
+        {
+            let wtx = m.db.begin_write().unwrap();
+            {
+                let mut fiches = wtx.open_table(TABLE_FICHES).unwrap();
+                fiches.insert("bad/eq", b"val".as_slice()).unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+
+        let err = m.lecture().unwrap().fiches().unwrap_err();
+        match err {
+            ErreurStockage::Corrompu { table, cle, .. } => {
+                assert_eq!(table, "fiches");
+                assert_eq!(cle, "bad/eq");
+            }
+            autre => panic!("attendu Corrompu fiches, reçu : {autre:?}"),
+        }
+
+        {
+            let wtx = m.db.begin_write().unwrap();
+            {
+                let mut configs = wtx.open_table(TABLE_CONFIGS).unwrap();
+                configs.insert("bad/eq", b"val".as_slice()).unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+
+        let err2 = m.equipements().unwrap_err();
+        match err2 {
+            ErreurStockage::Corrompu { table, cle, .. } => {
+                assert_eq!(table, "configs");
+                assert_eq!(cle, "bad/eq");
+            }
+            autre => panic!("attendu Corrompu configs, reçu : {autre:?}"),
+        }
+    }
+
+    #[test]
+    fn test_erreurs_cles_reelles_et_chemins() {
+        let dir = std::env::temp_dir();
+        let p = dir.join(format!("test_err_cle_{}.nos", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+
+        {
+            let m = Magasin::ouvrir(&p, OptionsMagasin::default()).unwrap();
+            let mut tx = m.ecriture().unwrap();
+            tx.ajouter(ChangementEquipement::Fiche {
+                equipement: IdEquipement::nouveau("r1").unwrap(),
+                fiche: Some(b"f1".to_vec()),
+            })
+            .unwrap();
+            tx.valider("alice".to_owned(), "c1".to_owned(), Horodatage(1))
+                .unwrap();
+
+            // Altération de l'entrée 1 dans le journal
+            {
+                let wtx = m.db.begin_write().unwrap();
+                {
+                    let mut journal = wtx.open_table(TABLE_JOURNAL).unwrap();
+                    let val = journal.get(1).unwrap().unwrap().value().to_vec();
+                    let mut bad = val;
+                    let last = bad.len() - 1;
+                    bad[last] ^= 0xFF;
+                    journal.insert(1, bad.as_slice()).unwrap();
+                }
+                wtx.commit().unwrap();
+            }
+
+            struct SchemaVide;
+            impl FournisseurSchemas for SchemaVide {
+                fn schema(&self, _emp: EmpreinteSchema) -> Option<Arc<ContexteYang>> {
+                    None
+                }
+            }
+
+            let err = m.reconstruire_depuis_journal(&SchemaVide).unwrap_err();
+            match err {
+                ErreurStockage::Corrompu { table, cle, .. } => {
+                    assert_eq!(table, "journal");
+                    assert_eq!(cle, "1"); // Vraie clé (index 1), pas "entree"
+                }
+                autre => panic!("attendu Corrompu journal cle 1, reçu : {autre:?}"),
+            }
+        }
+
+        // Chemin présent dans le message d'erreur
+        let chemin_inexistant = Path::new("/dossier_totalement_inexistant/sub/db.nos");
+        let err_io = Magasin::ouvrir(chemin_inexistant, OptionsMagasin::default()).unwrap_err();
+        let msg = err_io.to_string();
+        assert!(msg.contains("dossier_totalement_inexistant"));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn test_est_disque_plein_et_a_rouvrir() {
+        let err_pleine =
+            redb::StorageError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert!(est_disque_plein_storage(&err_pleine));
+
+        let err_autre =
+            redb::StorageError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!est_disque_plein_storage(&err_autre));
+
+        let m = Magasin::en_memoire().unwrap();
+        m.a_rouvrir.store(true, Ordering::SeqCst);
+        let err = m.ecriture().unwrap_err();
+        match err {
+            ErreurStockage::Moteur { message } => {
+                assert!(message.contains("à rouvrir"));
+            }
+            autre => panic!("attendu Moteur à rouvrir, reçu : {autre:?}"),
+        }
     }
 }
