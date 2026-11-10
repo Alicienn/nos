@@ -232,7 +232,8 @@ pub enum ChangementEquipement {
     },
     /// Enregistre (`Some`) ou retire (`None`) la fiche d'inventaire de l'équipement, octets
     /// opaques encodés par M5. Retirer la fiche retire aussi la config courante de l'équipement
-    /// (le journal la garde).
+    /// (le journal la garde). Retirer la fiche d'un équipement qui n'en a pas est permis : sans
+    /// effet sur l'état, mais le changement est écrit dans le journal.
     Fiche {
         /// Équipement visé.
         equipement: IdEquipement,
@@ -271,7 +272,10 @@ pub struct NouveauCommit {
 
 /// Le magasin transactionnel (un fichier `redb`, ou la mémoire pour les tests).
 ///
-/// `Send + Sync`. Garanties de durabilité : voir la proposition de contrat, §6. Résumé : quand
+/// `Send + Sync`. Garanties de durabilité : voir la proposition de contrat, §6. Après une erreur
+/// d'entrée-sortie ou de disque plein pendant un commit, le magasin passe à l'état « à rouvrir » :
+/// toute écriture suivante rend [`ErreurStockage::Moteur`] (« magasin à rouvrir ») ; il faut le
+/// refermer et le rouvrir, la relecture donne alors l'état d'avant le commit échoué. Résumé : quand
 /// `valider_commit` (ou `TransactionEcriture::valider`) rend `Ok`, le commit est sur disque ;
 /// après un arrêt brutal, la relecture donne l'état d'avant ou l'état d'après un commit, jamais
 /// un état intermédiaire.
@@ -297,6 +301,12 @@ impl Magasin {
     /// Ouvre le fichier (le crée s'il n'existe pas ; le dossier parent doit exister) et vérifie
     /// `VERSION_FORMAT`. Deux processus ne peuvent pas ouvrir le même fichier.
     ///
+    /// Un fichier absent, de taille 0, ou une base `redb` sans aucune table est **neuve** : les
+    /// cinq tables et `meta.version_format` sont créées dans **une seule** transaction (une coupure
+    /// laisse donc une base neuve, jamais une base à moitié créée). Une base qui contient d'autres
+    /// tables mais pas notre table `meta` avec `version_format` n'est pas à nous : elle est
+    /// refusée sans être modifiée, par `FormatInconnu { trouvee: 0, attendue: VERSION_FORMAT }`.
+    ///
     /// # Erreurs
     ///
     /// [`ErreurStockage::Io`] (chemin inaccessible), [`ErreurStockage::Moteur`] (fichier déjà
@@ -315,7 +325,8 @@ impl Magasin {
         unimplemented!("WP116")
     }
 
-    /// Magasin en mémoire, vide, perdu à la fermeture (tests). Mêmes règles que `ouvrir`.
+    /// Magasin en mémoire, vide, perdu à la fermeture (tests). Mêmes règles que `ouvrir`, mais
+    /// **sans durabilité** : rien n'est écrit sur disque, un arrêt du processus perd tout.
     ///
     /// ```no_run
     /// use nos_store::moteur::Magasin;
@@ -369,7 +380,9 @@ impl Magasin {
     /// Enregistre un commit, **atomiquement** : tout est écrit dans une seule transaction `redb`
     /// (entrée de journal, configs, fiches, index), ou rien. Rend le numéro du commit.
     ///
-    /// Si un changement échoue, le commit entier est refusé et rien n'est écrit.
+    /// Si un changement échoue, le commit entier est refusé et rien n'est écrit. Les horodatages
+    /// ne sont pas contrôlés : un horodatage plus ancien que celui du commit précédent est permis
+    /// (l'ordre de l'historique est celui des numéros).
     ///
     /// # Erreurs
     ///
@@ -397,8 +410,14 @@ impl Magasin {
     }
 
     /// Ouvre une transaction d'écriture explicite (pour les appelants qui écrivent en plusieurs
-    /// appels). Un seul écrivain à la fois : cet appel attend la fin de l'écrivain précédent.
-    /// Ne pas en ouvrir une seconde dans le même fil tant que la première existe.
+    /// appels). Un seul écrivain à la fois.
+    ///
+    /// - Si une `TransactionEcriture` (ou un `valider_commit`) est encore ouverte **dans le même
+    ///   fil**, cet appel rend tout de suite [`ErreurStockage::Moteur`] (« transaction d'écriture déjà
+    ///   ouverte dans ce fil ») : pas de blocage silencieux.
+    /// - Depuis un **autre fil**, cet appel attend la fin de l'écrivain précédent, **sans délai
+    ///   maximal**. Gardez les transactions courtes ; les appelants asynchrones passent par
+    ///   `spawn_blocking`.
     ///
     /// ```no_run
     /// # use nos_store::moteur::{Horodatage, Magasin};

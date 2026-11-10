@@ -22,7 +22,7 @@ use nos_yang::contexte::ContexteYang;
 
 use crate::erreurs::ErreurStockage;
 use crate::format::{ChangementEnregistre, FournisseurSchemas};
-use crate::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
+use crate::moteur::{Horodatage, IdEquipement, Instantane, Magasin, NumeroCommit};
 
 /// Filtre de [`Magasin::journal`]. Tous les champs à `None` : tout le journal.
 ///
@@ -35,10 +35,11 @@ use crate::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
 pub struct FiltreJournal {
     /// Ne garde que les commits qui touchent cet équipement (config ou fiche).
     pub equipement: Option<IdEquipement>,
-    /// Ne garde que les commits de numéro supérieur ou égal (borne incluse).
+    /// Ne garde que les commits de numéro supérieur ou égal (borne incluse). Une borne plus grande
+    /// que le dernier commit rend une liste vide (sans erreur) ; `NumeroCommit(0)` équivaut à 1.
     pub depuis: Option<NumeroCommit>,
     /// Nombre maximal de commits rendus (les plus récents d'abord). Appliqué après les autres
-    /// filtres.
+    /// filtres. `Some(0)` rend une liste vide (sans erreur).
     pub limite: Option<usize>,
 }
 
@@ -84,6 +85,8 @@ pub struct DetailCommit {
 
 impl Magasin {
     /// Journal des commits, **du plus récent au plus ancien**, selon le filtre.
+    ///
+    /// Un filtre `equipement` qui nomme un équipement inconnu rend une liste vide (sans erreur).
     ///
     /// Coût : proportionnel au nombre de commits rendus (index par équipement quand le filtre en
     /// nomme un), pas à la taille du journal.
@@ -136,11 +139,14 @@ impl Magasin {
     /// Propriété testable : pour tout commit `n`, `lire_version(eq, n, s)` est égal à l'application
     /// successive, depuis un arbre vide, des différences de `eq` des commits `1..=n`.
     ///
-    /// # Erreurs
+    /// # Erreurs, dans cet ordre de contrôle
     ///
-    /// [`ErreurStockage::CommitInconnu`] si `numero` n'existe pas ;
-    /// [`ErreurStockage::SchemaIncompatible`] si la config à relire a été écrite avec un autre
-    /// schéma que `schema` ; [`ErreurStockage::Corrompu`] ; [`ErreurStockage::Donnees`].
+    /// 1. [`ErreurStockage::CommitInconnu`] si `numero` n'existe pas (0 ou plus grand que le
+    ///    dernier), **même si l'équipement est inconnu** ;
+    /// 2. `Ok(None)` si l'équipement n'a pas de config à ce moment (aucun contrôle de schéma) ;
+    /// 3. [`ErreurStockage::SchemaIncompatible`] si la config à relire (instantané ou différences
+    ///    rejouées) a été écrite avec une empreinte autre que celle de `schema` ;
+    /// 4. [`ErreurStockage::Corrompu`], [`ErreurStockage::Donnees`], [`ErreurStockage::Moteur`].
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -149,6 +155,61 @@ impl Magasin {
     /// # fn exemple(magasin: &Magasin, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let ancienne = magasin.lire_version(&IdEquipement::nouveau("pe1")?, NumeroCommit(3), &schema)?;
     /// # let _: Option<nos_data::arbre::ArbreDonnees> = ancienne;
+    /// # Ok(()) }
+    /// ```
+    pub fn lire_version(
+        &self,
+        _equipement: &IdEquipement,
+        _numero: NumeroCommit,
+        _schema: &Arc<ContexteYang>,
+    ) -> Result<Option<ArbreDonnees>, ErreurStockage> {
+        unimplemented!("WP117")
+    }
+}
+
+impl Instantane<'_> {
+    /// Comme [`Magasin::journal`], sur l'état figé (cohérent avec les autres lectures du même
+    /// instantané).
+    ///
+    /// ```no_run
+    /// # use nos_store::historique::FiltreJournal;
+    /// # use nos_store::moteur::Instantane;
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let commits = vue.journal(&FiltreJournal::default())?;
+    /// # let _ = commits;
+    /// # Ok(()) }
+    /// ```
+    pub fn journal(&self, _filtre: &FiltreJournal) -> Result<Vec<ResumeCommit>, ErreurStockage> {
+        unimplemented!("WP117")
+    }
+
+    /// Comme [`Magasin::detail_commit`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::FournisseurSchemas;
+    /// # use nos_store::moteur::{Instantane, NumeroCommit};
+    /// # fn exemple(vue: &Instantane<'_>, schemas: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let detail = vue.detail_commit(NumeroCommit(1), schemas)?;
+    /// # let _ = detail;
+    /// # Ok(()) }
+    /// ```
+    pub fn detail_commit(
+        &self,
+        _numero: NumeroCommit,
+        _schemas: &dyn FournisseurSchemas,
+    ) -> Result<Option<DetailCommit>, ErreurStockage> {
+        unimplemented!("WP117")
+    }
+
+    /// Comme [`Magasin::lire_version`], sur l'état figé (mêmes erreurs, même ordre de contrôle).
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use nos_store::moteur::{IdEquipement, Instantane, NumeroCommit};
+    /// # use nos_yang::contexte::ContexteYang;
+    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let ancienne = vue.lire_version(&IdEquipement::nouveau("pe1")?, NumeroCommit(3), &schema)?;
+    /// # let _ = ancienne;
     /// # Ok(()) }
     /// ```
     pub fn lire_version(

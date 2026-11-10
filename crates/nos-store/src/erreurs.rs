@@ -167,7 +167,7 @@ pub enum ErreurStockage {
         raison: String,
     },
 
-    /// Le disque est plein, ou une entrée de journal dépasse la taille maximale du format (4 Gio).
+    /// Le disque est plein, ou une valeur à écrire dépasse la taille maximale du format (`u32::MAX` octets pour un corps d'enregistrement, un champ ou une fiche).
     #[error("espace insuffisant : {message}")]
     EspaceInsuffisant {
         /// Explication en clair.

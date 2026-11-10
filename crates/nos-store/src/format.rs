@@ -16,7 +16,7 @@
 //! use nos_store::format::{decoder_entree, encoder_entree, EntreeJournal};
 //! # fn exemple(entree: EntreeJournal, schemas: &dyn nos_store::format::FournisseurSchemas)
 //! #     -> Result<(), nos_store::erreurs::ErreurStockage> {
-//! let octets = encoder_entree(&entree);
+//! let octets = encoder_entree(&entree)?;
 //! let relue = decoder_entree(&octets, schemas)?;
 //! assert_eq!(relue.index, entree.index);
 //! # Ok(()) }
@@ -219,17 +219,27 @@ pub fn somme_controle(_octets: &[u8]) -> u32 {
 /// Encode une entrée de journal, en octets **déterministes** : encadrement
 /// `version u16 | longueur u32 | corps | CRC-32 u32` (proposition §4.2, §4.3).
 ///
-/// Ne peut pas échouer : une entrée de plus de 4 Gio est refusée plus tôt par `valider_commit`
-/// ([`ErreurStockage::EspaceInsuffisant`]).
+/// L'ordre des changements est écrit tel quel (déterminisme **pour une même suite ordonnée** de
+/// changements : l'égalité de `Difference` ignore l'ordre, les octets non). Décoder puis ré-encoder
+/// redonne les mêmes octets.
+///
+/// # Erreurs
+///
+/// [`ErreurStockage::EspaceInsuffisant`] si un champ `octets` / `texte` dépasse `u32::MAX` octets, si
+/// une liste dépasse `u32::MAX` éléments, ou si le corps `L` (sans les 10 octets d'encadrement)
+/// dépasse `u32::MAX` : `L = u32::MAX` est accepté, `L = u32::MAX + 1` est refusé. Jamais de
+/// troncature ni de `panic!`. [`ErreurStockage::Corrompu`] si un `empreinte_schema` d'un
+/// changement diffère de `difference.empreinte_schema()` (entrée incohérente) ou si `terme` n'est
+/// pas 0 (J1).
 ///
 /// ```no_run
 /// # use nos_store::format::{encoder_entree, EntreeJournal};
-/// # fn exemple(entree: &EntreeJournal) {
-/// let octets = encoder_entree(entree);
-/// assert_eq!(octets, encoder_entree(entree));
-/// # }
+/// # fn exemple(entree: &EntreeJournal) -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let octets = encoder_entree(entree)?;
+/// assert_eq!(octets, encoder_entree(entree)?);
+/// # Ok(()) }
 /// ```
-pub fn encoder_entree(_entree: &EntreeJournal) -> Vec<u8> {
+pub fn encoder_entree(_entree: &EntreeJournal) -> Result<Vec<u8>, ErreurStockage> {
     unimplemented!("WP116")
 }
 
@@ -238,10 +248,15 @@ pub fn encoder_entree(_entree: &EntreeJournal) -> Vec<u8> {
 ///
 /// # Erreurs
 ///
-/// [`ErreurStockage::Corrompu`] (octets tronqués, longueur annoncée plus grande que le reste,
-/// somme de contrôle fausse, balise inconnue, texte non UTF-8, octets en trop),
-/// [`ErreurStockage::FormatInconnu`] (version d'en-tête inconnue), [`ErreurStockage::SchemaAbsent`],
-/// [`ErreurStockage::Donnees`]. Aucune longueur lue n'est utilisée pour allouer avant d'avoir été
+/// Ordre des contrôles d'encadrement : (1) au moins 10 octets, sinon `Corrompu` ; (2) **version**
+/// d'en-tête, sinon `FormatInconnu` (une entrée d'une version future est donc reconnue comme telle
+/// même si sa somme de contrôle est autre) ; (3) longueur `L` cohérente avec la taille des octets
+/// (`6 + L + 4`), sinon `Corrompu` ; (4) **CRC-32**, sinon `Corrompu` ; puis le corps.
+/// [`ErreurStockage::Corrompu`] aussi pour : balise inconnue, texte non UTF-8, octets en trop,
+/// liste `equipements` de l'en-tête différente de celle déduite des changements (triée, sans
+/// doublon), `terme` différent de 0 (J1), `empreinte_schema` d'un changement différente de
+/// l'empreinte du contexte rendu par le fournisseur. Autres erreurs :
+/// [`ErreurStockage::SchemaAbsent`], [`ErreurStockage::Donnees`]. Aucune longueur lue n'est utilisée pour allouer avant d'avoir été
 /// comparée à la taille des octets restants.
 ///
 /// ```no_run
@@ -281,15 +296,20 @@ pub fn decoder_resume(_octets: &[u8]) -> Result<ResumeCommit, ErreurStockage> {
 /// `ArbreDonnees::parcourir`, chacun avec son chemin et, pour une feuille, sa valeur canonique
 /// (proposition §4.5). Mêmes arbres (au sens de `==`), mêmes octets.
 ///
+/// # Erreurs
+///
+/// [`ErreurStockage::EspaceInsuffisant`] si le nombre de nœuds, un chemin ou une valeur dépasse
+/// `u32::MAX` (même règle de taille que [`encoder_entree`]).
+///
 /// ```no_run
 /// # use nos_data::arbre::ArbreDonnees;
 /// # use nos_store::format::encoder_arbre;
-/// # fn exemple(arbre: &ArbreDonnees) {
-/// let octets = encoder_arbre(arbre);
+/// # fn exemple(arbre: &ArbreDonnees) -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let octets = encoder_arbre(arbre)?;
 /// # let _ = octets;
-/// # }
+/// # Ok(()) }
 /// ```
-pub fn encoder_arbre(_arbre: &ArbreDonnees) -> Vec<u8> {
+pub fn encoder_arbre(_arbre: &ArbreDonnees) -> Result<Vec<u8>, ErreurStockage> {
     unimplemented!("WP116")
 }
 
@@ -321,21 +341,27 @@ pub fn decoder_arbre(
 /// encadrement `version u16 | longueur u32 | corps | CRC-32 u32` où le corps est
 /// `version de la config u64 | empreinte (étiquette texte + 32 octets) | arbre (encoder_arbre)`.
 ///
+/// # Erreurs
+///
+/// [`ErreurStockage::EspaceInsuffisant`] si le corps `L` (sans les 10 octets d'encadrement) dépasse
+/// `u32::MAX` (`L = u32::MAX` accepté, `u32::MAX + 1` refusé), comme [`encoder_entree`]. La même
+/// borne vaut pour les instantanés de la table `versions`.
+///
 /// ```no_run
 /// # use nos_data::arbre::ArbreDonnees;
 /// # use nos_store::format::encoder_config;
 /// # use nos_store::moteur::NumeroCommit;
 /// # use nos_yang::contexte::EmpreinteSchema;
-/// # fn exemple(arbre: &ArbreDonnees, empreinte: EmpreinteSchema) {
-/// let octets = encoder_config(NumeroCommit(3), empreinte, arbre);
+/// # fn exemple(arbre: &ArbreDonnees, empreinte: EmpreinteSchema) -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let octets = encoder_config(NumeroCommit(3), empreinte, arbre)?;
 /// # let _ = octets;
-/// # }
+/// # Ok(()) }
 /// ```
 pub fn encoder_config(
     _version: NumeroCommit,
     _empreinte: EmpreinteSchema,
     _arbre: &ArbreDonnees,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, ErreurStockage> {
     unimplemented!("WP116")
 }
 
