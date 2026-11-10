@@ -346,7 +346,15 @@ fn v10_identityref() {
     assert_eq!(v.canonique(), "t-aug:rapide");
     refuse(genre, "t-donnees:type-if");
     refuse(genre, "t-inconnu:x");
-    refuse(genre, "ethernet");
+    // Sans préfixe : accepté si l'identité est celle du module du nœud.
+    let v = accepte(genre, "ethernet");
+    assert_eq!(
+        v,
+        Valeur::Identityref(Identite::nouvelle("t-donnees", "ethernet"))
+    );
+    assert_eq!(v.canonique(), "t-donnees:ethernet");
+    // `rapide` est une identité de t-aug : refusée sans module.
+    refuse(genre, "rapide");
 }
 
 // exigence: BRIEF-TEST-3

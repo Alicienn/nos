@@ -154,18 +154,15 @@ fn p02_normalisation_texte() {
 // exigence: RFC7950-9.13-MUST-1
 #[test]
 fn p03_erreurs_syntaxe() {
-    // (texte, position attendue en octets) ; un chemin qui se termine trop tôt
-    // donne la longueur du texte.
-    let cas: [(&str, usize); 6] = [
-        ("", 0),
-        ("racine", 0),
-        ("/racine", "/racine".len()),
-        ("/t-donnees:racine[", "/t-donnees:racine[".len()),
-        (
-            "/t-donnees:racine/x[nom='a]",
-            "/t-donnees:racine/x[nom='a]".len(),
-        ),
-        ("//", 1),
+    // (texte, position exacte en octets). `None` : le contrat ne tranche pas la position
+    // (début du pas ou fin du texte) ; elle est alors seulement bornée par la longueur du texte.
+    let cas: [(&str, Option<usize>); 6] = [
+        ("", Some(0)),
+        ("racine", Some(0)),
+        ("/racine", None),
+        ("/t-donnees:racine[", Some("/t-donnees:racine[".len())),
+        ("/t-donnees:racine/x[nom='a]", None),
+        ("//", Some(1)),
     ];
     for (texte, position) in cas {
         match CheminDonnees::analyser(texte) {
@@ -175,7 +172,10 @@ fn p03_erreurs_syntaxe() {
                 raison,
             }) => {
                 assert_eq!(t, texte);
-                assert_eq!(p, position, "position pour {texte:?}");
+                match position {
+                    Some(attendue) => assert_eq!(p, attendue, "position pour {texte:?}"),
+                    None => assert!(p <= texte.len(), "position {p} hors du texte {texte:?}"),
+                }
                 assert!(!raison.is_empty(), "raison vide pour {texte:?}");
             }
             autre => panic!("{texte:?} devait donner CheminSyntaxe, obtenu {autre:?}"),

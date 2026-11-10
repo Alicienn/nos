@@ -930,14 +930,12 @@ fn a24_schema_different() {
     };
     assert_eq!(sous.empreinte_schema(), autre.empreinte_schema());
     let avant = a.clone();
+    let a_empreinte = a.empreinte_schema();
     match a.greffer(&ch(&i("a")), sous) {
         Err(ErreurDonnees::SchemaDifferent { attendu, trouve }) => {
             assert_ne!(attendu, trouve);
-            let mut obtenus = [attendu, trouve];
-            let mut voulus = [a.empreinte_schema(), autre.empreinte_schema()];
-            obtenus.sort_by_key(|e| e.octets());
-            voulus.sort_by_key(|e| e.octets());
-            assert_eq!(obtenus, voulus);
+            assert_eq!(attendu, a_empreinte);
+            assert_eq!(trouve, autre.empreinte_schema());
         }
         r => panic!("SchemaDifferent attendue, obtenu {r:?}"),
     }
