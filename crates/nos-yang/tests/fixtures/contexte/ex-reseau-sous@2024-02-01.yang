@@ -15,4 +15,10 @@ submodule ex-reseau-sous {
       type uint8;
     }
   }
+
+  augment "/res:reseau" {
+    leaf trace {
+      type boolean;
+    }
+  }
 }

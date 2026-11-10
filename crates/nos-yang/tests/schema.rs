@@ -300,16 +300,13 @@ fn s07_ordre_utilisateur() {
 #[test]
 fn s08_enfants_ordre_du_schema() {
     let interface = n("/ex-reseau:reseau/interface");
-    let donnees: Vec<NoeudSchema<'_>> = interface
-        .enfants_donnees()
-        .into_iter()
-        .filter(|e| !matches!(e.genre(), GenreNoeud::Action | GenreNoeud::Notification))
-        .collect();
+    let donnees = interface.enfants_donnees();
     let du_fichier: Vec<String> = donnees
         .iter()
         .filter(|e| e.module() == "ex-reseau")
         .map(|e| e.nom().to_owned())
         .collect();
+    // Les actions viennent après les nœuds de données du même groupe.
     assert_eq!(
         du_fichier,
         [
@@ -328,6 +325,7 @@ fn s08_enfants_ordre_du_schema() {
             "role",
             "vlan",
             "vlans",
+            "reinitialiser",
         ]
     );
     // L'enfant ajouté par un autre module vient après ceux du module du parent.
@@ -352,8 +350,11 @@ fn s08_enfants_ordre_du_schema() {
             "decalage",
             "etat",
             "extra",
+            "trace",
         ]
     );
+    // `trace` vient d'un augment du sous-module (même module) : après les nœuds du texte principal.
+    assert_eq!(n("/ex-reseau:reseau/trace").module(), "ex-reseau");
     // Une feuille n'a pas d'enfants ; rpc : input puis output.
     assert!(iface("mtu").enfants().is_empty());
     assert_eq!(
@@ -409,6 +410,11 @@ fn s10_aller_retour_chemins() {
         "/ex-reseau:reseau/etat/compteur",
     ] {
         assert!(chemins.contains(attendu), "{attendu} non atteint");
+    }
+    // Le rang suit le parcours en profondeur, préfixe, des modules implémentés (modules triés,
+    // données puis rpc puis notifications) : il vaut l'indice dans ce parcours.
+    for (i, x) in tous.iter().enumerate() {
+        assert_eq!(x.id().rang() as usize, i, "{}", x.chemin_schema());
     }
     let mut vus = BTreeSet::new();
     for x in &tous {
@@ -748,9 +754,15 @@ fn s24_canoniser_entiers_decimaux_booleens() {
     accepte(poids, "10000", "10000.0");
     accepte(poids, "007.100", "7.1");
     accepte(poids, "007.50", "7.5");
+    accepte(poids, "1.500", "1.5");
+    accepte(poids, "1.20", "1.2");
+    accepte(poids, "12.340", "12.34");
+    accepte(poids, "-0", "0.0");
     accepte(poids, "+1.5", "1.5");
     accepte(poids, "00.5", "0.5");
-    for mauvais in ["1.234", "10000.01", "-1", ".5", "5.", "1,5", "", "abc"] {
+    for mauvais in [
+        "1.234", "10000.01", "-1", ".5", "5.", "1,5", "", "abc", "1e3", "NaN", " 1.5", "1.2345",
+    ] {
         refuse(poids, mauvais);
     }
     let decalage = res("decalage");

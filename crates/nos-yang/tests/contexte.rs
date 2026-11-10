@@ -558,3 +558,142 @@ fn c20_empreinte_stable_et_sensible() {
     );
     assert_eq!(a.empreinte().octets().len(), 32);
 }
+
+// exigence: RFC7950-7.2.2-MUST-1
+#[test]
+fn c21_doublons_a_la_construction() {
+    let texte = lire("ex-types@2024-01-10.yang");
+    // Même texte deux fois : un seul module.
+    let ctx = contexte(compile(
+        ConstructeurContexte::nouveau()
+            .ajouter_module_texte(&texte, FormatSource::Yang)
+            .and_then(|c| c.ajouter_module_texte(&texte, FormatSource::Yang)),
+    ));
+    assert_eq!(noms(&ctx.modules()), ["ex-types"]);
+    // Textes différents pour le même nom@révision : erreur de compilation qui cite nom@révision.
+    let variante = format!("{texte}\n// variante\n");
+    let r = compile(
+        ConstructeurContexte::nouveau()
+            .ajouter_module_texte(&texte, FormatSource::Yang)
+            .and_then(|c| c.ajouter_module_texte(&variante, FormatSource::Yang)),
+    );
+    match erreur(r) {
+        ErreurYang::Compilation {
+            module,
+            chemin,
+            message,
+        } => {
+            assert_eq!(module, "ex-types");
+            assert_eq!(chemin, None);
+            assert!(message.contains("ex-types@2024-01-10"), "{message}");
+        }
+        autre => panic!("Compilation attendue, reçu {autre:?}"),
+    }
+    // Un module ajouté explicitement et aussi importé est implémenté.
+    let ctx =
+        contexte(compile(base().charger_module("ex-reseau", None).and_then(
+            |c| c.ajouter_module_texte(&texte, FormatSource::Yang),
+        )));
+    assert_eq!(ctx.module("ex-types").map(|m| m.implemente), Some(true));
+}
+
+// exigence: RFC7950-7.2.2-MUST-1
+#[test]
+fn c22_sous_module_seul_ou_inclusion_fausse() {
+    let r = compile(
+        ConstructeurContexte::nouveau()
+            .ajouter_module_texte(&lire("ex-reseau-sous@2024-02-01.yang"), FormatSource::Yang),
+    );
+    assert!(matches!(erreur(r), ErreurYang::Compilation { .. }));
+    let r = compile(base().charger_module("ex-reseau-sous", None));
+    assert!(matches!(erreur(r), ErreurYang::Compilation { .. }));
+    // Un module qui inclut un sous-module d'un autre module.
+    let r = compile(base().charger_module("ex-inclusion-fausse", None));
+    match erreur(r) {
+        ErreurYang::Compilation { message, .. } => assert!(!message.is_empty()),
+        autre => panic!("Compilation attendue, reçu {autre:?}"),
+    }
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn c23_yin_doctype_et_syntaxe_localisee() {
+    let doctype = concat!(
+        "<?xml version=\"1.0\"?>\n",
+        "<!DOCTYPE module [<!ENTITY x \"y\">]>\n",
+        "<module name=\"ex-doc\" xmlns=\"urn:ietf:params:xml:ns:yang:yin:1\">\n",
+        "  <namespace uri=\"urn:exemple:doc\"/>\n",
+        "  <prefix value=\"d\"/>\n",
+        "</module>\n"
+    );
+    let r =
+        compile(ConstructeurContexte::nouveau().ajouter_module_texte(doctype, FormatSource::Yin));
+    assert!(matches!(erreur(r), ErreurYang::Syntaxe { .. }));
+    let r = compile(
+        ConstructeurContexte::nouveau()
+            .ajouter_module_texte("<module name=\"x\"", FormatSource::Yin),
+    );
+    match erreur(r) {
+        ErreurYang::Syntaxe { message, .. } => assert!(!message.is_empty()),
+        autre => panic!("Syntaxe attendue, reçu {autre:?}"),
+    }
+    // Un `}` en trop est localisé (ici à la dernière ligne, la 5).
+    let en_trop = "module m {\n  namespace \"urn:m\";\n  prefix m;\n}\n}\n";
+    let r =
+        compile(ConstructeurContexte::nouveau().ajouter_module_texte(en_trop, FormatSource::Yang));
+    match erreur(r) {
+        ErreurYang::Syntaxe { ligne, .. } => assert_eq!(ligne, Some(5)),
+        autre => panic!("Syntaxe attendue, reçu {autre:?}"),
+    }
+    // Texte vide : pas de ligne.
+    let r = compile(ConstructeurContexte::nouveau().ajouter_module_texte("", FormatSource::Yang));
+    match erreur(r) {
+        ErreurYang::Syntaxe { ligne, .. } => assert_eq!(ligne, None),
+        autre => panic!("Syntaxe attendue, reçu {autre:?}"),
+    }
+    // Texte trop grand (plus de 16 Mio).
+    let enorme = " ".repeat(16 * 1024 * 1024 + 1);
+    let r =
+        compile(ConstructeurContexte::nouveau().ajouter_module_texte(&enorme, FormatSource::Yang));
+    assert!(matches!(erreur(r), ErreurYang::Syntaxe { .. }));
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn c24_module_d_un_noeud_issu_d_un_grouping() {
+    let ctx = contexte(compile(base().charger_module("ex-usage", None)));
+    let n = ctx
+        .noeud("/ex-usage:usage/debit")
+        .expect("nœud du grouping");
+    // Le module d'un nœud venu d'un grouping est celui qui fait le `uses`.
+    assert_eq!(n.module(), "ex-usage");
+    assert_eq!(n.espace_de_noms(), "urn:exemple:usage");
+    assert_eq!(ctx.module("ex-groupe").map(|m| m.implemente), Some(false));
+}
+
+// exigence: BRIEF-TEST-3
+#[test]
+fn c25_ordre_des_enfants_independant_du_chargement() {
+    let a = contexte(compile(
+        base()
+            .charger_module("ex-reseau", None)
+            .and_then(|c| c.charger_module("ex-augment", None)),
+    ));
+    let b = contexte(compile(
+        base()
+            .charger_module("ex-augment", None)
+            .and_then(|c| c.charger_module("ex-reseau", None)),
+    ));
+    assert_eq!(tous_les_noeuds(&a), tous_les_noeuds(&b));
+    let enfants = |ctx: &ContexteYang| -> Vec<String> {
+        match ctx.noeud("/ex-reseau:reseau") {
+            Ok(r) => r.enfants().iter().map(|e| e.nom().to_owned()).collect(),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let liste = enfants(&a);
+    assert_eq!(liste, enfants(&b));
+    // Texte principal d'abord, puis l'augment du sous-module (même module).
+    assert_eq!(liste.last().map(String::as_str), Some("trace"));
+    assert_eq!(liste.first().map(String::as_str), Some("interface"));
+}

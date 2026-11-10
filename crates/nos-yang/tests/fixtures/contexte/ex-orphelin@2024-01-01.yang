@@ -1,0 +1,14 @@
+submodule ex-orphelin {
+  yang-version 1.1;
+  belongs-to ex-autre-parent {
+    prefix ap;
+  }
+
+  revision 2024-01-01;
+
+  container orphelin {
+    leaf x {
+      type string;
+    }
+  }
+}
