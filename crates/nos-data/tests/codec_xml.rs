@@ -1347,8 +1347,8 @@ mod tests {
             for f in [
                 "schema/t-donnees.yang",
                 "schema/t-aug.yang",
-                "schema/t-res-nc.yang",
-                "schema/t-res-yang.yang",
+                "schema/t-res-prefixe-n.yang",
+                "schema/t-res-prefixe-y.yang",
             ] {
                 c = c
                     .ajouter_module_texte(&texte(f), FormatSource::Yang)
@@ -1363,8 +1363,8 @@ mod tests {
         // exigence: RFC7950-9.10.3-MUST-1
         let genre = fils(&ifc("ge0"), "genre");
         for (module, espace, prefixe) in [
-            ("t-res-nc", "urn:nos:test:reserve-nc", "nc2"),
-            ("t-res-yang", "urn:nos:test:reserve-yang", "yang2"),
+            ("t-res-pn", "urn:nos:test:reserve-nc", "nc2"),
+            ("t-res-py", "urn:nos:test:reserve-yang", "yang2"),
         ] {
             let mut a = ArbreDonnees::nouveau(ctx_reserve());
             let v = Valeur::Identityref(Identite::nouvelle(module, "special"));
