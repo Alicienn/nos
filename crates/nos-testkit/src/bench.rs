@@ -780,7 +780,7 @@ enum Genre {
 impl Genre {
     fn unite(self) -> &'static str {
         match self {
-            Genre::MemoireFlotte { .. } => "Mio",
+            Genre::MemoireFlotte { .. } => "Kio",
             _ => "ms",
         }
     }
@@ -933,7 +933,7 @@ async fn mesurer_une_fois(d: &DefinitionMesure, genre: Genre) -> Result<f64, Err
                 .map_err(|e| echec(d, format!("démarrage de la flotte : {e}")))?;
             let apres = memoire_residente_octets().unwrap_or(avant);
             flotte.arreter().await;
-            Ok(apres.saturating_sub(avant) as f64 / (1024.0 * 1024.0))
+            Ok(apres.saturating_sub(avant) as f64 / 1024.0)
         }
         Genre::GetConfig { lignes } => {
             let p = processeur(d, lignes)?;
@@ -1531,6 +1531,35 @@ mod tests {
             ecart_relatif: Some(0.5),
         };
         assert!(decrire_recul(&present).contains("+50.00 %"));
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn unites_et_durees() {
+        let flotte = Genre::MemoireFlotte {
+            nombre: 1,
+            lignes: 1,
+        };
+        assert_eq!(flotte.unite(), "Kio");
+        assert_eq!(Genre::GetConfig { lignes: 1 }.unite(), "ms");
+        assert_eq!(Genre::EditConfig { lignes: 1 }.unite(), "ms");
+        assert!((en_millisecondes(Duration::from_millis(1500)) - 1500.0).abs() < 1e-6);
+    }
+
+    // exigence: BRIEF-SIG-5
+    #[test]
+    fn scalaire_sur_une_seule_ligne() {
+        for texte in [
+            "a\nb",
+            "a\nb\n",
+            "ligne un\nligne deux\nligne trois",
+            "x: y\n- z",
+        ] {
+            let ecrit = scalaire(texte);
+            assert!(!ecrit.contains('\n'), "{ecrit:?}");
+            let valeur: Value = yaml_serde::from_str(&ecrit).unwrap_or(Value::Null);
+            assert_eq!(valeur.as_str(), Some(texte));
+        }
     }
 
     // exigence: BRIEF-PERF-10
