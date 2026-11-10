@@ -1,0 +1,1 @@
+<racine xmlns="urn:nos:test:donnees" xmlns:yang="urn:ietf:params:xml:ns:yang:1"><regle yang:insert="before"><seq>5</seq><action>accepter</action></regle></racine>

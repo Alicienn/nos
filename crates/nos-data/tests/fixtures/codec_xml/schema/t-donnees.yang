@@ -1,0 +1,41 @@
+module t-donnees {
+  yang-version 1.1; namespace "urn:nos:test:donnees"; prefix td;
+  identity type-if; identity ethernet { base type-if; } identity boucle { base type-if; }
+  typedef etat { type enumeration { enum active; enum inactive; } default active; }
+  container racine {
+    leaf nom-hote { type string { length "1..32"; } }
+    leaf note { type string; }
+    leaf actif { type boolean; default true; }
+    list interface {
+      key nom;
+      leaf nom { type string; }
+      leaf description { type string { length "0..80"; } }
+      leaf mtu { type uint16 { range "68..9216"; } default 1500; }
+      leaf etat { type etat; }
+      leaf genre { type identityref { base type-if; } }
+      leaf vitesse { type union { type uint32; type enumeration { enum auto; } } }
+      leaf poids { type decimal64 { fraction-digits 2; } }
+      leaf drapeaux { type bits { bit a { position 0; } bit b { position 1; } bit c { position 5; } } }
+      leaf boucle-locale { type empty; }
+      leaf cle-publique { type binary; }
+      leaf-list groupes { type string; ordered-by user; }
+      leaf-list etiquettes { type string; }
+      container surveillance { presence "surveillance active";
+        leaf seuil { type uint8; mandatory true; } leaf periode { type uint16; default 30; } }
+      container compteurs { config false; leaf entrees { type uint64; } }
+      choice mode { default acces;
+        case acces { leaf vlan { type uint16; default 1; } }
+        case tronc { leaf-list vlans { type uint16; } } }
+    }
+    list voisin { key "adresse vrf"; leaf vrf { type string; } leaf adresse { type string; } leaf poids { type uint8; } }
+    list regle { key seq; ordered-by user;
+      leaf seq { type uint32; }
+      leaf action { type enumeration { enum accepter; enum refuser; } mandatory true; }
+      leaf commentaire { type string; } }
+    list port { key id; leaf id { type uint32; }
+      leaf principal { type leafref { path "../../interface/nom"; } }
+      leaf cible { type instance-identifier; } }
+    leaf-list serveurs { type string; ordered-by user; default "ntp1"; default "ntp2"; }
+    leaf-list ports-libres { type uint16; }
+  }
+}
