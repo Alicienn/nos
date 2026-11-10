@@ -1819,6 +1819,12 @@ pub struct Instantane<'a> {
 }
 
 impl Instantane<'_> {
+    /// Accès interne à la transaction de lecture `redb` pour les modules du crate
+    /// (notamment `historique` pour parcourir les tables de versions et de journal).
+    pub(crate) fn transaction_lecture(&self) -> &redb::ReadTransaction {
+        &self.rx
+    }
+
     /// Comme [`Magasin::lire_config`], sur l'état figé.
     ///
     /// ```no_run
@@ -1835,14 +1841,14 @@ impl Instantane<'_> {
         equipement: &IdEquipement,
         schema: &Arc<ContexteYang>,
     ) -> Result<Option<ConfigStockee>, ErreurStockage> {
-        let table_configs =
-            self.rx
-                .open_table(TABLE_CONFIGS)
-                .map_err(|e| ErreurStockage::Corrompu {
-                    table: "configs".to_owned(),
-                    cle: equipement.to_string(),
-                    raison: e.to_string(),
-                })?;
+        let table_configs = self
+            .transaction_lecture()
+            .open_table(TABLE_CONFIGS)
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "configs".to_owned(),
+                cle: equipement.to_string(),
+                raison: e.to_string(),
+            })?;
         let res = table_configs
             .get(equipement.as_str())
             .map_err(|e| ErreurStockage::Corrompu {
@@ -3359,5 +3365,15 @@ mod tests {
             }
             autre => panic!("attendu ErreurStockage::Moteur avec à rouvrir, reçu : {autre:?}"),
         }
+    }
+
+    // exigence: BRIEF-TECH-7
+    #[test]
+    fn test_acces_transaction_lecture_sur_instantane() {
+        let m = Magasin::en_memoire().expect("magasin");
+        let vue = m.lecture().expect("lecture");
+        let rx = vue.transaction_lecture();
+        let table = rx.open_table(TABLE_META);
+        assert!(table.is_ok());
     }
 }

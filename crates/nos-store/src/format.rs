@@ -588,6 +588,93 @@ impl<'a> Lecteur<'a> {
             .sous_arbre(chemin_attendu)
             .ok_or_else(|| self.corrompu("sous-arbre absent au chemin spécifié"))
     }
+
+    fn decoder_bloc_config(
+        &mut self,
+        schemas: &dyn FournisseurSchemas,
+        len_bloc: usize,
+    ) -> Result<(Option<NumeroCommit>, EmpreinteSchema, Difference), ErreurStockage> {
+        let pos_debut = self.pos;
+        let base = self.lire_option(|l| Ok(NumeroCommit(l.lire_u64()?)))?;
+
+        let etiquette = self.lire_texte()?;
+        if etiquette != ETIQUETTE_EMPREINTE {
+            return Err(self.corrompu("étiquette d'empreinte inconnue"));
+        }
+        if self.restant() < 32 {
+            return Err(self.corrompu("empreinte tronquée"));
+        }
+        let mut emp_bytes = [0u8; 32];
+        emp_bytes.copy_from_slice(&self.octets[self.pos..self.pos + 32]);
+        self.pos += 32;
+        let empreinte = EmpreinteSchema::depuis_octets(emp_bytes);
+
+        let schema = match schemas.schema(empreinte) {
+            Some(s) => s,
+            None => return Err(ErreurStockage::SchemaAbsent { empreinte }),
+        };
+        if schema.empreinte() != empreinte {
+            return Err(self.corrompu("empreinte du schéma incohérente"));
+        }
+
+        let n_sc = self.lire_u32()? as usize;
+        if n_sc > self.restant() {
+            return Err(self.corrompu("nombre de changements dans la différence trop grand"));
+        }
+        let mut sous_changements = Vec::with_capacity(n_sc);
+        for _ in 0..n_sc {
+            let chem_txt = self.lire_texte()?;
+            let chemin = CheminDonnees::analyser(chem_txt).map_err(ErreurStockage::Donnees)?;
+            let genre_tag = self.lire_u8()?;
+            let genre = match genre_tag {
+                0x01 => {
+                    let contenu = self.lire_sous_arbre(&chemin, &schema)?;
+                    let position = self.lire_option(|l| l.lire_position())?;
+                    GenreChangement::Cree { contenu, position }
+                }
+                0x02 => {
+                    let ancien = self.lire_sous_arbre(&chemin, &schema)?;
+                    let ancienne_position = self.lire_option(|l| l.lire_position())?;
+                    GenreChangement::Supprime {
+                        ancien,
+                        ancienne_position,
+                    }
+                }
+                0x03 => {
+                    let avant_txt = self.lire_texte()?;
+                    let apres_txt = self.lire_texte()?;
+                    let (_, noeud) = chemin.resoudre(&schema).map_err(ErreurStockage::Donnees)?;
+                    let avant = Valeur::depuis_lexical(noeud, avant_txt)
+                        .map_err(ErreurStockage::Donnees)?;
+                    let apres = Valeur::depuis_lexical(noeud, apres_txt)
+                        .map_err(ErreurStockage::Donnees)?;
+                    GenreChangement::ValeurModifiee { avant, apres }
+                }
+                0x04 => {
+                    let avant = self.lire_position()?;
+                    let apres = self.lire_position()?;
+                    GenreChangement::Deplace { avant, apres }
+                }
+                _ => {
+                    return Err(self.corrompu("balise de changement de données inconnue"));
+                }
+            };
+            sous_changements.push(Changement { chemin, genre });
+        }
+
+        if self.pos.saturating_sub(pos_debut) != len_bloc {
+            return Err(self.corrompu("taille réelle du bloc différente de la longueur annoncée"));
+        }
+
+        let difference = if sous_changements.is_empty() {
+            Difference::vide(Arc::clone(&schema))
+        } else {
+            Difference::depuis_changements(Arc::clone(&schema), sous_changements)
+                .map_err(ErreurStockage::Donnees)?
+        };
+
+        Ok((base, empreinte, difference))
+    }
 }
 
 fn valider_encadrement<'a>(
@@ -732,17 +819,19 @@ pub fn encoder_entree(entree: &EntreeJournal) -> Result<Vec<u8>, ErreurStockage>
                 }
                 ecrire_u8(&mut corps, 0x01);
                 ecrire_texte(&mut corps, equipement.as_str())?;
+
+                let mut bloc_config = Vec::new();
                 match base {
                     Some(b) => {
-                        ecrire_u8(&mut corps, 1);
-                        ecrire_u64(&mut corps, b.0);
+                        ecrire_u8(&mut bloc_config, 1);
+                        ecrire_u64(&mut bloc_config, b.0);
                     }
                     None => {
-                        ecrire_u8(&mut corps, 0);
+                        ecrire_u8(&mut bloc_config, 0);
                     }
                 }
-                ecrire_texte(&mut corps, ETIQUETTE_EMPREINTE)?;
-                corps.extend_from_slice(&empreinte_schema.octets());
+                ecrire_texte(&mut bloc_config, ETIQUETTE_EMPREINTE)?;
+                bloc_config.extend_from_slice(&empreinte_schema.octets());
 
                 // Encodage de la différence
                 let sous_changements = difference.changements();
@@ -751,20 +840,20 @@ pub fn encoder_entree(entree: &EntreeJournal) -> Result<Vec<u8>, ErreurStockage>
                         message: "différence contenant plus de u32::MAX changements".to_owned(),
                     });
                 }
-                ecrire_u32(&mut corps, sous_changements.len() as u32);
+                ecrire_u32(&mut bloc_config, sous_changements.len() as u32);
                 for c in sous_changements {
-                    ecrire_texte(&mut corps, &c.chemin.to_string())?;
+                    ecrire_texte(&mut bloc_config, &c.chemin.to_string())?;
                     match &c.genre {
                         GenreChangement::Cree { contenu, position } => {
-                            ecrire_u8(&mut corps, 0x01);
-                            encoder_sous_arbre_corps(contenu, &mut corps)?;
+                            ecrire_u8(&mut bloc_config, 0x01);
+                            encoder_sous_arbre_corps(contenu, &mut bloc_config)?;
                             match position {
                                 Some(pos) => {
-                                    ecrire_u8(&mut corps, 1);
-                                    ecrire_position(&mut corps, pos)?;
+                                    ecrire_u8(&mut bloc_config, 1);
+                                    ecrire_position(&mut bloc_config, pos)?;
                                 }
                                 None => {
-                                    ecrire_u8(&mut corps, 0);
+                                    ecrire_u8(&mut bloc_config, 0);
                                 }
                             }
                         }
@@ -772,30 +861,38 @@ pub fn encoder_entree(entree: &EntreeJournal) -> Result<Vec<u8>, ErreurStockage>
                             ancien,
                             ancienne_position,
                         } => {
-                            ecrire_u8(&mut corps, 0x02);
-                            encoder_sous_arbre_corps(ancien, &mut corps)?;
+                            ecrire_u8(&mut bloc_config, 0x02);
+                            encoder_sous_arbre_corps(ancien, &mut bloc_config)?;
                             match ancienne_position {
                                 Some(pos) => {
-                                    ecrire_u8(&mut corps, 1);
-                                    ecrire_position(&mut corps, pos)?;
+                                    ecrire_u8(&mut bloc_config, 1);
+                                    ecrire_position(&mut bloc_config, pos)?;
                                 }
                                 None => {
-                                    ecrire_u8(&mut corps, 0);
+                                    ecrire_u8(&mut bloc_config, 0);
                                 }
                             }
                         }
                         GenreChangement::ValeurModifiee { avant, apres } => {
-                            ecrire_u8(&mut corps, 0x03);
-                            ecrire_texte(&mut corps, &avant.canonique())?;
-                            ecrire_texte(&mut corps, &apres.canonique())?;
+                            ecrire_u8(&mut bloc_config, 0x03);
+                            ecrire_texte(&mut bloc_config, &avant.canonique())?;
+                            ecrire_texte(&mut bloc_config, &apres.canonique())?;
                         }
                         GenreChangement::Deplace { avant, apres } => {
-                            ecrire_u8(&mut corps, 0x04);
-                            ecrire_position(&mut corps, avant)?;
-                            ecrire_position(&mut corps, apres)?;
+                            ecrire_u8(&mut bloc_config, 0x04);
+                            ecrire_position(&mut bloc_config, avant)?;
+                            ecrire_position(&mut bloc_config, apres)?;
                         }
                     }
                 }
+
+                if bloc_config.len() > u32::MAX as usize {
+                    return Err(ErreurStockage::EspaceInsuffisant {
+                        message: "bloc de changements dépassant u32::MAX".to_owned(),
+                    });
+                }
+                ecrire_u32(&mut corps, bloc_config.len() as u32);
+                corps.extend_from_slice(&bloc_config);
             }
             ChangementEnregistre::Fiche { equipement, fiche } => {
                 ecrire_u8(&mut corps, 0x02);
@@ -843,6 +940,7 @@ pub fn decoder_entree(
     octets: &[u8],
     schemas: &dyn FournisseurSchemas,
 ) -> Result<EntreeJournal, ErreurStockage> {
+    let _ = decoder_changements_equipement;
     let corps = valider_encadrement(octets, TABLE_JOURNAL, "entree")?;
     let mut lecteur = Lecteur::nouveau(corps, TABLE_JOURNAL, "entree".to_owned());
 
@@ -878,90 +976,18 @@ pub fn decoder_entree(
                 let eq_txt = lecteur.lire_texte()?;
                 let equipement =
                     IdEquipement::nouveau(eq_txt).map_err(|e| lecteur.corrompu(e.to_string()))?;
-                let base = lecteur.lire_option(|l| Ok(NumeroCommit(l.lire_u64()?)))?;
-
-                let etiquette = lecteur.lire_texte()?;
-                if etiquette != ETIQUETTE_EMPREINTE {
-                    return Err(lecteur.corrompu("étiquette d'empreinte inconnue"));
-                }
-                if lecteur.restant() < 32 {
-                    return Err(lecteur.corrompu("empreinte tronquée"));
-                }
-                let mut emp_bytes = [0u8; 32];
-                emp_bytes.copy_from_slice(&lecteur.octets[lecteur.pos..lecteur.pos + 32]);
-                lecteur.pos += 32;
-                let empreinte = EmpreinteSchema::depuis_octets(emp_bytes);
-
-                let schema = match schemas.schema(empreinte) {
-                    Some(s) => s,
-                    None => return Err(ErreurStockage::SchemaAbsent { empreinte }),
-                };
-                if schema.empreinte() != empreinte {
-                    return Err(lecteur.corrompu("empreinte du schéma incohérente"));
-                }
-
-                let n_sc = lecteur.lire_u32()? as usize;
-                if n_sc > lecteur.restant() {
+                let len_bloc = lecteur.lire_u32()? as usize;
+                if len_bloc > lecteur.restant() {
                     return Err(
-                        lecteur.corrompu("nombre de changements dans la différence trop grand")
+                        lecteur.corrompu("longueur annoncée supérieure aux octets restants")
                     );
                 }
-                let mut sous_changements = Vec::with_capacity(n_sc);
-                for _ in 0..n_sc {
-                    let chem_txt = lecteur.lire_texte()?;
-                    let chemin =
-                        CheminDonnees::analyser(chem_txt).map_err(ErreurStockage::Donnees)?;
-                    let genre_tag = lecteur.lire_u8()?;
-                    let genre = match genre_tag {
-                        0x01 => {
-                            let contenu = lecteur.lire_sous_arbre(&chemin, &schema)?;
-                            let position = lecteur.lire_option(|l| l.lire_position())?;
-                            GenreChangement::Cree { contenu, position }
-                        }
-                        0x02 => {
-                            let ancien = lecteur.lire_sous_arbre(&chemin, &schema)?;
-                            let ancienne_position = lecteur.lire_option(|l| l.lire_position())?;
-                            GenreChangement::Supprime {
-                                ancien,
-                                ancienne_position,
-                            }
-                        }
-                        0x03 => {
-                            let avant_txt = lecteur.lire_texte()?;
-                            let apres_txt = lecteur.lire_texte()?;
-                            let (_, noeud) =
-                                chemin.resoudre(&schema).map_err(ErreurStockage::Donnees)?;
-                            let avant = Valeur::depuis_lexical(noeud, avant_txt)
-                                .map_err(ErreurStockage::Donnees)?;
-                            let apres = Valeur::depuis_lexical(noeud, apres_txt)
-                                .map_err(ErreurStockage::Donnees)?;
-                            GenreChangement::ValeurModifiee { avant, apres }
-                        }
-                        0x04 => {
-                            let avant = lecteur.lire_position()?;
-                            let apres = lecteur.lire_position()?;
-                            GenreChangement::Deplace { avant, apres }
-                        }
-                        _ => {
-                            return Err(
-                                lecteur.corrompu("balise de changement de données inconnue")
-                            );
-                        }
-                    };
-                    sous_changements.push(Changement { chemin, genre });
-                }
-
-                let difference = if sous_changements.is_empty() {
-                    Difference::vide(Arc::clone(&schema))
-                } else {
-                    Difference::depuis_changements(Arc::clone(&schema), sous_changements)
-                        .map_err(ErreurStockage::Donnees)?
-                };
-
+                let (base, empreinte_schema, difference) =
+                    lecteur.decoder_bloc_config(schemas, len_bloc)?;
                 changements.push(ChangementEnregistre::Config {
                     equipement,
                     base,
-                    empreinte_schema: empreinte,
+                    empreinte_schema,
                     difference,
                 });
             }
@@ -1002,6 +1028,113 @@ pub fn decoder_entree(
             changements,
         },
     })
+}
+
+/// Décode uniquement les changements d'un équipement donné depuis une entrée de journal
+/// encadrée, en sautant les changements des autres équipements par leur longueur annoncée.
+///
+/// Si l'équipement n'est pas présent dans l'entrée, rend `Ok(None)`.
+///
+/// # Erreurs
+///
+/// Renvoie [`ErreurStockage::Corrompu`] si l'entrée est altérée ou qu'une longueur dépasse les
+/// octets restants, [`ErreurStockage::FormatInconnu`] si la version est incompatible, ou
+/// [`ErreurStockage::SchemaAbsent`] si le schéma requis pour l'équipement demandé n'est pas fourni.
+pub(crate) fn decoder_changements_equipement(
+    octets: &[u8],
+    equipement_vise: &IdEquipement,
+    schemas: &dyn FournisseurSchemas,
+) -> Result<Option<Vec<ChangementEnregistre>>, ErreurStockage> {
+    let corps = valider_encadrement(octets, TABLE_JOURNAL, "entree")?;
+    let mut lecteur = Lecteur::nouveau(corps, TABLE_JOURNAL, "entree".to_owned());
+
+    let index = lecteur.lire_u64()?;
+    lecteur.cle = index.to_string();
+    let terme = lecteur.lire_u64()?;
+    if terme != 0 {
+        return Err(lecteur.corrompu(format!("terme Raft non nul ({}) interdit en J1", terme)));
+    }
+
+    let _auteur = lecteur.lire_texte()?;
+    let _message = lecteur.lire_texte()?;
+    let _horodatage = lecteur.lire_u64()?;
+
+    let n_eq = lecteur.lire_u32()? as usize;
+    if n_eq > lecteur.restant() {
+        return Err(lecteur.corrompu("nombre d'équipements supérieur aux octets restants"));
+    }
+    for _ in 0..n_eq {
+        let _ = lecteur.lire_texte()?;
+    }
+
+    let n_ch = lecteur.lire_u32()? as usize;
+    if n_ch > lecteur.restant() {
+        return Err(lecteur.corrompu("nombre de changements supérieur aux octets restants"));
+    }
+
+    let mut resultats = Vec::new();
+    for _ in 0..n_ch {
+        let tag = lecteur.lire_u8()?;
+        match tag {
+            0x01 => {
+                let eq_txt = lecteur.lire_texte()?;
+                let equipement =
+                    IdEquipement::nouveau(eq_txt).map_err(|e| lecteur.corrompu(e.to_string()))?;
+                let len_bloc = lecteur.lire_u32()? as usize;
+                if len_bloc > lecteur.restant() {
+                    return Err(
+                        lecteur.corrompu("longueur annoncée supérieure aux octets restants")
+                    );
+                }
+                if &equipement == equipement_vise {
+                    let (base, empreinte_schema, difference) =
+                        lecteur.decoder_bloc_config(schemas, len_bloc)?;
+                    resultats.push(ChangementEnregistre::Config {
+                        equipement,
+                        base,
+                        empreinte_schema,
+                        difference,
+                    });
+                } else {
+                    lecteur.pos += len_bloc;
+                }
+            }
+            0x02 => {
+                let eq_txt = lecteur.lire_texte()?;
+                let equipement =
+                    IdEquipement::nouveau(eq_txt).map_err(|e| lecteur.corrompu(e.to_string()))?;
+                if &equipement == equipement_vise {
+                    let fiche = lecteur.lire_option(|l| Ok(l.lire_octets_empruntes()?.to_vec()))?;
+                    resultats.push(ChangementEnregistre::Fiche { equipement, fiche });
+                } else {
+                    let opt = lecteur.lire_u8()?;
+                    match opt {
+                        0 => {}
+                        1 => {
+                            let len = lecteur.lire_u32()? as usize;
+                            if len > lecteur.restant() {
+                                return Err(lecteur
+                                    .corrompu("longueur annoncée supérieure aux octets restants"));
+                            }
+                            lecteur.pos += len;
+                        }
+                        _ => return Err(lecteur.corrompu("balise d'option invalide")),
+                    }
+                }
+            }
+            _ => return Err(lecteur.corrompu("balise de changement inconnue")),
+        }
+    }
+
+    if lecteur.restant() != 0 {
+        return Err(lecteur.corrompu("octets résiduels en fin de corps"));
+    }
+
+    if resultats.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(resultats))
+    }
 }
 
 /// Lit le résumé d'une entrée de journal (numéro, auteur, heure, message, équipements touchés)
@@ -1771,6 +1904,201 @@ mod tests {
         ecrire_u32(&mut encadre, crc);
 
         let err = decoder_resume(&encadre).unwrap_err();
+        assert!(matches!(err, ErreurStockage::Corrompu { .. }));
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_decoder_changements_equipement_deux_schemas_differents() {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+        // Schéma 1 pour l'équipement eq1
+        let yang1 = r#"module test-mod1 {
+            yang-version 1.1;
+            namespace "urn:test:mod1";
+            prefix m1;
+            container cont1 {
+                presence "c1";
+                leaf desc { type string; }
+            }
+        }"#;
+        let ctx1 = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang1, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        // Schéma 2 pour l'équipement eq2 (incompatible et différent de schéma 1)
+        let yang2 = r#"module test-mod2 {
+            yang-version 1.1;
+            namespace "urn:test:mod2";
+            prefix m2;
+            container cont2 {
+                presence "c2";
+                leaf info { type string; }
+            }
+        }"#;
+        let ctx2 = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang2, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        assert_ne!(ctx1.empreinte(), ctx2.empreinte());
+
+        // Fournisseur qui ne connaît qu'un schéma donné
+        struct FournisseurSeul(Arc<ContexteYang>);
+        impl FournisseurSchemas for FournisseurSeul {
+            fn schema(&self, empreinte: EmpreinteSchema) -> Option<Arc<ContexteYang>> {
+                if self.0.empreinte() == empreinte {
+                    Some(Arc::clone(&self.0))
+                } else {
+                    None
+                }
+            }
+        }
+
+        let f1 = FournisseurSeul(Arc::clone(&ctx1));
+        let f2 = FournisseurSeul(Arc::clone(&ctx2));
+
+        let eq1 = IdEquipement::nouveau("eq1").unwrap();
+        let eq2 = IdEquipement::nouveau("eq2").unwrap();
+        let eq3 = IdEquipement::nouveau("eq3").unwrap();
+
+        let mut a1_avant = ArbreDonnees::nouveau(Arc::clone(&ctx1));
+        let mut a1_apres = ArbreDonnees::nouveau(Arc::clone(&ctx1));
+        let p1_cont = CheminDonnees::analyser("/test-mod1:cont1").unwrap();
+        let p1_desc = CheminDonnees::analyser("/test-mod1:cont1/desc").unwrap();
+        a1_avant.creer(&p1_cont).unwrap();
+        a1_apres.creer(&p1_cont).unwrap();
+        a1_apres.definir_texte(&p1_desc, "valeur1").unwrap();
+        let diff1 = nos_data::diff::diff(&a1_avant, &a1_apres).unwrap();
+
+        let mut a2_avant = ArbreDonnees::nouveau(Arc::clone(&ctx2));
+        let mut a2_apres = ArbreDonnees::nouveau(Arc::clone(&ctx2));
+        let p2_cont = CheminDonnees::analyser("/test-mod2:cont2").unwrap();
+        let p2_info = CheminDonnees::analyser("/test-mod2:cont2/info").unwrap();
+        a2_avant.creer(&p2_cont).unwrap();
+        a2_apres.creer(&p2_cont).unwrap();
+        a2_apres.definir_texte(&p2_info, "valeur2").unwrap();
+        let diff2 = nos_data::diff::diff(&a2_avant, &a2_apres).unwrap();
+
+        let entree = EntreeJournal {
+            index: 1,
+            terme: 0,
+            commit: CommitEnregistre {
+                auteur: "bob".to_owned(),
+                message: "multi-schemas".to_owned(),
+                horodatage: Horodatage(42),
+                changements: vec![
+                    ChangementEnregistre::Config {
+                        equipement: eq1.clone(),
+                        base: None,
+                        empreinte_schema: ctx1.empreinte(),
+                        difference: diff1.clone(),
+                    },
+                    ChangementEnregistre::Config {
+                        equipement: eq2.clone(),
+                        base: None,
+                        empreinte_schema: ctx2.empreinte(),
+                        difference: diff2.clone(),
+                    },
+                ],
+            },
+        };
+
+        let octets = encoder_entree(&entree).unwrap();
+
+        // Décodage de eq1 avec seulement le fournisseur f1 (qui ignore ctx2)
+        let ch_eq1 = decoder_changements_equipement(&octets, &eq1, &f1)
+            .unwrap()
+            .expect("changements de eq1");
+        assert_eq!(ch_eq1.len(), 1);
+        match &ch_eq1[0] {
+            ChangementEnregistre::Config {
+                equipement,
+                difference,
+                ..
+            } => {
+                assert_eq!(equipement, &eq1);
+                assert_eq!(difference, &diff1);
+            }
+            _ => panic!("attendu Config"),
+        }
+
+        // Décodage de eq2 avec seulement le fournisseur f2 (qui ignore ctx1)
+        let ch_eq2 = decoder_changements_equipement(&octets, &eq2, &f2)
+            .unwrap()
+            .expect("changements de eq2");
+        assert_eq!(ch_eq2.len(), 1);
+        match &ch_eq2[0] {
+            ChangementEnregistre::Config {
+                equipement,
+                difference,
+                ..
+            } => {
+                assert_eq!(equipement, &eq2);
+                assert_eq!(difference, &diff2);
+            }
+            _ => panic!("attendu Config"),
+        }
+
+        // Décodage de eq3 (non présent dans l'entrée)
+        let ch_eq3 = decoder_changements_equipement(&octets, &eq3, &f1).unwrap();
+        assert!(ch_eq3.is_none());
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_decoder_changements_equipement_longueur_corrompue() {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+        let yang = r#"module test-len {
+            yang-version 1.1;
+            namespace "urn:test:len";
+            prefix tl;
+            container c { leaf v { type string; } }
+        }"#;
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let eq = IdEquipement::nouveau("eq1").unwrap();
+        let diff = Difference::vide(Arc::clone(&ctx));
+        let entree = EntreeJournal {
+            index: 1,
+            terme: 0,
+            commit: CommitEnregistre {
+                auteur: "bob".to_owned(),
+                message: "msg".to_owned(),
+                horodatage: Horodatage(1),
+                changements: vec![ChangementEnregistre::Config {
+                    equipement: eq.clone(),
+                    base: None,
+                    empreinte_schema: ctx.empreinte(),
+                    difference: diff,
+                }],
+            },
+        };
+        let mut octets = encoder_entree(&entree).unwrap();
+        // Le premier changement est à l'offset où se trouve tag 0x01, eq "eq1", puis len_bloc (u32)
+        let tag_pos = octets
+            .windows(4)
+            .position(|w| w == b"\x01\x03\x00\x00")
+            .unwrap();
+        let len_pos = tag_pos + 1 + 4 + 3; // tag (1) + u32 len (4) + "eq1" (3)
+        octets[len_pos..len_pos + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let n = octets.len();
+        let crc = somme_controle(&octets[..n - 4]);
+        octets[n - 4..].copy_from_slice(&crc.to_le_bytes());
+
+        let err = decoder_changements_equipement(&octets, &eq, &ctx).unwrap_err();
         assert!(matches!(err, ErreurStockage::Corrompu { .. }));
     }
 }
