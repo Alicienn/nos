@@ -203,10 +203,10 @@ pub struct ConfigStockee {
 /// # use nos_store::moteur::{ChangementEquipement, IdEquipement};
 /// # use nos_yang::contexte::ContexteYang;
 /// # use nos_data::diff::Difference;
-/// # fn exemple(schema: Arc<ContexteYang>, difference: Difference) -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// # fn exemple(difference: Difference) -> Result<(), nos_store::erreurs::ErreurStockage> {
 /// let eq = IdEquipement::nouveau("pe1")?;
 /// let _fiche = ChangementEquipement::Fiche { equipement: eq.clone(), fiche: Some(b"fiche".to_vec()) };
-/// let _config = ChangementEquipement::Config { equipement: eq, base: None, schema, difference };
+/// let _config = ChangementEquipement::Config { equipement: eq, base: None, difference };
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone)]
@@ -220,16 +220,14 @@ pub enum ChangementEquipement {
     /// [`ErreurStockage::Donnees`]). L'équipement doit avoir une fiche (déjà enregistrée, ou
     /// ajoutée plus tôt dans le même commit), sinon [`ErreurStockage::EquipementInconnu`].
     ///
-    /// `schema` est le jeu de modèles dans lequel `difference` est exprimée (écart au texte de la
-    /// spec, voir la question 1 du rapport) ; son empreinte est enregistrée dans le journal.
+    /// Le schéma de la config est celui de la différence (`Difference::schema`) ; son empreinte
+    /// est enregistrée dans le journal.
     Config {
         /// Équipement visé.
         equipement: IdEquipement,
         /// Version de la config sur laquelle la différence s'appuie.
         base: Option<NumeroCommit>,
-        /// Schéma de la différence.
-        schema: Arc<ContexteYang>,
-        /// Ce qui change.
+        /// Ce qui change (porte son propre schéma : `Difference::schema`).
         difference: Difference,
     },
     /// Enregistre (`Some`) ou retire (`None`) la fiche d'inventaire de l'équipement, octets

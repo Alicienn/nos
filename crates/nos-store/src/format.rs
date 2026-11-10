@@ -40,6 +40,9 @@ use crate::moteur::{
 /// [`ErreurStockage::FormatInconnu`].
 pub const VERSION_FORMAT: u16 = 1;
 
+/// Étiquette de l'algorithme d'empreinte de schéma (WP101 : SHA-256 du texte canonique
+/// `nos-yang-empreinte-v1`), écrite en texte avant chaque empreinte de 32 octets sur disque.
+pub const ETIQUETTE_EMPREINTE: &str = "nos-yang-empreinte-v1";
 /// Nom de la table du journal : index `u64` → entrée encadrée (voir [`encoder_entree`]).
 pub const TABLE_JOURNAL: &str = "journal";
 /// Nom de la table des configs courantes : identifiant d'équipement → enregistrement de config
@@ -102,7 +105,7 @@ impl FournisseurSchemas for Arc<ContexteYang> {
 /// println!("{}", c.equipement());
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum ChangementEnregistre {
     /// Modification de config.
     Config {
@@ -152,7 +155,7 @@ impl ChangementEnregistre {
 /// println!("{} : {}", enregistre.auteur, enregistre.message);
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct CommitEnregistre {
     /// Qui.
     pub auteur: String,
@@ -191,7 +194,7 @@ impl CommitEnregistre {
 /// # let _ = entree;
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct EntreeJournal {
     /// Numéro du commit.
     pub index: u64,
@@ -316,7 +319,7 @@ pub fn decoder_arbre(
 
 /// Encode un enregistrement de config (valeur des tables `configs`, et instantanés de `versions`) :
 /// encadrement `version u16 | longueur u32 | corps | CRC-32 u32` où le corps est
-/// `version de la config u64 | empreinte 32 octets | arbre (encoder_arbre)`.
+/// `version de la config u64 | empreinte (étiquette texte + 32 octets) | arbre (encoder_arbre)`.
 ///
 /// ```no_run
 /// # use nos_data::arbre::ArbreDonnees;
