@@ -73,7 +73,8 @@
 //!   nécessaires sont déclarés **sur l'élément qui porte l'attribut** (donc triés avec ses autres
 //!   `xmlns:*`). Au décodage, les préfixes sont résolus avec les `xmlns` en portée sur cet élément et
 //!   traduits en `module:nom` avant `depuis_lexical`. Les noms de clés de `yang:key` sont écrits sans
-//!   préfixe ; au décodage, un préfixe doit désigner le module de la liste.
+//!   préfixe ; au décodage, un préfixe doit désigner le module de la liste. L'ordre des clés dans
+//!   `yang:key` est imposé : il doit suivre strictement l'ordre de la clause `key` du schéma YANG.
 //! - **Littéraux de `yang:key` / `yang:value`** : syntaxe XPath 1.0, sans échappement : valeur entre
 //!   apostrophes, ou entre guillemets si elle contient une apostrophe. Une valeur qui contient les
 //!   deux sortes de guillemets n'est pas représentable : au décodage `AttributInvalide` ; à
@@ -510,6 +511,14 @@ fn traduire_instance_identifier_lexical(
             .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ':')))
             .unwrap_or(apres_slash.len());
         let (pas_str, suite) = apres_slash.split_at(fin_pas);
+        if pas_str.is_empty() {
+            return Err(ErreurDonnees::ValeurInvalide {
+                chemin: chemin_noeud.clone(),
+                valeur: texte.to_owned(),
+                raison: "pas vide dans l'instance-identifier".to_owned(),
+                etiquette_app: None,
+            });
+        }
 
         let (prefix_opt, local_nom) = match pas_str.split_once(':') {
             Some((p, n)) => (Some(p), n),
@@ -550,7 +559,22 @@ fn traduire_instance_identifier_lexical(
 
         let mut apres_pas = suite;
         while apres_pas.starts_with('[') {
-            let Some(fin_crochet) = apres_pas.find(']') else {
+            let mut dans_guillemet: Option<char> = None;
+            let mut fin_crochet = None;
+            for (idx, ch) in apres_pas.char_indices().skip(1) {
+                if let Some(q) = dans_guillemet {
+                    if ch == q {
+                        dans_guillemet = None;
+                    }
+                } else if ch == '\'' || ch == '"' {
+                    dans_guillemet = Some(ch);
+                } else if ch == ']' {
+                    fin_crochet = Some(idx);
+                    break;
+                }
+            }
+
+            let Some(fin_crochet) = fin_crochet else {
                 return Err(ErreurDonnees::ValeurInvalide {
                     chemin: chemin_noeud.clone(),
                     valeur: texte.to_owned(),
@@ -598,6 +622,15 @@ fn traduire_instance_identifier_lexical(
         }
 
         reste = apres_pas;
+    }
+
+    if !reste.is_empty() {
+        return Err(ErreurDonnees::ValeurInvalide {
+            chemin: chemin_noeud.clone(),
+            valeur: texte.to_owned(),
+            raison: format!("caractères inattendus dans l'instance-identifier : « {reste} »"),
+            etiquette_app: None,
+        });
     }
 
     Ok(out)
@@ -999,6 +1032,17 @@ impl<'s> Decodeur<'s> {
         }
 
         let parent_chemin = self.chemin_parent_courant();
+        if self
+            .parent_schema_courant()
+            .is_some_and(|p| matches!(p.genre(), GenreNoeud::Feuille | GenreNoeud::ListeFeuilles))
+        {
+            return Err(ErreurDonnees::GenreIncompatible {
+                chemin: parent_chemin,
+                raison: format!(
+                    "un élément enfant « {local_tag} » ne peut pas être imbriqué dans une feuille ou liste de feuilles",
+                ),
+            });
+        }
         let module_info = self.schema.module_par_espace_de_noms(&uri_elem);
 
         let Some(mod_info) = module_info else {
@@ -1146,6 +1190,7 @@ impl<'s> Decodeur<'s> {
         let mut ins_opt = None;
         let mut key_attr = None;
         let mut val_attr = None;
+        let mut vus_attributs: HashSet<(String, String)> = HashSet::new();
 
         for (k_str, v_str) in attributs_bruts {
             let (a_pref, a_local) = match k_str.split_once(':') {
@@ -1161,6 +1206,12 @@ impl<'s> Decodeur<'s> {
                 },
                 None => "",
             };
+
+            if !vus_attributs.insert((a_uri.to_owned(), a_local.to_owned())) {
+                return Err(err_mal_forme(format!(
+                    "attribut « {a_local} » dupliqué dans l'espace de noms « {a_uri} »"
+                )));
+            }
 
             if !self.mode_edition {
                 if a_uri == NS_WITH_DEFAULTS && a_local == "default" {
@@ -1296,12 +1347,32 @@ impl<'s> Decodeur<'s> {
         Ok(())
     }
 
-    fn ajouter_texte(&mut self, s: &str) -> Result<(), ErreurDonnees> {
+    fn ajouter_texte(&mut self, s: &str, octets: &[u8], pos: usize) -> Result<(), ErreurDonnees> {
         let Some(cadre) = self.pile.last_mut() else {
+            if !s.trim().is_empty() {
+                let (ligne, colonne) = position_dans_texte(octets, pos);
+                return Err(ErreurDonnees::XmlMalForme {
+                    ligne,
+                    colonne,
+                    raison: "texte non blanc hors de tout élément".to_owned(),
+                });
+            }
             return Ok(());
         };
 
-        if cadre.est_ignore || cadre.est_enveloppe {
+        if cadre.est_enveloppe {
+            if !s.trim().is_empty() {
+                let (ligne, colonne) = position_dans_texte(octets, pos);
+                return Err(ErreurDonnees::XmlMalForme {
+                    ligne,
+                    colonne,
+                    raison: "texte non blanc directement dans l'enveloppe".to_owned(),
+                });
+            }
+            return Ok(());
+        }
+
+        if cadre.est_ignore {
             return Ok(());
         }
 
@@ -1587,7 +1658,27 @@ impl<'s> Decodeur<'s> {
                                         attribut: "value".to_owned(),
                                     });
                                 };
-                                let pred = Predicat::Valeur(v_val.clone());
+                                let v_resolu = resoudre_valeur_texte(
+                                    s_noeud,
+                                    v_val,
+                                    &self.espaces,
+                                    &ch_item,
+                                    self.schema,
+                                )
+                                .map_err(|_| {
+                                    ErreurDonnees::AttributInvalide {
+                                        chemin: ch_item.clone(),
+                                        attribut: "value".to_owned(),
+                                        valeur: v_val.clone(),
+                                    }
+                                })?;
+                                let val_parsed = Valeur::depuis_lexical(s_noeud, &v_resolu)
+                                    .map_err(|_| ErreurDonnees::AttributInvalide {
+                                        chemin: ch_item.clone(),
+                                        attribut: "value".to_owned(),
+                                        valeur: v_val.clone(),
+                                    })?;
+                                let pred = Predicat::Valeur(val_parsed.canonique());
                                 let pos = if ins == "before" {
                                     Position::Avant(pred)
                                 } else {
@@ -2103,10 +2194,10 @@ fn parser_flux_xml<'s>(
                         raison: e.to_string(),
                     }
                 })?;
-                dec.ajouter_texte(s.as_ref())?;
+                dec.ajouter_texte(s.as_ref(), octets_sans_bom, pos)?;
             }
             Ok(Event::CData(ref c)) => {
-                dec.ajouter_texte(c)?;
+                dec.ajouter_texte(c, octets_sans_bom, pos)?;
             }
             Ok(Event::GeneralRef(ref r)) => {
                 let ref_str = format!("&{};", r.as_ref());
@@ -2118,7 +2209,7 @@ fn parser_flux_xml<'s>(
                         raison: e.to_string(),
                     }
                 })?;
-                dec.ajouter_texte(s.as_ref())?;
+                dec.ajouter_texte(s.as_ref(), octets_sans_bom, pos)?;
             }
             Ok(Event::End(_)) => {
                 dec.fermer_element()?;
@@ -2365,9 +2456,22 @@ fn formater_valeur_avec_prefixes(
                 match &etape.predicat {
                     Predicat::Aucun => {}
                     Predicat::Valeur(v) => {
-                        out.push_str("[.='");
-                        out.push_str(v);
-                        out.push_str("']");
+                        let a_apostrophe = v.contains('\'');
+                        let a_guillemet = v.contains('"');
+                        if a_apostrophe && a_guillemet {
+                            return Err(format!("valeur mêlant les deux guillemets : {v}"));
+                        }
+                        out.push_str("[.=");
+                        if a_apostrophe {
+                            out.push('"');
+                            out.push_str(v);
+                            out.push('"');
+                        } else {
+                            out.push('\'');
+                            out.push_str(v);
+                            out.push('\'');
+                        }
+                        out.push(']');
                     }
                     Predicat::Cles(cles) => {
                         for (k, v) in cles {
@@ -2404,19 +2508,115 @@ fn formater_valeur_avec_prefixes(
     }
 }
 
+fn trouver_schema_noeud<'c>(
+    chemin: &CheminDonnees,
+    ctx: &'c ContexteYang,
+) -> Option<NoeudSchema<'c>> {
+    let mut courant: Option<NoeudSchema<'c>> = None;
+    for etape in chemin.etapes() {
+        match courant {
+            None => {
+                let mod_nom = etape.module.as_deref()?;
+                courant = ctx
+                    .racines()
+                    .into_iter()
+                    .find(|r| r.module() == mod_nom && r.nom() == etape.nom);
+            }
+            Some(parent) => {
+                courant = parent.enfant(etape.module.as_deref(), &etape.nom);
+            }
+        }
+        courant?;
+    }
+    courant
+}
+
+fn extraire_modules_predicat(pred: &Predicat, s_noeud: Option<NoeudSchema<'_>>) -> Vec<String> {
+    let mut mods = Vec::new();
+    let Some(s) = s_noeud else {
+        return mods;
+    };
+    match pred {
+        Predicat::Valeur(v) => {
+            if let Ok(val) = Valeur::depuis_lexical(s, v) {
+                for m in extraire_modules_valeur(&val) {
+                    mods.push(m.to_owned());
+                }
+            }
+        }
+        Predicat::Cles(cles) => {
+            let cles_schema = s.cles();
+            for (k, v) in cles {
+                if let Some(val) = cles_schema
+                    .iter()
+                    .find(|c| c.nom() == k)
+                    .and_then(|cle_s| Valeur::depuis_lexical(*cle_s, v).ok())
+                {
+                    for m in extraire_modules_valeur(&val) {
+                        mods.push(m.to_owned());
+                    }
+                }
+            }
+        }
+        Predicat::Aucun => {}
+    }
+    mods
+}
+
+fn formater_valeur_insertion(
+    v: &str,
+    s_noeud: Option<NoeudSchema<'_>>,
+    prefixes_map: &BTreeMap<String, String>,
+    chemin: &CheminDonnees,
+) -> Result<String, ErreurDonnees> {
+    if let Some(val) = s_noeud.and_then(|s| Valeur::depuis_lexical(s, v).ok()) {
+        return formater_valeur_avec_prefixes(&val, prefixes_map).map_err(|_| {
+            ErreurDonnees::AttributInvalide {
+                chemin: chemin.clone(),
+                attribut: "value".to_owned(),
+                valeur: v.to_owned(),
+            }
+        });
+    }
+    Ok(v.to_owned())
+}
+
 fn formater_yang_key(
     cles: &[(String, String)],
     chemin: &CheminDonnees,
+    list_schema: Option<NoeudSchema<'_>>,
+    prefixes: &BTreeMap<String, String>,
 ) -> Result<String, ErreurDonnees> {
     let mut out = String::new();
+    let cles_schema = list_schema.map(|s| s.cles());
     for (k, v) in cles {
-        let a_apostrophe = v.contains('\'');
-        let a_guillemet = v.contains('"');
+        let val_resolue = if let Some(ref cs) = cles_schema {
+            if let Some(cle_s) = cs.iter().find(|c| c.nom() == k) {
+                if let Ok(val) = Valeur::depuis_lexical(*cle_s, v) {
+                    formater_valeur_avec_prefixes(&val, prefixes).map_err(|_| {
+                        ErreurDonnees::AttributInvalide {
+                            chemin: chemin.clone(),
+                            attribut: "key".to_owned(),
+                            valeur: v.clone(),
+                        }
+                    })?
+                } else {
+                    v.clone()
+                }
+            } else {
+                v.clone()
+            }
+        } else {
+            v.clone()
+        };
+
+        let a_apostrophe = val_resolue.contains('\'');
+        let a_guillemet = val_resolue.contains('"');
         if a_apostrophe && a_guillemet {
             return Err(ErreurDonnees::AttributInvalide {
                 chemin: chemin.clone(),
                 attribut: "key".to_owned(),
-                valeur: v.clone(),
+                valeur: val_resolue,
             });
         }
         out.push('[');
@@ -2424,11 +2624,11 @@ fn formater_yang_key(
         out.push('=');
         if a_apostrophe {
             out.push_str("&quot;");
-            out.push_str(v);
+            out.push_str(&echapper_attribut(&val_resolue));
             out.push_str("&quot;");
         } else {
             out.push('\'');
-            out.push_str(&echapper_attribut(v));
+            out.push_str(&echapper_attribut(&val_resolue));
             out.push('\'');
         }
         out.push(']');
@@ -2466,12 +2666,6 @@ fn ecrire_arbre_noeud(
         out.push('"');
     }
 
-    if est_racine && options.marquer_defauts && vue_a_besoin_de_wd(vue) {
-        out.push_str(" xmlns:wd=\"");
-        out.push_str(NS_WITH_DEFAULTS);
-        out.push('"');
-    }
-
     let mut decls_prefixe = Vec::new();
     let mut prefixes_map = BTreeMap::new();
     if let Some(val) = vue.valeur() {
@@ -2483,7 +2677,14 @@ fn ecrire_arbre_noeud(
         }
     }
 
-    for (pref, uri) in decls_prefixe {
+    let mut tous_prefixes: Vec<(String, String)> = Vec::new();
+    if est_racine && options.marquer_defauts && vue_a_besoin_de_wd(vue) {
+        tous_prefixes.push(("wd".to_owned(), NS_WITH_DEFAULTS.to_owned()));
+    }
+    tous_prefixes.extend(decls_prefixe);
+    tous_prefixes.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (pref, uri) in tous_prefixes {
         out.push_str(" xmlns:");
         out.push_str(&pref);
         out.push_str("=\"");
@@ -2629,36 +2830,45 @@ fn ecrire_edition_noeud(
         out.push('"');
     }
 
+    let s_noeud = trouver_schema_noeud(&n.chemin, ctx);
+
+    let mut modules_besoin: Vec<String> = Vec::new();
+    if let Some(ref val) = n.valeur {
+        for m in extraire_modules_valeur(val) {
+            modules_besoin.push(m.to_owned());
+        }
+    }
+    if let Some(ref ins) = n.insertion {
+        match &ins.position {
+            Position::Avant(pred) | Position::Apres(pred) => {
+                modules_besoin.extend(extraire_modules_predicat(pred, s_noeud));
+            }
+            Position::Premier | Position::Dernier => {}
+        }
+    }
+
     let mut decls_prefixe = Vec::new();
     let mut prefixes_map = BTreeMap::new();
-    if let Some(ref val) = n.valeur {
-        let mods = extraire_modules_valeur(val);
-        if !mods.is_empty() {
-            let (decls, map) = allouer_prefixes(&mods, ctx);
-            decls_prefixe = decls;
-            prefixes_map = map;
-        }
+    if !modules_besoin.is_empty() {
+        let mods_ref: Vec<&str> = modules_besoin.iter().map(|s| s.as_str()).collect();
+        let (decls, map) = allouer_prefixes(&mods_ref, ctx);
+        decls_prefixe = decls;
+        prefixes_map = map;
     }
 
+    let mut tous_prefixes: Vec<(String, String)> = Vec::new();
     if est_racine {
-        let mut prefixes_racine = Vec::new();
         if noeud_edition_a_besoin_de_nc(n) {
-            prefixes_racine.push(("nc", NS_NETCONF_BASE));
+            tous_prefixes.push(("nc".to_owned(), NS_NETCONF_BASE.to_owned()));
         }
         if noeud_edition_a_besoin_de_yang(n) {
-            prefixes_racine.push(("yang", NS_YANG_1));
-        }
-        prefixes_racine.sort_by(|a, b| a.0.cmp(b.0));
-        for (pref, uri) in prefixes_racine {
-            out.push_str(" xmlns:");
-            out.push_str(pref);
-            out.push_str("=\"");
-            out.push_str(uri);
-            out.push('"');
+            tous_prefixes.push(("yang".to_owned(), NS_YANG_1.to_owned()));
         }
     }
+    tous_prefixes.extend(decls_prefixe);
+    tous_prefixes.sort_by(|a, b| a.0.cmp(&b.0));
 
-    for (pref, uri) in decls_prefixe {
+    for (pref, uri) in tous_prefixes {
         out.push_str(" xmlns:");
         out.push_str(&pref);
         out.push_str("=\"");
@@ -2684,14 +2894,16 @@ fn ecrire_edition_noeud(
                 out.push_str(" yang:insert=\"before\"");
                 match pred {
                     Predicat::Cles(cles) => {
-                        let k_str = formater_yang_key(cles, &n.chemin)?;
+                        let k_str = formater_yang_key(cles, &n.chemin, s_noeud, &prefixes_map)?;
                         out.push_str(" yang:key=\"");
                         out.push_str(&k_str);
                         out.push('"');
                     }
                     Predicat::Valeur(v) => {
+                        let val_formatee =
+                            formater_valeur_insertion(v, s_noeud, &prefixes_map, &n.chemin)?;
                         out.push_str(" yang:value=\"");
-                        out.push_str(&echapper_attribut(v));
+                        out.push_str(&echapper_attribut(&val_formatee));
                         out.push('"');
                     }
                     Predicat::Aucun => {}
@@ -2701,14 +2913,16 @@ fn ecrire_edition_noeud(
                 out.push_str(" yang:insert=\"after\"");
                 match pred {
                     Predicat::Cles(cles) => {
-                        let k_str = formater_yang_key(cles, &n.chemin)?;
+                        let k_str = formater_yang_key(cles, &n.chemin, s_noeud, &prefixes_map)?;
                         out.push_str(" yang:key=\"");
                         out.push_str(&k_str);
                         out.push('"');
                     }
                     Predicat::Valeur(v) => {
+                        let val_formatee =
+                            formater_valeur_insertion(v, s_noeud, &prefixes_map, &n.chemin)?;
                         out.push_str(" yang:value=\"");
-                        out.push_str(&echapper_attribut(v));
+                        out.push_str(&echapper_attribut(&val_formatee));
                         out.push('"');
                     }
                     Predicat::Aucun => {}
@@ -3216,5 +3430,399 @@ mod tests {
         let bad_entity = b"<mot xmlns=\"urn:test:err\">&inconnue;</mot>";
         let err2 = decoder_xml(&ctx, bad_entity, &OptionsDecodage::default());
         assert!(matches!(err2, Err(ErreurDonnees::XmlMalForme { .. })));
+    }
+
+    #[test]
+    fn test_relecture_formater_yang_key_echappement_esperluette() {
+        let cles = vec![("cle".to_owned(), "o'k & co".to_owned())];
+        let chemin = CheminDonnees::racine();
+        let prefixes = BTreeMap::new();
+        let res = formater_yang_key(&cles, &chemin, None, &prefixes).unwrap();
+        assert_eq!(res, "[cle=&quot;o'k &amp; co&quot;]");
+    }
+
+    #[test]
+    fn test_relecture_instance_identifier_fin_inattendue_et_crochet_dans_guillemets() {
+        let yang = r#"module test-iid2 {
+            yang-version 1.1;
+            namespace "urn:test:iid2";
+            prefix ti2;
+            list element {
+                key nom;
+                leaf nom { type string; }
+            }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let mut espaces = SuiviEspaces::default();
+        espaces.ouvrir();
+        espaces.lier_prefixe("ti2".to_owned(), "urn:test:iid2".to_owned());
+        let ch = CheminDonnees::racine();
+
+        // Caractères inattendus après le chemin : doit être refusé
+        let err_junk = traduire_instance_identifier_lexical(
+            "/ti2:element[nom='alpha'] junk",
+            &espaces,
+            &ch,
+            &ctx,
+        );
+        assert!(matches!(
+            err_junk,
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+
+        // Crochet fermant ']' à l'intérieur de la valeur entre guillemets
+        let ok_crochet =
+            traduire_instance_identifier_lexical("/ti2:element[nom='a]b']", &espaces, &ch, &ctx)
+                .unwrap();
+        assert_eq!(ok_crochet, "/test-iid2:element[nom='a]b']");
+    }
+
+    #[test]
+    fn test_relecture_aller_retour_yang_key_et_value_identityref() {
+        let yang = r#"module test-mod-id {
+            yang-version 1.1;
+            namespace "urn:test:mod:id";
+            prefix tmid;
+
+            identity base-proto;
+            identity tcp {
+                base base-proto;
+            }
+
+            list regle {
+                key proto;
+                ordered-by user;
+                leaf proto {
+                    type identityref {
+                        base base-proto;
+                    }
+                }
+                leaf desc { type string; }
+            }
+
+            leaf-list protos {
+                type identityref {
+                    base base-proto;
+                }
+                ordered-by user;
+            }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let ch_regle = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("test-mod-id"),
+            "regle",
+            Predicat::Cles(vec![("proto".to_owned(), "test-mod-id:tcp".to_owned())]),
+        ));
+        let ch_proto = ch_regle.joindre(Etape::simple(Some("test-mod-id"), "proto"));
+        let ch_desc = ch_regle.joindre(Etape::simple(Some("test-mod-id"), "desc"));
+
+        let ch_ll = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("test-mod-id"),
+            "protos",
+            Predicat::Valeur("test-mod-id:tcp".to_owned()),
+        ));
+
+        let s_proto = ctx.noeud("/test-mod-id:regle/proto").unwrap();
+        let val_tcp_cle = Valeur::depuis_lexical(s_proto, "test-mod-id:tcp").unwrap();
+
+        let s_protos = ctx.noeud("/test-mod-id:protos").unwrap();
+        let val_tcp_ll = Valeur::depuis_lexical(s_protos, "test-mod-id:tcp").unwrap();
+
+        let edition = Edition {
+            schema: ctx.clone(),
+            racines: vec![
+                NoeudEdition {
+                    chemin: ch_regle.clone(),
+                    valeur: None,
+                    operation: Some(GenreOperation::Fusion),
+                    insertion: Some(Insertion {
+                        position: Position::Avant(Predicat::Cles(vec![(
+                            "proto".to_owned(),
+                            "test-mod-id:tcp".to_owned(),
+                        )])),
+                    }),
+                    enfants: vec![
+                        NoeudEdition {
+                            chemin: ch_proto,
+                            valeur: Some(val_tcp_cle),
+                            operation: None,
+                            insertion: None,
+                            enfants: Vec::new(),
+                        },
+                        NoeudEdition {
+                            chemin: ch_desc,
+                            valeur: Some(Valeur::Chaine("desc-tcp".to_owned())),
+                            operation: None,
+                            insertion: None,
+                            enfants: Vec::new(),
+                        },
+                    ],
+                },
+                NoeudEdition {
+                    chemin: ch_ll,
+                    valeur: Some(val_tcp_ll),
+                    operation: Some(GenreOperation::Fusion),
+                    insertion: Some(Insertion {
+                        position: Position::Apres(Predicat::Valeur("test-mod-id:tcp".to_owned())),
+                    }),
+                    enfants: Vec::new(),
+                },
+            ],
+        };
+
+        let xml = encoder_edition_xml(&edition, &OptionsEncodage::default()).unwrap();
+        // L'élément doit déclarer le préfixe XML pour le module de l'identité
+        assert!(xml.contains("xmlns:tmid=\"urn:test:mod:id\""));
+        assert!(xml.contains("yang:key=\"[proto='tmid:tcp']\""));
+        assert!(xml.contains("yang:value=\"tmid:tcp\""));
+
+        // Aller-retour décodage
+        let (ed_relue, _) =
+            decoder_edition_xml_detaille(&ctx, xml.as_bytes(), &OptionsDecodage::default())
+                .unwrap();
+        assert_eq!(ed_relue.racines, edition.racines);
+    }
+
+    #[test]
+    fn test_relecture_decodage_yang_value_identityref_et_invalide() {
+        let yang = r#"module test-mod-id2 {
+            yang-version 1.1;
+            namespace "urn:test:mod:id2";
+            prefix tmid2;
+
+            identity base-proto;
+            identity udp {
+                base base-proto;
+            }
+
+            leaf-list protos {
+                type identityref {
+                    base base-proto;
+                }
+                ordered-by user;
+            }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        // Décodage avec préfixe résolu en module:nom
+        let xml_ok = format!(
+            r#"<protos xmlns="urn:test:mod:id2" xmlns:tmid2="urn:test:mod:id2" xmlns:yang="{NS_YANG_1}" yang:insert="before" yang:value="tmid2:udp">tmid2:udp</protos>"#
+        );
+        let (ed, _) =
+            decoder_edition_xml_detaille(&ctx, xml_ok.as_bytes(), &OptionsDecodage::default())
+                .unwrap();
+        assert_eq!(
+            ed.racines[0].insertion,
+            Some(Insertion {
+                position: Position::Avant(Predicat::Valeur("test-mod-id2:udp".to_owned())),
+            })
+        );
+
+        // Valeur invalide pour yang:value : doit rendre AttributInvalide
+        let xml_err = format!(
+            r#"<protos xmlns="urn:test:mod:id2" xmlns:yang="{NS_YANG_1}" yang:insert="before" yang:value="non-existant">udp</protos>"#
+        );
+        let res =
+            decoder_edition_xml_detaille(&ctx, xml_err.as_bytes(), &OptionsDecodage::default());
+        assert!(
+            matches!(res, Err(ErreurDonnees::AttributInvalide { attribut, .. }) if attribut == "value")
+        );
+    }
+
+    #[test]
+    fn test_relecture_enfant_dans_feuille_rejete_en_mode_ignorer() {
+        let yang = r#"module test-leaf-child {
+            yang-version 1.1;
+            namespace "urn:test:leaf:child";
+            prefix tlc;
+            container cont {
+                leaf mtu { type uint16; }
+            }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let xml = r#"<cont xmlns="urn:test:leaf:child"><mtu>15<x/>00</mtu></cont>"#;
+        let opts = OptionsDecodage {
+            inconnus: Inconnus::Ignorer,
+            ..Default::default()
+        };
+        let res = decoder_xml(&ctx, xml.as_bytes(), &opts);
+        assert!(matches!(res, Err(ErreurDonnees::GenreIncompatible { .. })));
+    }
+
+    #[test]
+    fn test_relecture_tri_deterministe_xmlns() {
+        let yang = r#"module test-sort-ns {
+            yang-version 1.1;
+            namespace "urn:test:sort:ns";
+            prefix tsn;
+
+            identity my-base;
+            identity my-id {
+                base my-base;
+            }
+
+            leaf item {
+                type identityref {
+                    base my-base;
+                }
+            }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let s_item = ctx.noeud("/test-sort-ns:item").unwrap();
+        let val_item = Valeur::depuis_lexical(s_item, "test-sort-ns:my-id").unwrap();
+
+        let ch = CheminDonnees::racine().joindre(Etape::simple(Some("test-sort-ns"), "item"));
+        let ed = Edition {
+            schema: ctx.clone(),
+            racines: vec![NoeudEdition {
+                chemin: ch,
+                valeur: Some(val_item),
+                operation: Some(GenreOperation::Fusion),
+                insertion: None,
+                enfants: Vec::new(),
+            }],
+        };
+
+        let xml = encoder_edition_xml(&ed, &OptionsEncodage::default()).unwrap();
+        // xmlns:nc vient avant xmlns:tsn dans l'ordre alphabétique
+        let pos_nc = xml.find("xmlns:nc=").unwrap();
+        let pos_tsn = xml.find("xmlns:tsn=").unwrap();
+        assert!(pos_nc < pos_tsn);
+    }
+
+    #[test]
+    fn test_relecture_formater_valeur_avec_prefixes_predicat_valeur_guillemets() {
+        let prefixes = BTreeMap::new();
+
+        // Valeur sans guillemet : entourée d'apostrophes
+        let ch1 = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("m"),
+            "items",
+            Predicat::Valeur("simple".to_owned()),
+        ));
+        let xml1 =
+            formater_valeur_avec_prefixes(&Valeur::InstanceIdentifier(ch1), &prefixes).unwrap();
+        assert_eq!(xml1, "/m:items[.='simple']");
+
+        // Valeur avec apostrophe : entourée de guillemets doubles
+        let ch2 = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("m"),
+            "items",
+            Predicat::Valeur("val'quote".to_owned()),
+        ));
+        let xml2 =
+            formater_valeur_avec_prefixes(&Valeur::InstanceIdentifier(ch2), &prefixes).unwrap();
+        assert_eq!(xml2, "/m:items[.=\"val'quote\"]");
+
+        // Valeur avec les deux : doit échouer
+        let ch3 = CheminDonnees::racine().joindre(Etape::nouvelle(
+            Some("m"),
+            "items",
+            Predicat::Valeur("val'quote\"both".to_owned()),
+        ));
+        assert!(
+            formater_valeur_avec_prefixes(&Valeur::InstanceIdentifier(ch3), &prefixes).is_err()
+        );
+    }
+
+    #[test]
+    fn test_relecture_texte_hors_element_ou_dans_enveloppe_rejete() {
+        let yang = r#"module test-root-text {
+            yang-version 1.1;
+            namespace "urn:test:root:text";
+            prefix trt;
+            leaf val { type string; }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let opts = OptionsDecodage::default();
+        // Texte avant l'élément racine
+        let res1 = decoder_xml(
+            &ctx,
+            b"junk <val xmlns=\"urn:test:root:text\">ok</val>",
+            &opts,
+        );
+        assert!(matches!(res1, Err(ErreurDonnees::XmlMalForme { .. })));
+
+        // Texte après l'élément racine
+        let res2 = decoder_xml(
+            &ctx,
+            b"<val xmlns=\"urn:test:root:text\">ok</val> junk",
+            &opts,
+        );
+        assert!(matches!(res2, Err(ErreurDonnees::XmlMalForme { .. })));
+
+        // Texte direct dans l'enveloppe
+        let res3 = decoder_xml(
+            &ctx,
+            b"<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">junk<val xmlns=\"urn:test:root:text\">ok</val></config>",
+            &opts,
+        );
+        assert!(matches!(res3, Err(ErreurDonnees::XmlMalForme { .. })));
+    }
+
+    #[test]
+    fn test_relecture_attribut_duplique_deux_prefixes_meme_namespace() {
+        let yang = r#"module test-dup-attr {
+            yang-version 1.1;
+            namespace "urn:test:dup:attr";
+            prefix tda;
+            leaf actif { type boolean; }
+        }"#;
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let xml = br#"<actif xmlns="urn:test:dup:attr"
+            xmlns:p1="urn:ietf:params:xml:ns:netconf:base:1.0"
+            xmlns:p2="urn:ietf:params:xml:ns:netconf:base:1.0"
+            p1:operation="merge"
+            p2:operation="replace">true</actif>"#;
+
+        let res = decoder_edition_xml(&ctx, xml, &OptionsDecodage::default());
+        assert!(matches!(res, Err(ErreurDonnees::XmlMalForme { .. })));
     }
 }
