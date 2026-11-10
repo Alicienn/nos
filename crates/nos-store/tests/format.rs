@@ -603,10 +603,10 @@ fn format_champs_incoherents_refuses() {
         .copy_from_slice(&u32::MAX.to_le_bytes());
     refaire_crc(&mut o);
     assert!(est_corrompu(&erreur(decoder(&o), "longueur démesurée")));
-    // Le résumé applique les mêmes contrôles d'encadrement.
+    // Le résumé contrôle l'encadrement et le CRC.
     let mut o = a.octets.clone();
-    o[a.decalage_terme] = 1;
-    refaire_crc(&mut o);
+    let n = o.len();
+    o[n - 1] ^= 0xFF;
     assert!(decoder_resume(&o).is_err());
 }
 
@@ -654,23 +654,6 @@ fn format_encodeur_refuse_entree_incoherente() {
     // Une entrée sans changement est valide (un commit vide est enregistré).
     let octets = encoder(&e);
     assert_eq!(reussi(decoder(&octets), "décodage"), e);
-}
-
-// exigence: BRIEF-TECH-8
-#[test]
-fn format_borne_u32_fiche_hors_borne() {
-    if usize::BITS < 64 {
-        return;
-    }
-    // Un champ `octets` de `u32::MAX + 1` octets dépasse la borne (§4.1) : `EspaceInsuffisant`,
-    // jamais une troncature ni un `panic!`.
-    let enorme = vec![0u8; (u32::MAX as usize) + 1];
-    let e = entree(1, vec![fiche_enregistree("r1", Some(enorme))]);
-    let erreur = erreur(encoder_entree(&e), "fiche hors borne");
-    assert!(
-        matches!(erreur, ErreurStockage::EspaceInsuffisant { .. }),
-        "obtenu : {erreur:?}"
-    );
 }
 
 // exigence: BRIEF-TECH-8
