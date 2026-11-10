@@ -3276,3 +3276,757 @@ fn avec_chemin(erreur: ErreurScenario, fichier: &Path) -> ErreurScenario {
         autre => autre,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valeur_de(nom: &str) -> Option<String> {
+        match nom {
+            "A" => Some("1".to_string()),
+            "B_2" => Some("deux".to_string()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn substitution() {
+        assert_eq!(substituer("sans", &valeur_de).unwrap(), "sans");
+        assert_eq!(
+            substituer("x${A}y${B_2}z$", &valeur_de).unwrap(),
+            "x1ydeuxz$"
+        );
+        assert_eq!(substituer("${A}${A}", &valeur_de).unwrap(), "11");
+        assert_eq!(
+            substituer("a${C}", &valeur_de),
+            Err(ErreurSubstitution::Manquante("C".to_string()))
+        );
+    }
+
+    #[test]
+    fn substitution_mal_formee() {
+        for texte in ["${A", "a ${A${B_2}}", "${}", "${1a}", "${a-b}", "${A} ${"] {
+            assert!(
+                matches!(
+                    substituer(texte, &valeur_de),
+                    Err(ErreurSubstitution::Syntaxe(_))
+                ),
+                "{texte}"
+            );
+        }
+        let Err(ErreurSubstitution::Syntaxe(m)) = substituer("x ${A${B_2}}", &valeur_de) else {
+            panic!("erreur attendue");
+        };
+        assert!(m.contains("imbriqu"));
+        let Err(ErreurSubstitution::Syntaxe(m)) = substituer("x ${A", &valeur_de) else {
+            panic!("erreur attendue");
+        };
+        assert!(m.contains("non fermée"));
+    }
+
+    #[test]
+    fn secrets() {
+        assert!(nom_secret("NOS_MOT_DE_PASSE"));
+        assert!(nom_secret("api_token"));
+        assert!(nom_secret("MA_CLE"));
+        assert!(nom_secret("x_Secret_y"));
+        assert!(nom_secret("PASSWORD"));
+        assert!(!nom_secret("PATH"));
+        let s = vec!["abcdef".to_string(), "bc".to_string()];
+        assert_eq!(masquer_secrets("x abcdef y bc", &s), "x *** y ***");
+        assert_eq!(masquer_secrets("rien", &s), "rien");
+        assert_eq!(masquer_secrets("abc", &[]), "abc");
+    }
+
+    #[test]
+    fn identifiants_et_references() {
+        assert!(est_identifiant("A_1"));
+        assert!(est_identifiant("_x"));
+        assert!(!est_identifiant(""));
+        assert!(!est_identifiant("1a"));
+        assert!(!est_identifiant("a-b"));
+        assert!(est_reference("${NOM}"));
+        assert!(!est_reference("${NOM"));
+        assert!(!est_reference("NOM}"));
+        assert!(!est_reference("${}"));
+        assert!(!est_reference("a${NOM}"));
+        assert!(!est_reference("${NOM}a"));
+    }
+
+    #[test]
+    fn exigences() {
+        for ok in [
+            "BRIEF-TEST-4",
+            "RFC6241",
+            "RFC6241-7.2",
+            "RFC6241-7.2-MUST-3",
+            "RFC6241-8.1-SHOULD-10",
+            "NSO-TXN-ROLLBACK",
+            "NSO-TXN-ROLLBACK-12",
+            "gNMI-spec",
+            "gNMI-spec-3.2",
+            "gNMI-spec-3.2-MUST-1",
+        ] {
+            assert!(exigence_valide(ok), "{ok}");
+        }
+        for ko in [
+            "",
+            "BRIEF-TEST-x",
+            "BRIEF-test-1",
+            "BRIEF-TEST",
+            "BRIEF--1",
+            "RFC-7.2",
+            "RFCx",
+            "RFC6241-.1",
+            "RFC6241-7.2-MAY-1",
+            "RFC6241-7.2-MUST-x",
+            "RFC6241-7.2-MUST",
+            "RFC6241-7.2-MUST-1-2",
+            "RFC6241-a",
+            "NSO-XXX-SUJET",
+            "NSO-TXN-sujet",
+            "NSO-TXN-",
+            "NSO-TXN-A-x",
+            "gNMI",
+            "gNMI-spec-x",
+            "gNMI-spec-1-MAY-1",
+            "autre",
+        ] {
+            assert!(!exigence_valide(ko), "{ko}");
+        }
+    }
+
+    fn noeud(texte: &str) -> NoeudXml {
+        NoeudXml::analyser(texte).unwrap()
+    }
+
+    #[test]
+    fn inclusion_et_egalite() {
+        let obs = vec![noeud(
+            "<i xmlns=\"u\" a=\"1\"><n>e1</n><m> 5 </m><n>e2</n></i>",
+        )];
+        let c = |t: &str| contient_xml(&obs, &noeud(t));
+        assert!(c("<i xmlns=\"u\"><n>e2</n></i>"));
+        assert!(c("<i xmlns=\"u\" a=\"1\"><m>5</m><n>e1</n></i>"));
+        assert!(c("<i xmlns=\"u\"/>"));
+        assert!(!c("<i xmlns=\"u\" a=\"2\"/>"));
+        assert!(!c("<i xmlns=\"u\"><n>e3</n></i>"));
+        assert!(!c("<i xmlns=\"v\"/>"));
+        assert!(!c("<j xmlns=\"u\"/>"));
+        assert!(!c("<i xmlns=\"u\"><z/></i>"));
+        assert!(c("<data xmlns=\"x\"><i xmlns=\"u\"><n>e1</n></i></data>"));
+        assert!(!c("<data xmlns=\"x\"><k xmlns=\"u\"/></data>"));
+        let e = |t: &str| egal_xml(&obs, &noeud(t));
+        assert!(e("<i xmlns=\"u\" a=\"1\"><n>e2</n><n>e1</n><m>5</m></i>"));
+        assert!(!e("<i xmlns=\"u\" a=\"1\"><n>e2</n><m>5</m></i>"));
+        assert!(!e("<i xmlns=\"u\"><n>e2</n><n>e1</n><m>5</m></i>"));
+        let deux = vec![noeud("<a/>"), noeud("<b/>")];
+        assert!(!egal_xml(&deux, &noeud("<a/>")));
+        assert!(egal_xml(&deux, &noeud("<data><b/><a/></data>")));
+        assert!(!egal_xml(&deux, &noeud("<data><a/></data>")));
+        assert!(!egal_xml(&[], &noeud("<a/>")));
+        assert!(egal_xml(&[], &noeud("<data/>")));
+        assert!(!contient_xml(&[], &noeud("<a/>")));
+    }
+
+    #[test]
+    fn canonique_retire_et_trie() {
+        let c = canonique(&noeud(
+            "<a z=\"1\" message-id=\"9\" b=\"2\"> <y/><x> t </x></a>",
+        ));
+        assert_eq!(c.attributs.len(), 2);
+        assert_eq!(c.attributs[0].nom, "b");
+        assert_eq!(c.enfants[0].nom, "x");
+        assert_eq!(c.enfants[0].texte.as_deref(), Some("t"));
+        assert_eq!(c.texte, None);
+    }
+
+    #[test]
+    fn contenu_de_config_enfants() {
+        let data = format!("<data xmlns=\"{NS_NETCONF_BASE}\"><a/><b/></data>");
+        let c = contenu_de_config(&data);
+        assert!(
+            c.starts_with("<a ") && c.contains("<b ") && !c.contains("data"),
+            "{c}"
+        );
+        assert_eq!(contenu_de_config("<config><a/></config>"), "<a/>");
+        assert_eq!(
+            contenu_de_config("<data xmlns=\"urn:autre\"><a/></data>"),
+            "<data xmlns=\"urn:autre\"><a/></data>"
+        );
+        assert_eq!(contenu_de_config("<a/>"), "<a/>");
+        assert_eq!(contenu_de_config("pas du xml"), "pas du xml");
+        assert_eq!(
+            sans_declaration_xml("\u{feff} <?xml version=\"1.0\"?>\n<a/> "),
+            "<a/>"
+        );
+        assert_eq!(sans_declaration_xml("<a/>"), "<a/>");
+    }
+
+    #[test]
+    fn chemins_surs() {
+        assert!(chemin_relatif_sur("a/b.xml"));
+        assert!(chemin_relatif_sur("./a"));
+        assert!(!chemin_relatif_sur(""));
+        assert!(!chemin_relatif_sur("../a"));
+        assert!(!chemin_relatif_sur("a/../../b"));
+        assert!(!chemin_relatif_sur("/etc/passwd"));
+        assert!(programme_autorise("nos-sim"));
+        assert!(!programme_autorise("nos-"));
+        assert!(!programme_autorise("ls"));
+        assert!(!programme_autorise("nos-a/b"));
+        assert!(!programme_autorise("nos-a b"));
+        assert!(!programme_autorise("../nos-sim"));
+    }
+
+    #[test]
+    fn tronque_et_extrait() {
+        assert_eq!(tronquer("court"), "court");
+        let long = "x".repeat(2000);
+        assert_eq!(tronquer(&long).chars().count(), 1503);
+        assert_eq!(extrait("abc"), "abc");
+        assert!(extrait(&"y".repeat(50)).ends_with("..."));
+    }
+
+    fn scenario(texte: &str) -> Result<Scenario, ErreurScenario> {
+        Scenario::analyser(texte, Path::new("."))
+    }
+
+    fn avec(etapes: &str) -> String {
+        format!(
+            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\ncibles:\n  sim:\n    type: simulateur\netapes:\n{etapes}"
+        )
+    }
+
+    fn problemes_de(texte: &str) -> Vec<Probleme> {
+        match scenario(texte) {
+            Err(ErreurScenario::Invalide { problemes, .. }) => problemes,
+            Ok(s) => s.verifier(),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    fn messages(p: &[Probleme]) -> String {
+        p.iter()
+            .map(|p| p.message.clone())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    #[test]
+    fn analyse_champs_invalides() {
+        let cas = [
+            ("- 3", "dictionnaire"),
+            ("- cible: sim\n    connecter: {}", "nom"),
+            (
+                "- nom: a\n    cible: sim\n    connecter: {x: 1}",
+                "clé inconnue",
+            ),
+            ("- nom: a\n    get-config: {}", "source"),
+            ("- nom: a\n    get-config: {source: foo}", "datastore"),
+            ("- nom: a\n    rpc: {}", "exactement"),
+            ("- nom: a\n    rpc: {xml: 3}", "texte"),
+            ("- nom: a\n    rpc: {xml: '<a/>', fichier: f}", "exactement"),
+            ("- nom: a\n    rpc: {fichier: 3}", "texte"),
+            ("- nom: a\n    edit-config: {cible: running}", "config"),
+            (
+                "- nom: a\n    edit-config: {cible: running, config: '<a/>', operation_defaut: zz}",
+                "operation_defaut",
+            ),
+            (
+                "- nom: a\n    edit-config: {cible: running, config: '<a/>', option_erreur: zz}",
+                "option_erreur",
+            ),
+            ("- nom: a\n    copy-config: {cible: running}", "source"),
+            ("- nom: a\n    lock: {}", "datastore"),
+            ("- nom: a\n    kill-session: {}", "session_de"),
+            ("- nom: a\n    capturer: {vers: x}", "exactement"),
+            (
+                "- nom: a\n    capturer: {config: {datastore: running}}",
+                "vers",
+            ),
+            ("- nom: a\n    capturer: {config: {}, vers: x}", "datastore"),
+            ("- nom: a\n    capturer: {reponse: {}, vers: x}", "etape"),
+            ("- nom: a\n    comparer: {a: x}", "« b »"),
+            (
+                "- nom: a\n    comparer: {a: x, b: y, aspects: [zz]}",
+                "aspect",
+            ),
+            (
+                "- nom: a\n    comparer: {a: x, b: y, aspects: []}",
+                "aspect",
+            ),
+            ("- nom: a\n    attendre: {}", "secondes"),
+            ("- nom: a\n    attendre: {secondes: abc}", "entier"),
+            ("- nom: a\n    programme: {arguments: []}", "nom"),
+            ("- nom: a\n    commit: {}\n    attendu: 3", "dictionnaire"),
+            (
+                "- nom: a\n    commit: {}\n    attendu: {zz: 1}",
+                "clé inconnue",
+            ),
+            (
+                "- nom: a\n    commit: {}\n    attendu: {ok: 3}",
+                "true ou false",
+            ),
+            (
+                "- nom: a\n    commit: {}\n    attendu: {code_sortie: x}",
+                "code_sortie",
+            ),
+            (
+                "- nom: a\n    commit: {}\n    attendu: {erreur: 3}",
+                "type, tag",
+            ),
+            (
+                "- nom: a\n    commit: {}\n    attendu: {erreur: {type: zz, tag: in-use}}",
+                "type inconnu",
+            ),
+            (
+                "- nom: a\n    commit: {}\n    attendu: {erreur: {type: rpc, tag: zz}}",
+                "tag inconnu",
+            ),
+            (
+                "- nom: a\n    commit: {}\n    attendu: {egal_xml: 3}",
+                "XML",
+            ),
+            ("- nom: a\n    commit: {}\n    delai_s: abc", "entier"),
+        ];
+        for (etape, fragment) in cas {
+            let texte = avec(&format!("  {etape}\n"));
+            let p = problemes_de(&texte);
+            assert!(
+                p.iter().any(|p| p.message.contains(fragment)),
+                "{etape} -> {fragment} : {}",
+                messages(&p)
+            );
+        }
+    }
+
+    #[test]
+    fn analyse_racine_invalide() {
+        let cas = [
+            ("", "dictionnaire"),
+            ("- 1", "dictionnaire"),
+            (
+                "version: 1\nnom: Mauvais\nexigences: [BRIEF-TEST-4]\netapes: []\n",
+                "nom",
+            ),
+            ("version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\n", "etapes"),
+            (
+                "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\netapes: []\n",
+                "au moins",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\netapes: 3\n",
+                "etapes",
+            ),
+            (
+                "version: x\nnom: t\nexigences: [a]\netapes: []\n",
+                "version",
+            ),
+            ("nom: t\nexigences: [a]\netapes: []\n", "version"),
+            ("version: 1\nexigences: [a]\netapes: []\n", "nom"),
+            (
+                "version: 1\nnom: t\nexigences: [a]\nzut: 1\netapes: []\n",
+                "clé inconnue",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\nbanc: 3\netapes: []\n",
+                "true ou false",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\nvariables: 3\netapes: []\n",
+                "dictionnaire",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\nvariables: {1a: x}\netapes: []\n",
+                "variable",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\ncibles: 3\netapes: []\n",
+                "dictionnaire",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: 3}\netapes: []\n",
+                "dictionnaire",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {}}\netapes: []\n",
+                "type",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: zz}}\netapes: []\n",
+                "inconnu",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: netconf}}\netapes: []\n",
+                "obligatoire",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: netconf, hote: h, utilisateur: u, mot_de_passe: m, port: abc}}\netapes: []\n",
+                "entier",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: netconf, hote: h, utilisateur: u, mot_de_passe: m, port: 70000}}\netapes: []\n",
+                "hors limites",
+            ),
+            (
+                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: simulateur, zz: 1}}\netapes: []\n",
+                "clé inconnue",
+            ),
+        ];
+        for (texte, fragment) in cas {
+            let p = problemes_de(texte);
+            assert!(
+                p.iter().any(|p| p.message.contains(fragment)),
+                "{texte:?} -> {fragment} : {}",
+                messages(&p)
+            );
+        }
+    }
+
+    #[test]
+    fn analyse_valeurs_et_defauts() {
+        let s = scenario(
+            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\nvariables: {N: 5, B: true, F: 1.5}\ncibles:\n  e:\n    type: netconf\n    hote: h\n    utilisateur: u\n    mot_de_passe: ${P}\n    port: '830'\n    delai_s: 7\netapes:\n  - nom: a\n    cible: e\n    session: s2\n    connecter: null\n    delai_s: 3\n    capturer_sous: x/y.xml\n  - nom: b\n    attendre: {secondes: '${S}'}\n    attendu: {sortie_contient: un, code_sortie: -1, identique: false, echec_connexion: true}\n",
+        )
+        .unwrap();
+        assert_eq!(s.variables["N"], "5");
+        assert_eq!(s.variables["B"], "true");
+        assert_eq!(s.variables["F"], "1.5");
+        let Cible::Netconf(c) = &s.cibles["e"] else {
+            panic!("netconf attendu");
+        };
+        assert_eq!(c.port, ValeurOuReference::Valeur(830));
+        assert_eq!(c.delai_s, Some(ValeurOuReference::Valeur(7)));
+        assert_eq!(s.etapes[0].session, "s2");
+        assert_eq!(s.etapes[0].delai_s, Some(ValeurOuReference::Valeur(3)));
+        assert_eq!(s.etapes[0].capturer_sous.as_deref(), Some("x/y.xml"));
+        let a = s.etapes[1].attendu.clone().unwrap();
+        assert_eq!(a.sortie_contient, vec!["un".to_string()]);
+        assert_eq!(a.code_sortie, Some(-1));
+        assert_eq!(a.identique, Some(false));
+        assert!(a.echec_connexion);
+        let defaut = scenario(
+            "version: 1\nnom: t\nexigences: [a]\ncibles: {e: {type: netconf, hote: h, utilisateur: u, mot_de_passe: m}}\netapes:\n  - nom: a\n    comparer: {a: x, b: y}\n    attendu:\n",
+        )
+        .unwrap();
+        let Cible::Netconf(c) = &defaut.cibles["e"] else {
+            panic!("netconf attendu");
+        };
+        assert_eq!(c.port, ValeurOuReference::Valeur(830));
+        assert_eq!(defaut.etapes[0].attendu, Some(Attendu::default()));
+        assert!(matches!(
+            &defaut.etapes[0].action,
+            Action::Comparer { aspects, regles: None, .. } if aspects.len() == 3
+        ));
+    }
+
+    #[test]
+    fn analyse_toutes_les_actions() {
+        let s = scenario(&avec(
+            "  - {nom: a1, cible: sim, copy-config: {cible: candidate, source: '<running/>'}}\n  - {nom: a2, cible: sim, delete-config: {datastore: candidate}}\n  - {nom: a3, cible: sim, unlock: {datastore: running}}\n  - {nom: a4, cible: sim, get: {filtre: f.xml}}\n  - {nom: a5, cible: sim, kill-session: {session_de: s2}}\n  - {nom: a6, cible: sim, capturer: {journal: {}, vers: j.yaml}}\n  - {nom: a7, capturer: {reponse: {etape: a1, selecteur: /d, texte_xml: true}, vers: r.xml}}\n  - {nom: a8, programme: {nom: nos-sim, arguments: [x, 3]}}\n  - {nom: a9, cible: sim, discard-changes: {}}\n  - {nom: a10, cible: sim, edit-config: {cible: running, config: '<a/>', operation_defaut: none, option_erreur: rollback-on-error}}\n  - {nom: a11, comparer: {a: x, b: y, aspects: [plan, echanges], regles: r.yaml}}\n",
+        ))
+        .unwrap();
+        assert_eq!(s.etapes.len(), 11);
+        assert!(matches!(
+            &s.etapes[7].action,
+            Action::Programme { arguments, .. } if arguments == &["x".to_string(), "3".to_string()]
+        ));
+        assert!(matches!(
+            &s.etapes[9].action,
+            Action::EditConfig {
+                operation_defaut: OperationDefaut::Aucune,
+                option_erreur: OptionErreur::RollbackOnError,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &s.etapes[6].action,
+            Action::Capturer {
+                contenu: CaptureDemandee::Reponse {
+                    texte_xml: true,
+                    selecteur: Some(_),
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            &s.etapes[10].action,
+            Action::Comparer { aspects, regles: Some(_), .. } if aspects == &[Aspect::Plan, Aspect::Echanges]
+        ));
+    }
+
+    #[test]
+    fn verification_semantique() {
+        let cas = [
+            ("  - {nom: a, commit: {}}", "cible"),
+            ("  - {nom: a, cible: zz, connecter: {}}", "inconnue"),
+            ("  - {nom: a, cible: sim, commit: {}}", "non ouverte"),
+            (
+                "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, session: s2, commit: {}}",
+                "non ouverte",
+            ),
+            (
+                "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, close-session: {}}\n  - {nom: c, cible: sim, commit: {}}",
+                "non ouverte",
+            ),
+            (
+                "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, kill-session: {session_de: zz}}",
+                "à tuer",
+            ),
+            (
+                "  - {nom: a, cible: sim, capturer: {journal: {}, vers: j}}",
+                "avant son",
+            ),
+            ("  - {nom: a, programme: {nom: ls}}", "nos-"),
+            ("  - {nom: a, attendre: {secondes: '${A'}}", "mal formée"),
+            (
+                "  - {nom: a, attendre: {secondes: 1}, delai_s: '${A'}",
+                "mal formée",
+            ),
+            (
+                "  - {nom: a, capturer: {reponse: {etape: zz}, vers: x}}",
+                "n'existe pas",
+            ),
+            (
+                "  - {nom: a, capturer: {reponse: {etape: a}, vers: x}}",
+                "n'existe pas",
+            ),
+            (
+                "  - {nom: x, attendre: {secondes: 1}}\n  - {nom: a, capturer: {reponse: {etape: x, selecteur: zz}, vers: x}}",
+                "invalide",
+            ),
+            (
+                "  - {nom: a, capturer: {reponse: {etape: a}, vers: ../x}}",
+                "hors du dossier",
+            ),
+            ("  - {nom: a, comparer: {a: x, b: y}}", "aucune étape"),
+            (
+                "  - {nom: a, attendre: {secondes: 1}, attendu: {egal_xml: '<a'}}",
+                "XML invalide",
+            ),
+            (
+                "  - {nom: a, attendre: {secondes: 1}, attendu: {contient_xml: 'absent.xml'}}",
+                "introuvable",
+            ),
+            (
+                "  - {nom: a, attendre: {secondes: 1}, attendu: {contient_xml: 'capture:z.xml'}}",
+                "avant d'être écrite",
+            ),
+            ("  - {nom: a, rpc: {fichier: absent.xml}}", "introuvable"),
+        ];
+        for (etapes, fragment) in cas {
+            let p = problemes_de(&avec(&format!("{etapes}\n")));
+            assert!(
+                p.iter().any(|p| p.message.contains(fragment)),
+                "{etapes} -> {fragment} : {}",
+                messages(&p)
+            );
+        }
+    }
+
+    #[test]
+    fn verification_acceptee() {
+        let etapes = "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, session: s2, connecter: {}}\n  - {nom: c, cible: sim, session: s2, kill-session: {session_de: principale}}\n  - {nom: d, cible: sim, capturer: {config: {datastore: running}, vers: 'x/c.xml'}}\n  - {nom: e, cible: sim, capturer: {journal: {}, vers: x/j.yaml}}\n  - {nom: f, cible: sim, rpc: {xml: '<get/>'}, capturer_sous: x/r.xml}\n  - {nom: g, comparer: {a: 'capture:x', b: x/}}\n  - {nom: h, cible: sim, close-session: {}}\n  - {nom: i, cible: sim, capturer: {journal: {}, vers: j2}}\n  - {nom: k, cible: sim, session: s2, edit-config: {cible: running, config: 'capture:x/c.xml'}}\n  - {nom: l, capturer: {reponse: {etape: f, selecteur: '/data'}, vers: 'y/${Z}'}}\n  - {nom: m, comparer: {a: 'dyn/${Q}', b: y}}\n";
+        let p = problemes_de(&avec(&format!("{etapes}\n")));
+        // h ferme la session principale, mais « i » ne lit que son journal ; k utilise s2
+        assert!(p.is_empty(), "{}", messages(&p));
+    }
+
+    #[test]
+    fn verification_cibles_et_exigences() {
+        let texte = "version: 1\nnom: t\nexigences: [BRIEF-TEST-4, nimporte]\ncibles:\n  e:\n    type: netconf\n    hote: h\n    utilisateur: u\n    mot_de_passe: litteral\n    port: '${P'\n    delai_s: '${D'\n  s:\n    type: simulateur\n    schema: absent.yaml\n    config_initiale: absent.xml\n    comportements: absent.yaml\netapes:\n  - {nom: a, attendre: {secondes: 1}}\n  - {nom: a, attendre: {secondes: 1}}\n";
+        let p = problemes_de(texte);
+        let m = messages(&p);
+        for fragment in [
+            "nimporte",
+            "mot_de_passe",
+            "(port)",
+            "(delai_s)",
+            "schema",
+            "config_initiale",
+            "comportements",
+            "plusieurs fois",
+        ] {
+            assert!(m.contains(fragment), "{fragment} : {m}");
+        }
+        assert!(!m.contains("litteral\""), "{m}");
+    }
+
+    #[test]
+    fn captures_suivies() {
+        let mut c = Captures::default();
+        assert!(!c.fichier_ecrit("capture:a/b.xml"));
+        c.noter("a/b.xml");
+        assert!(c.fichier_ecrit("capture:a/b.xml"));
+        assert!(c.fichier_ecrit("a/b.xml"));
+        assert!(!c.fichier_ecrit("a/c.xml"));
+        assert!(c.dossier_ecrit("a"));
+        assert!(c.dossier_ecrit("capture:a/"));
+        assert!(c.dossier_ecrit("a/b.xml"));
+        assert!(!c.dossier_ecrit("ab"));
+        assert!(!c.dossier_ecrit("b"));
+        c.noter("z/${X}");
+        assert!(c.fichier_ecrit("n'importe quoi"));
+        assert!(c.dossier_ecrit("autre"));
+    }
+
+    #[test]
+    fn codes_et_chemins() {
+        let ok = Ok(RapportScenario {
+            nom: "a".into(),
+            reussi: true,
+            etapes: vec![],
+        });
+        assert_eq!(code_de(&ok), 0);
+        let f = std::path::PathBuf::from("f.yaml");
+        let e = avec_chemin(
+            ErreurScenario::Invalide {
+                chemin: None,
+                problemes: vec![Probleme {
+                    chemin: None,
+                    etape: None,
+                    message: "m".into(),
+                }],
+            },
+            &f,
+        );
+        match e {
+            ErreurScenario::Invalide { chemin, problemes } => {
+                assert_eq!(chemin, Some(f.clone()));
+                assert_eq!(problemes[0].chemin, Some(f.clone()));
+                assert_eq!(problemes[0].message, "m");
+            }
+            _ => panic!("Invalide attendue"),
+        }
+        let y = avec_chemin(
+            ErreurScenario::Yaml {
+                chemin: None,
+                message: "x".into(),
+            },
+            &f,
+        );
+        assert!(matches!(
+            y,
+            ErreurScenario::Yaml {
+                chemin: Some(_),
+                ..
+            }
+        ));
+        let autre = ErreurScenario::VariableManquante { nom: "N".into() };
+        assert_eq!(avec_chemin(autre.clone(), &f), autre);
+    }
+
+    #[test]
+    fn vue_equipement_inverse() {
+        let m = |sens| MessageJournal {
+            session_id: 1,
+            sens,
+            instant_ms: 0,
+            xml: String::new(),
+            octets: vec![],
+        };
+        let v = vue_equipement(vec![m(Sens::Recu), m(Sens::Envoye)]);
+        assert_eq!(v[0].sens, Sens::Envoye);
+        assert_eq!(v[1].sens, Sens::Recu);
+    }
+
+    #[test]
+    fn rapport_et_resume() {
+        assert_eq!(resume_erreurs(&[]), "aucune rpc-error");
+        let e = ErreurRpc {
+            type_erreur: TypeErreur::Protocol,
+            tag: TagErreur::InUse,
+            severite: crate::sim_store::Severite::Error,
+            app_tag: None,
+            chemin: None,
+            message: Some("pris".into()),
+            info: vec![],
+        };
+        let r = resume_erreurs(&[e.clone(), ErreurRpc { message: None, ..e }]);
+        assert!(r.contains("in-use (pris)") && r.contains(", "));
+        let o = OptionsExecution::depuis_environnement();
+        assert!(o.environnement.contains_key("PATH"));
+        assert!(!o.dossier_captures.as_os_str().is_empty());
+        assert!(o.dossier_binaires.is_none());
+    }
+
+    #[tokio::test]
+    async fn programme_refuse_et_introuvable() {
+        let s = scenario(&avec("  - {nom: a, programme: {nom: nos-zz-inexistant}}\n")).unwrap();
+        let o = OptionsExecution {
+            dossier_captures: std::env::temp_dir(),
+            environnement: BTreeMap::new(),
+            dossier_binaires: Some(std::env::temp_dir()),
+        };
+        let r = s.executer(&o).await;
+        assert!(
+            matches!(r, Err(ErreurScenario::Execution { ref etape, ref raison }) if etape == "a" && raison.contains("introuvable")),
+            "{r:?}"
+        );
+        let s = scenario(&avec("  - {nom: a, programme: {nom: ls}}\n")).unwrap();
+        let r = s.executer(&o).await;
+        assert!(matches!(r, Err(ErreurScenario::Execution { .. })), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn erreurs_d_execution() {
+        let o = OptionsExecution {
+            dossier_captures: std::env::temp_dir(),
+            environnement: BTreeMap::new(),
+            dossier_binaires: None,
+        };
+        // formes mal fermées dans une valeur : erreur claire rattachée à l'étape
+        let s = scenario(&avec(
+            "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, rpc: {xml: '<a>${X</a>'}}\n",
+        ))
+        .unwrap();
+        let r = s.executer(&o).await;
+        assert!(
+            matches!(r, Err(ErreurScenario::Execution { ref etape, ref raison }) if etape == "b" && raison.contains("non fermée")),
+            "{r:?}"
+        );
+        // étape qui dépasse son délai
+        let s = scenario(&avec("  - {nom: a, attendre: {secondes: 5}, delai_s: 0}\n")).unwrap();
+        let r = s.executer(&o).await;
+        assert!(
+            matches!(r, Err(ErreurScenario::Execution { ref raison, .. }) if raison.contains("délai")),
+            "{r:?}"
+        );
+        // chemin de capture hors du dossier
+        let s = scenario(&avec(
+            "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, capturer: {journal: {}, vers: '../x'}}\n",
+        ))
+        .unwrap();
+        assert!(
+            s.verifier()
+                .iter()
+                .any(|p| p.message.contains("hors du dossier"))
+        );
+        let r = s.executer(&o).await;
+        assert!(matches!(r, Err(ErreurScenario::Execution { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn rapport_multiple_yaml() {
+        let r = RapportScenario {
+            nom: "n".into(),
+            reussi: true,
+            etapes: vec![ResultatEtape {
+                nom: "e".into(),
+                statut: StatutEtape::Echouee("a\nb: c".into()),
+                duree_ms: 3,
+            }],
+        };
+        let y = r.vers_yaml();
+        let v: Value = yaml_serde::from_str(&y).unwrap();
+        assert_eq!(
+            v.get("etapes").unwrap().as_sequence().unwrap()[0]
+                .get("message")
+                .unwrap()
+                .as_str(),
+            Some("a\nb: c")
+        );
+    }
+}

@@ -1073,3 +1073,265 @@ impl fmt::Debug for SessionNetconf {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pousser(d: &mut Decodeur, octets: &[u8]) -> Vec<String> {
+        d.ajouter(octets);
+        let mut sortie = Vec::new();
+        while let Some(m) = d.suivant().unwrap() {
+            sortie.push(m.texte);
+        }
+        sortie
+    }
+
+    #[test]
+    fn encoder_formats() {
+        assert_eq!(encoder(VersionBase::V1_0, "<a/>"), b"<a/>]]>]]>".to_vec());
+        assert_eq!(
+            encoder(VersionBase::V1_1, "<a/>"),
+            b"\n#4\n<a/>\n##\n".to_vec()
+        );
+        assert_eq!(encoder(VersionBase::V1_1, ""), b"\n##\n".to_vec());
+    }
+
+    #[test]
+    fn decodeur_10_marque_coupee() {
+        let mut d = Decodeur::nouveau();
+        assert!(pousser(&mut d, b"<a/>]]>").is_empty());
+        assert_eq!(pousser(&mut d, b"]]><b/>]]"), vec!["<a/>".to_string()]);
+        assert_eq!(pousser(&mut d, b">]]>"), vec!["<b/>".to_string()]);
+    }
+
+    #[test]
+    fn decodeur_10_octets_et_deux_messages() {
+        let mut d = Decodeur::nouveau();
+        d.ajouter(b"<a/>]]>]]><b/>]]>]]>");
+        let a = d.suivant().unwrap().unwrap();
+        assert_eq!(a.texte, "<a/>");
+        assert_eq!(a.octets, b"<a/>]]>]]>".to_vec());
+        assert_eq!(d.suivant().unwrap().unwrap().texte, "<b/>");
+        assert!(d.suivant().unwrap().is_none());
+    }
+
+    #[test]
+    fn decodeur_11_blocs() {
+        let mut d = Decodeur::nouveau();
+        d.passer_en(VersionBase::V1_1);
+        let m = b"\n#2\n<a\n#3\n/>x\n##\n";
+        for o in m.iter().take(m.len() - 1) {
+            assert!(pousser(&mut d, &[*o]).is_empty());
+        }
+        assert_eq!(
+            pousser(&mut d, &m[m.len() - 1..]),
+            vec!["<a/>x".to_string()]
+        );
+    }
+
+    #[test]
+    fn decodeur_11_invalides() {
+        let cas: [&[u8]; 7] = [
+            b"x",
+            b"\n#zz\n",
+            b"\n#0\n",
+            b"\n#\n",
+            b"\n#12345678901\n",
+            b"\n#1\nab\n##\n",
+            b"\n#4294967296\n",
+        ];
+        for brut in cas {
+            let mut d = Decodeur::nouveau();
+            d.passer_en(VersionBase::V1_1);
+            d.ajouter(brut);
+            assert!(
+                matches!(d.suivant(), Err(ErreurClient::Trame { .. })),
+                "{brut:?}"
+            );
+        }
+        let mut d = Decodeur::nouveau();
+        d.passer_en(VersionBase::V1_1);
+        d.ajouter(b"\n#2\n\xff\xfe\n##\n");
+        assert!(matches!(d.suivant(), Err(ErreurClient::Trame { .. })));
+        let mut d = Decodeur::nouveau();
+        d.ajouter(b"\xff]]>]]>");
+        assert!(matches!(d.suivant(), Err(ErreurClient::Trame { .. })));
+    }
+
+    #[test]
+    fn decodeur_11_incomplet() {
+        let mut d = Decodeur::nouveau();
+        d.passer_en(VersionBase::V1_1);
+        let cas: [&[u8]; 8] = [
+            b"",
+            b"\n",
+            b"\n#",
+            b"\n#1",
+            b"\n#1\n",
+            b"\n#1\na",
+            b"\n#1\na\n##",
+            b"\n#",
+        ];
+        for brut in cas {
+            d.tampon.clear();
+            d.ajouter(brut);
+            assert!(d.suivant().unwrap().is_none(), "{brut:?}");
+        }
+    }
+
+    #[test]
+    fn hello_client_et_serveur() {
+        let h = construire_hello(&[VersionBase::V1_0, VersionBase::V1_1]);
+        assert!(h.contains(VersionBase::V1_0.urn()) && h.contains(VersionBase::V1_1.urn()));
+        assert!(!h.contains("session-id"));
+        let s = format!(
+            "<hello xmlns=\"{NS_NETCONF_BASE}\"><capabilities><capability> {} </capability><capability>urn:x</capability></capabilities><session-id>7</session-id></hello>",
+            VersionBase::V1_1.urn()
+        );
+        let lu = lire_hello(&s).unwrap();
+        assert_eq!(lu.session_id, 7);
+        assert_eq!(lu.capacites.len(), 2);
+        assert_eq!(lu.capacites[0], VersionBase::V1_1.urn());
+    }
+
+    #[test]
+    fn hello_invalides() {
+        let cas = [
+            "<hello".to_string(),
+            "<autre/>".to_string(),
+            "<hello xmlns=\"urn:x\"/>".to_string(),
+            format!("<hello xmlns=\"{NS_NETCONF_BASE}\"/>"),
+            format!("<hello xmlns=\"{NS_NETCONF_BASE}\"><capabilities/></hello>"),
+            format!(
+                "<hello xmlns=\"{NS_NETCONF_BASE}\"><capabilities/><session-id>0</session-id></hello>"
+            ),
+            format!(
+                "<hello xmlns=\"{NS_NETCONF_BASE}\"><capabilities/><session-id>x</session-id></hello>"
+            ),
+        ];
+        for c in cas {
+            assert!(
+                matches!(lire_hello(&c), Err(ErreurClient::Hello { .. })),
+                "{c}"
+            );
+        }
+    }
+
+    #[test]
+    fn choix_de_version() {
+        let deux = vec![
+            VersionBase::V1_0.urn().to_string(),
+            VersionBase::V1_1.urn().to_string(),
+        ];
+        let tout = [VersionBase::V1_0, VersionBase::V1_1];
+        assert_eq!(choisir_version(&tout, &deux).unwrap(), VersionBase::V1_1);
+        assert_eq!(
+            choisir_version(&[VersionBase::V1_0], &deux).unwrap(),
+            VersionBase::V1_0
+        );
+        assert_eq!(
+            choisir_version(&tout, &deux[..1]).unwrap(),
+            VersionBase::V1_0
+        );
+        assert!(choisir_version(&[], &deux).is_err());
+        assert!(choisir_version(&tout, &[]).is_err());
+        assert!(choisir_version(&[VersionBase::V1_1], &deux[..1]).is_err());
+    }
+
+    #[test]
+    fn lecture_de_reponses() {
+        let ok = format!(
+            "<rpc-reply xmlns=\"{NS_NETCONF_BASE}\" message-id=\"3\"><data><a/></data></rpc-reply>"
+        );
+        let r = lire_reponse(&ok).unwrap();
+        assert!(r.ok);
+        assert_eq!(r.message_id, "3");
+        assert_eq!(r.donnees.unwrap().nom, "data");
+        assert_eq!(r.brut, ok);
+        let err = format!(
+            "<rpc-reply xmlns=\"{NS_NETCONF_BASE}\"><rpc-error><error-type>rpc</error-type><error-tag>in-use</error-tag><error-severity>error</error-severity></rpc-error></rpc-reply>"
+        );
+        let r = lire_reponse(&err).unwrap();
+        assert!(!r.ok);
+        assert_eq!(r.message_id, "");
+        assert_eq!(r.erreurs.len(), 1);
+        assert!(r.donnees.is_none());
+        assert!(matches!(
+            lire_reponse("<hello/>"),
+            Err(ErreurClient::Trame { .. })
+        ));
+        assert!(matches!(
+            lire_reponse("<rpc-reply"),
+            Err(ErreurClient::Xml(_))
+        ));
+        let mauvaise = format!("<rpc-reply xmlns=\"{NS_NETCONF_BASE}\"><rpc-error/></rpc-reply>");
+        assert!(matches!(lire_reponse(&mauvaise), Err(ErreurClient::Xml(_))));
+    }
+
+    #[test]
+    fn filtres_et_datastores() {
+        assert_eq!(nom_datastore(Datastore::Running), "running");
+        assert_eq!(nom_datastore(Datastore::Candidate), "candidate");
+        assert_eq!(xml_filtre(None), "");
+        assert_eq!(
+            xml_filtre(Some("<a/>")),
+            "<filter type=\"subtree\"><a/></filter>"
+        );
+    }
+
+    fn params(cle: PolitiqueCleHote) -> ParametresConnexion {
+        ParametresConnexion {
+            hote: "h".into(),
+            port: 22,
+            utilisateur: "u".into(),
+            secret: Secret::MotDePasse("m".into()),
+            cle_hote: cle,
+            delai: Duration::from_secs(1),
+            versions: vec![],
+        }
+    }
+
+    #[test]
+    fn empreintes() {
+        let e = PolitiqueCleHote::Empreinte("SHA256:abc=".into());
+        assert!(empreinte_acceptee(&e, "SHA256:abc"));
+        assert!(!empreinte_acceptee(&e, "SHA256:abd"));
+        assert!(empreinte_acceptee(&PolitiqueCleHote::AccepterTout, "x"));
+        let err = russh::Error::Disconnect;
+        let p = params(e);
+        assert!(matches!(
+            erreur_connexion(&p, Some("SHA256:zzz"), &err),
+            ErreurClient::CleHoteRefusee { .. }
+        ));
+        assert!(matches!(
+            erreur_connexion(&p, Some("SHA256:abc"), &err),
+            ErreurClient::Connexion { .. }
+        ));
+        assert!(matches!(
+            erreur_connexion(&p, None, &err),
+            ErreurClient::Connexion { .. }
+        ));
+        let p = params(PolitiqueCleHote::AccepterTout);
+        assert!(matches!(
+            erreur_connexion(&p, Some("x"), &err),
+            ErreurClient::Connexion { hote, port: 22, .. } if hote == "h"
+        ));
+    }
+
+    #[test]
+    fn secret_et_defauts() {
+        assert_eq!(
+            format!("{:?}", Secret::MotDePasse("zz".into())),
+            "MotDePasse(\"***\")"
+        );
+        assert_eq!(
+            format!("{:?}", Secret::ClePrivee("zz".into())),
+            "ClePrivee(\"***\")"
+        );
+        let o = OptionsEdition::default();
+        assert_eq!(o.operation_defaut, OperationDefaut::Merge);
+        assert_eq!(o.option_erreur, OptionErreur::StopOnError);
+        assert!(ms_depuis(Instant::now()) < 1000);
+    }
+}
