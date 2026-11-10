@@ -412,3 +412,43 @@ def test_boite_a_outils_rust_non_fixee(tmp_path):
     d = copie(tmp_path / "act", **{"ci.yml": lambda t: t.replace("      - name: Format\n", "      - uses: dtolnay/rust-toolchain@v1.0.0\n      - name: Format\n", 1)})
     code, sortie = verifier(d)
     assert code == 1 and "boite-a-outils" in sortie
+
+
+# exigence: BRIEF-TEST-7
+def test_echec_masque_par_echo_ou_point_virgule_true_ou_if_false(tmp_path):
+    cas = {
+        "ou-echo": FORMAT + ' || echo "tant pis"',
+        "point-virgule-true": FORMAT + "; true",
+        "if-false": FORMAT.replace("run: cargo fmt --all -- --check", "run: if false; then cargo fmt --all -- --check; fi"),
+    }
+    for nom, nouveau in cas.items():
+        d = copie(tmp_path / nom, **{"ci.yml": lambda t, nouveau=nouveau: t.replace(FORMAT, nouveau)})
+        code, sortie = verifier(d)
+        assert code == 1 and "inerte" in sortie, nom
+
+
+# exigence: BRIEF-SEC-4
+def test_injection_dans_un_champ_with(tmp_path):
+    etape = "      - uses: actions/cache@v4.2.3\n        with:\n          path: ${{ github.head_ref }}\n          key: k\n"
+    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("      - name: Format\n", etape + "      - name: Format\n", 1)})
+    code, sortie = verifier(d)
+    assert code == 1 and "injection" in sortie and "with:" in sortie
+
+    etape2 = etape.replace("github.head_ref", "inputs.cible")
+    d2 = copie(tmp_path / "b", **{"ci.yml": lambda t: t.replace("      - name: Format\n", etape2 + "      - name: Format\n", 1)})
+    code, sortie = verifier(d2)
+    assert code == 1 and "injection" in sortie
+
+
+# exigence: BRIEF-SEC-4
+def test_release_publier_exige_id_token_pour_la_signature_sans_cle(tmp_path):
+    d = copie(tmp_path, **{"release.yml": lambda t: t.replace("    permissions:\n      contents: write\n      id-token: write\n", "    permissions:\n      contents: write\n", 1)})
+    code, sortie = verifier(d)
+    assert code == 1 and "id-token: write" in sortie
+
+
+# exigence: BRIEF-SEC-4
+def test_runs_on_calcule_par_expression_sans_garde(tmp_path):
+    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("  tests:\n    runs-on: ubuntu-24.04", "  tests:\n    runs-on: ${{ github.event.pull_request.head.ref }}", 1)})
+    code, sortie = verifier(d)
+    assert code == 1 and "runs-on calculé" in sortie

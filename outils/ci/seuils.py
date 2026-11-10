@@ -138,12 +138,13 @@ def _lire_json(chemin: str) -> Any:
         raise ErreurEntree(f"JSON invalide : {chemin} ({e})") from e
 
 
-def lire_couverture(chemin: str, racine: str) -> List[Tuple[str, int, int]]:
+def lire_couverture(chemin: str, racine: str) -> Tuple[List[Tuple[str, int, int]], int]:
     """Liste (fichier, lignes, lignes couvertes) du JSON de `cargo llvm-cov --json --summary-only`."""
     doc = _lire_json(chemin)
     if not isinstance(doc, dict) or not isinstance(doc.get("data"), list):
         raise ErreurEntree(f"{chemin} n'est pas un export llvm-cov (clé `data` absente)")
     sortie: List[Tuple[str, int, int]] = []
+    ecartes = 0
     for bloc in doc["data"]:
         fichiers = bloc.get("files") if isinstance(bloc, dict) else None
         if not isinstance(fichiers, list):
@@ -154,17 +155,20 @@ def lire_couverture(chemin: str, racine: str) -> List[Tuple[str, int, int]]:
                 rel = relatif(str(f["filename"]), racine)
                 if rel is not None:
                     sortie.append((rel, int(lignes["count"]), int(lignes["covered"])))
+                else:
+                    ecartes += 1
             except (KeyError, TypeError, ValueError) as e:
                 raise ErreurEntree(f"{chemin} : fichier sans résumé de lignes ({e})") from e
-    return sortie
+    return sortie, ecartes
 
 
-def lire_mutants(chemin: str, racine: str) -> List[Tuple[str, str]]:
+def lire_mutants(chemin: str, racine: str) -> Tuple[List[Tuple[str, str]], int]:
     """Liste (fichier, résumé) des mutants de `outcomes.json` de cargo-mutants (le scénario `Baseline` est ignoré)."""
     doc = _lire_json(chemin)
     if not isinstance(doc, dict) or not isinstance(doc.get("outcomes"), list):
         raise ErreurEntree(f"{chemin} n'est pas un `outcomes.json` de cargo-mutants (clé `outcomes` absente)")
     sortie: List[Tuple[str, str]] = []
+    ecartes = 0
     for o in doc["outcomes"]:
         if not isinstance(o, dict):
             raise ErreurEntree(f"{chemin} : résultat de mutant illisible")
@@ -177,7 +181,9 @@ def lire_mutants(chemin: str, racine: str) -> List[Tuple[str, str]]:
         rel = relatif(str(mutant["file"]), racine)
         if rel is not None:
             sortie.append((rel, str(o.get("summary", ""))))
-    return sortie
+        else:
+            ecartes += 1
+    return sortie, ecartes
 
 
 # --------------------------------------------------------------------------- calculs
@@ -230,6 +236,19 @@ def calculer_mutation(entrees: List[Tuple[str, str]], seuils: Dict[str, Any]) ->
     lignes = [(c, v[0], v[1], seuil_de(seuils, "mutation", c)) for c, v in sorted(crates.items())]
     lignes += [(g, v[0], v[1], seuils["mutation_coeur"]) for g, v in sorted(sensibles.items())]
     return lignes
+
+
+def controler_attribution(gardes: int, ecartes: int, lignes: List[Ligne], racine: str) -> None:
+    """Refuse (code 2) une entrée qui contient des fichiers dont aucun n'est attribué à une crate sous `crates/`.
+
+    Sans aucun fichier ni mutant, le résultat reste « non mesurée » ; avec des fichiers tous écartés (hors racine,
+    mauvais `--racine`, lien symbolique) ou hors `crates/<crate>/src`, « OK » serait une fausse assurance."""
+    total = gardes + ecartes
+    if total > 0 and not lignes:
+        raise ErreurEntree(
+            f"{total} fichier(s) ou mutant(s) lus, {ecartes} écarté(s) hors de la racine {racine}, "
+            f"aucun n'est attribué à une crate (crates/<crate>/src ou python/ncs) : vérifier --racine ou les chemins"
+        )
 
 
 def avertir_mutants(entrees: List[Tuple[str, str]]) -> None:
@@ -304,12 +323,15 @@ def main(argv: List[str]) -> int:
             print(f"{float(seuil_de(seuils, reste[0], reste[1]) * 100):g}")
             return 0
         if commande == "couverture" and len(reste) == 1:
-            lignes = calculer_couverture(lire_couverture(reste[0], racine), seuils)
+            entrees_c, ecartes = lire_couverture(reste[0], racine)
+            lignes = calculer_couverture(entrees_c, seuils)
+            controler_attribution(len(entrees_c), ecartes, lignes, racine)
         elif commande == "mutation" and len(reste) == 1:
-            entrees = lire_mutants(reste[0], racine)
+            entrees, ecartes = lire_mutants(reste[0], racine)
             avertir_mutants(entrees)
             lignes = calculer_mutation(entrees, seuils)
             deja = {n for n, _, _, _ in lignes}
+            controler_attribution(len(entrees), ecartes, lignes + _crates_vues_sans_mutant_viable(entrees, seuils), racine)
             lignes += [x for x in _crates_vues_sans_mutant_viable(entrees, seuils) if x[0] not in deja]
             lignes.sort(key=lambda x: (x[0].count("/") > 0, x[0]))
         else:

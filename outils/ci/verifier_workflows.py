@@ -217,7 +217,8 @@ RE_SECRET_AFFICHE = re.compile(r"(echo|printf|tee|>>|>\s)")
 RE_EXPR = re.compile(r"\$\{\{(.*?)\}\}")
 # Expressions permises dans une ligne run: (valeurs fixées par le dépôt ou par le workflow, jamais par un tiers).
 RE_EXPR_SURE = re.compile(r"^\s*(matrix\.[A-Za-z0-9_-]+|runner\.(os|arch)|github\.(workspace|repository|sha|run_id|run_number))\s*$")
-CONDITION_FORK = "github.event.pull_request.head.repo.full_name == github.repository"
+RE_EXPR_DANGEREUSE = re.compile(r"github\.(event\.|head_ref|base_ref|ref_name|actor)|inputs\.")
+CONDITION_FORK ="github.event.pull_request.head.repo.full_name == github.repository"
 CONDITION_PUSH = "github.event_name != 'pull_request'"
 
 Ligne = Tuple[int, str]  # numéro (à partir de 1), texte
@@ -430,14 +431,26 @@ def verifier_fichier(nom: str, texte: str, r: Rapport) -> None:
         if re.match(r"^\s*(-\s+)?if:\s*['\"]?(\$\{\{\s*)?(false|0)\b", l):
             r.ajouter(nom, "inerte", f"ligne {no} : condition toujours fausse : {l.strip()}")
     for l in tous_run:
-        if re.search(r"\|\|\s*(true|:|exit\s+0)\s*($|;|&&|\))", l):
-            r.ajouter(nom, "inerte", f"échec masqué (`|| true`, `|| :`) : {l}")
+        if re.search(r"\|\|\s*(true|:|exit\s+0|echo\b)", l) or re.search(r";\s*(true|:)\s*$", l):
+            r.ajouter(nom, "inerte", f"échec masqué (`|| true`, `|| :`, `|| echo`, `; true`) : {l}")
+        if re.search(r"\bif\s+(false|!\s*true|\[\s*0\s*\]|\[\s*1\s*-eq\s*0\s*\])\s*;\s*then\b", l):
+            r.ajouter(nom, "inerte", f"condition toujours fausse dans un run: : {l}")
 
     # injection dans les lignes run:
     for l in tous_run:
         for m in RE_EXPR.finditer(l):
             if not RE_EXPR_SURE.match(m.group(1)):
                 r.ajouter(nom, "injection", f"expression `${{{{{m.group(1)}}}}}` dans une ligne run: (passer par env:) : {l}")
+
+    # injection dans les champs with: (ex. script: d'une action)
+    for es in etapes_par_tache.values():
+        for e in es:
+            if "with" not in e:
+                continue
+            for no, l in e["with"][1]:
+                for m in RE_EXPR.finditer(l):
+                    if RE_EXPR_DANGEREUSE.search(m.group(1)):
+                        r.ajouter(nom, "injection", f"ligne {no} : expression `${{{{{m.group(1)}}}}}` dans with: (donnée contrôlable par un tiers) : {l.strip()}")
 
     # actions épinglées
     for no, l in lignes:
@@ -480,6 +493,8 @@ def verifier_fichier(nom: str, texte: str, r: Rapport) -> None:
             pj = permissions_bloc(*ch["permissions"]) if "permissions" in ch else None
             if jid == "construire" and pj != {"contents": "read"}:
                 r.ajouter(nom, "permissions", f"la tâche construire doit déclarer `permissions: contents: read` (trouvé : {pj})")
+            if jid == "publier" and (not isinstance(pj, dict) or pj.get("id-token") != "write"):
+                r.ajouter(nom, "permissions", f"la tâche publier signe sans clé : elle doit déclarer `id-token: write` (trouvé : {pj})")
             if jid != "construire" and isinstance(pj, dict):
                 for k, v in pj.items():
                     if k not in ("contents", "id-token") or v not in ("read", "write"):
@@ -490,6 +505,10 @@ def verifier_fichier(nom: str, texte: str, r: Rapport) -> None:
     for jid, corps in jobs.items():
         ch = champs_tache(corps)
         runs_on = " ".join([ch.get("runs-on", ("", []))[0]] + [l for _, l in ch.get("runs-on", ("", []))[1]])
+        if "${{" in runs_on and CONDITION_FORK not in ch.get("if", ("", []))[0]:
+            for m in RE_EXPR.finditer(runs_on):
+                if not re.match(r"^\s*matrix\.[A-Za-z0-9_-]+\s*$", m.group(1)):
+                    r.ajouter(nom, "self-hosted", f"runs-on calculé par une expression sans garde dans la tâche {jid} : {runs_on.strip()}")
         if "self-hosted" not in runs_on:
             continue
         if nom == "release.yml":

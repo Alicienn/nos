@@ -334,3 +334,38 @@ def test_mutation_sans_mutant_du_tout_est_non_mesuree(tmp_path, capsys):
     f = mutants(tmp_path, [])
     code, out, _ = lancer(capsys, "mutation", f)
     assert code == 0 and "OK" in out
+
+
+# exigence: BRIEF-TEST-9
+def test_couverture_aucun_fichier_attribue_donne_code_2(tmp_path, capsys):
+    # --racine fausse : tous les fichiers sont écartés ; « OK » serait une fausse assurance
+    f = couverture(tmp_path, {"crates/nos-data/src/lib.rs": (1000, 10), "crates/nos-txn/src/lib.rs": (1000, 10)})
+    code = seuils.main(["couverture", f, "--racine", "/ailleurs"])
+    sortie = capsys.readouterr()
+    assert code == 2
+    assert "OK" not in sortie.out
+    assert "2 fichier(s)" in sortie.err and "2 écarté(s)" in sortie.err and "--racine" in sortie.err
+
+
+# exigence: BRIEF-TEST-9
+def test_couverture_fichiers_hors_crates_donne_code_2(tmp_path, capsys):
+    f = couverture(tmp_path, {"fuzz/fuzz_targets/fuzz_xml.rs": (100, 0), "crates/nos-txn/tests/essai.rs": (100, 0)})
+    code, out, err = lancer(capsys, "couverture", f)
+    assert code == 2 and "OK" not in out
+    assert "aucun n'est attribué" in err
+
+
+# exigence: BRIEF-TEST-9
+def test_couverture_sans_aucun_fichier_reste_non_mesuree(tmp_path, capsys):
+    f = couverture(tmp_path, {})
+    code, out, _ = lancer(capsys, "couverture", f)
+    assert code == 0 and "OK" in out
+
+
+# exigence: BRIEF-TEST-7
+def test_mutation_aucun_mutant_attribue_donne_code_2(tmp_path, capsys):
+    f = mutants(tmp_path, lot("/home/ci/.cargo/registry/src/index/crates/nos-data/src/b.rs", tues=50) + lot("vendor/x.rs", tues=5))
+    code, out, err = lancer(capsys, "mutation", f)
+    assert code == 2 and "OK" not in out
+    assert "55 fichier(s) ou mutant(s)" in err or "écarté(s)" in err
+    assert "écarté" in err
