@@ -11,7 +11,7 @@
 //! 1. L'équipement doit avoir une fiche dans le magasin, sinon `EquipementInconnu` **sans
 //!    connexion**.
 //! 2. `Inventaire::cible_ssh` (variables d'environnement lues ici), `Connecteur::ouvrir`.
-//! 3. [`synchroniser_sur_session`] (étapes 4 à 8).
+//! 3. [`synchroniser_sur_session`] (étapes 4 à 7) ; l'étape 8 (fermeture) est à `synchroniser_depuis`.
 //! 4. Réglages : si la session en a (`session.reglages()`, calculés depuis le `<hello>`), ce sont
 //!    **eux** qui servent ; ceux de l'argument ne servent que si la session n'en a pas ; si les deux
 //!    existent et diffèrent, un `tracing::warn!` (sans contenu de config ni secret) le signale ; si
@@ -22,14 +22,15 @@
 //! 6. [`lire_config_equipement`] : un seul `get-config` du datastore `running` (instantané cohérent
 //!    de la config), puis décodage. `diff(gardée, lue)` (`gardée` = arbre vide sans copie).
 //! 7. Écriture dans **un seul** commit (copie, version et fiche ensemble ; en cas d'erreur, rien
-//!    n'est écrit) : `[Fiche Some(f'), Config { base, difference }]`. `f'` est la fiche **relue dans la
+//!    n'est écrit) : `Magasin::ecriture()`, relecture de la fiche, `ajouter` de
+//!    `[Fiche Some(f'), Config { base, difference }]`, `valider` (un seul commit). `f'` est la fiche **relue dans la
 //!    transaction d'écriture** (pas l'argument `eq`, qui peut être périmé) dont `capacites` est
 //!    remplacée par les URI du `<hello>`, telles que M6 les rend (aucun contrôle : une
 //!    synchronisation réussie ne peut pas échouer sur une capacité). Le message est `sync-from <id> :
 //!    <crées> créé(s), <supprimés> supprimé(s), <modifiés> modifié(s), <déplacés> déplacé(s)`.
 //!    Selon ce qui a changé : config changée (ou première copie) → commit `[Fiche?, Config]` (la
 //!    fiche n'est incluse que si ses capacités changent) ; **capacités changées sans différence de
-//!    config → commit de fiche seul** (`inchange == true`, `version` = ce commit) ; **rien de changé
+//!    config → commit de fiche seul**, message `inventaire : capacités de <id>` (`inchange == true`, `version` = ce commit) ; **rien de changé
 //!    → aucun commit**.
 //! 8. `synchroniser_depuis` ferme la session (`fermer`) **après** l'étape 7, et aussi en cas
 //!    d'erreur à n'importe quelle étape ; une erreur de fermeture est journalisée
@@ -37,8 +38,8 @@
 //!    résultat ni l'erreur d'origine.
 //!
 //! La connexion est ouverte puis fermée à chaque appel de `synchroniser_depuis` (permis en J1).
-//! Les opérations du magasin sont synchrones : M5 les appelle par `tokio::task::spawn_blocking`
-//! (le contrat `nos-store` l'exige des appelants asynchrones). `Inventaire::memoriser_capacites`
+//! Les opérations du magasin sont synchrones : M5 les appelle directement dans ses `async fn`
+//! (appels bloquants courts) ; l'appelant fournit un runtime tokio multi-fil. `Inventaire::memoriser_capacites`
 //! reste utile quand on charge les modèles sans synchroniser (`charger-modeles`) : l'appeler après
 //! `charger_modeles` pour que `Equipement::reglages_hors_ligne` fonctionne.
 //!

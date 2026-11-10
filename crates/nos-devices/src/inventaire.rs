@@ -55,8 +55,8 @@
 //! même transaction d'écriture du magasin. Procédé : ouvrir `Magasin::ecriture()`, lire la fiche par
 //! `Magasin::lire_fiche` **dans le même fil**, puis `TransactionEcriture::ajouter` et `valider`
 //! (le magasin refuse une seconde écriture dans le même fil et attend celle d'un autre fil : deux
-//! ajouts concurrents du même nom, un seul réussit). Les appelants asynchrones passent par
-//! `tokio::task::spawn_blocking`.
+//! ajouts concurrents du même nom, un seul réussit). M5 appelle le magasin directement
+//! (appels bloquants courts) : l'appelant fournit un runtime tokio multi-fil.
 //!
 //! ```no_run
 //! use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
