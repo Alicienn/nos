@@ -925,6 +925,8 @@ async fn synchro_base_obsolete() {
         );
         ecrit.store(numero.0, Ordering::SeqCst);
     };
+    // l'équipement a changé : un commit est tenté, sur une base devenue périmée
+    banc.sim.remplacer_config(Datastore::Running, config_b());
     let octets = octets_conf(&banc);
     let mut doublure = Doublure::nouvelle(&banc, Ok(octets));
     doublure.pendant_lecture = Some(Box::new(ecriture));
