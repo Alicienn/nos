@@ -28,12 +28,17 @@
 //!
 //! Voir la documentation de la fonction.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
+use nos_yang::schema::{GenreNoeud, NoeudSchema};
 
 use crate::arbre::{ArbreDonnees, Position};
-use crate::chemin::CheminDonnees;
+use crate::chemin::{
+    CheminDonnees, Etape, PasResolu, Predicat, avec_chemin, resoudre_depuis_contexte,
+    texte_predicat,
+};
 use crate::erreurs::ErreurDonnees;
 use crate::valeur::Valeur;
 
@@ -306,13 +311,784 @@ impl Edition {
     /// ```
     pub fn ajouter(
         &mut self,
-        _chemin: &CheminDonnees,
-        _operation: Option<GenreOperation>,
-        _valeur: Option<Valeur>,
-        _insertion: Option<Insertion>,
+        chemin: &CheminDonnees,
+        operation: Option<GenreOperation>,
+        valeur: Option<Valeur>,
+        insertion: Option<Insertion>,
     ) -> Result<(), ErreurDonnees> {
-        unimplemented!()
+        let pas = resoudre_depuis_contexte(chemin.etapes(), &self.schema)?;
+        let Some(dernier) = pas.last() else {
+            return Err(ErreurDonnees::GenreIncompatible {
+                chemin: CheminDonnees::racine(),
+                raison: "la racine n'est pas un nœud".to_owned(),
+            });
+        };
+        let chemin_normalise =
+            CheminDonnees::depuis_etapes(pas.iter().map(|p| p.etape.clone()).collect());
+        let noeud = dernier.noeud;
+
+        match noeud.genre() {
+            GenreNoeud::Conteneur { .. } | GenreNoeud::Liste => {
+                if valeur.is_some() {
+                    return Err(ErreurDonnees::GenreIncompatible {
+                        chemin: chemin_normalise,
+                        raison: "un conteneur ou une liste ne porte pas de valeur".to_owned(),
+                    });
+                }
+            }
+            GenreNoeud::Feuille => match &valeur {
+                None => {
+                    if !matches!(
+                        operation,
+                        Some(GenreOperation::Effacement | GenreOperation::Retrait)
+                    ) {
+                        return Err(ErreurDonnees::GenreIncompatible {
+                            chemin: chemin_normalise,
+                            raison: "valeur obligatoire pour une feuille".to_owned(),
+                        });
+                    }
+                }
+                Some(v) => {
+                    v.conforme_a(noeud)
+                        .map_err(|e| avec_chemin(e, chemin_normalise.clone()))?;
+                    verifier_instance(&self.schema, v, &chemin_normalise)?;
+                }
+            },
+            GenreNoeud::ListeFeuilles => match &valeur {
+                None => {
+                    return Err(ErreurDonnees::GenreIncompatible {
+                        chemin: chemin_normalise,
+                        raison: "valeur obligatoire pour une entrée de liste de feuilles"
+                            .to_owned(),
+                    });
+                }
+                Some(v) => {
+                    v.conforme_a(noeud)
+                        .map_err(|e| avec_chemin(e, chemin_normalise.clone()))?;
+                    verifier_instance(&self.schema, v, &chemin_normalise)?;
+                    if dernier.cles.first() != Some(v) {
+                        return Err(ErreurDonnees::GenreIncompatible {
+                            chemin: chemin_normalise,
+                            raison: "la valeur diffère du prédicat de l'entrée".to_owned(),
+                        });
+                    }
+                }
+            },
+            _ => {
+                return Err(ErreurDonnees::GenreIncompatible {
+                    chemin: chemin_normalise,
+                    raison: "genre de nœud non supporté".to_owned(),
+                });
+            }
+        }
+
+        if let Some(ins) = &insertion {
+            if !matches!(noeud.genre(), GenreNoeud::Liste | GenreNoeud::ListeFeuilles)
+                || !noeud.ordonne_par_utilisateur()
+            {
+                return Err(ErreurDonnees::AttributInconnu {
+                    chemin: chemin_normalise,
+                    attribut: "insert".to_owned(),
+                });
+            }
+            valider_position(noeud, &ins.position, &chemin_normalise, &dernier.cles)?;
+        }
+
+        if trouver_noeud_edition(&self.racines, &chemin_normalise).is_some() {
+            return Err(ErreurDonnees::ElementDuplique {
+                chemin: chemin_normalise,
+            });
+        }
+
+        inserer_dans_racines(&mut self.racines, &pas, operation, valeur, insertion);
+        Ok(())
     }
+}
+
+/// Cherche récursivement un nœud de même chemin dans un sous-arbre d'édition.
+fn trouver_noeud_edition<'a>(
+    noeuds: &'a [NoeudEdition],
+    chemin: &CheminDonnees,
+) -> Option<&'a NoeudEdition> {
+    for n in noeuds {
+        if n.chemin == *chemin {
+            return Some(n);
+        }
+        if chemin.etapes().starts_with(n.chemin.etapes())
+            && let Some(trouve) = trouver_noeud_edition(&n.enfants, chemin)
+        {
+            return Some(trouve);
+        }
+    }
+    None
+}
+
+/// Insère les pas manquants dans les racines de l'édition.
+fn inserer_dans_racines(
+    racines: &mut Vec<NoeudEdition>,
+    pas: &[PasResolu<'_>],
+    operation: Option<GenreOperation>,
+    valeur: Option<Valeur>,
+    insertion: Option<Insertion>,
+) {
+    let mut liste_courante = racines;
+    let mut etapes_accumulees = Vec::with_capacity(pas.len());
+
+    for (i, p) in pas.iter().enumerate() {
+        etapes_accumulees.push(p.etape.clone());
+        let chemin_actuel = CheminDonnees::depuis_etapes(etapes_accumulees.clone());
+        let est_dernier = i + 1 == pas.len();
+
+        let pos = liste_courante
+            .iter()
+            .position(|n| n.chemin == chemin_actuel);
+        match pos {
+            Some(idx) => {
+                liste_courante = &mut liste_courante[idx].enfants;
+            }
+            None => {
+                let op = if est_dernier { operation } else { None };
+                let val = if est_dernier { valeur.clone() } else { None };
+                let ins = if est_dernier { insertion.clone() } else { None };
+
+                let mut enfants = Vec::new();
+                if p.noeud.genre() == GenreNoeud::Liste {
+                    for (cle_noeud, cle_valeur) in p.noeud.cles().into_iter().zip(&p.cles) {
+                        let ch_cle = chemin_actuel
+                            .joindre(Etape::simple(Some(cle_noeud.module()), cle_noeud.nom()));
+                        enfants.push(NoeudEdition {
+                            chemin: ch_cle,
+                            valeur: Some(cle_valeur.clone()),
+                            operation: None,
+                            insertion: None,
+                            enfants: Vec::new(),
+                        });
+                    }
+                }
+
+                let nouveau = NoeudEdition {
+                    chemin: chemin_actuel,
+                    valeur: val,
+                    operation: op,
+                    insertion: ins,
+                    enfants,
+                };
+                liste_courante.push(nouveau);
+                let dernier_idx = liste_courante.len() - 1;
+                liste_courante = &mut liste_courante[dernier_idx].enfants;
+            }
+        }
+    }
+}
+
+/// Valide une position pour l'attribut `insert` et extrait ses clés de référence.
+fn cles_de_predicat(
+    noeud: NoeudSchema<'_>,
+    predicat: &Predicat,
+    chemin: &CheminDonnees,
+) -> Result<Vec<Valeur>, ErreurDonnees> {
+    let invalide = |attribut: &str| ErreurDonnees::AttributInvalide {
+        chemin: chemin.clone(),
+        attribut: attribut.to_owned(),
+        valeur: texte_predicat(predicat),
+    };
+    match (noeud.genre(), predicat) {
+        (GenreNoeud::ListeFeuilles, Predicat::Valeur(texte)) => {
+            Valeur::depuis_lexical(noeud, texte)
+                .map(|valeur| vec![valeur])
+                .map_err(|_| invalide("value"))
+        }
+        (GenreNoeud::ListeFeuilles, _) => Err(invalide("value")),
+        (GenreNoeud::Liste, Predicat::Cles(couples)) => {
+            let cles = noeud.cles();
+            if couples.len() != cles.len() {
+                return Err(invalide("key"));
+            }
+            cles.iter()
+                .map(|cle| {
+                    let (_, texte) = couples
+                        .iter()
+                        .find(|(nom, _)| nom == cle.nom())
+                        .ok_or_else(|| invalide("key"))?;
+                    Valeur::depuis_lexical(*cle, texte).map_err(|_| invalide("key"))
+                })
+                .collect()
+        }
+        _ => Err(invalide("key")),
+    }
+}
+
+/// Valide une position d'insertion pour une entrée de liste ou de liste de feuilles.
+fn valider_position(
+    noeud: NoeudSchema<'_>,
+    position: &Position,
+    chemin: &CheminDonnees,
+    cles_actuelles: &[Valeur],
+) -> Result<(), ErreurDonnees> {
+    match position {
+        Position::Premier | Position::Dernier => Ok(()),
+        Position::Avant(p) | Position::Apres(p) => {
+            let cles_ref = cles_de_predicat(noeud, p, chemin)?;
+            if cles_ref == cles_actuelles {
+                let attr = if noeud.genre() == GenreNoeud::Liste {
+                    "key"
+                } else {
+                    "value"
+                };
+                return Err(ErreurDonnees::AttributInvalide {
+                    chemin: chemin.clone(),
+                    attribut: attr.to_owned(),
+                    valeur: texte_predicat(p),
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Vérifie qu'une valeur `instance-identifier` est sous sa forme normalisée.
+fn verifier_instance(
+    schema: &ContexteYang,
+    valeur: &Valeur,
+    chemin_feuille: &CheminDonnees,
+) -> Result<(), ErreurDonnees> {
+    if let Valeur::InstanceIdentifier(c) = valeur {
+        let (normalise, _) = c
+            .resoudre(schema)
+            .map_err(|e| ErreurDonnees::ValeurInvalide {
+                chemin: chemin_feuille.clone(),
+                valeur: valeur.canonique(),
+                raison: format!("instance-identifier invalide : {e}"),
+                etiquette_app: None,
+            })?;
+        if normalise != *c {
+            return Err(ErreurDonnees::ValeurInvalide {
+                chemin: chemin_feuille.clone(),
+                valeur: valeur.canonique(),
+                raison: format!("instance-identifier non normalisé (forme attendue : {normalise})"),
+                etiquette_app: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Applique récursivement un nœud de l'édition à l'arbre.
+fn appliquer_noeud_edition(
+    arbre: &mut ArbreDonnees,
+    schema: &Arc<ContexteYang>,
+    noeud: &NoeudEdition,
+    op_parent: Option<GenreOperation>,
+    defaut: OperationParDefaut,
+) -> Result<(), ErreurDonnees> {
+    let (norm, noeud_schema) = noeud.chemin.resoudre(schema)?;
+    if norm != noeud.chemin {
+        return Err(ErreurDonnees::CheminInconnu {
+            chemin: noeud.chemin.clone(),
+        });
+    }
+
+    let mut vus = HashSet::new();
+    for enfant in &noeud.enfants {
+        if !vus.insert(&enfant.chemin) {
+            return Err(ErreurDonnees::ElementDuplique {
+                chemin: enfant.chemin.clone(),
+            });
+        }
+        if enfant.chemin.parent().as_ref() != Some(&noeud.chemin) {
+            return Err(ErreurDonnees::GenreIncompatible {
+                chemin: enfant.chemin.clone(),
+                raison: "le chemin de l'enfant ne prolonge pas celui du parent".to_owned(),
+            });
+        }
+    }
+
+    if noeud_schema.genre() == GenreNoeud::Liste {
+        let cles = noeud_schema.cles();
+        if noeud.enfants.len() < cles.len() {
+            return Err(ErreurDonnees::ClesManquantes {
+                chemin: noeud.chemin.clone(),
+                cles: cles.iter().map(|k| k.nom().to_owned()).collect(),
+            });
+        }
+        for (i, cle) in cles.iter().enumerate() {
+            let enfant = &noeud.enfants[i];
+            if enfant.operation.is_some() || enfant.insertion.is_some() {
+                return Err(ErreurDonnees::GenreIncompatible {
+                    chemin: enfant.chemin.clone(),
+                    raison: "une clé ne peut porter ni opération ni insertion".to_owned(),
+                });
+            }
+            let Some(ref val) = enfant.valeur else {
+                return Err(ErreurDonnees::GenreIncompatible {
+                    chemin: enfant.chemin.clone(),
+                    raison: "valeur de clé obligatoire".to_owned(),
+                });
+            };
+            let derniere =
+                noeud
+                    .chemin
+                    .derniere_etape()
+                    .ok_or_else(|| ErreurDonnees::GenreIncompatible {
+                        chemin: noeud.chemin.clone(),
+                        raison: "entrée sans étape".to_owned(),
+                    })?;
+            match &derniere.predicat {
+                Predicat::Cles(couples) => {
+                    let val_predicat = couples.iter().find(|(k, _)| k == cle.nom()).map(|(_, v)| v);
+                    if val_predicat != Some(&val.canonique()) {
+                        return Err(ErreurDonnees::PredicatInvalide {
+                            chemin: enfant.chemin.clone(),
+                            raison: "la valeur de clé diffère du prédicat".to_owned(),
+                        });
+                    }
+                }
+                _ => {
+                    return Err(ErreurDonnees::PredicatInvalide {
+                        chemin: noeud.chemin.clone(),
+                        raison: "prédicat de liste invalide".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    match noeud_schema.genre() {
+        GenreNoeud::Conteneur { .. } | GenreNoeud::Liste => {
+            if noeud.valeur.is_some() {
+                return Err(ErreurDonnees::GenreIncompatible {
+                    chemin: noeud.chemin.clone(),
+                    raison: "valeur interdite sur conteneur ou liste".to_owned(),
+                });
+            }
+        }
+        GenreNoeud::Feuille => match &noeud.valeur {
+            None => {
+                let effacement_direct = matches!(
+                    noeud.operation,
+                    Some(GenreOperation::Effacement | GenreOperation::Retrait)
+                );
+                if !effacement_direct {
+                    return Err(ErreurDonnees::GenreIncompatible {
+                        chemin: noeud.chemin.clone(),
+                        raison: "valeur obligatoire pour une feuille".to_owned(),
+                    });
+                }
+            }
+            Some(v) => {
+                v.conforme_a(noeud_schema)
+                    .map_err(|e| avec_chemin(e, noeud.chemin.clone()))?;
+                verifier_instance(schema, v, &noeud.chemin)?;
+            }
+        },
+        GenreNoeud::ListeFeuilles => {
+            let Some(ref v) = noeud.valeur else {
+                return Err(ErreurDonnees::GenreIncompatible {
+                    chemin: noeud.chemin.clone(),
+                    raison: "valeur obligatoire pour une entrée de liste de feuilles".to_owned(),
+                });
+            };
+            v.conforme_a(noeud_schema)
+                .map_err(|e| avec_chemin(e, noeud.chemin.clone()))?;
+            verifier_instance(schema, v, &noeud.chemin)?;
+            let derniere =
+                noeud
+                    .chemin
+                    .derniere_etape()
+                    .ok_or_else(|| ErreurDonnees::GenreIncompatible {
+                        chemin: noeud.chemin.clone(),
+                        raison: "entrée sans étape".to_owned(),
+                    })?;
+            match &derniere.predicat {
+                Predicat::Valeur(s) => {
+                    if *s != v.canonique() {
+                        return Err(ErreurDonnees::PredicatInvalide {
+                            chemin: noeud.chemin.clone(),
+                            raison: "la valeur diffère du prédicat".to_owned(),
+                        });
+                    }
+                }
+                _ => {
+                    return Err(ErreurDonnees::PredicatInvalide {
+                        chemin: noeud.chemin.clone(),
+                        raison: "prédicat de liste de feuilles invalide".to_owned(),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(ref ins) = noeud.insertion {
+        if !matches!(
+            noeud_schema.genre(),
+            GenreNoeud::Liste | GenreNoeud::ListeFeuilles
+        ) || !noeud_schema.ordonne_par_utilisateur()
+        {
+            return Err(ErreurDonnees::AttributInconnu {
+                chemin: noeud.chemin.clone(),
+                attribut: "insert".to_owned(),
+            });
+        }
+        let pas_res = resoudre_depuis_contexte(noeud.chemin.etapes(), schema)?;
+        let cles_actuelles = pas_res.last().map(|p| p.cles.as_slice()).unwrap_or(&[]);
+        valider_position(noeud_schema, &ins.position, &noeud.chemin, cles_actuelles)?;
+    }
+
+    let op_effective = match noeud.operation {
+        Some(op) => Some(op),
+        None => match op_parent {
+            Some(op) => Some(op),
+            None => match defaut {
+                OperationParDefaut::Fusion => Some(GenreOperation::Fusion),
+                OperationParDefaut::Remplacement => Some(GenreOperation::Remplacement),
+                OperationParDefaut::Aucune => None,
+            },
+        },
+    };
+
+    let existant = arbre.obtenir(&noeud.chemin);
+    let est_present = match existant {
+        Some(vue) => {
+            if vue.est_defaut() {
+                false
+            } else if matches!(
+                noeud_schema.genre(),
+                GenreNoeud::Conteneur { presence: false }
+            ) {
+                !vue.enfants().is_empty()
+            } else {
+                true
+            }
+        }
+        None => false,
+    };
+
+    match op_effective {
+        None => {
+            if !est_present {
+                return Err(ErreurDonnees::DonneesManquantes {
+                    chemin: noeud.chemin.clone(),
+                });
+            }
+            if noeud_schema.genre() == GenreNoeud::Feuille
+                && let Some(ref attendue) = noeud.valeur
+            {
+                let val_actuelle = existant.and_then(|v| v.valeur());
+                if val_actuelle != Some(attendue) {
+                    return Err(ErreurDonnees::Conflit {
+                        chemin: noeud.chemin.clone(),
+                        raison: "operation none mais valeur modifiee".to_owned(),
+                    });
+                }
+            }
+            let nb_cles = if noeud_schema.genre() == GenreNoeud::Liste {
+                noeud_schema.cles().len()
+            } else {
+                0
+            };
+            for enfant in &noeud.enfants[nb_cles..] {
+                appliquer_noeud_edition(arbre, schema, enfant, None, defaut)?;
+            }
+        }
+        Some(GenreOperation::Effacement) => {
+            if !est_present {
+                return Err(ErreurDonnees::DonneesManquantes {
+                    chemin: noeud.chemin.clone(),
+                });
+            }
+            if noeud_schema.genre() == GenreNoeud::Feuille
+                && let Some(ref attendue) = noeud.valeur
+            {
+                let val_actuelle = existant.and_then(|v| v.valeur());
+                if val_actuelle != Some(attendue) {
+                    return Err(ErreurDonnees::DonneesManquantes {
+                        chemin: noeud.chemin.clone(),
+                    });
+                }
+            }
+            arbre.supprimer(&noeud.chemin)?;
+        }
+        Some(GenreOperation::Retrait) => {
+            if est_present {
+                let mut supprimer = true;
+                if noeud_schema.genre() == GenreNoeud::Feuille
+                    && let Some(ref attendue) = noeud.valeur
+                {
+                    let val_actuelle = existant.and_then(|v| v.valeur());
+                    if val_actuelle != Some(attendue) {
+                        supprimer = false;
+                    }
+                }
+                if supprimer {
+                    arbre.supprimer(&noeud.chemin)?;
+                }
+            }
+        }
+        Some(GenreOperation::Creation) => {
+            if est_present {
+                return Err(ErreurDonnees::DonneesExistantes {
+                    chemin: noeud.chemin.clone(),
+                });
+            }
+
+            match noeud_schema.genre() {
+                GenreNoeud::Feuille => {
+                    let val =
+                        noeud
+                            .valeur
+                            .clone()
+                            .ok_or_else(|| ErreurDonnees::GenreIncompatible {
+                                chemin: noeud.chemin.clone(),
+                                raison: "valeur manquante pour feuille".to_owned(),
+                            })?;
+                    arbre.definir_feuille(&noeud.chemin, val)?;
+                }
+                GenreNoeud::Conteneur { presence: true } => {
+                    arbre.creer(&noeud.chemin)?;
+                }
+                GenreNoeud::Conteneur { presence: false } => {}
+                GenreNoeud::Liste => {
+                    if noeud_schema.ordonne_par_utilisateur() {
+                        let pos = noeud
+                            .insertion
+                            .as_ref()
+                            .map(|i| i.position.clone())
+                            .unwrap_or(Position::Dernier);
+                        arbre.placer(&noeud.chemin, pos)?;
+                    } else {
+                        arbre.creer(&noeud.chemin)?;
+                    }
+                }
+                GenreNoeud::ListeFeuilles => {
+                    if noeud_schema.ordonne_par_utilisateur() {
+                        let pos = noeud
+                            .insertion
+                            .as_ref()
+                            .map(|i| i.position.clone())
+                            .unwrap_or(Position::Dernier);
+                        arbre.placer(&noeud.chemin, pos)?;
+                    } else {
+                        arbre.creer(&noeud.chemin)?;
+                    }
+                }
+                _ => {}
+            }
+            let nb_cles = if noeud_schema.genre() == GenreNoeud::Liste {
+                noeud_schema.cles().len()
+            } else {
+                0
+            };
+            for enfant in &noeud.enfants[nb_cles..] {
+                appliquer_noeud_edition(
+                    arbre,
+                    schema,
+                    enfant,
+                    Some(GenreOperation::Creation),
+                    defaut,
+                )?;
+            }
+        }
+        Some(GenreOperation::Remplacement) => {
+            if !est_present {
+                match noeud_schema.genre() {
+                    GenreNoeud::Feuille => {
+                        let val = noeud.valeur.clone().ok_or_else(|| {
+                            ErreurDonnees::GenreIncompatible {
+                                chemin: noeud.chemin.clone(),
+                                raison: "valeur manquante pour feuille".to_owned(),
+                            }
+                        })?;
+                        arbre.definir_feuille(&noeud.chemin, val)?;
+                    }
+                    GenreNoeud::Conteneur { presence: true } => {
+                        arbre.creer(&noeud.chemin)?;
+                    }
+                    GenreNoeud::Conteneur { presence: false } => {}
+                    GenreNoeud::Liste => {
+                        if noeud_schema.ordonne_par_utilisateur() {
+                            let pos = noeud
+                                .insertion
+                                .as_ref()
+                                .map(|i| i.position.clone())
+                                .unwrap_or(Position::Dernier);
+                            arbre.placer(&noeud.chemin, pos)?;
+                        } else {
+                            arbre.creer(&noeud.chemin)?;
+                        }
+                    }
+                    GenreNoeud::ListeFeuilles => {
+                        if noeud_schema.ordonne_par_utilisateur() {
+                            let pos = noeud
+                                .insertion
+                                .as_ref()
+                                .map(|i| i.position.clone())
+                                .unwrap_or(Position::Dernier);
+                            arbre.placer(&noeud.chemin, pos)?;
+                        } else {
+                            arbre.creer(&noeud.chemin)?;
+                        }
+                    }
+                    _ => {}
+                }
+                let nb_cles = if noeud_schema.genre() == GenreNoeud::Liste {
+                    noeud_schema.cles().len()
+                } else {
+                    0
+                };
+                for enfant in &noeud.enfants[nb_cles..] {
+                    appliquer_noeud_edition(
+                        arbre,
+                        schema,
+                        enfant,
+                        Some(GenreOperation::Creation),
+                        defaut,
+                    )?;
+                }
+            } else {
+                match noeud_schema.genre() {
+                    GenreNoeud::Feuille => {
+                        let val = noeud.valeur.clone().ok_or_else(|| {
+                            ErreurDonnees::GenreIncompatible {
+                                chemin: noeud.chemin.clone(),
+                                raison: "valeur manquante pour feuille".to_owned(),
+                            }
+                        })?;
+                        arbre.definir_feuille(&noeud.chemin, val)?;
+                    }
+                    GenreNoeud::Liste => {
+                        if noeud_schema.ordonne_par_utilisateur()
+                            && let Some(ref ins) = noeud.insertion
+                        {
+                            arbre.placer(&noeud.chemin, ins.position.clone())?;
+                        }
+                        if let Some(vue) = arbre.obtenir(&noeud.chemin) {
+                            let non_cles: Vec<CheminDonnees> = vue
+                                .enfants()
+                                .into_iter()
+                                .filter(|e| !e.schema().est_cle())
+                                .map(|e| e.chemin())
+                                .collect();
+                            for ch in non_cles {
+                                arbre.supprimer(&ch)?;
+                            }
+                        }
+                        let nb_cles = noeud_schema.cles().len();
+                        for enfant in &noeud.enfants[nb_cles..] {
+                            appliquer_noeud_edition(
+                                arbre,
+                                schema,
+                                enfant,
+                                Some(GenreOperation::Creation),
+                                defaut,
+                            )?;
+                        }
+                    }
+                    GenreNoeud::Conteneur { presence } => {
+                        if let Some(vue) = arbre.obtenir(&noeud.chemin) {
+                            let enfants: Vec<CheminDonnees> =
+                                vue.enfants().into_iter().map(|e| e.chemin()).collect();
+                            for ch in enfants {
+                                arbre.supprimer(&ch)?;
+                            }
+                        }
+                        if presence {
+                            arbre.creer(&noeud.chemin)?;
+                        }
+                        for enfant in &noeud.enfants {
+                            appliquer_noeud_edition(
+                                arbre,
+                                schema,
+                                enfant,
+                                Some(GenreOperation::Creation),
+                                defaut,
+                            )?;
+                        }
+                    }
+                    GenreNoeud::ListeFeuilles if noeud_schema.ordonne_par_utilisateur() => {
+                        if let Some(ref ins) = noeud.insertion {
+                            arbre.placer(&noeud.chemin, ins.position.clone())?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(GenreOperation::Fusion) => match noeud_schema.genre() {
+            GenreNoeud::Feuille => {
+                let val = noeud
+                    .valeur
+                    .clone()
+                    .ok_or_else(|| ErreurDonnees::GenreIncompatible {
+                        chemin: noeud.chemin.clone(),
+                        raison: "valeur manquante pour feuille".to_owned(),
+                    })?;
+                arbre.definir_feuille(&noeud.chemin, val)?;
+            }
+            GenreNoeud::Conteneur { presence } => {
+                if presence && !est_present {
+                    arbre.creer(&noeud.chemin)?;
+                }
+                for enfant in &noeud.enfants {
+                    appliquer_noeud_edition(
+                        arbre,
+                        schema,
+                        enfant,
+                        Some(GenreOperation::Fusion),
+                        defaut,
+                    )?;
+                }
+            }
+            GenreNoeud::Liste => {
+                if !est_present {
+                    if noeud_schema.ordonne_par_utilisateur() {
+                        let pos = noeud
+                            .insertion
+                            .as_ref()
+                            .map(|i| i.position.clone())
+                            .unwrap_or(Position::Dernier);
+                        arbre.placer(&noeud.chemin, pos)?;
+                    } else {
+                        arbre.creer(&noeud.chemin)?;
+                    }
+                } else if noeud_schema.ordonne_par_utilisateur()
+                    && let Some(ref ins) = noeud.insertion
+                {
+                    arbre.placer(&noeud.chemin, ins.position.clone())?;
+                }
+                let nb_cles = noeud_schema.cles().len();
+                for enfant in &noeud.enfants[nb_cles..] {
+                    appliquer_noeud_edition(
+                        arbre,
+                        schema,
+                        enfant,
+                        Some(GenreOperation::Fusion),
+                        defaut,
+                    )?;
+                }
+            }
+            GenreNoeud::ListeFeuilles => {
+                if !est_present {
+                    if noeud_schema.ordonne_par_utilisateur() {
+                        let pos = noeud
+                            .insertion
+                            .as_ref()
+                            .map(|i| i.position.clone())
+                            .unwrap_or(Position::Dernier);
+                        arbre.placer(&noeud.chemin, pos)?;
+                    } else {
+                        arbre.creer(&noeud.chemin)?;
+                    }
+                } else if noeud_schema.ordonne_par_utilisateur()
+                    && let Some(ref ins) = noeud.insertion
+                {
+                    arbre.placer(&noeud.chemin, ins.position.clone())?;
+                }
+            }
+            _ => {}
+        },
+    }
+    Ok(())
 }
 
 /// Applique une édition à `arbre` selon `<edit-config>` (RFC 6241 §7.2, RFC 7950 §7.5.8 à §7.9.5 et
@@ -394,9 +1170,351 @@ impl Edition {
 /// # Ok(()) }
 /// ```
 pub fn appliquer_edition(
-    _arbre: &mut ArbreDonnees,
-    _edition: &Edition,
-    _defaut: OperationParDefaut,
+    arbre: &mut ArbreDonnees,
+    edition: &Edition,
+    defaut: OperationParDefaut,
 ) -> Result<(), ErreurDonnees> {
-    unimplemented!()
+    if arbre.empreinte_schema() != edition.empreinte_schema() {
+        return Err(ErreurDonnees::SchemaDifferent {
+            attendu: arbre.empreinte_schema(),
+            trouve: edition.empreinte_schema(),
+        });
+    }
+    if edition.est_vide() {
+        return Ok(());
+    }
+
+    let sauvegarde = arbre.clone();
+    let schema = arbre.schema().clone();
+    let mut resultat = Ok(());
+
+    let mut vus_racines = HashSet::new();
+    for racine in &edition.racines {
+        if !vus_racines.insert(&racine.chemin) {
+            resultat = Err(ErreurDonnees::ElementDuplique {
+                chemin: racine.chemin.clone(),
+            });
+            break;
+        }
+        if let Err(e) = appliquer_noeud_edition(arbre, &schema, racine, None, defaut) {
+            resultat = Err(e);
+            break;
+        }
+    }
+
+    if let Err(err) = resultat {
+        *arbre = sauvegarde;
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    const YANG_TEST: &str = r#"
+module t-heritage {
+  yang-version 1.1; namespace "urn:test:heritage"; prefix th;
+  container c1 {
+    container c2 {
+      container c3 {
+        leaf feuille { type string; }
+      }
+    }
+  }
+  container racine {
+    leaf f1 { type string; }
+    leaf f2 { type uint32; }
+    list regle {
+      key seq;
+      ordered-by user;
+      leaf seq { type uint32; }
+      leaf val { type string; }
+    }
+    choice test-choix {
+      case cas-a {
+        leaf a { type string; }
+      }
+      case cas-b {
+        leaf b { type string; }
+      }
+    }
+  }
+}
+"#;
+
+    fn ctx_test() -> Arc<ContexteYang> {
+        let c = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(YANG_TEST, FormatSource::Yang)
+            .expect("yang valide")
+            .compiler()
+            .expect("compile");
+        Arc::new(c)
+    }
+
+    #[test]
+    fn heritage_trois_niveaux() {
+        let c = ctx_test();
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&c));
+        let ch_f = CheminDonnees::analyser("/t-heritage:c1/c2/c3/feuille").expect("chemin");
+        arbre
+            .definir_texte(&ch_f, "initial")
+            .expect("definir initiale");
+        assert_eq!(arbre.taille(), 4);
+
+        let mut ed = Edition::nouvelle(Arc::clone(&c));
+        ed.ajouter(
+            &CheminDonnees::analyser("/t-heritage:c1").expect("c1"),
+            Some(GenreOperation::Remplacement),
+            None,
+            None,
+        )
+        .expect("ajouter c1");
+        ed.ajouter(
+            &ch_f,
+            None,
+            Some(Valeur::Chaine("nouveau".to_owned())),
+            None,
+        )
+        .expect("ajouter feuille");
+
+        appliquer_edition(&mut arbre, &ed, OperationParDefaut::Fusion).expect("appliquer");
+        let vue_f = arbre.obtenir(&ch_f).expect("feuille presente");
+        assert_eq!(vue_f.valeur(), Some(&Valeur::Chaine("nouveau".to_owned())));
+        assert_eq!(arbre.taille(), 4);
+    }
+
+    #[test]
+    fn test_genres_et_operations_xml() {
+        assert_eq!(GenreOperation::Fusion.nom_xml(), "merge");
+        assert_eq!(GenreOperation::Remplacement.nom_xml(), "replace");
+        assert_eq!(GenreOperation::Creation.nom_xml(), "create");
+        assert_eq!(GenreOperation::Effacement.nom_xml(), "delete");
+        assert_eq!(GenreOperation::Retrait.nom_xml(), "remove");
+
+        assert_eq!(
+            GenreOperation::depuis_xml("merge"),
+            Some(GenreOperation::Fusion)
+        );
+        assert_eq!(
+            GenreOperation::depuis_xml("replace"),
+            Some(GenreOperation::Remplacement)
+        );
+        assert_eq!(
+            GenreOperation::depuis_xml("create"),
+            Some(GenreOperation::Creation)
+        );
+        assert_eq!(
+            GenreOperation::depuis_xml("delete"),
+            Some(GenreOperation::Effacement)
+        );
+        assert_eq!(
+            GenreOperation::depuis_xml("remove"),
+            Some(GenreOperation::Retrait)
+        );
+        assert_eq!(GenreOperation::depuis_xml("inconnu"), None);
+
+        assert_eq!(OperationParDefaut::Fusion.nom_xml(), "merge");
+        assert_eq!(OperationParDefaut::Remplacement.nom_xml(), "replace");
+        assert_eq!(OperationParDefaut::Aucune.nom_xml(), "none");
+    }
+
+    #[test]
+    fn test_edition_methodes_base() {
+        let c = ctx_test();
+        let mut ed = Edition::nouvelle(Arc::clone(&c));
+        assert!(ed.est_vide());
+        assert_eq!(ed.empreinte_schema(), c.empreinte());
+        assert!(ed.racines.is_empty());
+
+        let ch = CheminDonnees::analyser("/t-heritage:racine/f1").expect("chemin");
+        ed.ajouter(
+            &ch,
+            Some(GenreOperation::Creation),
+            Some(Valeur::Chaine("v".to_owned())),
+            None,
+        )
+        .expect("ajout");
+        assert!(!ed.est_vide());
+        assert_eq!(ed.racines.len(), 1);
+    }
+
+    #[test]
+    fn test_edition_erreurs_validation() {
+        let c = ctx_test();
+        let mut ed = Edition::nouvelle(Arc::clone(&c));
+        let ch_f1 = CheminDonnees::analyser("/t-heritage:racine/f1").expect("chemin");
+        ed.ajouter(
+            &ch_f1,
+            Some(GenreOperation::Creation),
+            Some(Valeur::Chaine("v".to_owned())),
+            None,
+        )
+        .expect("ajout");
+
+        // Element duplique
+        let err = ed.ajouter(
+            &ch_f1,
+            Some(GenreOperation::Creation),
+            Some(Valeur::Chaine("v2".to_owned())),
+            None,
+        );
+        assert!(matches!(err, Err(ErreurDonnees::ElementDuplique { .. })));
+
+        // Position sur feuille non liste
+        let ch_f2 = CheminDonnees::analyser("/t-heritage:racine/f2").expect("chemin");
+        let err_pos = ed.ajouter(
+            &ch_f2,
+            Some(GenreOperation::Creation),
+            Some(Valeur::Uint32(1)),
+            Some(Insertion {
+                position: Position::Premier,
+            }),
+        );
+        assert!(matches!(
+            err_pos,
+            Err(ErreurDonnees::AttributInconnu { .. })
+        ));
+
+        // Feuille creation sans valeur
+        let mut ed2 = Edition::nouvelle(Arc::clone(&c));
+        let err_val = ed2.ajouter(&ch_f2, Some(GenreOperation::Creation), None, None);
+        assert!(matches!(
+            err_val,
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+    }
+
+    #[test]
+    fn test_appliquer_edition_erreurs_et_bords() {
+        let c = ctx_test();
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&c));
+
+        // Schema different
+        let c2 = ConstructeurContexte::nouveau().compiler().unwrap();
+        let ed_autre = Edition::nouvelle(Arc::new(c2));
+        assert!(matches!(
+            appliquer_edition(&mut arbre, &ed_autre, OperationParDefaut::Fusion),
+            Err(ErreurDonnees::SchemaDifferent { .. })
+        ));
+
+        // Delete sur noeud absent
+        let ch_f1 = CheminDonnees::analyser("/t-heritage:racine/f1").unwrap();
+        let mut ed_del = Edition::nouvelle(Arc::clone(&c));
+        ed_del
+            .ajouter(&ch_f1, Some(GenreOperation::Effacement), None, None)
+            .unwrap();
+        assert!(matches!(
+            appliquer_edition(&mut arbre, &ed_del, OperationParDefaut::Fusion),
+            Err(ErreurDonnees::DonneesManquantes { .. })
+        ));
+
+        // Create sur noeud existant
+        arbre.definir_texte(&ch_f1, "existant").unwrap();
+        let mut ed_create = Edition::nouvelle(Arc::clone(&c));
+        ed_create
+            .ajouter(
+                &ch_f1,
+                Some(GenreOperation::Creation),
+                Some(Valeur::Chaine("nouveau".to_owned())),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(
+            appliquer_edition(&mut arbre, &ed_create, OperationParDefaut::Fusion),
+            Err(ErreurDonnees::DonneesExistantes { .. })
+        ));
+
+        // Remove silencieux avec mauvaise valeur
+        let mut ed_rem = Edition::nouvelle(Arc::clone(&c));
+        ed_rem
+            .ajouter(
+                &ch_f1,
+                Some(GenreOperation::Retrait),
+                Some(Valeur::Chaine("autre".to_owned())),
+                None,
+            )
+            .unwrap();
+        assert!(appliquer_edition(&mut arbre, &ed_rem, OperationParDefaut::Fusion).is_ok());
+        assert!(arbre.obtenir(&ch_f1).is_some()); // Pas supprimé
+
+        // Operation Aucune sans operation
+        let mut ed_none = Edition::nouvelle(Arc::clone(&c));
+        let ch_f2 = CheminDonnees::analyser("/t-heritage:racine/f2").unwrap();
+        arbre.definir_feuille(&ch_f2, Valeur::Uint32(10)).unwrap();
+        ed_none
+            .ajouter(&ch_f2, None, Some(Valeur::Uint32(42)), None)
+            .unwrap();
+        let res = appliquer_edition(&mut arbre, &ed_none, OperationParDefaut::Aucune);
+        assert!(matches!(res, Err(ErreurDonnees::Conflit { .. })));
+    }
+
+    #[test]
+    fn test_formes_non_canoniques() {
+        let c = ctx_test();
+        let mut ed = Edition::nouvelle(Arc::clone(&c));
+
+        // 1. Conteneur avec valeur
+        let ch_racine = CheminDonnees::analyser("/t-heritage:racine").unwrap();
+        let err_cont = ed.ajouter(
+            &ch_racine,
+            Some(GenreOperation::Creation),
+            Some(Valeur::Chaine("valeur".to_owned())),
+            None,
+        );
+        assert!(matches!(
+            err_cont,
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+
+        // 2. Racine dupliquée dans edition.racines
+        let ch_f1 = CheminDonnees::analyser("/t-heritage:racine/f1").unwrap();
+        let mut ed_dup = Edition::nouvelle(Arc::clone(&c));
+        ed_dup
+            .ajouter(
+                &ch_f1,
+                Some(GenreOperation::Creation),
+                Some(Valeur::Chaine("1".to_owned())),
+                None,
+            )
+            .unwrap();
+        let r0 = ed_dup.racines[0].clone();
+        ed_dup.racines.push(r0);
+        let mut a = ArbreDonnees::nouveau(Arc::clone(&c));
+        let err_dup = appliquer_edition(&mut a, &ed_dup, OperationParDefaut::Fusion);
+        assert!(matches!(
+            err_dup,
+            Err(ErreurDonnees::ElementDuplique { .. })
+        ));
+
+        // 3. Clé avec opération
+        let ch_r = CheminDonnees::analyser("/t-heritage:racine/regle[seq='1']").unwrap();
+        let mut ed_cle = Edition::nouvelle(Arc::clone(&c));
+        ed_cle
+            .ajouter(&ch_r, Some(GenreOperation::Creation), None, None)
+            .unwrap();
+        let noeud_liste = &mut ed_cle.racines[0].enfants[0];
+        noeud_liste.enfants[0].operation = Some(GenreOperation::Effacement);
+        let err_cle_op = appliquer_edition(&mut a, &ed_cle, OperationParDefaut::Fusion);
+        assert!(matches!(
+            err_cle_op,
+            Err(ErreurDonnees::GenreIncompatible { .. })
+        ));
+
+        // 4. Clé manquante dans le nœud de liste
+        let mut ed_cle_manquante = Edition::nouvelle(Arc::clone(&c));
+        ed_cle_manquante
+            .ajouter(&ch_r, Some(GenreOperation::Creation), None, None)
+            .unwrap();
+        let noeud_liste2 = &mut ed_cle_manquante.racines[0].enfants[0];
+        noeud_liste2.enfants.clear();
+        let err_cle_m = appliquer_edition(&mut a, &ed_cle_manquante, OperationParDefaut::Fusion);
+        assert!(matches!(
+            err_cle_m,
+            Err(ErreurDonnees::ClesManquantes { .. })
+        ));
+    }
 }
