@@ -27,20 +27,21 @@
 //! 1. `hote` : 1 à 255 octets, aucun caractère de contrôle, espace ni `/` ;
 //! 2. `port` : différent de 0 ;
 //! 3. `profil` : non vide ;
-//! 4. noms de variables (utilisateur, mot de passe) : non vides, sans `=`, sans NUL ni caractère de
-//!    contrôle ;
+//! 4. noms de variables (utilisateur, mot de passe) : forme `[A-Za-z_][A-Za-z0-9_]*` ;
 //! 5. `empreinte_hote` : non vide, sans caractère de contrôle (le **format** `SHA256:…` est contrôlé
 //!    par `nos-connect` avant toute connexion ; M5 ne le contrôle pas, pour ne pas dupliquer la règle) ;
-//! 6. `capacites` : aucune entrée vide, aucun caractère de contrôle.
+//! 6. `capacites` : aucune entrée vide, aucun caractère de contrôle. Ce contrôle ne vaut que pour
+//!    `ajouter` : les capacités venues de M6 (synchronisation, `memoriser_capacites`) sont
+//!    acceptées telles quelles, pour qu'une synchronisation réussie n'échoue jamais ensuite.
 //!
 //! ## Format de la fiche (version 1)
 //!
 //! ```text
 //! "NOSEQ" (5 octets) | version u8 = 1
-//! id : texte | hote : texte | port : u16 grand-boutiste | profil : texte
+//! id : texte | hote : texte | port : u16 petit-boutiste | profil : texte
 //! source : tag u8 (1 = Environnement) puis utilisateur : texte, mot_de_passe : texte
-//! empreinte_hote : texte | n : u32 grand-boutiste | n × texte (capacites)
-//! texte = longueur u32 grand-boutiste, puis octets UTF-8
+//! empreinte_hote : texte | n : u32 petit-boutiste | n × texte (capacites)
+//! texte = longueur u32 petit-boutiste, puis octets UTF-8
 //! ```
 //!
 //! Aucun octet après la dernière capacité. Le tag de source 2 et suivants sont réservés (J2). Le
@@ -51,8 +52,11 @@
 //! ## Atomicité
 //!
 //! `ajouter`, `retirer` et `memoriser_capacites` font leur vérification **et** leur écriture sous une
-//! même transaction d'écriture du magasin (`Magasin::ecriture`) : deux ajouts concurrents du même
-//! nom, un seul réussit.
+//! même transaction d'écriture du magasin. Procédé : ouvrir `Magasin::ecriture()`, lire la fiche par
+//! `Magasin::lire_fiche` **dans le même fil**, puis `TransactionEcriture::ajouter` et `valider`
+//! (le magasin refuse une seconde écriture dans le même fil et attend celle d'un autre fil : deux
+//! ajouts concurrents du même nom, un seul réussit). Les appelants asynchrones passent par
+//! `tokio::task::spawn_blocking`.
 //!
 //! ```no_run
 //! use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
@@ -418,6 +422,7 @@ impl<'m> Inventaire<'m> {
     /// # Erreurs
     ///
     /// [`ErreurEquipement::EquipementInconnu`] (rien n'est écrit), [`ErreurEquipement::Stockage`].
+    /// `retirer` ne décode pas la fiche : une fiche corrompue peut donc être retirée.
     ///
     /// ```no_run
     /// # use nos_devices::inventaire::{nom_equipement, Inventaire};
@@ -474,12 +479,15 @@ impl<'m> Inventaire<'m> {
     /// Mémorise les URI du dernier `<hello>` dans la fiche de l'équipement (pour
     /// [`Equipement::reglages_hors_ligne`]). Si `capacites` est égale (même suite) à celle de la
     /// fiche : `Ok(None)`, **aucun commit**. Sinon un commit (`inventaire : capacités de <id>`) et
-    /// `Ok(Some(numero))`. Les capacités sont contrôlées comme dans [`Equipement::valider`].
+    /// `Ok(Some(numero))`. Les capacités sont acceptées telles quelles (aucun contrôle).
+    ///
+    /// Utile surtout après `charger_modeles` sans synchronisation (`charger-modeles`) :
+    /// `synchroniser_*` écrit déjà les capacités du `<hello>` dans son propre commit.
     ///
     /// # Erreurs
     ///
-    /// [`ErreurEquipement::EquipementInconnu`], [`ErreurEquipement::InventaireInvalide`],
-    /// [`ErreurEquipement::FicheCorrompue`], [`ErreurEquipement::Stockage`].
+    /// [`ErreurEquipement::EquipementInconnu`], [`ErreurEquipement::FicheCorrompue`],
+    /// [`ErreurEquipement::Stockage`].
     ///
     /// ```no_run
     /// # use nos_devices::inventaire::{nom_equipement, Inventaire};

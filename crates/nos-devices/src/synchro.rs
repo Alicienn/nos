@@ -11,41 +11,78 @@
 //! 1. L'équipement doit avoir une fiche dans le magasin, sinon `EquipementInconnu` **sans
 //!    connexion**.
 //! 2. `Inventaire::cible_ssh` (variables d'environnement lues ici), `Connecteur::ouvrir`.
-//! 3. [`synchroniser_sur_session`] (étapes 4 à 7).
-//! 4. Réglages : ceux de l'appelant, sinon `session.reglages()`, sinon `ProfilIncompatible`.
-//! 5. [`lire_config_equipement`] : un seul `get-config` du datastore `running`, donc un instantané
-//!    cohérent de la config, puis décodage.
-//! 6. Lecture de la copie gardée (`Magasin::lire_config`) ; `diff(gardée, lue)` (`gardée` = arbre vide
-//!    sans copie).
-//! 7. Écriture dans **un seul** commit `Config` (copie et version ensemble ; en cas d'erreur,
-//!    rien n'est écrit), message `sync-from <id> : <crées> créé(s), <supprimés> supprimé(s),
-//!    <modifiés> modifié(s), <déplacés> déplacé(s)`.
-//! 8. La session est fermée (`fermer`) **avant** l'écriture du commit ; une erreur de fermeture
-//!    est journalisée (`tracing::warn!`, nom de l'équipement et erreur, jamais de contenu) et
-//!    n'annule pas la synchronisation.
+//! 3. [`synchroniser_sur_session`] (étapes 4 à 8).
+//! 4. Réglages : si la session en a (`session.reglages()`, calculés depuis le `<hello>`), ce sont
+//!    **eux** qui servent ; ceux de l'argument ne servent que si la session n'en a pas ; si les deux
+//!    existent et diffèrent, un `tracing::warn!` (sans contenu de config ni secret) le signale ; si
+//!    aucun n'existe, `ProfilIncompatible`.
+//! 5. Lecture de la copie gardée **et de sa version** (`Magasin::lire_config` dans un instantané),
+//!    **avant** toute lecture de l'équipement (comme `verifier_ecarts`) : la version lue est la
+//!    `base` du commit.
+//! 6. [`lire_config_equipement`] : un seul `get-config` du datastore `running` (instantané cohérent
+//!    de la config), puis décodage. `diff(gardée, lue)` (`gardée` = arbre vide sans copie).
+//! 7. Écriture dans **un seul** commit (copie, version et fiche ensemble ; en cas d'erreur, rien
+//!    n'est écrit) : `[Fiche Some(f'), Config { base, difference }]`. `f'` est la fiche **relue dans la
+//!    transaction d'écriture** (pas l'argument `eq`, qui peut être périmé) dont `capacites` est
+//!    remplacée par les URI du `<hello>`, telles que M6 les rend (aucun contrôle : une
+//!    synchronisation réussie ne peut pas échouer sur une capacité). Le message est `sync-from <id> :
+//!    <crées> créé(s), <supprimés> supprimé(s), <modifiés> modifié(s), <déplacés> déplacé(s)`.
+//!    Selon ce qui a changé : config changée (ou première copie) → commit `[Fiche?, Config]` (la
+//!    fiche n'est incluse que si ses capacités changent) ; **capacités changées sans différence de
+//!    config → commit de fiche seul** (`inchange == true`, `version` = ce commit) ; **rien de changé
+//!    → aucun commit**.
+//! 8. `synchroniser_depuis` ferme la session (`fermer`) **après** l'étape 7, et aussi en cas
+//!    d'erreur à n'importe quelle étape ; une erreur de fermeture est journalisée
+//!    (`tracing::warn!`, nom de l'équipement et erreur, jamais de contenu) et ne remplace jamais le
+//!    résultat ni l'erreur d'origine.
 //!
 //! La connexion est ouverte puis fermée à chaque appel de `synchroniser_depuis` (permis en J1).
+//! Les opérations du magasin sont synchrones : M5 les appelle par `tokio::task::spawn_blocking`
+//! (le contrat `nos-store` l'exige des appelants asynchrones). `Inventaire::memoriser_capacites`
+//! reste utile quand on charge les modèles sans synchroniser (`charger-modeles`) : l'appeler après
+//! `charger_modeles` pour que `Equipement::reglages_hors_ligne` fonctionne.
 //!
 //! ## Règles de remplacement
 //!
 //! - **Remplacement, pas fusion** : la copie après synchronisation est exactement la config lue ;
 //!   un nœud présent seulement dans l'ancienne copie disparaît (`appliquer(diff(a, b))` donne `b`,
 //!   invariant I7 de `nos-data`).
-//! - Différence vide **et** copie existante : aucun commit, `inchange == true`, `version == None`.
-//! - Aucune copie : un commit est **toujours** écrit, même si la config lue est vide (pour que
-//!   l'équipement ne reste pas « jamais synchronisé ») ; `inchange == false`. Point à confirmer
-//!   avec WP116 : `Config { base: None, difference vide }` doit créer une config vide.
+//! - Une config lue **vide** alors que la copie est remplie est **acceptée** : la vérité de
+//!   l'équipement prime, la copie est vidée et le journal garde l'ancienne (écrit et testé).
+//! - Différence vide, copie existante, capacités identiques : aucun commit, `inchange == true`,
+//!   `version == None`.
+//! - Aucune copie : un commit est **toujours** écrit, même si la config lue est vide
+//!   (`Config { base: None }` à différence vide sur un équipement sans config crée une config vide :
+//!   précision ajoutée au contrat `nos-store`) ; `inchange == false`. Test attendu :
+//!   `synchro_config_vide_premiere_fois`.
 //! - La copie est comparée sur les arbres de `nos-data`, jamais sur du texte XML.
 //! - Aucun nœud inconnu n'est toléré : le décodage utilise `Inconnus::Rejeter` (recommandation du
 //!   contrat `nos-data` pour toute synchronisation : un élément ignoré est une donnée perdue en
 //!   silence). Un élément hors schéma donne [`ErreurEquipement::Donnees`] qui porte son chemin
 //!   (`ErreurDonnees::chemin()`), et rien n'est écrit. Le filtre de lecture limite déjà la
-//!   lecture aux racines du profil.
+//!   lecture aux racines du profil. Risque noté pour WP128 : `anydata`, `anyxml` et les
+//!   augmentations exclues du profil seront rejetés.
 //! - Les nœuds marqués `wd:default` (mode `report-all-tagged`) sont lus puis **retirés** de la copie
-//!   (`forme_explicite`) : la copie ne contient jamais de marque, et la comparaison des écarts les
-//!   traite comme des défauts de toute façon.
-//! - Copie écrite avec un autre jeu de modèles (empreinte différente) : `Stockage` avec
-//!   `ErreurStockage::SchemaIncompatible` ; la conversion de la copie est reportée à J2.
+//!   (`forme_explicite`) : la copie ne contient jamais de marque. Écart assumé et écrit : la copie
+//!   ne reflète pas ces nœuds ; la comparaison des écarts les traite comme des défauts de toute façon.
+//! - Copie écrite avec un autre jeu de modèles (empreinte différente) : **refus**,
+//!   `Stockage { SchemaIncompatible }` ; rien n'est converti ni remplacé. Seul remède en J1 :
+//!   `retirer`, `ajouter`, `sync-from` (le journal reste). La conversion par `revalider_dans` est
+//!   renvoyée à J2.
+//! - Les modules qui lisent la copie après une synchronisation (M4 : `preparer_plan`, WP106 et
+//!   WP124) doivent relire la config par [`lire_config_equipement`] ou `Magasin::lire_config` ;
+//!   `RapportSynchro` ne porte pas l'arbre.
+//! - Une coupure en cours de lecture laisse le dernier commit inchangé (test attendu :
+//!   « coupure en cours de lecture : dernier commit inchangé »).
+//!
+//! ## Erreurs de la lecture
+//!
+//! | Cause | Variante |
+//! |---|---|
+//! | trame cassée, délai, `<rpc-error>`, réseau, échec de `get-schema` | `Connexion` |
+//! | XML valide mais invalide pour le schéma, élément hors schéma | `Donnees` |
+//! | module de `depart` du profil absent de l'équipement | `ProfilIncompatible` |
+//! | import non résolu à la compilation des modèles | `Modeles` |
 //!
 //! ## Premier contact
 //!
@@ -73,7 +110,7 @@
 //! let rapport = synchroniser_sur_session(
 //!     &mut session, &r1, None, &schema, magasin, "alice", Horodatage(1_700_000_000_000),
 //! ).await?;
-//! inventaire.memoriser_capacites(&r1.id, &rapport.capacites, "alice", Horodatage(1_700_000_000_001))?;
+//! println!("inchangé : {}", rapport.inchange);
 //! session.fermer().await?;
 //! # Ok(()) }
 //! ```
@@ -205,9 +242,11 @@ pub async fn lire_config_equipement<S: SessionEquipement>(
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RapportSynchro {
-    /// Commit écrit par cette synchronisation ; `None` si rien n'a changé (`inchange`).
+    /// Commit écrit par cette synchronisation ; `None` si rien n'a changé (ni config, ni
+    /// capacités). Un commit de fiche seul (capacités changées, config identique) donne
+    /// `inchange == true` et `version == Some(..)`.
     pub version: Option<NumeroCommit>,
-    /// `true` si la config lue est égale à la copie gardée : aucun commit.
+    /// `true` si la config lue est égale à la copie gardée (la config n'a pas changé).
     pub inchange: bool,
     /// Ce qui a changé dans la copie (compteurs de `Difference::resume`).
     pub changements: ResumeDifference,
@@ -216,15 +255,14 @@ pub struct RapportSynchro {
     /// Durée de la synchronisation, de l'ouverture (ou du début de la lecture, pour
     /// `synchroniser_sur_session`) à la fin de l'écriture.
     pub duree: Duration,
-    /// URI du `<hello>` de la session (`Capacites::toutes`, ordre reçu), à confier à
-    /// `Inventaire::memoriser_capacites`. M5 ne les écrit pas lui-même, pour qu'une synchronisation
-    /// sans changement ne crée jamais de commit.
+    /// URI du `<hello>` de la session (`Capacites::toutes`, ordre reçu), déjà écrites dans la fiche
+    /// par le commit de la synchronisation quand elles ont changé (étape 7 du module).
     pub capacites: Vec<String>,
 }
 
 /// `sync-from` sur une session déjà ouverte : étapes 4 à 7 de la documentation du module.
-/// La session n'est pas fermée (c'est à l'appelant). `reglages`, s'il est `Some`, prime sur
-/// `session.reglages()`.
+/// La session n'est pas fermée (c'est à l'appelant). Les réglages de la session priment sur
+/// `reglages` ; celui-ci sert si la session n'en a pas (`warn` s'ils diffèrent).
 ///
 /// # Erreurs
 ///
@@ -261,8 +299,9 @@ pub async fn synchroniser_sur_session<S: SessionEquipement>(
     unimplemented!("WP121")
 }
 
-/// `sync-from` d'un équipement : ouvre une session, appelle [`synchroniser_sur_session`], ferme la
-/// session (étapes 1 à 8 de la documentation du module). L'événement `tracing` de niveau `info`
+/// `sync-from` d'un équipement : ouvre une session, appelle [`synchroniser_sur_session`], puis ferme
+/// la session **après** le commit, y compris en cas d'erreur (étapes 1 à 8 de la documentation du
+/// module). L'événement `tracing` de niveau `info`
 /// `sync-from terminé` porte `equipement`, `version`, `taille` et `duree_ms` ; jamais de contenu de
 /// config ni de secret.
 ///

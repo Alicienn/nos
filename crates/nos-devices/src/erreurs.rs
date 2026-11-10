@@ -39,9 +39,9 @@ use thiserror::Error;
 /// | `Doublon` | un équipement du même nom existe déjà |
 /// | `InventaireInvalide` | un champ de l'équipement est refusé (hôte, port, nom de variable…) |
 /// | `IdentifiantsAbsents` | une variable d'environnement d'identifiants est absente ou vide |
-/// | `Connexion` | `nos-connect` échoue (réseau, SSH, clé d'hôte, délai, `<rpc-error>`, modèles) |
-/// | `Modeles` | la compilation des modèles YANG échoue |
-/// | `Donnees` | le décodage de la config lue échoue (élément hors schéma compris) |
+/// | `Connexion` | `nos-connect` échoue (réseau, SSH, clé d'hôte, délai, trame cassée, `<rpc-error>`, échec de `get-schema`) |
+/// | `Modeles` | la compilation des modèles YANG échoue (import non résolu…) |
+/// | `Donnees` | le décodage de la config lue échoue (XML invalide pour le schéma, élément hors schéma) |
 /// | `Stockage` | `nos-store` échoue pour cet équipement (commit, base obsolète, schéma incompatible) |
 /// | `StockageInventaire` | `nos-store` échoue pour une opération sur tout l'inventaire (liste) |
 /// | `ProfilIncompatible` | le profil ne convient pas à l'équipement (capacités, nom du profil) |
@@ -93,7 +93,7 @@ pub enum ErreurEquipement {
         variable: String,
     },
 
-    /// Erreur de `nos-connect` (connexion, session, lecture, téléchargement des modèles).
+    /// Erreur de `nos-connect` (connexion, session, trame cassée, lecture, échec de `get-schema`).
     /// Une `ErreurConnexion::ProfilIncompatible` (au besoin sous l'enveloppe `Operation`) devient
     /// [`ErreurEquipement::ProfilIncompatible`], pas cette variante.
     #[error("équipement {equipement} : {source}")]

@@ -230,7 +230,8 @@ pub fn comparer(
 /// 1. fiche absente → [`ErreurEquipement::EquipementInconnu`] (aucune connexion utilisée) ;
 /// 2. copie absente → `Ok(RapportEcarts { etat: JamaisSynchronise, difference: vide, version_reference: None })`,
 ///    sans lire l'équipement ;
-/// 3. réglages : `reglages`, sinon `session.reglages()`, sinon [`ErreurEquipement::ProfilIncompatible`] ;
+/// 3. réglages : ceux de la session (`session.reglages()`) priment ; `reglages` sert si la session
+///    n'en a pas (`warn` sans contenu s'ils diffèrent) ; aucun des deux : [`ErreurEquipement::ProfilIncompatible`] ;
 /// 4. [`lire_config_equipement`](crate::synchro::lire_config_equipement) (racines du profil seulement :
 ///    un changement hors de ces racines n'est pas un écart) ;
 /// 5. [`comparer`] avec `reglages.mode_defauts` ; `EnPhase` si la différence est vide, sinon `Ecart`.
