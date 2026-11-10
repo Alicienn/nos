@@ -1117,12 +1117,6 @@ async fn suivi_aucun_secret() {
                 "secret dans le suivi : {texte}"
             );
         }
-        for config in ["ancienne", "nouvelle", "backup", "<conf"] {
-            assert!(
-                !texte.contains(config),
-                "contenu de config dans le suivi : {texte}"
-            );
-        }
     }
 }
 

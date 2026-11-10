@@ -306,6 +306,7 @@ type Rappel = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Ctx {
     ops: Mutex<Vec<String>>,
+    ops_ds: Mutex<Vec<String>>,
     lectures: AtomicUsize,
     valider_refuse: AtomicBool,
     commit_envoye: AtomicBool,
@@ -318,6 +319,14 @@ impl Ctx {
     fn noter(&self, op: &str) {
         if let Ok(mut ops) = self.ops.lock() {
             ops.push(op.to_owned());
+        }
+    }
+
+    /// Note l'opération (sans datastore) et sa forme `operation:datastore`.
+    fn noter_ds(&self, op: &str, ds: IdDatastore) {
+        self.noter(op);
+        if let Ok(mut ops) = self.ops_ds.lock() {
+            ops.push(format!("{op}:{}", ds.nom()));
         }
     }
 
@@ -351,7 +360,7 @@ impl SessionEquipement for Espion {
         source: IdDatastore,
         filtre: Option<&Filtre>,
     ) -> Result<Vec<u8>, ErreurConnexion> {
-        self.ctx.noter("get-config");
+        self.ctx.noter_ds("get-config", source);
         if self.ctx.lectures.fetch_add(1, Ordering::SeqCst) == 1
             && let Some(rappel) = Ctx::rappel(&self.ctx.avant_relecture)
         {
@@ -382,22 +391,22 @@ impl SessionEquipement for Espion {
         config: &[u8],
         options: &OptionsEdition,
     ) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("edit-config");
+        self.ctx.noter_ds("edit-config", cible);
         self.inner.editer(cible, config, options).await
     }
 
     async fn verrouiller(&mut self, cible: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("lock");
+        self.ctx.noter_ds("lock", cible);
         self.inner.verrouiller(cible).await
     }
 
     async fn deverrouiller(&mut self, cible: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("unlock");
+        self.ctx.noter_ds("unlock", cible);
         self.inner.deverrouiller(cible).await
     }
 
-    async fn valider(&mut self, _source: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("validate");
+    async fn valider(&mut self, source: IdDatastore) -> Result<(), ErreurConnexion> {
+        self.ctx.noter_ds("validate", source);
         if self.ctx.valider_refuse.load(Ordering::SeqCst) {
             return Err(ErreurConnexion::Rpc {
                 equipement: "r1".to_owned(),
@@ -491,6 +500,11 @@ impl Params {
             pannes: Vec::new(),
             reponse_s: 30,
         }
+    }
+
+    fn sans_validate(mut self) -> Params {
+        self.valider = false;
+        self
     }
 
     fn avec_pannes(mut self, pannes: Vec<Panne>) -> Params {
@@ -772,12 +786,25 @@ impl Banc {
         if let Ok(mut ops) = self.ctx.ops.lock() {
             ops.clear();
         }
+        if let Ok(mut ops) = self.ctx.ops_ds.lock() {
+            ops.clear();
+        }
         self.ctx.lectures.store(0, Ordering::SeqCst);
         let connecteur = Espionneur {
             inner: self.connecteur(),
             ctx: Arc::clone(&self.ctx),
         };
         appliquer_plan(plan, &connecteur, &self.equipement(), self.magasin, options).await
+    }
+
+    /// Opérations de la dernière application avec leur datastore (`lock:candidate`,
+    /// `validate:candidate`, `get-config:running`...), `commit` sans datastore.
+    fn ops_ds(&self) -> Vec<String> {
+        self.ctx
+            .ops_ds
+            .lock()
+            .map(|o| o.clone())
+            .unwrap_or_default()
     }
 
     /// Opérations envoyées par la dernière application, sans le `close-session` final.
@@ -1032,6 +1059,19 @@ async fn application_candidate_etapes_dans_l_ordre() {
         ],
         "la relecture est avant le déverrouillage"
     );
+    assert_eq!(
+        banc.ops_ds(),
+        [
+            "lock:candidate",
+            "get-config:running",
+            "edit-config:candidate",
+            "validate:candidate",
+            "commit",
+            "get-config:running",
+            "unlock:candidate"
+        ],
+        "chaque opération vise le bon datastore"
+    );
     assert!(matches!(rapport.resultat, ResultatApplication::Applique(_)));
     // `running` du simulateur a pris la config voulue
     assert!(
@@ -1062,7 +1102,8 @@ async fn application_octets_identiques_au_plan() {
     let Some(ids) = parent_ou_enfant("application_octets_identiques_au_plan") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
+    // profil sans `validate` : le simulateur ne le connait pas, `envoye` ne le contiendrait pas
+    let banc = Banc::creer(ids, Params::candidate(config_depart()).sans_validate()).await;
     let plan = banc.plan_vers(&config_voulue());
     assert!(!plan.charge.is_empty());
     let (rapport, _) = applique(banc.appliquer(&plan).await);
@@ -1287,7 +1328,7 @@ async fn application_verification_echouee() {
     let avant = banc.etat();
     let e = echec(banc.appliquer(&plan).await);
     assert!(
-        matches!(&e, ErreurTxn::VerificationEchouee { difference, .. } if !difference.changements().is_empty()),
+        matches!(&e, ErreurTxn::VerificationEchouee { difference, .. } if difference.changements().len() == 1),
         "vérification échouée : {e:?}"
     );
     assert_eq!(e.effet_sur_equipement(), EffetSurEquipement::Modifie);
@@ -1484,7 +1525,7 @@ async fn application_hors_synchro() {
     let avant = banc.etat();
     let e = echec(banc.appliquer(&plan).await);
     assert!(
-        matches!(&e, ErreurTxn::HorsSynchro { difference, .. } if !difference.changements().is_empty()),
+        matches!(&e, ErreurTxn::HorsSynchro { difference, .. } if difference.changements().len() == 1),
         "hors synchro : {e:?}"
     );
     assert_eq!(banc.ops(), ["lock", "get-config", "unlock"]);
@@ -1654,6 +1695,14 @@ async fn application_copie_non_enregistree() {
     let apres = banc.copie();
     assert_eq!(apres.version, a.version);
     assert!(apres.arbre == a.arbre, "la copie est celle d'avant");
+    assert!(
+        ok(
+            comparer(&banc.arbre_sim(), &plan.voulue, plan.mode_defauts),
+            "comparaison"
+        )
+        .est_vide(),
+        "l'équipement est modifié"
+    );
 }
 
 // exigence: RFC6241-7.6-MUST-1
@@ -1873,7 +1922,7 @@ fn application_debug_verification_sans_valeur() {
     ];
     for e in &erreurs {
         let debug = format!("{e:?}");
-        assert!(debug.contains(&nombre.to_string()), "{debug}");
+        assert!(debug.contains(&format!("changements: {nombre}")), "{debug}");
         assert!(
             !debug.contains("SECRET"),
             "valeur de config dans Debug : {debug}"
@@ -2020,6 +2069,15 @@ async fn application_echec_incertain_reste_a_resoudre() {
         .into_iter()
         .find(|m| matches!(m.genre, GenreMarque::Debut { .. }));
     assert_eq!(debut.map(|m| m.id), Some(en_cours[0].id));
+    // un second échec, plus récent, passe en tête de la liste
+    let plus_recent = IdTransaction::nouveau();
+    banc.marqueur(&message_debut(plus_recent, &banc.id(), &plan.empreinte));
+    banc.marqueur(&message_echec(plus_recent, EffetSurEquipement::Modifie));
+    let en_cours = banc.transactions();
+    assert_eq!(en_cours.len(), 2);
+    assert_eq!(en_cours[0].id, plus_recent, "le plus récent en tête");
+    assert_eq!(en_cours[0].etat, EtatTransaction::EchecModifie);
+    assert_eq!(en_cours[1].etat, EtatTransaction::EchecIncertain);
 
     // un échec d'effet « inchangé » puis un succès ne laissent rien à résoudre
     let params = Params::candidate(config_depart())
@@ -2031,6 +2089,81 @@ async fn application_echec_incertain_reste_a_resoudre() {
     assert!(banc.transactions().is_empty(), "échec inchangé");
     applique(banc.appliquer(&plan).await);
     assert!(banc.transactions().is_empty(), "succès");
+}
+
+// exigence: RFC6241-7.6-MUST-1
+#[tokio::test]
+async fn application_nettoyage_echoue() {
+    let Some(ids) = parent_ou_enfant("application_nettoyage_echoue") else {
+        return;
+    };
+    // `edit-config` refusé, puis le nettoyage (`unlock`) refusé aussi
+    let params = Params::candidate(config_depart()).avec_pannes(vec![
+        panne_erreur_rpc("edit-config", Repetition::Toujours),
+        panne_erreur_rpc("unlock", Repetition::Toujours),
+    ]);
+    let banc = Banc::creer(ids, params).await;
+    let plan = banc.plan_vers(&config_voulue());
+    let copie_avant = banc.copie();
+    let avant = banc.etat();
+    let (capture, _garde) = installer_capture();
+    let e = echec(banc.appliquer(&plan).await);
+    assert_eq!(
+        etape_et_effet(&e),
+        Some(("envoi", EffetSurEquipement::Inchange))
+    );
+    assert_eq!(
+        e.etiquette_rpc(),
+        Some("invalid-value"),
+        "l'erreur d'origine"
+    );
+    assert_eq!(
+        banc.ops(),
+        [
+            "lock",
+            "get-config",
+            "edit-config",
+            "discard-changes",
+            "unlock"
+        ]
+    );
+    let avertissements = capture
+        .evenements()
+        .into_iter()
+        .filter(|ev| ev.niveau == tracing::Level::WARN)
+        .count();
+    assert!(avertissements >= 1, "un WARN pour le nettoyage qui échoue");
+    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
+    assert!(banc.copie().arbre == copie_avant.arbre, "copie inchangée");
+}
+
+// exigence: NSO-TXN-ATOMIQUE-02
+#[tokio::test]
+async fn application_controle_synchro_illisible() {
+    let Some(ids) = parent_ou_enfant("application_controle_synchro_illisible") else {
+        return;
+    };
+    // le simulateur reçoit lock (normal), puis la lecture de contrôle : coupure
+    let params = Params::candidate(config_depart()).avec_pannes(vec![Panne {
+        declencheur: Declencheur::ApresMessages(1),
+        effet: Effet::CouperConnexion,
+        repetition: Repetition::UneFois,
+    }]);
+    let banc = Banc::creer(ids, params).await;
+    let plan = banc.plan_vers(&config_voulue());
+    let avant = banc.etat();
+    let e = echec(banc.appliquer(&plan).await);
+    assert_eq!(
+        etape_et_effet(&e),
+        Some(("controle_synchro", EffetSurEquipement::Inchange))
+    );
+    assert!(
+        !banc.ops().contains(&"edit-config".to_owned()),
+        "rien envoyé"
+    );
+    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
+    let marques = banc.marques();
+    assert!(matches!(&marques[0].genre, GenreMarque::Echec { effet } if effet == "inchange"));
 }
 
 // exigence: NSO-TXN-HORSBANDE-01

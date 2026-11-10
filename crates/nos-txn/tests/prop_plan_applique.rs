@@ -1160,16 +1160,16 @@ fn prop_hors_synchro_n_ecrit_rien() {
             let mut hors = depart.clone();
             match (choix, hors.keys().next().copied()) {
                 (0, Some(k)) => {
-                    hors.insert(k, (9, 1500));
+                    hors.insert(k, (9, 1));
                 }
                 (1, _) => {
-                    hors.insert(9, (0, 1500));
+                    hors.insert(9, (0, 1));
                 }
                 (_, Some(k)) => {
                     hors.remove(&k);
                 }
                 (_, None) => {
-                    hors.insert(9, (0, 1500));
+                    hors.insert(9, (0, 1));
                 }
             }
             let verdict = bloquer(async {
