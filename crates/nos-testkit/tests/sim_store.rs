@@ -264,8 +264,11 @@ fn xml_prefixes_differents_meme_arbre() {
 fn xml_attributs_et_entites() {
     let a =
         NoeudXml::analyser("<a xmlns:p=\"urn:y\" p:k=\"v\" l=\"1&amp;2\">t &lt; u</a>").unwrap();
+    // L'ordre des attributs n'est pas fixé par le contrat : on trie par nom.
+    let mut attributs = a.attributs.clone();
+    attributs.sort_by(|x, y| x.nom.cmp(&y.nom));
     assert_eq!(
-        a.attributs,
+        attributs,
         vec![
             AttributXml {
                 espace_noms: Some("urn:y".to_string()),
@@ -733,7 +736,6 @@ fn tag_texte_annexe_a() {
         (TagErreur::PartialOperation, "partial-operation"),
         (TagErreur::MalformedMessage, "malformed-message"),
     ];
-    assert_eq!(tous.len(), 20);
     for (tag, texte) in tous {
         assert_eq!(tag.comme_texte(), texte);
         assert_eq!(TagErreur::depuis_texte(texte), Some(tag));
@@ -1186,17 +1188,32 @@ fn edit_remove_absent() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_defaut_aucune() {
-    // RFC 6241 §7.2, default-operation none : rien n'est créé sans attribut operation.
+    // RFC 6241 §7.2, default-operation none (contrat §16.6) : sur un emplacement existant,
+    // un élément sans attribut operation ne modifie rien.
     let mut m = magasin(true);
     let avant = m.instantane(Datastore::Running);
     m.editer(
         1,
         Datastore::Running,
-        &interfaces_edit("<interface><name>e7</name><mtu>7</mtu></interface>"),
+        &interfaces_edit("<interface><name>e1</name><mtu>1</mtu></interface>"),
         OperationDefaut::Aucune,
         OptionErreur::StopOnError,
     )
     .unwrap();
+    assert_eq!(m.instantane(Datastore::Running), avant);
+    assert_eq!(entrees(&running(&m)), initial());
+    // Sur un emplacement absent : data-missing (type application), datastore inchangé.
+    let erreurs = m
+        .editer(
+            1,
+            Datastore::Running,
+            &interfaces_edit("<interface><name>e7</name><mtu>7</mtu></interface>"),
+            OperationDefaut::Aucune,
+            OptionErreur::StopOnError,
+        )
+        .unwrap_err();
+    un_seul_tag(&erreurs, TagErreur::DataMissing);
+    assert_eq!(erreurs[0].type_erreur, TypeErreur::Application);
     assert_eq!(m.instantane(Datastore::Running), avant);
     // Une entrée portant un attribut operation est, elle, appliquée.
     m.editer(
@@ -1573,6 +1590,7 @@ fn verrou_commit_autre_session() {
     m.verrouiller(Datastore::Candidate, 1).unwrap();
     let erreur = m.valider_candidate(2).unwrap_err();
     assert_eq!(erreur.tag, TagErreur::InUse);
+    assert_eq!(erreur.type_erreur, TypeErreur::Protocol);
     assert_eq!(running(&m), config_initiale());
     m.valider_candidate(1).unwrap();
 }

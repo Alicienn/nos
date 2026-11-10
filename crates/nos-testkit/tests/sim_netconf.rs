@@ -219,6 +219,15 @@ mod aide {
         assert!(reponse.enfant(Some(BASE), "data").is_none());
         let erreur = liste.remove(0);
         assert_eq!(erreur.tag, tag);
+        assert_eq!(erreur.severite, Severite::Error);
+        // Types fixés par l'annexe A de RFC 6241.
+        match tag {
+            TagErreur::LockDenied => assert_eq!(erreur.type_erreur, TypeErreur::Protocol),
+            TagErreur::DataExists | TagErreur::DataMissing => {
+                assert_eq!(erreur.type_erreur, TypeErreur::Application)
+            }
+            _ => {}
+        }
         erreur
     }
 
@@ -232,23 +241,6 @@ mod aide {
             .iter()
             .find(|a| a.espace_noms.is_none() && a.nom == nom)
             .map(|a| a.valeur.clone())
-    }
-
-    /// Textes des éléments `<nom>...</nom>` d'un message, par recherche de texte (sans analyseur).
-    pub fn textes_de_balise(message: &str, nom: &str) -> Vec<String> {
-        let ouvrante = format!("<{nom}>");
-        let fermante = format!("</{nom}>");
-        let mut textes = Vec::new();
-        let mut reste = message;
-        while let Some(debut) = reste.find(&ouvrante) {
-            let apres = &reste[debut + ouvrante.len()..];
-            let Some(fin) = apres.find(&fermante) else {
-                break;
-            };
-            textes.push(apres[..fin].to_string());
-            reste = &apres[fin + fermante.len()..];
-        }
-        textes
     }
 
     pub fn capacites(hello: &NoeudXml) -> Vec<String> {
@@ -552,15 +544,15 @@ mod aide {
             Lecture::Message(m) => m,
             autre => panic!("hello du serveur absent : {autre:?}"),
         };
-        // Lecture du <hello> par recherche de texte : le client reste indépendant de
-        // l'analyseur XML du simulateur.
-        assert!(hello.contains("<hello"), "hello attendu : {hello}");
-        let id: u32 = textes_de_balise(&hello, "session-id")
-            .first()
+        let arbre = NoeudXml::analyser(&hello).unwrap();
+        assert_eq!(arbre.nom, "hello");
+        let id: u32 = arbre
+            .enfant(Some(BASE), "session-id")
+            .and_then(|n| n.texte.clone())
             .expect("session-id")
             .parse()
             .expect("session-id numérique");
-        let caps = textes_de_balise(&hello, "capability");
+        let caps = capacites(&arbre);
         let hello_client = hello_xml(caps_client, None);
         assert!(
             flux.envoyer(&encoder(VersionBase::V1_0, &hello_client))
@@ -886,11 +878,13 @@ fn trame_trop_grande() {
         decodeur.pousser(b"\n#6\nabcdef\n#6\nghijkl\n##\n"),
         Err(ErreurTrame::MessageTropGrand { limite: 10 })
     );
-    // En 1.0, sans marque de fin, le tampon ne grossit pas indéfiniment.
+    // En 1.0, sans marque de fin, le tampon ne grossit pas indéfiniment : le rejet n'a lieu
+    // qu'au-delà de taille_max + 6 octets en attente (contrat §16.5, une marque de fin
+    // incomplète peut déjà être dans le tampon).
     let mut decodeur = DecodeurTrames::nouveau(VersionBase::V1_0, 10);
     assert_eq!(decodeur.pousser(&[b'a'; 6]), Ok(Vec::new()));
     assert_eq!(
-        decodeur.pousser(&[b'a'; 6]),
+        decodeur.pousser(&[b'a'; 20]),
         Err(ErreurTrame::MessageTropGrand { limite: 10 })
     );
 }
@@ -939,7 +933,9 @@ fn trame_utf8_invalide() {
 
 fn message_alea() -> impl Strategy<Value = String> {
     // 1 à 3 000 caractères (jusqu'à 9 000 octets), sans la marque de fin du 1.0.
-    "[ -~éà€\n]{1,3000}".prop_filter("pas de marque de fin", |s| !s.contains("]]>]]>"))
+    "[ -~éà€\n]{1,3000}".prop_filter("pas de marque de fin", |s| {
+        !s.contains("]]>]]>") && !s.ends_with("]]>")
+    })
 }
 
 proptest! {
@@ -1225,7 +1221,7 @@ fn rpc_attribut_echappe() {
     assert_eq!(attribut(&reponse, "message-id").as_deref(), Some("m&1 <x>"));
 }
 
-// exigence: RFC6241-4.1-MUST-2
+// exigence: RFC6241-4.1-MUST-2, RFC6241-4.3-MUST-1
 #[test]
 fn rpc_sans_message_id() {
     let b = banc(&config_avec(|_| {}));
@@ -1236,6 +1232,14 @@ fn rpc_sans_message_id() {
     assert_eq!(erreurs_recues.len(), 1);
     assert_eq!(erreurs_recues[0].tag, TagErreur::MissingAttribute);
     assert_eq!(erreurs_recues[0].severite, Severite::Error);
+    assert_eq!(erreurs_recues[0].type_erreur, TypeErreur::Rpc);
+    assert!(
+        erreurs_recues[0]
+            .info
+            .iter()
+            .any(|n| n.nom == "bad-attribute" && n.texte.as_deref() == Some("message-id")),
+        "error-info doit porter bad-attribute = message-id"
+    );
     assert!(reponse.enfant(Some(BASE), "ok").is_none());
     assert!(reponse.enfant(Some(BASE), "data").is_none());
     verifier_erreur(&reponse, TagErreur::MissingAttribute);
@@ -1278,6 +1282,24 @@ fn rpc_dtd_refusee() {
     assert!(reponse.enfant(Some(BASE), "data").is_none());
     assert!(!brute.fermer);
     verifier_erreur(&reponse, TagErreur::MalformedMessage);
+}
+
+// exigence: RFC6241-3-SHOULD-1
+#[test]
+fn rpc_illisible_base_10_seule() {
+    // Contrat §16.4 : en base 1.0 seule, pas de malformed-message ; la session est fermée
+    // sans rpc-error.
+    let b = banc(&config_avec(|c| c.versions_base = vec![VersionBase::V1_0]));
+    for casse in ["<rpc message-id=\"1\"", "pas du xml"] {
+        let r = b.proc.traiter(1, casse);
+        assert_eq!(r.xml, None, "aucune rpc-error pour {casse:?}");
+        assert!(r.fermer);
+        assert_eq!(r.tuer_session, None);
+    }
+    // Un message lisible reste traité normalement.
+    let (reponse, brute) = b.rpc(1, "1", GET_CONFIG_RUNNING);
+    assert!(erreurs(&reponse).is_empty());
+    assert!(!brute.fermer);
 }
 
 // exigence: RFC6241-4.3-MUST-1
@@ -1383,12 +1405,29 @@ fn edit_config_options() {
     // RFC 6241 §7.2 : default-operation et error-option.
     let b = banc(&config_avec(|_| {}));
     let avant = b.running();
+    // Contrat §16.6 : sous `none`, un emplacement existant n'est pas modifié ...
+    let existant = "<edit-config><target><running/></target>\
+<default-operation>none</default-operation><config>\
+<interfaces xmlns=\"urn:nosopensource:test:if\"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>\
+</config></edit-config>";
+    verifier_ok(&b.reponse(existant));
+    assert_eq!(b.running(), avant, "default-operation none ne modifie rien");
+    assert_eq!(
+        feuille_de(&b.running(), "e1", "mtu").as_deref(),
+        Some("1500")
+    );
+    // ... et un emplacement absent donne data-missing (type application).
     let aucune = EDIT_E3.replace(
         "<config>",
         "<default-operation>none</default-operation><config>",
     );
-    verifier_ok(&b.reponse(&aucune));
-    assert_eq!(b.running(), avant, "default-operation none ne crée rien");
+    let reponse = b.reponse(&aucune);
+    let liste = erreurs(&reponse);
+    assert_eq!(liste.len(), 1);
+    assert_eq!(liste[0].tag, TagErreur::DataMissing);
+    assert_eq!(liste[0].type_erreur, TypeErreur::Application);
+    assert!(reponse.enfant(Some(BASE), "ok").is_none());
+    assert_eq!(b.running(), avant, "rien n'est créé");
 
     // continue-on-error : l'erreur de la première entrée n'empêche pas la seconde.
     let continuer = "<edit-config><target><running/></target>\
@@ -1639,6 +1678,28 @@ fn commit_refuse_si_verrou() {
     let (reponse, _) = b.rpc(1, "3", "<commit/>");
     verifier_erreur(&reponse, TagErreur::InUse);
     assert_eq!(b.running(), config_initiale(), "running reste inchangé");
+}
+
+// exigence: RFC6241-8.3.4.1-MUST-3
+#[test]
+fn commit_refuse_si_candidate_verrouillee() {
+    // Contrat §16.2 : commit refusé avec in-use (type protocol) si candidate est verrouillée
+    // par une autre session.
+    let b = banc(&config_avec(|_| {}));
+    let sur_candidate = EDIT_E3.replace("<running/>", "<candidate/>");
+    verifier_ok(&b.rpc(1, "1", &sur_candidate).0);
+    let (r, _) = b.rpc(2, "2", "<lock><target><candidate/></target></lock>");
+    // candidate contient déjà des changements : le verrou est refusé, on les abandonne d'abord.
+    assert_eq!(erreurs(&r).len(), 1);
+    verifier_ok(&b.rpc(1, "3", "<discard-changes/>").0);
+    verifier_ok(
+        &b.rpc(2, "4", "<lock><target><candidate/></target></lock>")
+            .0,
+    );
+    let (reponse, _) = b.rpc(1, "5", "<commit/>");
+    let erreur = verifier_erreur(&reponse, TagErreur::InUse);
+    assert_eq!(erreur.type_erreur, TypeErreur::Protocol);
+    assert_eq!(b.running(), config_initiale());
 }
 
 // exigence: BRIEF-BANC-2
@@ -2198,10 +2259,14 @@ async fn ssh_close_session_ferme() {
     attendre_sessions(&sim, 0).await;
     let journal = sim.journal();
     assert!(
-        !journal.iter().any(|m| m.sens == Sens::Recu
-            && m.xml.contains("get-config")
-            && m.session_id == session.id),
-        "le rpc suivant close-session ne doit pas être traité"
+        !journal.iter().any(|m| m.sens == Sens::Envoye
+            && m.session_id == session.id
+            && NoeudXml::analyser(&m.xml)
+                .ok()
+                .and_then(|n| attribut(&n, "message-id"))
+                .as_deref()
+                == Some("2")),
+        "le rpc suivant close-session ne doit pas recevoir de réponse"
     );
     sim.arreter().await;
 }
@@ -2340,7 +2405,8 @@ async fn ssh_hello_sans_version_commune() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ssh_delai_hello() {
     let (mut config, utilisateur, mdp) = config_mdp();
-    config.delai_hello = Duration::from_millis(300);
+    // Le délai court depuis l'ouverture du sous-système (contrat §16.3).
+    config.delai_hello = Duration::from_secs(1);
     let sim = demarrer(config).await;
     let connexion = connexion_mdp(sim.adresse(), &utilisateur, &mdp).await;
     let mut flux = Flux::ouvrir(&connexion.handle).await;
@@ -2350,6 +2416,78 @@ async fn ssh_delai_hello() {
     ));
     // Le client ne répond pas : le serveur ferme après le délai du <hello>.
     assert!(flux.attendre_fermeture().await);
+    attendre_sessions(&sim, 0).await;
+    sim.arreter().await;
+}
+
+// exigence: RFC6242-4.2-MUST-2
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_message_trop_grand_ferme() {
+    // Contrat §16.5 : un message plus grand que taille_max_message ferme la session,
+    // en 1.0 comme en 1.1.
+    for versions in [
+        vec![VersionBase::V1_0],
+        vec![VersionBase::V1_0, VersionBase::V1_1],
+    ] {
+        let en_11 = versions.contains(&VersionBase::V1_1);
+        let (mut config, utilisateur, mdp) = config_mdp();
+        config.versions_base = versions;
+        config.taille_max_message = 2000;
+        let sim = demarrer(config).await;
+        let connexion = connexion_mdp(sim.adresse(), &utilisateur, &mdp).await;
+        let mut session = ouvrir_session(connexion, &[CAP_10, CAP_11]).await;
+        assert_eq!(session.version == VersionBase::V1_1, en_11);
+        // Un petit message passe.
+        let reponse = session.rpc(GET_CONFIG_RUNNING).await;
+        assert!(erreurs(&reponse).is_empty());
+        // Un message de plus de 2 000 octets ferme la session, sans réponse.
+        let grand = SessionBrute::message_rpc(
+            "99",
+            &format!("{GET_CONFIG_RUNNING}<!-- {} -->", "a".repeat(3000)),
+        );
+        assert!(grand.len() > 2000);
+        let version = session.version;
+        assert!(session.flux.envoyer(&encoder(version, &grand)).await);
+        assert!(
+            session.flux.attendre_fermeture().await,
+            "le simulateur doit fermer la session (1.1 : {en_11})"
+        );
+        assert!(
+            session.flux.tampon.is_empty(),
+            "aucune réponse au message trop grand"
+        );
+        attendre_sessions(&sim, 0).await;
+        sim.arreter().await;
+    }
+}
+
+// exigence: RFC6241-3-SHOULD-1
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_base_10_message_illisible_ferme() {
+    // Contrat §16.4 : en base 1.0 seule, malformed-message est interdit (annexe A) ;
+    // un message illisible ferme la session sans rpc-error.
+    let (mut config, utilisateur, mdp) = config_mdp();
+    config.versions_base = vec![VersionBase::V1_0];
+    let sim = demarrer(config).await;
+    let connexion = connexion_mdp(sim.adresse(), &utilisateur, &mdp).await;
+    let mut session = ouvrir_session(connexion, &[CAP_10]).await;
+    assert_eq!(session.version, VersionBase::V1_0);
+    let reponse = session.rpc(GET_CONFIG_RUNNING).await;
+    assert!(erreurs(&reponse).is_empty());
+    assert!(
+        session
+            .flux
+            .envoyer(&encoder(VersionBase::V1_0, "<rpc message-id=\"2\""))
+            .await
+    );
+    assert!(
+        session.flux.attendre_fermeture().await,
+        "la session doit être fermée"
+    );
+    assert!(
+        session.flux.tampon.is_empty(),
+        "aucune rpc-error ne doit être envoyée"
+    );
     attendre_sessions(&sim, 0).await;
     sim.arreter().await;
 }
@@ -2382,8 +2520,12 @@ async fn journal_messages() {
         .expect("la réponse envoyée est journalisée");
     assert_eq!(recu.session_id, id);
     assert_eq!(envoye.session_id, id);
-    assert!(recu.xml.contains("message-id=\"1\""));
-    assert!(envoye.xml.contains("message-id=\"1\""));
+    let arbre_recu = NoeudXml::analyser(&recu.xml).unwrap();
+    let arbre_envoye = NoeudXml::analyser(&envoye.xml).unwrap();
+    assert_eq!(arbre_recu.nom, "rpc");
+    assert_eq!(attribut(&arbre_recu, "message-id").as_deref(), Some("1"));
+    assert_eq!(arbre_envoye.nom, "rpc-reply");
+    assert_eq!(attribut(&arbre_envoye, "message-id").as_deref(), Some("1"));
     assert!(recu.instant_ms <= envoye.instant_ms);
     // Le journal passe par YAML sans perte.
     let yaml = journal_vers_yaml(&journal);
@@ -2560,9 +2702,18 @@ async fn arreter_ferme_ecoute_et_sessions() {
     sim.arreter().await;
     // Les sessions ouvertes sont fermées.
     assert!(session.flux.attendre_fermeture().await);
-    // Le port n'accepte plus de connexion.
-    let connexion = tokio::time::timeout(DELAI, tokio::net::TcpStream::connect(adresse))
-        .await
-        .expect("délai de connexion");
-    assert!(connexion.is_err(), "le port doit être fermé");
+    // Le port n'accepte plus de connexion (attente jusqu'à 1 s).
+    let limite = tokio::time::Instant::now() + Duration::from_secs(1);
+    let mut refuse = false;
+    while tokio::time::Instant::now() < limite {
+        let essai = tokio::time::timeout(DELAI, tokio::net::TcpStream::connect(adresse))
+            .await
+            .expect("délai de connexion");
+        if essai.is_err() {
+            refuse = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(refuse, "le port doit être fermé");
 }
