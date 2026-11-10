@@ -13,6 +13,9 @@
 //! - [`CacheSchemas`] : le cache, qui implémente `nos_yang::bibliotheque::SourceModules` pour que
 //!   `ConstructeurContexte::depuis_jeu` compile les modèles.
 //!
+//! Risque connu : un `import` sans `revision-date` peut être résolu à une autre révision que celle
+//! que l'équipement utilise (point ouvert, voir la proposition).
+//!
 //! Chaîne d'appels de M5 : `lire_bibliotheque` → `ProfilEquipement::appliquer_selection` →
 //! `CacheSchemas::remplir` → `ConstructeurContexte::depuis_jeu(jeu, cache).compiler()`.
 //!
@@ -271,11 +274,21 @@ impl CacheSchemas {
 }
 
 impl SourceModules for CacheSchemas {
-    /// Cherche dans le cache, sans réseau : `revision: Some(r)` → `nom@r.yang`, sinon `nom.yang` ;
-    /// `revision: None` → la plus grande révision (ordre lexicographique) de `nom@*.yang`, sinon
-    /// `nom.yang`. Rien trouvé : `Ok(None)`. Un `nom` ou une `revision` mal formé : `Ok(None)` sans
-    /// toucher au disque. Fichier illisible : `Err(Io)`, contenu non UTF-8 : `Err(Syntaxe)`. Le
-    /// format rendu est toujours `FormatSource::Yang`.
+    /// Cherche dans le cache, sans réseau, avec **les mêmes règles que
+    /// `nos_yang::bibliotheque::RepertoireModules`** appliquées au répertoire du cache :
+    ///
+    /// 1. un `nom` qui n'est pas un identifiant YANG, ou une `revision` qui n'est pas
+    ///    `AAAA-MM-JJ`, donne `Ok(None)` sans toucher au disque ;
+    /// 2. `revision: Some(r)` : `nom@r.yang`, puis `nom@r.yin`, puis `nom.yang`, puis `nom.yin`
+    ///    (un fichier sans révision dans son nom n'est accepté que si sa révision la plus récente,
+    ///    lue par `analyser_module`, vaut `r`) ;
+    /// 3. `revision: None` : la plus grande révision (ordre lexicographique ; YANG avant YIN à
+    ///    révision égale) parmi `nom@*.yang` / `nom@*.yin`, sinon `nom.yang`, puis `nom.yin` ;
+    /// 4. rien trouvé : `Ok(None)` ; répertoire ou fichier illisible : `Err(Io)` ; contenu non
+    ///    UTF-8 ou YIN avec `<!DOCTYPE` : `Err(Syntaxe)`.
+    ///
+    /// `remplir` n'écrit que des fichiers `.yang`, mais le cache lit aussi ceux qu'un humain y
+    /// aurait mis en `.yin`. Une implémentation peut simplement déléguer à `RepertoireModules`.
     fn texte_module(
         &self,
         _nom: &str,

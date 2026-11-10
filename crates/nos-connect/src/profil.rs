@@ -42,6 +42,7 @@
 //! verrouiller: true                       # verrou sur la cible avant édition (défaut true)
 //! valider_avant_commit: true              # validate si l'équipement l'annonce (défaut true)
 //! suppression: delete                     # delete | remove (défaut delete)
+//! operation_par_defaut: merge             # merge | replace | none (défaut merge) : `default-operation`
 //! mode_defauts: ~                         # report-all | trim | explicit | report-all-tagged ;
 //!                                         # absent = celui annoncé par l'équipement
 //! filtres_lecture:                        # racines de configuration lues (filtres de sous-arbre XML)
@@ -72,7 +73,7 @@ use std::path::Path;
 
 use nos_data::arbre::IdDatastore;
 use nos_data::defauts::ModeDefauts;
-use nos_data::fusion::Suppression;
+use nos_data::fusion::{OperationParDefaut, Suppression};
 use nos_yang::bibliotheque::JeuDeModules;
 
 use crate::erreurs::ErreurConnexion;
@@ -191,6 +192,9 @@ pub struct ProfilEquipement {
     pub valider_avant_commit: bool,
     /// Opération utilisée pour les suppressions envoyées.
     pub suppression: Suppression,
+    /// `default-operation` d'`edit-config` (`merge`, `replace`, `none`). Défaut : `Fusion`
+    /// (`merge`). YAML : `operation_par_defaut`.
+    pub operation_par_defaut: OperationParDefaut,
     /// Mode des valeurs par défaut imposé par le profil ; `None` : celui de l'équipement.
     pub mode_defauts: Option<ModeDefauts>,
     /// Racines de configuration à lire, chacune un filtre de sous-arbre XML complet.
@@ -216,6 +220,9 @@ pub struct ReglagesEffectifs {
     pub valider: bool,
     /// Opération pour les suppressions.
     pub suppression: Suppression,
+    /// `default-operation` à écrire dans l'`edit-config` : M4 la place dans
+    /// `OptionsEdition::operation_defaut` (`Some(valeur)`, donc écrite dans la requête).
+    pub operation_par_defaut: OperationParDefaut,
     /// Mode des valeurs par défaut : celui du profil s'il est forcé, sinon le mode de base annoncé
     /// (`with-defaults`), sinon `Explicite`.
     pub mode_defauts: ModeDefauts,
@@ -282,7 +289,18 @@ impl ProfilEquipement {
     /// - `cible` = `datastore_cible`. `Candidate` sans `:candidate`, ou `Running` sans
     ///   `:writable-running` → `ProfilIncompatible { profil, raison }`.
     /// - `valider` = `valider_avant_commit` **et** `:validate` annoncée.
-    /// - `verrouiller`, `suppression`, `filtres_lecture` : ceux du profil.
+    /// - `verrouiller`, `suppression`, `operation_par_defaut`, `filtres_lecture` : ceux du profil.
+    /// - `with-defaults` est une **déclaration** de l'équipement, pas une demande : on lit son
+    ///   mode de base, on n'envoie jamais le paramètre `with-defaults`.
+    ///
+    /// # Flux des réglages
+    ///
+    /// 1. Avec une connexion : `ConnecteurNetconf::pour_profil(profil)` calcule les réglages à
+    ///    l'ouverture depuis le `<hello>` ; la session les expose (`SessionEquipement::reglages`).
+    /// 2. Sans connexion (M4 `calculer_plan`, fonction pure) : M5 conserve dans l'inventaire les
+    ///    `Capacites` du dernier `<hello>` (`Capacites::toutes` suffit, relue par
+    ///    `Capacites::depuis_uris`) et M4 appelle cette méthode avec elles.
+    /// 3. Les deux voies appliquent la même règle : mêmes capacités, mêmes réglages.
     /// - `mode_defauts` : `mode_defauts` du profil s'il est donné (il prime sur l'équipement) ;
     ///   sinon `Capacites::avec_defauts.base` ; sinon `Explicite`.
     ///

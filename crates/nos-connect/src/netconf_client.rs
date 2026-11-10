@@ -59,6 +59,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::erreurs::{ErreurConnexion, ErreurRpc};
 use crate::netconf_transport::{CibleSsh, DelaisTransport, TransportNetconf};
+use crate::profil::{ProfilEquipement, ReglagesEffectifs};
 
 /// Espace de noms XML de NETCONF (RFC 6241 §3.1).
 pub const ESPACE_NETCONF: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
@@ -116,7 +117,10 @@ pub struct Capacites {
     pub xpath: bool,
     /// Module `ietf-netconf-monitoring` annoncé (condition de `get-schema`).
     pub monitoring: bool,
-    /// Capacité `with-defaults` (RFC 6243 §4.3) analysée par `nos_data`, si annoncée.
+    /// Capacité `with-defaults` (RFC 6243 §4.3) analysée par `nos_data`, si annoncée. C'est une
+    /// **déclaration** de ce que fait l'équipement (mode de base, modes aussi acceptés), pas une
+    /// demande : en J1 le client n'écrit jamais le paramètre `with-defaults` dans `get-config` ni
+    /// `get`, et lit la configuration dans le mode de base annoncé.
     pub avec_defauts: Option<CapaciteAvecDefauts>,
     /// Capacité `yang-library` (RFC 7950 §5.6.4), si annoncée.
     pub bibliotheque: Option<IdentifiantBibliotheque>,
@@ -261,7 +265,9 @@ pub struct OptionsEdition {
 ///
 /// Chaque message est passé **avant découpage / après recomposition**, octet pour octet : ce que
 /// `ClientNetconf` confie au transport (`envoye`) et ce que le transport lui rend (`recu`), `<hello>`
-/// compris. Les méthodes sont appelées dans l'ordre des échanges, depuis la tâche qui parle à
+/// compris. Ce sont les **octets bruts** : ils contiennent toute la configuration échangée. C'est à
+/// l'observateur de décider quoi garder ; `nos-connect` ne journalise lui-même **jamais** le
+/// contenu d'un message (ni `tracing`, ni erreur). Les méthodes sont appelées dans l'ordre des échanges, depuis la tâche qui parle à
 /// l'équipement ; elles ne doivent ni bloquer ni échouer.
 ///
 /// ```
@@ -301,9 +307,17 @@ pub trait ObservateurEchanges: Send + Sync {
 /// | `commit` | `<commit/>` |
 /// | `discard_changes` | `<discard-changes/>` |
 /// | `validate` | `<validate><source><DS/></source></validate>` |
+/// | `copy_config` | `<copy-config><target><DS/></target><source><DS/></source></copy-config>` |
+/// | `delete_config` | `<delete-config><target><DS/></target></delete-config>` |
 /// | `close_session` | `<close-session/>` |
 /// | `kill_session` | `<kill-session><session-id>ID</session-id></kill-session>` |
 /// | `get_schema` | `<get-schema xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"><identifier>…</identifier>[<version>…</version>]<format>…</format></get-schema>` |
+///
+/// Toute valeur interpolée dans une requête (identifiant, version et format de `get_schema`,
+/// expression XPath, identifiant de session) est **échappée** : `&`, `<`, `>` dans le texte, et
+/// `&`, `<`, `"` dans les attributs (guillemets doubles). Aucune valeur de l'appelant n'est
+/// insérée sans échappement, sauf `config` et le contenu d'un filtre de sous-arbre, qui sont du
+/// XML copié tel quel.
 ///
 /// `DS` vaut `running`, `candidate` ou `startup`. `FILTRE` vaut `<filter type="subtree">` + octets
 /// puis `</filter>`, ou `<filter type="xpath" select="…"/>` (attribut échappé). Le contenu de `config`
@@ -314,13 +328,47 @@ pub trait ObservateurEchanges: Send + Sync {
 /// - La réponse doit être un `<rpc-reply>` dont le `message-id` est celui de la requête, sinon
 ///   `ReponseInattendue` et la session devient inutilisable.
 /// - `<ok/>` : succès. `<data>` : `get_config` et `get` rendent les octets de **l'intérieur** de
-///   `<data>` tels que reçus (aucune re-sérialisation).
-/// - Au moins une `<rpc-error>` de sévérité `error` : `Rpc { equipement, erreurs }` avec **toutes**
+///   `<data>` (voir « Octets rendus par `get_config` et `get` »).
+/// - Une réponse sans `message-id` ou au `message-id` différent : `ReponseInattendue` ; si elle
+///   porte une `<rpc-error>`, l'erreur est gardée dans `ReponseInattendue.erreurs`.
+/// - Au moins une `<rpc-error>` de sévérité `error` (réponse au bon `message-id`) :
+///   `Rpc { equipement, erreurs }` avec **toutes**
 ///   les `<rpc-error>` de la réponse, dans l'ordre. Des `<rpc-error>` toutes `warning` : succès, et
 ///   les avertissements sont lisibles par [`ClientNetconf::derniers_avertissements`] jusqu'à
 ///   l'opération suivante.
 /// - Toute erreur rendue par une méthode est enveloppée dans `ErreurConnexion::Operation` (nom de
 ///   l'équipement et de l'opération) ; `ErreurConnexion::cause` rend l'erreur de fond.
+///
+/// # Octets rendus par `get_config` et `get`
+///
+/// Ils forment un **fragment autonome**, valide pour `nos_data::codec_xml::decoder_xml` : ce sont
+/// les éléments enfants de `<data>`, dans leur ordre, chacun copié tel que reçu, mais
+/// **chaque élément de premier niveau reçoit en plus les déclarations d'espaces de noms
+/// (`xmlns` et `xmlns:préfixe`) héritées de `<rpc-reply>` et de `<data>`** qu'il n'a pas déjà
+/// (sa propre déclaration l'emporte). Rien d'autre n'est modifié (ordre des attributs, blancs,
+/// contenu). Exemple : pour
+///
+/// ```text
+/// <rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="3">
+///   <data xmlns:ex="urn:example:conf"><ex:conf><ex:nom>a</ex:nom></ex:conf></data>
+/// </rpc-reply>
+/// ```
+///
+/// le résultat est `<ex:conf xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ex="urn:example:conf"><ex:nom>a</ex:nom></ex:conf>`.
+/// (L'espace de noms NETCONF par défaut hérité est recopié aussi ; `decoder_xml` accepte
+/// l'enveloppe `<data>` mais n'exige pas qu'on la rende.) Les espaces blancs entre les éléments de
+/// premier niveau sont supprimés. Un `<data/>` vide donne un fragment vide.
+///
+/// # Annulation
+///
+/// Si le futur d'une opération est **abandonné** (par exemple par un `tokio::time::timeout`
+/// extérieur ou un `select!`) après l'envoi de la requête et avant la fin de la lecture de la
+/// réponse, la session devient **inutilisable** : la réponse tardive désynchroniserait les
+/// `message-id`. Toute opération suivante rend `SessionFermee` sans rien envoyer
+/// (`est_utilisable()` vaut `false`). Un futur abandonné **avant** l'envoi ne change rien. Cas
+/// de test : lancer `get_config` contre un simulateur qui ne répond pas, abandonner le futur au
+/// bout de 100 ms, puis appeler `get_config` : `SessionFermee`, et le simulateur n'a reçu qu'une
+/// requête.
 ///
 /// # Contrôle des capacités (avant tout envoi)
 ///
@@ -338,17 +386,33 @@ pub trait ObservateurEchanges: Send + Sync {
 /// - `Intended` et `Operational` ne sont pas des cibles NETCONF 1.x : `CapaciteAbsente
 ///   { capacite: "datastore <identité>" }`.
 ///
-/// Autres refus locaux : `delete-config` sur `running` et `copy-config` de `running` vers
-/// `running` ne sont **pas** offerts par ce contrat (non utilisés en J1) ; `rpc_brut` les
-/// permet pour les tests de l'équipement.
+/// Refus locaux (`OperationRefusee`, rien d'envoyé) : `delete_config` sur `running` ou sur un
+/// datastore qui n'est pas une cible NETCONF 1.x (RFC 6241 §7.4) ; `copy_config` dont la source et
+/// la cible sont le même datastore (RFC 6241 §7.3). Les capacités exigées par ces deux
+/// opérations sont celles du tableau ci-dessus appliquées à la cible (et à la source pour
+/// `copy_config`) ; `copy_config` vers `Running` exige `:writable-running`. `rpc_brut` permet
+/// d'atteindre le refus du serveur lui-même.
 ///
 /// # Délais et session inutilisable
 ///
-/// Chaque aller-retour est borné par `DelaisTransport::reponse` ; au-delà, `DelaiDepasse` et la
+/// `DelaisTransport::reponse` est un délai d'**inactivité** (voir `TransportNetconf::recevoir`) ;
+/// au-delà, `DelaiDepasse { operation }` avec le nom de l'opération NETCONF en cours, et la
 /// session devient inutilisable (une réponse tardive désynchroniserait les `message-id`).
-/// Il en va de même après `TrameInvalide`, `MessageTropGrand`, `ReponseInattendue` ou une erreur
-/// réseau : [`ClientNetconf::est_utilisable`] rend `false`, toute opération rend `SessionFermee`
-/// sans rien envoyer. Le client **ne réessaie jamais** seul une opération.
+/// Il en va de même après `TrameInvalide`, `MessageTropGrand`, `ReponseInattendue`, une erreur
+/// réseau ou une opération abandonnée (voir « Annulation ») : [`ClientNetconf::est_utilisable`]
+/// rend `false`, toute opération rend `SessionFermee` sans rien envoyer, **sauf**
+/// [`ClientNetconf::close_session`] (voir sa documentation). Le client **ne réessaie jamais**
+/// seul une opération.
+///
+/// # Journalisation
+///
+/// Le client n'émet des événements `tracing` que sur le déroulement (opération, `message-id`,
+/// durée, nature de l'erreur) ; il ne journalise **jamais** le contenu d'un message, ni un secret.
+///
+/// # Réglages du profil
+///
+/// Un client ouvert par `ConnecteurNetconf::pour_profil` porte les `ReglagesEffectifs` calculés à
+/// l'ouverture depuis le `<hello>` ([`ClientNetconf::reglages`]) ; sinon `reglages()` rend `None`.
 ///
 /// # Concurrence
 ///
@@ -384,7 +448,7 @@ impl ClientNetconf {
     /// - Le `<hello>` du client contient exactement `capacites_client` (dans cet ordre), jamais de
     ///   `<session-id>` ; une liste sans capacité `base:*` donne `HelloInvalide`.
     /// - Le `<hello>` du serveur doit être du XML bien formé sans `<!DOCTYPE`, avec au moins une
-    ///   capacité `base:*` et un `<session-id>` entier positif ; sinon `HelloInvalide` (ou
+    ///   capacité `base:*` et un `<session-id>` entier dans `1..=u32::MAX` ; sinon `HelloInvalide` (ou
     ///   `XmlInvalide`) et la session est fermée **sans** `<close-session>`.
     /// - Version retenue : la plus haute en commun ; aucune → `AucuneVersionCommune`, session
     ///   fermée. Les capacités inconnues sont ignorées.
@@ -470,6 +534,30 @@ impl ClientNetconf {
     /// # }
     /// ```
     pub fn capacites(&self) -> &Capacites {
+        unimplemented!()
+    }
+
+    /// Réglages du profil calculés à l'ouverture (`ProfilEquipement::reglages_effectifs` sur les
+    /// capacités du `<hello>`), si le client vient de `ConnecteurNetconf::pour_profil` ou de
+    /// [`ClientNetconf::avec_reglages`] ; `None` sinon.
+    ///
+    /// ```no_run
+    /// # fn exemple(c: &nos_connect::netconf_client::ClientNetconf) -> bool {
+    /// c.reglages().is_some()
+    /// # }
+    /// ```
+    pub fn reglages(&self) -> Option<&ReglagesEffectifs> {
+        unimplemented!()
+    }
+
+    /// Attache des réglages à un client ouvert à la main (tests).
+    ///
+    /// ```no_run
+    /// # fn exemple(c: nos_connect::netconf_client::ClientNetconf, r: nos_connect::profil::ReglagesEffectifs) {
+    /// let _c = c.avec_reglages(r);
+    /// # }
+    /// ```
+    pub fn avec_reglages(self, _reglages: ReglagesEffectifs) -> ClientNetconf {
         unimplemented!()
     }
 
@@ -620,12 +708,47 @@ impl ClientNetconf {
     /// session fermée ne peut plus servir. Une erreur du serveur est rendue mais le transport est
     /// fermé dans tous les cas.
     ///
+    /// Sur une session **inutilisable** (voir « Délais et session inutilisable » et
+    /// « Annulation »), `close_session` ferme le transport **sans rien envoyer** et rend
+    /// `Ok(())` : la fermeture de la session SSH rend les verrous que la session tenait
+    /// (RFC 6241 §7.5). M4 s'en sert pour nettoyer après un échec.
+    ///
     /// ```no_run
     /// # async fn exemple(c: nos_connect::netconf_client::ClientNetconf) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
     /// c.close_session().await
     /// # }
     /// ```
     pub async fn close_session(self) -> Result<(), ErreurConnexion> {
+        unimplemented!()
+    }
+
+    /// `<copy-config>` (RFC 6241 §7.3) entre deux datastores. Refus local `OperationRefusee` si
+    /// `source` et `cible` sont le même datastore ; `Intended` et `Operational` : `CapaciteAbsente`.
+    ///
+    /// ```no_run
+    /// # use nos_data::arbre::IdDatastore;
+    /// # async fn exemple(c: &mut nos_connect::netconf_client::ClientNetconf) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// c.copy_config(IdDatastore::Running, IdDatastore::Startup).await
+    /// # }
+    /// ```
+    pub async fn copy_config(
+        &mut self,
+        _source: IdDatastore,
+        _cible: IdDatastore,
+    ) -> Result<(), ErreurConnexion> {
+        unimplemented!()
+    }
+
+    /// `<delete-config>` (RFC 6241 §7.4). Refus local `OperationRefusee` sur `Running` (la RFC
+    /// interdit de le supprimer) et sur `Intended` / `Operational`.
+    ///
+    /// ```no_run
+    /// # use nos_data::arbre::IdDatastore;
+    /// # async fn exemple(c: &mut nos_connect::netconf_client::ClientNetconf) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// c.delete_config(IdDatastore::Startup).await
+    /// # }
+    /// ```
+    pub async fn delete_config(&mut self, _cible: IdDatastore) -> Result<(), ErreurConnexion> {
         unimplemented!()
     }
 
@@ -711,6 +834,15 @@ pub trait SessionEquipement: Send {
     /// Capacités annoncées par l'équipement.
     fn capacites(&self) -> &Capacites;
 
+    /// `false` quand la session est inutilisable (délai, trame invalide, réponse désynchronisée,
+    /// opération abandonnée) : toute opération rend alors `SessionFermee` sans rien envoyer,
+    /// sauf `fermer`.
+    fn est_utilisable(&self) -> bool;
+
+    /// Réglages du profil calculés à l'ouverture depuis le `<hello>` ; `None` si la session n'a
+    /// pas été ouverte avec un profil.
+    fn reglages(&self) -> Option<&ReglagesEffectifs>;
+
     /// Avertissements de la dernière opération réussie. Par défaut : aucun.
     fn derniers_avertissements(&self) -> &[ErreurRpc] {
         &[]
@@ -769,7 +901,8 @@ pub trait SessionEquipement: Send {
     /// `discard-changes`.
     fn abandonner(&mut self) -> impl Future<Output = Result<(), ErreurConnexion>> + Send;
 
-    /// `close-session`, puis fermeture du transport.
+    /// `close-session`, puis fermeture du transport. Sur une session inutilisable : ferme le
+    /// transport sans rien envoyer et rend `Ok(())` (la fermeture rend les verrous).
     fn fermer(self) -> impl Future<Output = Result<(), ErreurConnexion>> + Send
     where
         Self: Sized;
@@ -778,6 +911,14 @@ pub trait SessionEquipement: Send {
 impl SessionEquipement for ClientNetconf {
     fn capacites(&self) -> &Capacites {
         ClientNetconf::capacites(self)
+    }
+
+    fn est_utilisable(&self) -> bool {
+        ClientNetconf::est_utilisable(self)
+    }
+
+    fn reglages(&self) -> Option<&ReglagesEffectifs> {
+        ClientNetconf::reglages(self)
     }
 
     fn derniers_avertissements(&self) -> &[ErreurRpc] {
@@ -868,6 +1009,11 @@ pub trait Connecteur: Send + Sync {
 
 /// Connecteur réel : SSH (`russh`) puis `<hello>`.
 ///
+/// Un connecteur par profil : `pour_profil` retient les délais du profil et le profil lui-même ;
+/// à chaque ouverture, les `ReglagesEffectifs` sont calculés depuis le `<hello>` (un profil
+/// incompatible donne `ProfilIncompatible` et la session est fermée) et exposés par
+/// `SessionEquipement::reglages`. Sans profil (`nouveau`), `reglages()` rend `None`.
+///
 /// Les capacités du client sont `base:1.0` et `base:1.1` par défaut. Le nom de l'équipement dans
 /// les erreurs est `hote:port` de la cible.
 ///
@@ -880,9 +1026,26 @@ pub trait Connecteur: Send + Sync {
 pub struct ConnecteurNetconf {
     _capacites_client: Vec<String>,
     _delais: DelaisTransport,
+    _profil: Option<ProfilEquipement>,
 }
 
 impl ConnecteurNetconf {
+    /// Connecteur d'un profil : délais du profil, réglages calculés à chaque ouverture.
+    ///
+    /// ```no_run
+    /// # use nos_connect::{netconf_client::ConnecteurNetconf, profil::ProfilEquipement};
+    /// # fn exemple(p: ProfilEquipement) {
+    /// let _c = ConnecteurNetconf::pour_profil(p);
+    /// # }
+    /// ```
+    pub fn pour_profil(profil: ProfilEquipement) -> ConnecteurNetconf {
+        ConnecteurNetconf {
+            _capacites_client: vec![CAP_BASE_1_0.to_owned(), CAP_BASE_1_1.to_owned()],
+            _delais: profil.delais,
+            _profil: Some(profil),
+        }
+    }
+
     /// Connecteur avec `base:1.0`, `base:1.1` et les délais par défaut.
     ///
     /// ```
@@ -893,6 +1056,7 @@ impl ConnecteurNetconf {
         ConnecteurNetconf {
             _capacites_client: vec![CAP_BASE_1_0.to_owned(), CAP_BASE_1_1.to_owned()],
             _delais: DelaisTransport::default(),
+            _profil: None,
         }
     }
 

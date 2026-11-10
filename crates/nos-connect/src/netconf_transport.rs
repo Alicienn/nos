@@ -78,18 +78,23 @@ pub enum ModeTrames {
 ///   le découpage ; le reste est gardé pour l'appel suivant.
 /// - Mode [`ModeTrames::Morceaux`] : en-tête `\n#` + 1 à 10 chiffres (sans zéro initial, valeur
 ///   de 1 à 4294967295) + `\n`. Fin de message `\n##\n` seulement après au moins un morceau.
-///   Tout autre octet à ces places, une taille nulle, un zéro initial, plus de 10 chiffres ou une
-///   valeur supérieure à 4294967295 donne `TrameInvalide`, jamais un `panic!`.
+///   Tout autre octet à ces places donne `TrameInvalide` : en particulier `]]>]]>` reçu à la
+///   place d'un en-tête (un équipement resté en NETCONF 1.0), une taille de morceau `0`, un
+///   zéro initial, plus de 10 chiffres, une valeur supérieure à 4294967295, un LF initial
+///   manquant. Jamais un `panic!`. Dans la charge d'un morceau, `]]>]]>` est une donnée comme
+///   une autre.
 /// - Mode [`ModeTrames::FinDeMessage`] : le message se termine au premier `]]>]]>`, même si le
-///   séparateur est coupé entre deux appels.
-/// - **Limite de taille** : dès que la taille cumulée d'un message (annoncée en mode morceaux,
-///   reçue en mode fin de message) dépasse la limite, `MessageTropGrand { limite }`. En mode
-///   morceaux la taille annoncée suffit : le décodeur ne réserve **jamais** de mémoire d'après
-///   une taille annoncée (RFC 6242 §4.2 : pas de débordement).
+///   séparateur est coupé entre deux appels. Les blancs (espace, tabulation, `\r`, `\n`) **entre**
+///   deux messages, avant le début du suivant, sont ignorés. Un message vide (rien d'autre que
+///   des blancs avant `]]>]]>`) donne `TrameInvalide`, de même qu'un message de morceaux sans
+///   octet.
+/// - **Limite de taille** (`avec_limite`) : elle porte sur la **charge utile** d'un message,
+///   sans séparateur ni en-têtes. Un message de `limite` octets est accepté, `limite + 1` octets
+///   est refusé (`MessageTropGrand { limite }`) dans les deux modes. En mode morceaux la taille
+///   annoncée suffit à refuser (cumul des morceaux du message) : le décodeur ne réserve
+///   **jamais** de mémoire d'après une taille annoncée (RFC 6242 §4.2 : pas de débordement).
 /// - Après une erreur, le décodeur est **inutilisable** : tout appel suivant rend la même
 ///   catégorie d'erreur. Le transport ferme alors la session.
-/// - Octets reçus avant un `]]>]]>` en mode morceaux ou avant un en-tête en mode fin de
-///   message : aucune règle particulière (ils font partie du message ou de l'en-tête).
 ///
 /// # Changement de mode
 ///
@@ -178,8 +183,17 @@ impl DecodeurTrames {
         unimplemented!()
     }
 
-    /// Ajoute des octets sans rien décoder (sauf la vérification de la limite de mémoire
-    /// gardée).
+    /// Ajoute des octets au tampon **sans rien décoder** : ni syntaxe, ni taille de message (ces
+    /// contrôles se font dans `suivant`). Elle ne vérifie que deux choses, immédiatement :
+    ///
+    /// - le décodeur n'est pas déjà en erreur (sinon la même catégorie d'erreur) ;
+    /// - le tampon des octets **pas encore analysés** ne dépasse pas `limite + 64` octets
+    ///   (marge pour séparateurs, blancs et en-têtes) : `MessageTropGrand`. Cela borne la mémoire
+    ///   quand l'appelant oublie d'appeler `suivant` ; `suivant` consomme les octets au fur et à
+    ///   mesure (un morceau complet passe du tampon au message en cours), donc `alimenter` suivi
+    ///   de `suivant` en boucle ne dépasse jamais cette borne tant que les lectures sont de taille
+    ///   raisonnable. `pousser` découpe lui-même une grosse entrée en tranches pour que la règle
+    ///   ne s'applique pas à tort.
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::{DecodeurTrames, ModeTrames};
@@ -269,7 +283,8 @@ pub fn encoder_trame(_message: &[u8], _mode: ModeTrames) -> Vec<u8> {
 /// Secret (mot de passe, phrase de passe) : `Debug` et `Display` affichent `***`.
 ///
 /// Le contenu ne se lit que par [`Secret::exposer`], appelé uniquement au moment de
-/// l'authentification SSH. Pas de `PartialEq` ni de `Hash` (pas de comparaison de secrets), pas
+/// l'authentification SSH. La mémoire n'est **pas effacée** à la destruction (pas de `zeroize`
+/// en J1 : point ouvert). Pas de `PartialEq` ni de `Hash` (pas de comparaison de secrets), pas
 /// de `serde`. En J1, les secrets viennent de variables d'environnement
 /// ([`Secret::depuis_env`], catalogue §6.8).
 ///
@@ -373,13 +388,25 @@ pub enum VerificationHote {
     /// `SHA256:` suivi de 43 caractères base64 sans `=`. Une valeur vide ou mal formée est
     /// refusée **avant** toute connexion réseau (`Ssh`).
     Empreinte(String),
-    /// Fichier au format `known_hosts` d'OpenSSH. Hôte absent du fichier : `CleHoteRefusee`
-    /// avec `empreinte_attendue: None` ; hôte présent avec une autre clé : `CleHoteRefusee`
-    /// avec l'empreinte attendue. Fichier illisible : `Io`.
+    /// Fichier au format `known_hosts` d'OpenSSH. Règles :
+    ///
+    /// - la cible est cherchée sous `[hote]:port` ; une entrée `hote` sans crochets ne vaut que
+    ///   pour le port 22 et ne convient donc pas au port 830 ;
+    /// - plusieurs clés pour le même hôte : **une seule** doit correspondre ;
+    /// - une entrée `@revoked` qui correspond à la clé présentée : refus (`CleHoteRefusee`),
+    ///   même si une autre entrée l'accepte ;
+    /// - entrées d'hôte **hachées** (`|1|...`) et `@cert-authority` : refus explicite en J1,
+    ///   jamais ignorées en silence (`Ssh`, dont le message dit que ce type d'entrée n'est pas
+    ///   pris en charge) ;
+    /// - hôte absent : `CleHoteRefusee` avec `empreinte_attendue: None` ; hôte présent avec
+    ///   d'autres clés seulement : `CleHoteRefusee` avec l'empreinte d'une des clés attendues.
+    ///
+    /// Fichier illisible : `Io`.
     FichierConnus(PathBuf),
 }
 
-/// Délais du transport. Défauts : 10 s pour la connexion, 60 s pour une réponse.
+/// Délais du transport. Défauts : 10 s pour la connexion, 60 s pour une réponse (délai
+/// d'**inactivité** : voir `TransportNetconf::recevoir`).
 ///
 /// ```
 /// use std::time::Duration;
@@ -393,8 +420,8 @@ pub struct DelaisTransport {
     /// Délai pour établir la connexion TCP, la session SSH et ouvrir le sous-système. Au-delà :
     /// `DelaiDepasse { operation: "connexion" }`.
     pub connexion: Duration,
-    /// Délai d'attente d'un message complet de l'équipement (`recevoir`). Au-delà :
-    /// `DelaiDepasse`.
+    /// Délai d'inactivité pendant l'attente d'un message de l'équipement (`recevoir`) : relancé à
+    /// chaque octet reçu. Au-delà : `DelaiDepasse`.
     pub reponse: Duration,
 }
 
@@ -524,12 +551,14 @@ impl AsyncWrite for FluxSsh {
 ///   `base:1.1` est annoncé des deux côtés (RFC 6241 §8.1).
 /// - `envoyer` refuse un message vide, et en mode fin de message un message qui contient
 ///   `]]>]]>` (`TrameInvalide`).
-/// - `recevoir` rend le prochain message complet ; il attend au plus `DelaisTransport::reponse`
-///   (`DelaiDepasse`). Fin du flux au milieu d'un message : `TrameInvalide` ; fin du flux entre
+/// - `recevoir` rend le prochain message complet ; il échoue (`DelaiDepasse`) si rien n'arrive
+///   pendant `DelaisTransport::reponse` (délai d'inactivité). Fin du flux au milieu d'un message : `TrameInvalide` ; fin du flux entre
 ///   deux messages : `SessionFermee`. Après toute erreur de `recevoir` ou d'`envoyer`, le
 ///   transport est inutilisable (`SessionFermee`).
-/// - Toutes les erreurs nomment l'équipement (`hote:port`, ou le nom donné par
-///   [`TransportNetconf::avec_nom`]) ; aucune ne contient un secret.
+/// - Les erreurs de réseau et de SSH nomment l'équipement (`hote:port`, ou le nom donné par
+///   [`TransportNetconf::avec_nom`]) ; aucune ne contient un secret. `envoyer` et `recevoir`
+///   rendent l'erreur de fond (sans `Operation`) : c'est `ClientNetconf` qui ajoute l'équipement
+///   et l'opération.
 ///
 /// ```no_run
 /// use nos_connect::netconf_transport::{DelaisTransport, TransportNetconf};
@@ -608,6 +637,19 @@ where
         unimplemented!()
     }
 
+    /// Nom de l'opération NETCONF mis dans `DelaiDepasse.operation` (`hello`, `get-config`...).
+    /// `ClientNetconf` le règle avant chaque échange ; sans lui la valeur est `"transport"`.
+    ///
+    /// ```no_run
+    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>) {
+    /// t.operation_courante("get-config");
+    /// # }
+    /// ```
+    pub fn operation_courante(&mut self, _operation: &str) {
+        unimplemented!()
+    }
+
     /// Délais réglés.
     ///
     /// ```no_run
@@ -626,8 +668,8 @@ where
     /// # Erreurs
     ///
     /// `TrameInvalide` (message vide ou contenant `]]>]]>` en mode fin de message), `Reseau`,
-    /// `SessionFermee`, `DelaiDepasse { operation: "envoi" }` (au bout de
-    /// `DelaisTransport::reponse`).
+    /// `SessionFermee`, `DelaiDepasse` (écriture bloquée pendant `DelaisTransport::reponse`, avec
+    /// l'opération courante).
     ///
     /// ```no_run
     /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -642,9 +684,12 @@ where
 
     /// Reçoit le prochain message complet (sans découpage).
     ///
+    /// Le délai `DelaisTransport::reponse` est un délai d'**inactivité** : il est relancé à
+    /// chaque lecture qui rapporte des octets, et expire quand rien n'arrive pendant cette durée.
+    ///
     /// # Erreurs
     ///
-    /// `DelaiDepasse { operation: "réception" }`, `TrameInvalide`, `MessageTropGrand`, `Reseau`,
+    /// `DelaiDepasse` (avec l'opération courante, voir [`TransportNetconf::operation_courante`]), `TrameInvalide`, `MessageTropGrand`, `Reseau`,
     /// `SessionFermee` (voir le type).
     ///
     /// ```no_run
@@ -699,6 +744,10 @@ impl TransportNetconf<FluxSsh> {
     /// 4. Authentification : `AuthentificationRefusee { hote, utilisateur }`.
     /// 5. Ouverture d'un canal de session et demande du **sous-système `netconf`** (jamais un
     ///    shell, RFC 6242 §3) ; refus : `Ssh`.
+    ///
+    /// Toutes les erreurs de cette fonction sont enveloppées dans `ErreurConnexion::Operation`
+    /// (équipement `hote:port`, opération `connexion`) ; `cause()` donne `Reseau`, `Ssh`,
+    /// `CleHoteRefusee`, `AuthentificationRefusee`, `DelaiDepasse`, `Io`...
     ///
     /// Le transport rendu est en mode [`ModeTrames::FinDeMessage`]. Aucun `<hello>` n'est
     /// échangé ici (c'est `ClientNetconf::ouvrir`). Le nom du transport est `hote:port`.

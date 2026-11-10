@@ -9,8 +9,10 @@
 //! une réponse qui en contient au moins une de sévérité `error` devient
 //! [`ErreurConnexion::Rpc`].
 //!
-//! Les erreurs rendues par les méthodes de `ClientNetconf` (`netconf_client`) sont enveloppées
-//! dans [`ErreurConnexion::Operation`], qui ajoute le nom de l'équipement et de l'opération.
+//! Les erreurs rendues par les méthodes de `ClientNetconf` (`netconf_client`) **et par la
+//! connexion** (`TransportNetconf::connecter_ssh`, opération `connexion`) sont enveloppées dans
+//! [`ErreurConnexion::Operation`], qui ajoute le nom de l'équipement et de l'opération. Les
+//! erreurs de profil, de cache, de secret et de décodeur de trames (sans équipement) ne le sont pas.
 //! Le code qui veut tester la nature de l'erreur utilise [`ErreurConnexion::cause`], qui rend
 //! la variante « de fond » que l'erreur soit enveloppée ou non.
 //!
@@ -55,6 +57,17 @@ fn suffixe_champ(champ: &Option<String>) -> String {
     }
 }
 
+fn suffixe_erreurs(erreurs: &[ErreurRpc]) -> String {
+    if erreurs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " ; l'équipement a aussi rendu : {}",
+            resume_erreurs_rpc(erreurs)
+        )
+    }
+}
+
 fn resume_erreurs_rpc(erreurs: &[ErreurRpc]) -> String {
     match erreurs.first() {
         Some(premiere) if erreurs.len() == 1 => premiere.to_string(),
@@ -66,9 +79,9 @@ fn resume_erreurs_rpc(erreurs: &[ErreurRpc]) -> String {
 /// Erreur de connexion, de transport, de protocole NETCONF ou de profil.
 ///
 /// L'énumération n'est volontairement pas `#[non_exhaustive]` : toute variante ajoutée plus tard
-/// est une modification de contrat relue par un humain. Elle dérive seulement `Debug` (le type
-/// `ErreurDonnees` de M2 n'est pas garanti `Clone` ni `PartialEq`) : les tests comparent avec
-/// `matches!` ou avec [`ErreurConnexion::cause`].
+/// est une modification de contrat relue par un humain. Elle dérive `Debug, Clone, PartialEq, Eq`
+/// (`ErreurYang` et `ErreurDonnees` le sont) ; pour tester la nature d'une erreur enveloppée,
+/// utiliser [`ErreurConnexion::cause`].
 ///
 /// ```
 /// use nos_connect::erreurs::ErreurConnexion;
@@ -76,7 +89,7 @@ fn resume_erreurs_rpc(erreurs: &[ErreurRpc]) -> String {
 /// let e = ErreurConnexion::MessageTropGrand { limite: 1_048_576 };
 /// assert!(e.to_string().contains("1048576"));
 /// ```
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ErreurConnexion {
     /// Connexion TCP impossible ou coupée (hôte injoignable, port fermé, connexion réinitialisée).
     #[error("connexion impossible avec {hote} : {message}")]
@@ -123,10 +136,12 @@ pub enum ErreurConnexion {
         utilisateur: String,
     },
 
-    /// Une opération n'a pas abouti dans le délai réglé (`DelaisTransport`).
+    /// Une opération n'a pas abouti dans le délai réglé (`DelaisTransport`). `operation` est
+    /// **toujours le nom de l'opération NETCONF** en cours (`connexion`, `hello`, `get-config`,
+    /// `edit-config`...), jamais « envoi » ou « réception ».
     #[error("délai dépassé pour {operation} après {duree:?}")]
     DelaiDepasse {
-        /// Opération en cours (`connexion`, `hello`, `get-config`...).
+        /// Nom de l'opération NETCONF en cours (`connexion`, `hello`, `get-config`...).
         operation: String,
         /// Délai qui était réglé.
         duree: Duration,
@@ -167,14 +182,18 @@ pub enum ErreurConnexion {
         raison: String,
     },
 
-    /// Le `message-id` de la réponse n'est pas celui de la requête (RFC 6241 §4.1, §4.2) ou la
-    /// réponse n'est pas un `<rpc-reply>`. La session est alors inutilisable.
-    #[error("réponse inattendue : attendu message-id {attendu}, reçu {}", .recu.as_deref().unwrap_or("aucun"))]
+    /// Le `message-id` de la réponse n'est pas celui de la requête (RFC 6241 §4.1, §4.2), est
+    /// absent, ou la réponse n'est pas un `<rpc-reply>`. La session est alors inutilisable.
+    /// Une réponse sans `message-id` qui porte une `<rpc-error>` (cas du serveur qui ne peut pas
+    /// lire le `message-id`) est aussi rendue ainsi, et **garde** l'erreur dans `erreurs`.
+    #[error("réponse inattendue : attendu message-id {attendu}, reçu {}{}", .recu.as_deref().unwrap_or("aucun"), suffixe_erreurs(.erreurs))]
     ReponseInattendue {
         /// `message-id` de la requête.
         attendu: String,
         /// `message-id` de la réponse, s'il y en a un.
         recu: Option<String>,
+        /// `<rpc-error>` de la réponse (vide s'il n'y en a pas).
+        erreurs: Vec<ErreurRpc>,
     },
 
     /// L'équipement a répondu par au moins une `<rpc-error>` de sévérité `error`.
@@ -194,8 +213,16 @@ pub enum ErreurConnexion {
         capacite: String,
     },
 
+    /// Opération refusée localement, sans rien envoyer, parce que la RFC l'interdit
+    /// (`delete-config` sur `running`, `copy-config` avec la même source et la même cible).
+    #[error("opération refusée : {raison}")]
+    OperationRefusee {
+        /// Explication précise.
+        raison: String,
+    },
+
     /// La session est fermée ou inutilisable (après `close-session`, un délai dépassé, une
-    /// trame invalide ou une réponse désynchronisée).
+    /// trame invalide, une réponse désynchronisée ou une opération abandonnée en cours de route).
     #[error("session NETCONF fermée")]
     SessionFermee,
 
@@ -273,8 +300,9 @@ pub enum ErreurConnexion {
         message: String,
     },
 
-    /// Contexte ajouté par `ClientNetconf` : équipement et opération en cours. `source` est
-    /// l'erreur de fond (jamais une autre `Operation`).
+    /// Contexte ajouté par `ClientNetconf` et par la connexion SSH (opération `connexion`) :
+    /// équipement et opération en cours. `source` est l'erreur de fond (jamais une autre
+    /// `Operation`).
     #[error("{equipement} : opération {operation} : {source}")]
     Operation {
         /// Nom de l'équipement (le nom donné au client ; `hote:port` par défaut).
