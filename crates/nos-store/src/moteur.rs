@@ -61,13 +61,11 @@ struct SuiviEquipement {
 }
 
 fn est_disque_plein_storage(e: &redb::StorageError) -> bool {
-    if let redb::StorageError::Io(io_err) = e
-        && io_err.kind() == std::io::ErrorKind::StorageFull
-    {
-        return true;
+    if let redb::StorageError::Io(io_err) = e {
+        io_err.kind() == std::io::ErrorKind::StorageFull
+    } else {
+        false
     }
-    let msg = e.to_string();
-    msg.contains("No space") || msg.contains("space")
 }
 
 /// Identifiant d'équipement : 1 à 64 caractères parmi `[A-Za-z0-9._-]`.
@@ -210,6 +208,11 @@ pub struct OptionsMagasin {
     /// Une config complète (instantané) est gardée toutes les `intervalle_instantanes` versions
     /// d'un équipement, pour borner le coût de `lire_version` (voir la proposition, §4.4).
     /// Défaut : 16. Valeur 0 interdite : traitée comme 1.
+    ///
+    /// Cet intervalle est enregistré dans la table `meta` à la création du magasin (clé
+    /// `intervalle_instantanes`, u64 petit-boutiste). À l'ouverture d'un magasin existant, la
+    /// valeur enregistrée fait foi ; si la valeur passée en option diffère, la valeur enregistrée
+    /// est conservée sans erreur.
     pub intervalle_instantanes: u32,
     /// Taille du cache de pages du moteur, en octets (mémoire bornée, brief). Défaut : 64 Mio.
     pub cache_octets: usize,
@@ -402,7 +405,10 @@ const _: fn() = || {
     exige_send_sync::<Magasin>();
 };
 
-fn initialiser_base(db: &redb::Database) -> Result<(), ErreurStockage> {
+fn initialiser_base(
+    db: &redb::Database,
+    intervalle_instantanes: u32,
+) -> Result<(), ErreurStockage> {
     let write_tx = db.begin_write().map_err(|e| ErreurStockage::Moteur {
         message: format!("impossible d'ouvrir la transaction d'initialisation : {e}"),
     })?;
@@ -438,6 +444,12 @@ fn initialiser_base(db: &redb::Database) -> Result<(), ErreurStockage> {
             .map_err(|e| ErreurStockage::Moteur {
                 message: format!("écriture version_format : {e}"),
             })?;
+        let intervalle = (intervalle_instantanes.max(1)) as u64;
+        table_meta
+            .insert("intervalle_instantanes", &intervalle.to_le_bytes()[..])
+            .map_err(|e| ErreurStockage::Moteur {
+                message: format!("écriture intervalle_instantanes : {e}"),
+            })?;
     }
     write_tx.commit().map_err(|e| ErreurStockage::Moteur {
         message: format!("validation initialisation base : {e}"),
@@ -448,7 +460,7 @@ fn initialiser_base(db: &redb::Database) -> Result<(), ErreurStockage> {
 fn verifier_base_existante(
     chemin: &Path,
     options: &OptionsMagasin,
-) -> Result<bool, ErreurStockage> {
+) -> Result<(bool, Option<u32>), ErreurStockage> {
     let ro_db = redb::Builder::new()
         .set_cache_size(options.cache_octets)
         .open_read_only(chemin)
@@ -476,7 +488,7 @@ fn verifier_base_existante(
     }
 
     if tables.is_empty() {
-        return Ok(true);
+        return Ok((true, None));
     }
 
     if !tables.iter().any(|t| t == "meta") {
@@ -503,10 +515,12 @@ fn verifier_base_existante(
         })?;
 
     match format_val {
-        None => Err(ErreurStockage::FormatInconnu {
-            trouvee: 0,
-            attendue: VERSION_FORMAT,
-        }),
+        None => {
+            return Err(ErreurStockage::FormatInconnu {
+                trouvee: 0,
+                attendue: VERSION_FORMAT,
+            });
+        }
         Some(val) => {
             let octets = val.value();
             if octets.len() != 2 {
@@ -526,9 +540,40 @@ fn verifier_base_existante(
                     attendue: VERSION_FORMAT,
                 });
             }
-            Ok(false)
         }
     }
+
+    let intervalle_enregistre =
+        match table_meta
+            .get("intervalle_instantanes")
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "meta".to_owned(),
+                cle: "intervalle_instantanes".to_owned(),
+                raison: format!("lecture de intervalle_instantanes : {e}"),
+            })? {
+            Some(val) => {
+                let octets = val.value();
+                if octets.len() != 8 {
+                    return Err(ErreurStockage::Corrompu {
+                        table: "meta".to_owned(),
+                        cle: "intervalle_instantanes".to_owned(),
+                        raison: format!(
+                            "taille de intervalle_instantanes invalide : {} octets (attendu 8)",
+                            octets.len()
+                        ),
+                    });
+                }
+                let raw = u64::from_le_bytes([
+                    octets[0], octets[1], octets[2], octets[3], octets[4], octets[5], octets[6],
+                    octets[7],
+                ]);
+                let interv = raw.clamp(1, u32::MAX as u64) as u32;
+                Some(interv)
+            }
+            None => None,
+        };
+
+    Ok((false, intervalle_enregistre))
 }
 
 impl Magasin {
@@ -536,10 +581,16 @@ impl Magasin {
     /// `VERSION_FORMAT`. Deux processus ne peuvent pas ouvrir le même fichier.
     ///
     /// Un fichier absent, de taille 0, ou une base `redb` sans aucune table est **neuve** : les
-    /// cinq tables et `meta.version_format` sont créées dans **une seule** transaction (une coupure
-    /// laisse donc une base neuve, jamais une base à moitié créée). Une base qui contient d'autres
-    /// tables mais pas notre table `meta` avec `version_format` n'est pas à nous : elle est
-    /// refusée sans être modifiée, par `FormatInconnu { trouvee: 0, attendue: VERSION_FORMAT }`.
+    /// cinq tables et `meta.version_format` ainsi que `meta.intervalle_instantanes` sont créées dans
+    /// **une seule** transaction (une coupure laisse donc une base neuve, jamais une base à moitié
+    /// créée). Une base qui contient d'autres tables mais pas notre table `meta` avec `version_format`
+    /// n'est pas à nous : elle est refusée sans être modifiée, par
+    /// `FormatInconnu { trouvee: 0, attendue: VERSION_FORMAT }`.
+    ///
+    /// À l'ouverture d'un magasin existant, la valeur d'`intervalle_instantanes` enregistrée dans `meta`
+    /// fait foi pour l'écriture des balises et pour `reconstruire_depuis_journal`. La valeur passée
+    /// dans `options` ne sert qu'à la création : si elle diffère sur une base existante, la valeur
+    /// enregistrée est conservée sans erreur.
     ///
     /// # Erreurs
     ///
@@ -555,7 +606,7 @@ impl Magasin {
     /// # let _ = magasin;
     /// # Ok(()) }
     /// ```
-    pub fn ouvrir(chemin: &Path, options: OptionsMagasin) -> Result<Magasin, ErreurStockage> {
+    pub fn ouvrir(chemin: &Path, mut options: OptionsMagasin) -> Result<Magasin, ErreurStockage> {
         let parent = match chemin.parent() {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
@@ -599,10 +650,11 @@ impl Magasin {
                         ),
                     },
                 })?;
-            initialiser_base(&db)?;
+            initialiser_base(&db, options.intervalle_instantanes)?;
+            options.intervalle_instantanes = options.intervalle_instantanes.max(1);
             db
         } else {
-            let sans_table = verifier_base_existante(chemin, &options)?;
+            let (sans_table, intervalle_enregistre) = verifier_base_existante(chemin, &options)?;
             let db = redb::Builder::new()
                 .set_cache_size(options.cache_octets)
                 .open(chemin)
@@ -617,7 +669,12 @@ impl Magasin {
                     },
                 })?;
             if sans_table {
-                initialiser_base(&db)?;
+                initialiser_base(&db, options.intervalle_instantanes)?;
+                options.intervalle_instantanes = options.intervalle_instantanes.max(1);
+            } else if let Some(interv) = intervalle_enregistre {
+                options.intervalle_instantanes = interv;
+            } else {
+                options.intervalle_instantanes = options.intervalle_instantanes.max(1);
             }
             db
         };
@@ -641,7 +698,8 @@ impl Magasin {
     /// # Ok(()) }
     /// ```
     pub fn en_memoire() -> Result<Magasin, ErreurStockage> {
-        let options = OptionsMagasin::default();
+        let mut options = OptionsMagasin::default();
+        options.intervalle_instantanes = options.intervalle_instantanes.max(1);
         let backend = redb::backends::InMemoryBackend::new();
         let db = redb::Builder::new()
             .set_cache_size(options.cache_octets)
@@ -649,7 +707,7 @@ impl Magasin {
             .map_err(|e| ErreurStockage::Moteur {
                 message: format!("impossible de créer la base en mémoire : {e}"),
             })?;
-        initialiser_base(&db)?;
+        initialiser_base(&db, options.intervalle_instantanes)?;
         Ok(Magasin {
             db: Arc::new(db),
             options,
@@ -1010,7 +1068,7 @@ impl Magasin {
                         versions_attendues.insert((eq.to_string(), entree.index), val);
                     } else {
                         suivi.est_premier = false;
-                        suivi.zeros_consecutifs += 1;
+                        suivi.zeros_consecutifs = suivi.zeros_consecutifs.saturating_add(1);
                         suivi.a_config = true;
                         versions_attendues.insert((eq.to_string(), entree.index), vec![0u8]);
                     }
@@ -1043,6 +1101,36 @@ impl Magasin {
                     dernier_commit, index_attendu
                 ),
             });
+        }
+
+        let table_meta = vue
+            .rx
+            .open_table(TABLE_META)
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "meta".to_owned(),
+                cle: "meta".to_owned(),
+                raison: e.to_string(),
+            })?;
+        if let Some(val) =
+            table_meta
+                .get("intervalle_instantanes")
+                .map_err(|e| ErreurStockage::Corrompu {
+                    table: "meta".to_owned(),
+                    cle: "intervalle_instantanes".to_owned(),
+                    raison: e.to_string(),
+                })?
+        {
+            let octets = val.value();
+            if octets.len() != 8 {
+                return Err(ErreurStockage::Corrompu {
+                    table: "meta".to_owned(),
+                    cle: "intervalle_instantanes".to_owned(),
+                    raison: format!(
+                        "taille de intervalle_instantanes invalide : {} octets (attendu 8)",
+                        octets.len()
+                    ),
+                });
+            }
         }
 
         let fiches_stockees = vue.fiches()?;
@@ -1687,7 +1775,7 @@ impl TransactionEcriture<'_> {
                     _ => false,
                 };
                 let msg = e.to_string();
-                if plein || msg.contains("No space") || msg.contains("space") {
+                if plein {
                     Err(ErreurStockage::EspaceInsuffisant { message: msg })
                 } else {
                     Err(ErreurStockage::Moteur { message: msg })
@@ -1894,6 +1982,7 @@ impl Instantane<'_> {
 mod tests {
     use super::*;
 
+    // exigence: BRIEF-TECH-7
     #[test]
     fn test_idequipement_valide_et_invalide() {
         assert!(IdEquipement::nouveau("r1").is_ok());
@@ -1905,6 +1994,7 @@ mod tests {
         assert!(IdEquipement::nouveau(&"a".repeat(65)).is_err());
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_numerocommit_suivant() {
         let n = NumeroCommit::PREMIER;
@@ -1914,12 +2004,14 @@ mod tests {
         assert_eq!(n.to_string(), "1");
     }
 
+    // exigence: BRIEF-TECH-7
     #[test]
     fn test_horodatage_display() {
         let h = Horodatage(123456789);
         assert_eq!(h.to_string(), "123456789");
     }
 
+    // exigence: BRIEF-TECH-7
     #[test]
     fn test_options_magasin_default() {
         let opt = OptionsMagasin::default();
@@ -1927,6 +2019,7 @@ mod tests {
         assert_eq!(opt.cache_octets, 64 * 1024 * 1024);
     }
 
+    // exigence: RFC8342-5.1.3-MUST-2
     #[test]
     fn test_magasin_en_memoire_et_fiches() {
         let m = Magasin::en_memoire().expect("creation magasin memoire");
@@ -1966,6 +2059,7 @@ mod tests {
         assert_eq!(fiches[1].0, id2);
     }
 
+    // exigence: RFC8342-5.1.3-MUST-1
     #[test]
     fn test_magasin_abandon_transaction() {
         let m = Magasin::en_memoire().expect("creation magasin");
@@ -1996,6 +2090,7 @@ mod tests {
         assert_eq!(m.dernier_commit().expect("dernier"), Some(NumeroCommit(1)));
     }
 
+    // exigence: BRIEF-TECH-7
     #[test]
     fn test_magasin_fichier_reel_et_reouverture() {
         let path = std::env::temp_dir().join(format!(
@@ -2043,6 +2138,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    // exigence: RFC8342-5.1.3-MUST-1
     #[test]
     fn test_magasin_refus_double_ecriture_meme_thread() {
         let m = Magasin::en_memoire().expect("en memoire");
@@ -2061,6 +2157,7 @@ mod tests {
         assert!(matches!(err2, ErreurStockage::Moteur { .. }));
     }
 
+    // exigence: BRIEF-TEST-3
     #[test]
     fn test_magasin_valider_commit_auteur_vide() {
         let m = Magasin::en_memoire().expect("en memoire");
@@ -2075,6 +2172,7 @@ mod tests {
         assert!(matches!(err, ErreurStockage::IdentifiantInvalide { .. }));
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_magasin_reconstruire_journal_avec_fiches() {
         let m = Magasin::en_memoire().expect("en memoire");
@@ -2118,6 +2216,7 @@ mod tests {
             .expect("reconstruction reussie");
     }
 
+    // exigence: RFC8342-5.1.3-MUST-1
     #[test]
     fn test_magasin_lecture_instantane() {
         let m = Magasin::en_memoire().expect("en memoire");
@@ -2152,6 +2251,7 @@ mod tests {
         );
     }
 
+    // exigence: BRIEF-TECH-7
     #[test]
     fn test_idequipement_display_fromstr_as_str() {
         let id = IdEquipement::nouveau("r1").expect("id");
@@ -2161,6 +2261,7 @@ mod tests {
         assert_eq!(parsed, id);
     }
 
+    // exigence: BRIEF-TECH-7
     #[test]
     fn test_magasin_ouvrir_chemin_sans_parent() {
         let nom = format!(
@@ -2178,6 +2279,7 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    // exigence: BRIEF-TEST-3
     #[test]
     fn test_magasin_verifier_base_existante_corrompue_ou_inconnue() {
         let dir = std::env::temp_dir();
@@ -2238,6 +2340,7 @@ mod tests {
         let _ = std::fs::remove_file(&p3);
     }
 
+    // exigence: BRIEF-TECH-7
     #[test]
     fn test_magasin_etat_a_rouvrir() {
         let m = Magasin::en_memoire().expect("en memoire");
@@ -2250,6 +2353,7 @@ mod tests {
         assert!(matches!(err_rouvrir, ErreurStockage::Moteur { .. }));
     }
 
+    // exigence: RFC8342-5.1.3-MUST-1
     #[test]
     fn test_magasin_transaction_concurrente_entre_threads() {
         let m = Arc::new(Magasin::en_memoire().expect("en memoire"));
@@ -2282,6 +2386,7 @@ mod tests {
         assert_eq!(m.dernier_commit().expect("dernier"), Some(NumeroCommit(2)));
     }
 
+    // exigence: RFC8342-5.1.3-MUST-1
     #[test]
     fn test_magasin_ecriture_echec_au_milieu_ne_laisse_aucun_commit() {
         let m = Magasin::en_memoire().expect("en memoire");
@@ -2339,6 +2444,7 @@ mod tests {
         assert_eq!(m.dernier_commit().expect("dernier"), None);
     }
 
+    // exigence: RFC8342-5.1.3-MUST-2
     #[test]
     fn test_magasin_configs_multiples_dans_meme_tx_et_fiches_existantes() {
         let yang = r#"module test-cfg {
@@ -2410,6 +2516,7 @@ mod tests {
         assert_eq!(lue.arbre, a2);
     }
 
+    // exigence: RFC8342-5.1.3-MUST-2
     #[test]
     fn test_magasin_table_versions_instantanes_et_retraits() {
         let opt = OptionsMagasin {
@@ -2417,6 +2524,15 @@ mod tests {
             cache_octets: 1024 * 1024,
         };
         let m = Magasin::en_memoire().expect("en memoire");
+        {
+            let wtx = m.db.begin_write().unwrap();
+            {
+                let mut meta = wtx.open_table(TABLE_META).unwrap();
+                meta.insert("intervalle_instantanes", &2u64.to_le_bytes()[..])
+                    .unwrap();
+            }
+            wtx.commit().unwrap();
+        }
         let m = Magasin {
             db: m.db,
             options: opt,
@@ -2563,6 +2679,7 @@ mod tests {
         assert_eq!(m.dernier_commit().expect("dernier"), Some(NumeroCommit(8)));
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_magasin_reconstruire_incoherences_detectees() {
         let m = Magasin::en_memoire().expect("en memoire");
@@ -2614,6 +2731,7 @@ mod tests {
         assert!(matches!(err2, ErreurStockage::Corrompu { .. }));
     }
 
+    // exigence: BRIEF-TEST-3
     #[test]
     fn test_magasin_instantane_dernier_commit_corrompu_ou_zero() {
         let m = Magasin::en_memoire().expect("en memoire");
@@ -2644,6 +2762,7 @@ mod tests {
         assert!(matches!(err, ErreurStockage::Corrompu { .. }));
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_meta_petits_boutistes() {
         let dir = std::env::temp_dir();
@@ -2678,6 +2797,13 @@ mod tests {
                 .value()
                 .to_vec();
             assert_eq!(di_octets, 1u64.to_le_bytes().to_vec());
+            let ii_octets = table
+                .get("intervalle_instantanes")
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec();
+            assert_eq!(ii_octets, 16u64.to_le_bytes().to_vec());
         }
 
         // Si version_format est écrite en gros-boutiste [0, 1] au lieu de [1, 0],
@@ -2704,6 +2830,7 @@ mod tests {
         let _ = std::fs::remove_file(&p);
     }
 
+    // exigence: RFC8342-5.1.3-MUST-2
     #[test]
     fn test_retrait_puis_recreation_meme_commit_force_instantane() {
         use nos_yang::contexte::{ConstructeurContexte, FormatSource};
@@ -2783,6 +2910,7 @@ mod tests {
         assert_eq!(octets[0], 1u8); // Balise 1 : instantané forcé
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_reconstruction_detecte_corruption_versions() {
         use nos_yang::contexte::{ConstructeurContexte, FormatSource};
@@ -2833,6 +2961,7 @@ mod tests {
         }
     }
 
+    // exigence: BRIEF-TEST-3
     #[test]
     fn test_id_equipement_invalide_sur_disque_donne_corrompu() {
         let m = Magasin::en_memoire().unwrap();
@@ -2873,6 +3002,7 @@ mod tests {
         }
     }
 
+    // exigence: BRIEF-TEST-3
     #[test]
     fn test_erreurs_cles_reelles_et_chemins() {
         let dir = std::env::temp_dir();
@@ -2929,6 +3059,7 @@ mod tests {
         let _ = std::fs::remove_file(&p);
     }
 
+    // exigence: BRIEF-TECH-7
     #[test]
     fn test_est_disque_plein_et_a_rouvrir() {
         let err_pleine =
@@ -2947,6 +3078,286 @@ mod tests {
                 assert!(message.contains("à rouvrir"));
             }
             autre => panic!("attendu Moteur à rouvrir, reçu : {autre:?}"),
+        }
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_reouverture_avec_autre_intervalle_garde_enregistre_et_reconstruction_ok() {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+        let yang = r#"module test-interv {
+            yang-version 1.1;
+            namespace "urn:test:interv";
+            prefix ti;
+            leaf val { type string; }
+        }"#;
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let dir = std::env::temp_dir();
+        let p = dir.join(format!(
+            "test_interv_reouv_{}_{}.nos",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&p);
+
+        let id = IdEquipement::nouveau("r1").unwrap();
+        let chem = nos_data::chemin::CheminDonnees::analyser("/test-interv:val").unwrap();
+
+        // 1. Création avec intervalle_instantanes = 3
+        {
+            let opt = OptionsMagasin {
+                intervalle_instantanes: 3,
+                cache_octets: 1024 * 1024,
+            };
+            let m = Magasin::ouvrir(&p, opt).expect("ouvrir 3");
+            assert_eq!(m.options().intervalle_instantanes, 3);
+
+            // Initialise avec fiche
+            let mut tx = m.ecriture().unwrap();
+            tx.ajouter(ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche: Some(b"f1".to_vec()),
+            })
+            .unwrap();
+            tx.valider("alice".to_owned(), "c1".to_owned(), Horodatage(1))
+                .unwrap();
+
+            // Commit 2 (version 1 de config) -> balise 1 (instantané premier)
+            let mut a1 = nos_data::arbre::ArbreDonnees::nouveau(Arc::clone(&ctx));
+            a1.definir_texte(&chem, "1").unwrap();
+            let d1 = nos_data::diff::diff(
+                &nos_data::arbre::ArbreDonnees::nouveau(Arc::clone(&ctx)),
+                &a1,
+            )
+            .unwrap();
+            let mut tx = m.ecriture().unwrap();
+            tx.ajouter(ChangementEquipement::Config {
+                equipement: id.clone(),
+                base: None,
+                difference: d1,
+            })
+            .unwrap();
+            tx.valider("alice".to_owned(), "c2".to_owned(), Horodatage(2))
+                .unwrap();
+
+            // Commit 3 (version 2 de config) -> balise 0 (delta 1)
+            let mut a2 = a1.clone();
+            a2.definir_texte(&chem, "2").unwrap();
+            let d2 = nos_data::diff::diff(&a1, &a2).unwrap();
+            let mut tx = m.ecriture().unwrap();
+            tx.ajouter(ChangementEquipement::Config {
+                equipement: id.clone(),
+                base: Some(NumeroCommit(2)),
+                difference: d2,
+            })
+            .unwrap();
+            tx.valider("alice".to_owned(), "c3".to_owned(), Horodatage(3))
+                .unwrap();
+
+            // Commit 4 (version 3 de config) -> balise 0 (delta 2)
+            let mut a3 = a2.clone();
+            a3.definir_texte(&chem, "3").unwrap();
+            let d3 = nos_data::diff::diff(&a2, &a3).unwrap();
+            let mut tx = m.ecriture().unwrap();
+            tx.ajouter(ChangementEquipement::Config {
+                equipement: id.clone(),
+                base: Some(NumeroCommit(3)),
+                difference: d3,
+            })
+            .unwrap();
+            tx.valider("alice".to_owned(), "c4".to_owned(), Horodatage(4))
+                .unwrap();
+
+            // Commit 5 (version 4 de config) -> balise 1 (instantané, intervalle 3 atteint !)
+            let mut a4 = a3.clone();
+            a4.definir_texte(&chem, "4").unwrap();
+            let d4 = nos_data::diff::diff(&a3, &a4).unwrap();
+            let mut tx = m.ecriture().unwrap();
+            tx.ajouter(ChangementEquipement::Config {
+                equipement: id.clone(),
+                base: Some(NumeroCommit(4)),
+                difference: d4,
+            })
+            .unwrap();
+            tx.valider("alice".to_owned(), "c5".to_owned(), Horodatage(5))
+                .unwrap();
+        }
+
+        // 2. Réouverture avec un autre intervalle (ex. 10)
+        {
+            let opt_autre = OptionsMagasin {
+                intervalle_instantanes: 10,
+                cache_octets: 1024 * 1024,
+            };
+            let m = Magasin::ouvrir(&p, opt_autre).expect("reouvrir avec opt 10");
+            // La valeur enregistrée (3) fait foi
+            assert_eq!(m.options().intervalle_instantanes, 3);
+
+            // Pas de Corrompu, la reconstruction réussit car elle utilise l'intervalle 3 enregistré
+            m.reconstruire_depuis_journal(&ctx)
+                .expect("reconstruction ok");
+
+            // Vérification des balises inchangées
+            let rx = m.db.begin_read().unwrap();
+            let tbl = rx.open_table(TABLE_VERSIONS).unwrap();
+            assert_eq!(
+                tbl.get((id.as_str(), 1)).unwrap().unwrap().value(),
+                &[3u8][..]
+            ); // Fiche seule
+            assert_eq!(tbl.get((id.as_str(), 2)).unwrap().unwrap().value()[0], 1u8); // Instantané 1
+            assert_eq!(
+                tbl.get((id.as_str(), 3)).unwrap().unwrap().value(),
+                &[0u8][..]
+            ); // Delta 1
+            assert_eq!(
+                tbl.get((id.as_str(), 4)).unwrap().unwrap().value(),
+                &[0u8][..]
+            ); // Delta 2
+            assert_eq!(tbl.get((id.as_str(), 5)).unwrap().unwrap().value()[0], 1u8); // Instantané 2 (tous les 3)
+        }
+
+        let _ = std::fs::remove_file(&p);
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_meta_intervalle_instantanes_corrompu() {
+        let dir = std::env::temp_dir();
+        let p = dir.join(format!(
+            "test_meta_ii_corrompu_{}_{}.nos",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&p);
+
+        {
+            let db = redb::Database::create(&p).unwrap();
+            let tx = db.begin_write().unwrap();
+            {
+                let mut meta = tx.open_table(TABLE_META).unwrap();
+                meta.insert("version_format", &VERSION_FORMAT.to_le_bytes()[..])
+                    .unwrap();
+                // 5 octets au lieu de 8
+                meta.insert("intervalle_instantanes", &[1u8, 2, 3, 4, 5][..])
+                    .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+
+        let err = Magasin::ouvrir(&p, OptionsMagasin::default()).unwrap_err();
+        match err {
+            ErreurStockage::Corrompu { table, cle, .. } => {
+                assert_eq!(table, "meta");
+                assert_eq!(cle, "intervalle_instantanes");
+            }
+            autre => panic!("attendu Corrompu meta intervalle_instantanes, reçu : {autre:?}"),
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn test_erreur_io_reelle_pendant_valider_met_a_rouvrir() {
+        #[derive(Debug)]
+        struct BackendPanneIo {
+            inner: redb::backends::InMemoryBackend,
+            panne: Arc<AtomicBool>,
+        }
+
+        impl redb::StorageBackend for BackendPanneIo {
+            fn len(&self) -> Result<u64, std::io::Error> {
+                self.inner.len()
+            }
+            fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), std::io::Error> {
+                self.inner.read(offset, out)
+            }
+            fn set_len(&self, len: u64) -> Result<(), std::io::Error> {
+                if self.panne.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "panne E/S simulee sur set_len",
+                    ));
+                }
+                self.inner.set_len(len)
+            }
+            fn sync_data(&self) -> Result<(), std::io::Error> {
+                if self.panne.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "panne E/S simulee sur sync_data",
+                    ));
+                }
+                self.inner.sync_data()
+            }
+            fn write(&self, offset: u64, data: &[u8]) -> Result<(), std::io::Error> {
+                if self.panne.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "panne E/S simulee sur write",
+                    ));
+                }
+                self.inner.write(offset, data)
+            }
+        }
+
+        let panne = Arc::new(AtomicBool::new(false));
+        let backend = BackendPanneIo {
+            inner: redb::backends::InMemoryBackend::new(),
+            panne: Arc::clone(&panne),
+        };
+
+        let opt = OptionsMagasin::default();
+        let db = redb::Builder::new()
+            .set_cache_size(opt.cache_octets)
+            .create_with_backend(backend)
+            .expect("create db");
+        initialiser_base(&db, opt.intervalle_instantanes).expect("init");
+
+        let m = Magasin {
+            db: Arc::new(db),
+            options: opt,
+            verrou: Arc::new(VerrouEcrivain::nouveau()),
+            a_rouvrir: Arc::new(AtomicBool::new(false)),
+        };
+
+        let id = IdEquipement::nouveau("r1").unwrap();
+        let mut tx = m.ecriture().expect("tx");
+        tx.ajouter(ChangementEquipement::Fiche {
+            equipement: id,
+            fiche: Some(b"f1".to_vec()),
+        })
+        .expect("ajout");
+
+        // Déclenche une vraie panne d'E/S au niveau du backend
+        panne.store(true, Ordering::SeqCst);
+
+        // La validation échoue suite à l'erreur d'E/S du stockage
+        let err_valider = tx.valider("alice".to_owned(), "c1".to_owned(), Horodatage(1));
+        assert!(err_valider.is_err());
+
+        // Le magasin est désormais marqué à rouvrir
+        assert!(m.a_rouvrir.load(Ordering::SeqCst));
+
+        // Toute nouvelle tentative d'écriture est refusée avec "à rouvrir"
+        let err_ecriture = m.ecriture().unwrap_err();
+        match err_ecriture {
+            ErreurStockage::Moteur { message } => {
+                assert!(message.contains("à rouvrir"));
+            }
+            autre => panic!("attendu ErreurStockage::Moteur avec à rouvrir, reçu : {autre:?}"),
         }
     }
 }

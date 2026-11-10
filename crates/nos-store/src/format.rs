@@ -1462,6 +1462,7 @@ impl Magasin {
 mod tests {
     use super::*;
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_entiers_et_longueurs_aux_bornes() {
         let mut buf = Vec::new();
@@ -1500,6 +1501,7 @@ mod tests {
         assert_eq!(lecteur.restant(), 0);
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_decodage_longueur_trop_grande_sans_allocation() {
         let mut octets = Vec::new();
@@ -1512,6 +1514,7 @@ mod tests {
         assert!(matches!(err, ErreurStockage::Corrompu { .. }));
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_ordre_tri_cles_encodage_deterministe() {
         let e1 = EntreeJournal {
@@ -1546,6 +1549,7 @@ mod tests {
         );
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_crc32_valeurs_connues() {
         assert_eq!(somme_controle(b"123456789"), 0xCBF4_3926);
@@ -1553,6 +1557,7 @@ mod tests {
         assert_eq!(somme_controle(b""), 0);
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_option_et_positions_encodage() {
         let mut buf = Vec::new();
@@ -1574,6 +1579,7 @@ mod tests {
         assert_eq!(lecteur.restant(), 0);
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_arbre_et_config_encodage_decodage_et_corruptions() {
         use nos_yang::contexte::{ConstructeurContexte, FormatSource};
@@ -1633,6 +1639,7 @@ mod tests {
         ));
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_entree_fiche_et_etat_applique() {
         let eq = IdEquipement::nouveau("r1").unwrap();
@@ -1688,6 +1695,7 @@ mod tests {
         assert!(etat.fiches().is_empty());
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_champ_octets_longueurs_0_et_1() {
         let mut buf = Vec::new();
@@ -1702,6 +1710,7 @@ mod tests {
         assert_eq!(lecteur.restant(), 0);
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_deux_ordres_insertion_memes_octets() {
         use nos_yang::contexte::{ConstructeurContexte, FormatSource};
@@ -1742,6 +1751,7 @@ mod tests {
         assert_eq!(octets1, octets2);
     }
 
+    // exigence: BRIEF-TECH-8
     #[test]
     fn test_decodage_id_equipement_invalide_donne_corrompu() {
         let mut corps = Vec::new();
