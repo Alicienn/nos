@@ -285,3 +285,23 @@ validation humaine. Elles **priment** sur le reste du contrat et ne changent auc
    sinon 30.
 7. **Délai du client** (`ParametresConnexion`). Le délai s'applique **séparément** à l'établissement de la connexion
    (SSH + `<hello>`) et à chaque échange ultérieur.
+
+## 16. Précisions après la relecture des tests de WP015T (2026-11-10)
+
+Ajoutées par l'orchestrateur à partir de la relecture indépendante des tests verrouillés de WP015T, à la place d'une
+validation humaine. Elles **priment** sur le reste du contrat et ne changent aucune signature.
+
+1. **`SchemaLeger` en YAML.** `listes_feuilles` est une liste de chaînes, chacune un chemin de la forme
+   `/{espace}nom/{espace}nom` (ex. `"/{urn:x}a/{urn:x}dns"`).
+2. **`valider_candidate` (`commit`).** Refusé avec `in-use` (type `protocol`) si `running` **ou** `candidate` est
+   verrouillé par une autre session (RFC 6241 §8.3.4.1).
+3. **`delai_hello`** court à partir de l'ouverture du sous-système `netconf`, pas de l'acceptation TCP.
+4. **Session en base 1.0 seule.** Le tag `malformed-message` ne peut être utilisé qu'avec un pair qui a annoncé
+   `:base:1.1` (RFC 6241, annexe A). Si la session négociée est en base 1.0, un message illisible **ferme la session**
+   sans `rpc-error`. En base 1.1, la réponse reste `malformed-message` (type `rpc`).
+5. **Message plus grand que `taille_max_message`.** La session est fermée (en 1.0 comme en 1.1). Le décodeur en 1.0 ne
+   rejette qu'au-delà de `taille_max_message + 6` octets en attente sans marque de fin (une marque de fin incomplète
+   peut déjà être dans le tampon).
+6. **`edit-config` avec `default-operation none`.** Conforme à RFC 6241 §7.2 : un élément sans attribut `operation` sur
+   un emplacement absent du datastore donne `data-missing` (type `application`) et laisse le datastore inchangé ; sur
+   un emplacement existant, rien n'est modifié.
