@@ -2696,7 +2696,7 @@ mod tests {
         assert_eq!(nom_operation("pas du xml"), "");
     }
 
-    // exigence: RFC6241-7.1-MUST-1
+    // exigence: BRIEF-TEST-3
     #[test]
     fn parametres_de_get_config_et_get() {
         let p = processeur(&config());
@@ -2841,7 +2841,7 @@ mod tests {
         );
     }
 
-    // exigence: RFC6241-7.9-MUST-2
+    // exigence: BRIEF-TEST-3
     #[test]
     fn sessions_tuees_et_fermees_liberent_les_verrous() {
         let p = processeur(&config());
