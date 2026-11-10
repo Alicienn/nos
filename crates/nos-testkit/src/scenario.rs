@@ -3168,10 +3168,16 @@ impl<'a> Moteur<'a> {
         let environnement = environnement_programme(&self.options.environnement, &nommees);
         // le dossier courant change : le binaire doit être désigné par un chemin absolu
         let chemin = std::path::absolute(&chemin).unwrap_or(chemin);
+        // un scénario donné par un nom de fichier seul a un dossier vide : c'est le dossier courant
+        let dossier_courant = if self.scenario.dossier.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            self.scenario.dossier.clone()
+        };
         let mut commande = tokio::process::Command::new(&chemin);
         commande
             .args(&arguments_resolus)
-            .current_dir(&self.scenario.dossier)
+            .current_dir(&dossier_courant)
             .env_clear()
             .envs(&environnement)
             .stdin(std::process::Stdio::null())
@@ -4214,6 +4220,26 @@ test -n \"$PATH\" || exit 5
         assert!(message.contains("recu:***"), "{message}");
         assert!(!message.contains("valeur-wp029-secrete"));
         assert!(!capture.unwrap().contains("valeur-wp029-secrete"));
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_dossier_de_scenario_vide() {
+        let (dossier, options) = banc_programme(
+            "#!/bin/sh
+echo ok
+",
+            BTreeMap::new(),
+        );
+        let texte = avec(
+            "  - {nom: a, programme: {nom: nos-t}, attendu: {sortie_contient: [ok]}}
+",
+        );
+        let s = Scenario::analyser(&texte, Path::new("")).unwrap();
+        let r = s.executer(&options).await;
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
     }
 
     // exigence: BRIEF-SEC-5
