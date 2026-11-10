@@ -986,6 +986,13 @@ async fn executer_memoire_et_edition_reduits() -> Res {
             "{id} : {:?}",
             m.echantillons
         );
+        if id == "m_edit" {
+            assert!(
+                m.echantillons.iter().all(|v| *v > 0.0),
+                "{id} : durée strictement positive : {:?}",
+                m.echantillons
+            );
+        }
         assert!(!m.unite.is_empty(), "{id} : unité renseignée");
     }
     Ok(())
@@ -1122,7 +1129,7 @@ fn binaire_sans_reference() -> Res {
     )?;
     assert_eq!(sortie.code, 0, "{}", sortie.texte);
     assert!(
-        sortie.texte.contains("aucune référence"),
+        sortie.texte.to_lowercase().contains("aucune référence"),
         "{}",
         sortie.texte
     );
