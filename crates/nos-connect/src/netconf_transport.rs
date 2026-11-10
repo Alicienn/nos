@@ -203,7 +203,6 @@ fn analyser_entete(octets: &[u8]) -> Result<Option<Entete>, ErreurConnexion> {
         ));
     }
     let mut taille = u64::from(debut - b'0');
-    let mut chiffres = 1usize;
     for (i, &octet) in octets.iter().enumerate().skip(3) {
         match octet {
             b'\n' => {
@@ -213,13 +212,13 @@ fn analyser_entete(octets: &[u8]) -> Result<Option<Entete>, ErreurConnexion> {
                 }));
             }
             b'0'..=b'9' => {
-                chiffres += 1;
-                if chiffres > 10 {
-                    return Err(trame_invalide("taille de morceau de plus de 10 chiffres"));
-                }
+                // Un nombre sans zéro initial de 11 chiffres dépasse déjà 4294967295 : la borne
+                // de valeur impose aussi la borne de 10 chiffres, et `taille` ne déborde jamais.
                 taille = taille * 10 + u64::from(octet - b'0');
                 if taille > MORCEAU_MAX {
-                    return Err(trame_invalide("taille de morceau supérieure à 4294967295"));
+                    return Err(trame_invalide(
+                        "taille de morceau supérieure à 4294967295 (ou de plus de 10 chiffres)",
+                    ));
                 }
             }
             _ => {
@@ -1706,6 +1705,21 @@ mod tests {
             encoder_trame(b"abc", ModeTrames::Morceaux),
             b"\n#3\nabc\n##\n".to_vec()
         );
+    }
+
+    // exigence: RFC6242-4.2-MUST-2
+    #[test]
+    fn limite_par_defaut_et_alimenter_apres_consommation() {
+        assert_eq!(LIMITE_MESSAGE_DEFAUT, 268_435_456);
+        assert_eq!(
+            DecodeurTrames::nouveau(ModeTrames::Morceaux).limite(),
+            268_435_456
+        );
+        // Les octets déjà consommés ne comptent pas dans la borne limite + 64.
+        let mut decodeur = DecodeurTrames::nouveau(ModeTrames::FinDeMessage).avec_limite(10);
+        assert!(decodeur.alimenter(b"<a/>]]>]]>xxxx").is_ok());
+        assert_eq!(decodeur.suivant(), Ok(Some(b"<a/>".to_vec())));
+        assert!(decodeur.alimenter(&[b'a'; 70]).is_ok());
     }
 
     // exigence: RFC6242-4.2-MUST-2
