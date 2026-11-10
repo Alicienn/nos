@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use russh::server::{
-    Auth, ChannelOpenHandle, Config as ConfigSsh, Handle, Handler, Msg, PublicKeyOffer, Session,
+    Auth, ChannelOpenHandle, Config as ConfigSsh, Handler, Msg, PublicKeyOffer, Session,
     VerifiedPublicKey, run_stream,
 };
 use russh::{Channel, ChannelId, ChannelMsg, Disconnect};
@@ -1390,6 +1390,8 @@ impl Simulateur {
             alea: latence.map(|_| Mutex::new(Alea::nouveau(comportements.graine))),
             pannes: (!comportements.pannes.is_empty())
                 .then(|| Mutex::new(EtatPannes::nouveau(&comportements.pannes))),
+            #[cfg(test)]
+            effet_test: Mutex::new(None),
         });
         let config_ssh = Arc::new(ConfigSsh {
             keys: vec![cle.cle.clone()],
@@ -1750,6 +1752,9 @@ struct Contexte {
     alea: Option<Mutex<Alea>>,
     /// `Some` seulement s'il y a des pannes.
     pannes: Option<Mutex<EtatPannes>>,
+    /// Effet imposé au prochain message (tests : évite de dépendre des réglages de pannes).
+    #[cfg(test)]
+    effet_test: Mutex<Option<Effet>>,
 }
 
 impl Contexte {
@@ -1872,28 +1877,89 @@ fn connexion_refusee(ctx: &Contexte) -> bool {
     )
 }
 
+/// Où en est une connexion SSH (pour fermer celles qui n'ouvrent jamais `netconf`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EtatConnexion {
+    /// Connectée, pas encore authentifiée.
+    Ouverte,
+    /// Authentifiée, sous-système `netconf` pas encore ouvert.
+    Authentifiee,
+    /// Sous-système `netconf` ouvert.
+    Netconf,
+}
+
+/// Instant limite d'une connexion qui n'a pas progressé ; `None` si le délai déborde.
+fn echeance(delai: Duration) -> Option<tokio::time::Instant> {
+    tokio::time::Instant::now().checked_add(delai)
+}
+
+/// Coupe la connexion TCP sans aucun message SSH (comme une panne réseau).
+fn couper_brut(socket: &std::net::TcpStream) {
+    let _ = socket.shutdown(std::net::Shutdown::Both);
+}
+
 async fn servir_connexion(
     ctx: Arc<Contexte>,
     config: Arc<ConfigSsh>,
     socket: TcpStream,
     mut arret: watch::Receiver<bool>,
 ) {
+    // `russh` garde le flux dans une tâche détachée : une copie du descripteur permet de
+    // couper la connexion de l'extérieur.
+    let Ok(socket) = socket.into_std() else {
+        return;
+    };
+    let Ok(coupeur) = socket.try_clone() else {
+        return;
+    };
+    let Ok(socket) = TcpStream::from_std(socket) else {
+        return;
+    };
+    let (etat_tx, mut etat) = watch::channel(EtatConnexion::Ouverte);
+    let couper = Arc::new(Notify::new());
+    let delai = ctx.delai_hello;
     let gestionnaire = Gestionnaire {
         ctx,
         arret: arret.clone(),
         canaux: HashMap::new(),
+        etat: etat_tx,
+        couper: Arc::clone(&couper),
     };
     let Ok(mut session) = run_stream(config, socket, gestionnaire).await else {
         return;
     };
     let poignee = session.handle();
-    tokio::select! {
-        _ = arret.changed() => {
-            let _ = poignee
-                .disconnect(Disconnect::ByApplication, "arrêt du simulateur".to_string(), "fr".to_string())
-                .await;
+    let mut limite = echeance(delai);
+    loop {
+        tokio::select! {
+            _ = arret.changed() => {
+                let _ = poignee
+                    .disconnect(Disconnect::ByApplication, "arrêt du simulateur".to_string(), "fr".to_string())
+                    .await;
+                break;
+            }
+            _ = &mut session => break,
+            () = couper.notified() => {
+                couper_brut(&coupeur);
+                break;
+            }
+            () = async {
+                match limite {
+                    Some(instant) => tokio::time::sleep_until(instant).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                couper_brut(&coupeur);
+                break;
+            }
+            Ok(()) = etat.changed() => {
+                limite = match *etat.borrow_and_update() {
+                    EtatConnexion::Ouverte => limite,
+                    EtatConnexion::Authentifiee => echeance(delai),
+                    EtatConnexion::Netconf => None,
+                };
+            }
         }
-        _ = &mut session => {}
     }
 }
 
@@ -1902,6 +1968,9 @@ struct Gestionnaire {
     ctx: Arc<Contexte>,
     arret: watch::Receiver<bool>,
     canaux: HashMap<ChannelId, Channel<Msg>>,
+    etat: watch::Sender<EtatConnexion>,
+    /// Signal de coupure brute de la connexion (effet `CouperConnexion`).
+    couper: Arc<Notify>,
 }
 
 impl Handler for Gestionnaire {
@@ -1915,6 +1984,7 @@ impl Handler for Gestionnaire {
         let accepte = utilisateur == self.ctx.utilisateur
             && self.ctx.mot_de_passe.as_deref() == Some(mot_de_passe);
         Ok(if accepte {
+            let _ = self.etat.send(EtatConnexion::Authentifiee);
             Auth::Accept
         } else {
             Auth::reject()
@@ -1939,6 +2009,7 @@ impl Handler for Gestionnaire {
         cle: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         Ok(if self.ctx.cle_autorisee(utilisateur, cle.public_key) {
+            let _ = self.etat.send(EtatConnexion::Authentifiee);
             Auth::Accept
         } else {
             Auth::reject()
@@ -1965,11 +2036,12 @@ impl Handler for Gestionnaire {
         match self.canaux.remove(&canal) {
             Some(ouvert) if nom == "netconf" => {
                 session.channel_success(canal)?;
+                let _ = self.etat.send(EtatConnexion::Netconf);
                 tokio::spawn(servir_session(
                     Arc::clone(&self.ctx),
                     ouvert,
-                    session.handle(),
                     self.arret.clone(),
+                    Arc::clone(&self.couper),
                 ));
             }
             _ => session.channel_failure(canal)?,
@@ -1997,21 +2069,48 @@ enum Evenement {
     Fin,
 }
 
-/// Attend des octets du client, ou la fin de la session (fermeture, `kill-session`, arrêt).
-async fn prochain(
-    canal: &mut Channel<Msg>,
-    tuer: &Notify,
-    arret: &mut watch::Receiver<bool>,
-) -> Evenement {
-    loop {
-        tokio::select! {
-            message = canal.wait() => match message {
-                Some(ChannelMsg::Data { data }) => return Evenement::Octets(data.to_vec()),
-                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => return Evenement::Fin,
-                Some(_) => {}
-            },
-            () = tuer.notified() => return Evenement::Fin,
-            _ = arret.changed() => return Evenement::Fin,
+/// Ce qu'une tâche de session tient pour lire le canal et en sortir (fermeture, `kill-session`, arrêt).
+struct Liaison<'a> {
+    canal: &'a mut Channel<Msg>,
+    tuer: &'a Notify,
+    arret: &'a mut watch::Receiver<bool>,
+    /// Octets reçus pendant une attente (délai injecté), à décoder ensuite.
+    recus: Vec<u8>,
+}
+
+impl Liaison<'_> {
+    /// Attend des octets du client, ou la fin de la session (fermeture, `kill-session`, arrêt).
+    async fn prochain(&mut self) -> Evenement {
+        loop {
+            tokio::select! {
+                message = self.canal.wait() => match message {
+                    Some(ChannelMsg::Data { data }) => return Evenement::Octets(data.to_vec()),
+                    Some(ChannelMsg::Eof | ChannelMsg::Close) | None => return Evenement::Fin,
+                    Some(_) => {}
+                },
+                () = self.tuer.notified() => return Evenement::Fin,
+                _ = self.arret.changed() => return Evenement::Fin,
+            }
+        }
+    }
+
+    /// Attend `duree`. Faux si la session se termine avant (fermeture du canal,
+    /// `kill-session`, arrêt du simulateur) : il ne faut alors rien répondre. Les octets
+    /// reçus entre-temps sont gardés dans `recus`.
+    async fn attendre(&mut self, duree: Duration) -> bool {
+        let fin = tokio::time::sleep(duree);
+        tokio::pin!(fin);
+        loop {
+            tokio::select! {
+                () = &mut fin => return true,
+                message = self.canal.wait() => match message {
+                    Some(ChannelMsg::Data { data }) => self.recus.extend_from_slice(&data),
+                    Some(ChannelMsg::Eof | ChannelMsg::Close) | None => return false,
+                    Some(_) => {}
+                },
+                () = self.tuer.notified() => return false,
+                _ = self.arret.changed() => return false,
+            }
         }
     }
 }
@@ -2020,8 +2119,8 @@ async fn prochain(
 async fn servir_session(
     ctx: Arc<Contexte>,
     mut canal: Channel<Msg>,
-    poignee: Handle,
     mut arret: watch::Receiver<bool>,
+    couper: Arc<Notify>,
 ) {
     let id = ctx.prochain_id.fetch_add(1, Ordering::Relaxed);
     let tuer = Arc::new(Notify::new());
@@ -2030,7 +2129,12 @@ async fn servir_session(
         ctx: Arc::clone(&ctx),
         id,
     };
-    let _ = dialoguer(&ctx, &mut canal, &poignee, id, &tuer, &mut arret).await;
+    let fin = dialoguer(&ctx, &mut canal, id, &tuer, &mut arret).await;
+    if fin == Some(Fin::Coupee) {
+        // Coupure brute : aucun message SSH (ni fin de canal) ne doit partir avant.
+        couper.notify_one();
+        return;
+    }
     let _ = canal.eof().await;
     let _ = canal.close().await;
 }
@@ -2040,27 +2144,41 @@ async fn servir_session(
 enum Suite {
     Continuer,
     Terminer,
+    /// Couper la connexion TCP sans message.
+    Couper,
+}
+
+/// Comment une session se termine.
+#[derive(PartialEq, Eq)]
+enum Fin {
+    Normale,
+    Coupee,
 }
 
 /// Échange des `<hello>` puis boucle des `<rpc>`. `None` : la session s'arrête avant d'avoir
-/// commencé (délai, `<hello>` invalide, trame invalide, canal fermé) ; `Some(())` : elle s'est
+/// commencé (délai, `<hello>` invalide, trame invalide, canal fermé) ; `Some(_)` : elle s'est
 /// terminée après l'échange.
 async fn dialoguer(
     ctx: &Contexte,
     canal: &mut Channel<Msg>,
-    poignee: &Handle,
     id: u32,
     tuer: &Notify,
     arret: &mut watch::Receiver<bool>,
-) -> Option<()> {
+) -> Option<Fin> {
     let mut decodeur = DecodeurTrames::nouveau(VersionBase::V1_0, ctx.taille_max);
     let hello = ctx.processeur.hello_serveur(id);
     if !ctx.envoyer(canal, id, VersionBase::V1_0, &hello).await {
         return None;
     }
+    let mut liaison = Liaison {
+        canal,
+        tuer,
+        arret,
+        recus: Vec::new(),
+    };
     let attente_hello = async {
         loop {
-            match prochain(canal, tuer, arret).await {
+            match liaison.prochain().await {
                 Evenement::Fin => return None,
                 Evenement::Octets(octets) => {
                     let mut messages = decodeur.pousser_brut(&octets, 1).ok()?;
@@ -2080,16 +2198,27 @@ async fn dialoguer(
     let mut en_attente = decodeur.pousser_brut(&[], usize::MAX).ok()?;
     loop {
         for (xml, brut) in std::mem::take(&mut en_attente) {
-            let suite = traiter_rpc(ctx, canal, poignee, id, version, xml, brut).await;
-            if suite == Suite::Terminer {
-                return Some(());
+            match traiter_rpc(ctx, &mut liaison, id, version, xml, brut).await {
+                Suite::Continuer => {}
+                Suite::Terminer => return Some(Fin::Normale),
+                Suite::Couper => return Some(Fin::Coupee),
             }
         }
-        match prochain(canal, tuer, arret).await {
-            Evenement::Fin => return Some(()),
+        if !liaison.recus.is_empty() {
+            let octets = std::mem::take(&mut liaison.recus);
+            match decodeur.pousser_brut(&octets, usize::MAX) {
+                Ok(messages) => {
+                    en_attente = messages;
+                    continue;
+                }
+                Err(_) => return Some(Fin::Normale),
+            }
+        }
+        match liaison.prochain().await {
+            Evenement::Fin => return Some(Fin::Normale),
             Evenement::Octets(octets) => match decodeur.pousser_brut(&octets, usize::MAX) {
                 Ok(messages) => en_attente = messages,
-                Err(_) => return Some(()),
+                Err(_) => return Some(Fin::Normale),
             },
         }
     }
@@ -2103,11 +2232,20 @@ fn nom_operation(xml: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Effet de panne à appliquer au message reçu, s'il y en a un.
+fn effet_du_message(ctx: &Contexte, xml: &str) -> Option<Effet> {
+    #[cfg(test)]
+    if let Some(effet) = verrou(&ctx.effet_test).take() {
+        return Some(effet);
+    }
+    let pannes = ctx.pannes.as_ref()?;
+    verrou(pannes).sur_message(&nom_operation(xml))
+}
+
 /// Traite un `<rpc>` : pannes, traitement, latence, réponse.
 async fn traiter_rpc(
     ctx: &Contexte,
-    canal: &mut Channel<Msg>,
-    poignee: &Handle,
+    liaison: &mut Liaison<'_>,
     id: u32,
     version: VersionBase,
     xml: String,
@@ -2116,24 +2254,19 @@ async fn traiter_rpc(
     ctx.journaliser(id, Sens::Recu, &xml, brut);
     let mut fermer_apres = false;
     let mut imposee = None;
-    if let Some(pannes) = &ctx.pannes {
-        let operation = nom_operation(&xml);
-        let effet = verrou(pannes).sur_message(&operation);
-        match effet {
-            Some(Effet::Muet) => return Suite::Continuer,
-            Some(Effet::CouperConnexion) => {
-                let _ = poignee
-                    .disconnect(Disconnect::ByApplication, String::new(), String::new())
-                    .await;
+    match effet_du_message(ctx, &xml) {
+        Some(Effet::Muet) => return Suite::Continuer,
+        Some(Effet::CouperConnexion) => return Suite::Couper,
+        Some(Effet::Delai(duree)) => {
+            if !liaison.attendre(duree).await {
                 return Suite::Terminer;
             }
-            Some(Effet::Delai(duree)) => tokio::time::sleep(duree).await,
-            Some(Effet::FermerApresReponse) => fermer_apres = true,
-            Some(Effet::ErreurRpc { tag, message }) => {
-                imposee = Some(erreur_protocole(tag, &message));
-            }
-            Some(Effet::RefuserConnexion) | None => {}
         }
+        Some(Effet::FermerApresReponse) => fermer_apres = true,
+        Some(Effet::ErreurRpc { tag, message }) => {
+            imposee = Some(erreur_protocole(tag, &message));
+        }
+        Some(Effet::RefuserConnexion) | None => {}
     }
     let reponse = match imposee {
         Some(erreur) => ctx.processeur.reponse_erreur(&xml, erreur),
@@ -2142,12 +2275,12 @@ async fn traiter_rpc(
     if let (Some(latence), Some(alea)) = (&ctx.latence, &ctx.alea) {
         let taille = reponse.xml.as_ref().map_or(0, String::len);
         let duree = latence.calculer(taille, &mut verrou(alea));
-        if !duree.is_zero() {
-            tokio::time::sleep(duree).await;
+        if !duree.is_zero() && !liaison.attendre(duree).await {
+            return Suite::Terminer;
         }
     }
     if let Some(texte) = &reponse.xml
-        && !ctx.envoyer(canal, id, version, texte).await
+        && !ctx.envoyer(liaison.canal, id, version, texte).await
     {
         return Suite::Terminer;
     }
@@ -3019,6 +3152,347 @@ mod tests {
         let resultat = handle.authenticate_password("u", "mauvais").await.unwrap();
         assert!(!resultat.success());
         assert!(debut.elapsed() < Duration::from_millis(600));
+        sim.arreter().await;
+    }
+
+    /// Client de test qui note comment la connexion s'est terminée.
+    #[derive(Clone, Default)]
+    struct Suivi {
+        ferme: Arc<std::sync::atomic::AtomicBool>,
+        disconnect_recu: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Suivi {
+        fn est_ferme(&self) -> bool {
+            self.ferme.load(Ordering::SeqCst)
+        }
+
+        async fn attendre_ferme(&self, limite: Duration) -> bool {
+            let fin = tokio::time::Instant::now() + limite;
+            while !self.est_ferme() {
+                if tokio::time::Instant::now() >= fin {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            true
+        }
+    }
+
+    impl client::Handler for Suivi {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            _cle: &russh::keys::PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+
+        async fn disconnected(
+            &mut self,
+            raison: client::DisconnectReason<Self::Error>,
+        ) -> Result<(), Self::Error> {
+            if matches!(raison, client::DisconnectReason::ReceivedDisconnect(_)) {
+                self.disconnect_recu.store(true, Ordering::SeqCst);
+            }
+            self.ferme.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn config_mdp(delai_hello: Duration) -> ConfigSimulateur {
+        let mut c = config();
+        c.authentification = Authentification::MotDePasse {
+            utilisateur: "u".to_string(),
+            mot_de_passe: "p-test-123".to_string(),
+        };
+        c.delai_hello = delai_hello;
+        c
+    }
+
+    async fn connecter_ssh(sim: &PoigneeSimulateur) -> (client::Handle<Suivi>, Suivi) {
+        let suivi = Suivi::default();
+        let handle = client::connect(
+            Arc::new(client::Config::default()),
+            sim.adresse(),
+            suivi.clone(),
+        )
+        .await
+        .unwrap();
+        (handle, suivi)
+    }
+
+    async fn authentifier(handle: &mut client::Handle<Suivi>) {
+        assert!(
+            handle
+                .authenticate_password("u", "p-test-123")
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+
+    /// Connexion complète : authentifiée, sous-système ouvert, `<hello>` échangés.
+    async fn session_netconf(
+        sim: &PoigneeSimulateur,
+    ) -> (client::Handle<Suivi>, Suivi, Channel<client::Msg>, Vec<u8>) {
+        let (mut handle, suivi) = connecter_ssh(sim).await;
+        authentifier(&mut handle).await;
+        let mut canal = handle.channel_open_session().await.unwrap();
+        canal.request_subsystem(true, "netconf").await.unwrap();
+        let mut tampon = Vec::new();
+        let hello = lire_message(&mut canal, &mut tampon).await;
+        assert!(hello.contains("<session-id>"));
+        let hello_client = format!(
+            "<hello xmlns=\"{BASE}\"><capabilities><capability>{CAP_10}</capability></capabilities></hello>"
+        );
+        canal
+            .data(encoder_trame(VersionBase::V1_0, &hello_client).as_slice())
+            .await
+            .unwrap();
+        (handle, suivi, canal, tampon)
+    }
+
+    async fn envoyer_rpc(canal: &mut Channel<client::Msg>, id: u32, corps: &str) {
+        let rpc = format!("<rpc xmlns=\"{BASE}\" message-id=\"{id}\">{corps}</rpc>");
+        canal
+            .data(encoder_trame(VersionBase::V1_0, &rpc).as_slice())
+            .await
+            .unwrap();
+    }
+
+    async fn attendre_sessions(sim: &PoigneeSimulateur, attendu: usize, limite: Duration) -> bool {
+        let fin = tokio::time::Instant::now() + limite;
+        while sim.sessions_ouvertes() != attendu {
+            if tokio::time::Instant::now() >= fin {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
+    }
+
+    fn imposer(sim: &PoigneeSimulateur, effet: Effet) {
+        *verrou(&sim.ctx.effet_test) = Some(effet);
+    }
+
+    const GET_CONFIG: &str = "<get-config><source><running/></source></get-config>";
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delai_interrompu_par_la_fermeture_du_canal() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+            .await
+            .unwrap();
+        let (_handle, _suivi, mut canal, _tampon) = session_netconf(&sim).await;
+        imposer(&sim, Effet::Delai(Duration::from_secs(120)));
+        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        assert!(attendre_sessions(&sim, 1, Duration::from_secs(5)).await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        canal.eof().await.unwrap();
+        canal.close().await.unwrap();
+        assert!(
+            attendre_sessions(&sim, 0, Duration::from_secs(5)).await,
+            "la session reste bloquée dans le délai"
+        );
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delai_interrompu_par_kill_session() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+            .await
+            .unwrap();
+        let (_h1, _s1, mut canal1, _t1) = session_netconf(&sim).await;
+        imposer(&sim, Effet::Delai(Duration::from_secs(120)));
+        envoyer_rpc(&mut canal1, 1, GET_CONFIG).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (_h2, _s2, mut canal2, mut tampon2) = session_netconf(&sim).await;
+        assert_eq!(sim.sessions_ouvertes(), 2);
+        envoyer_rpc(
+            &mut canal2,
+            2,
+            "<kill-session><session-id>1</session-id></kill-session>",
+        )
+        .await;
+        let reponse = lire_message(&mut canal2, &mut tampon2).await;
+        assert!(reponse.contains("<ok"), "{reponse}");
+        assert!(
+            attendre_sessions(&sim, 1, Duration::from_secs(5)).await,
+            "la session tuée reste bloquée dans le délai"
+        );
+        // Aucune réponse n'est envoyée à la session tuée.
+        let mut recu = false;
+        while let Ok(Some(message)) =
+            tokio::time::timeout(Duration::from_millis(300), canal1.wait()).await
+        {
+            if matches!(message, ChannelMsg::Data { .. }) {
+                recu = true;
+            }
+        }
+        assert!(!recu, "réponse reçue après kill-session");
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delai_interrompu_par_l_arret_sans_reponse() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+            .await
+            .unwrap();
+        let (_handle, _suivi, mut canal, _tampon) = session_netconf(&sim).await;
+        imposer(&sim, Effet::Delai(Duration::from_secs(120)));
+        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let sim_ctx = Arc::clone(&sim.ctx);
+        let debut = Instant::now();
+        sim.arreter().await;
+        assert!(debut.elapsed() < Duration::from_millis(1500));
+        assert!(
+            attendre_sessions_ctx(&sim_ctx, Duration::from_secs(2)).await,
+            "la tâche de session ne se termine pas à l'arrêt"
+        );
+        let mut recu = false;
+        while let Ok(Some(message)) =
+            tokio::time::timeout(Duration::from_millis(300), canal.wait()).await
+        {
+            if matches!(message, ChannelMsg::Data { .. }) {
+                recu = true;
+            }
+        }
+        assert!(!recu, "réponse reçue après l'arrêt");
+    }
+
+    async fn attendre_sessions_ctx(ctx: &Contexte, limite: Duration) -> bool {
+        let fin = tokio::time::Instant::now() + limite;
+        while !verrou(&ctx.sessions).is_empty() {
+            if tokio::time::Instant::now() >= fin {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delai_garde_les_messages_recus_pendant_l_attente() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+            .await
+            .unwrap();
+        let (_handle, _suivi, mut canal, mut tampon) = session_netconf(&sim).await;
+        imposer(&sim, Effet::Delai(Duration::from_millis(400)));
+        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        envoyer_rpc(&mut canal, 2, GET_CONFIG).await;
+        let premiere = lire_message(&mut canal, &mut tampon).await;
+        let seconde = lire_message(&mut canal, &mut tampon).await;
+        assert!(premiere.contains("message-id=\"1\""), "{premiere}");
+        assert!(seconde.contains("message-id=\"2\""), "{seconde}");
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delai_court_termine_normalement() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+            .await
+            .unwrap();
+        let (_handle, _suivi, mut canal, mut tampon) = session_netconf(&sim).await;
+        imposer(&sim, Effet::Delai(Duration::from_millis(300)));
+        let debut = Instant::now();
+        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        let reponse = lire_message(&mut canal, &mut tampon).await;
+        assert!(reponse.contains("<data"), "{reponse}");
+        assert!(debut.elapsed() >= Duration::from_millis(250));
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connexion_sans_authentification_fermee_apres_delai_hello() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_millis(400)))
+            .await
+            .unwrap();
+        let (_handle, suivi) = connecter_ssh(&sim).await;
+        assert!(!suivi.est_ferme());
+        assert!(
+            suivi.attendre_ferme(Duration::from_secs(5)).await,
+            "connexion inactive jamais fermée"
+        );
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connexion_authentifiee_sans_netconf_fermee_apres_delai_hello() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_millis(500)))
+            .await
+            .unwrap();
+        let (mut handle, suivi) = connecter_ssh(&sim).await;
+        authentifier(&mut handle).await;
+        assert!(!suivi.est_ferme());
+        assert!(
+            suivi.attendre_ferme(Duration::from_secs(5)).await,
+            "connexion authentifiée inactive jamais fermée"
+        );
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn le_delai_compte_a_partir_de_l_authentification() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_millis(1500)))
+            .await
+            .unwrap();
+        let (mut handle, suivi) = connecter_ssh(&sim).await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        authentifier(&mut handle).await;
+        // 2,0 s depuis la connexion mais 1,0 s seulement depuis l'authentification.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert!(
+            !suivi.est_ferme(),
+            "fermée avant la fin du délai compté depuis l'authentification"
+        );
+        assert!(suivi.attendre_ferme(Duration::from_secs(5)).await);
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connexion_avec_netconf_n_est_pas_fermee_par_le_delai() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_millis(400)))
+            .await
+            .unwrap();
+        let (_handle, suivi, mut canal, mut tampon) = session_netconf(&sim).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(!suivi.est_ferme());
+        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        let reponse = lire_message(&mut canal, &mut tampon).await;
+        assert!(reponse.contains("<data"), "{reponse}");
+        sim.arreter().await;
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn couper_connexion_ferme_la_socket_sans_message_ssh() {
+        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+            .await
+            .unwrap();
+        let (_handle, suivi, mut canal, _tampon) = session_netconf(&sim).await;
+        imposer(&sim, Effet::CouperConnexion);
+        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        assert!(
+            suivi.attendre_ferme(Duration::from_secs(5)).await,
+            "connexion non coupée"
+        );
+        assert!(
+            !suivi.disconnect_recu.load(Ordering::SeqCst),
+            "un message SSH de déconnexion a été envoyé"
+        );
+        assert!(attendre_sessions(&sim, 0, Duration::from_secs(5)).await);
         sim.arreter().await;
     }
 }
