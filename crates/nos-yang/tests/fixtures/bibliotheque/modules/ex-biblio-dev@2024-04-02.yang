@@ -1,0 +1,15 @@
+module ex-biblio-dev {
+  yang-version 1.1;
+  namespace "urn:ex:biblio-dev";
+  prefix ebd;
+
+  import ex-biblio {
+    prefix eb;
+  }
+
+  revision 2024-04-02;
+
+  deviation "/eb:racine/eb:supprime" {
+    deviate not-supported;
+  }
+}

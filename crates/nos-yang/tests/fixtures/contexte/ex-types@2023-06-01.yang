@@ -1,0 +1,54 @@
+module ex-types {
+  yang-version 1;
+  namespace "urn:exemple:types";
+  prefix et;
+
+  organization "Modules d'exemple inventés pour les tests de nos-yang";
+  description "Types et identités de test, révision ancienne (contenu inventé).";
+
+  revision 2023-06-01 {
+    description "Première révision, sans l'identité ethernet-rapide.";
+  }
+
+  typedef nom-court {
+    type string {
+      length "1..64";
+      pattern '[a-zA-Z][a-zA-Z0-9_-]*';
+    }
+  }
+
+  typedef pourcentage {
+    type uint8 {
+      range "0..100";
+    }
+  }
+
+  typedef debit {
+    type decimal64 {
+      fraction-digits 2;
+      range "0..10000";
+    }
+  }
+
+  typedef etat-admin {
+    type enumeration {
+      enum active {
+        value 1;
+      }
+      enum inactive {
+        value 2;
+      }
+    }
+    default active;
+  }
+
+  identity type-interface;
+
+  identity ethernet {
+    base type-interface;
+  }
+
+  identity boucle {
+    base type-interface;
+  }
+}

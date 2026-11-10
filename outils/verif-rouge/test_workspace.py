@@ -229,4 +229,6 @@ def test_pas_d_allow_ni_unsafe_dans_les_sources():
             texte = f.read_text(encoding="utf-8")
             assert "#![allow" not in texte, f
             if c != "nos-yang":  # unsafe n'est permis que dans les liaisons libyang
-                assert not re.search(r"\bunsafe\b", texte), f
+                # le mot dans un commentaire (`//`, `//!`, `///`) n'est pas du code unsafe
+                code = "\n".join(ligne.split("//", 1)[0] for ligne in texte.splitlines())
+                assert not re.search(r"\bunsafe\b", code), f

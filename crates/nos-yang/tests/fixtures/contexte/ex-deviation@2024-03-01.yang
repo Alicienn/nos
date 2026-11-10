@@ -1,0 +1,29 @@
+module ex-deviation {
+  yang-version 1.1;
+  namespace "urn:exemple:deviation";
+  prefix dev;
+
+  import ex-reseau {
+    prefix res;
+    revision-date 2024-02-01;
+  }
+
+  description "Déviations du modèle réseau de test (contenu inventé).";
+
+  revision 2024-03-01 {
+    description "Révision de test.";
+  }
+
+  deviation "/res:reseau/res:interface/res:poids" {
+    deviate not-supported;
+  }
+
+  deviation "/res:reseau/res:interface/res:mtu" {
+    deviate replace {
+      type uint16 {
+        range "68..1500";
+      }
+      default 1400;
+    }
+  }
+}

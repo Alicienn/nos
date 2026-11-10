@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- document de test : memes donnees que complet-compact.xml, ecrites en vrac -->
+<?instruction-de-test sans effet?>
+<x:racine xmlns:x="urn:nos:test:donnees" xmlns:a="urn:nos:test:aug">
+  <x:ports-libres>443</x:ports-libres>
+  <x:serveurs>ntp2</x:serveurs>
+  <!-- les frères d'une liste de feuilles peuvent s'intercaler -->
+  <x:ports-libres>8080</x:ports-libres>
+  <x:regle>
+    <x:action>accepter</x:action>
+    <x:commentaire>a &amp; b</x:commentaire>
+    <x:seq>+30</x:seq>
+  </x:regle>
+  <x:port>
+    <x:cible xmlns:m="urn:nos:test:donnees" xmlns:n="urn:nos:test:aug">/m:racine/m:interface[m:nom='ge0']/n:cout</x:cible>
+    <?autre-instruction ?>
+    <x:principal>ge0</x:principal>
+    <x:id>10</x:id>
+  </x:port>
+  <x:interface>
+    <x:vlans>100</x:vlans>
+    <x:vitesse>auto</x:vitesse>
+    <x:vlans>9</x:vlans>
+    <x:nom>ge1</x:nom>
+  </x:interface>
+  <x:voisin>
+    <x:poids>5</x:poids>
+    <x:vrf>rouge</x:vrf>
+    <x:adresse>10.0.0.1</x:adresse>
+  </x:voisin>
+  <x:serveurs>ntp1</x:serveurs>
+  <x:regle><x:seq>10</x:seq><x:action>refuser</x:action></x:regle>
+  <x:nom-hote>routeur1</x:nom-hote>
+  <x:interface>
+    <x:mtu>+9000</x:mtu>
+    <x:etiquettes>z</x:etiquettes>
+    <x:description>lien amont</x:description>
+    <a:cout>7</a:cout>
+    <x:groupes>g2</x:groupes>
+    <x:vlan>10</x:vlan>
+    <x:groupes>g1</x:groupes>
+    <x:etiquettes>y</x:etiquettes>
+    <x:surveillance />
+    <x:cle-publique>AAEC</x:cle-publique>
+    <x:boucle-locale></x:boucle-locale>
+    <x:drapeaux>c a</x:drapeaux>
+    <x:poids>1.50</x:poids>
+    <x:vitesse>+1000</x:vitesse>
+    <x:genre xmlns:q="urn:nos:test:aug">q:rapide</x:genre>
+    <x:etat>inactive</x:etat>
+    <x:nom>ge0</x:nom>
+  </x:interface>
+  <x:actif>true</x:actif>
+  <x:voisin><x:vrf>bleu</x:vrf><x:adresse>10.0.0.9</x:adresse></x:voisin>
+  <x:port><x:id>100</x:id></x:port>
+  <x:regle><x:seq>20</x:seq><x:action>accepter</x:action></x:regle>
+  <x:port><x:id>9</x:id></x:port>
+  <x:note>coeur de reseau</x:note>
+  <x:ports-libres>80</x:ports-libres>
+</x:racine>
