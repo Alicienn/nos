@@ -155,8 +155,9 @@ impl Valeur {
     /// Vérifie que la valeur est valide pour la feuille `noeud` **et** sous sa forme canonique :
     /// `noeud.canoniser(&self.canonique())` doit réussir, rendre le même texte et la même variante.
     ///
-    /// Erreurs : `ValeurInvalide` (type, plage, longueur, motif... ; ou variante qui ne correspond
-    /// pas au type effectif de la valeur canonisée).
+    /// Erreurs : `ValeurInvalide` (type, plage, longueur, motif... ; variante qui ne correspond
+    /// pas au type effectif de la valeur canonisée ; `InstanceIdentifier` dont une valeur de clé mêle
+    /// `'` et `"`, refus propre à `nos-data` car non représentable en XML).
     ///
     /// ```no_run
     /// use nos_data::valeur::Valeur;
