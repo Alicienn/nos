@@ -53,6 +53,35 @@
 //! `Deplace` éventuel de l'entrée elle-même. Les changements d'un nœud (le nœud, puis ses
 //! descendants) précèdent ceux de son frère suivant.
 //!
+//! # Choix des entrées qui ne bougent pas (départage, obligatoire)
+//!
+//! Dans une liste (ou liste de feuilles) `ordered-by user`, les entrées présentes dans A et dans B
+//! forment deux suites ; une plus longue sous-suite commune (PLSC) donne les entrées qui **ne**
+//! sont **pas** déplacées, toutes les autres entrées communes sont `Deplace` (I10). Quand plusieurs
+//! PLSC ont la même longueur, on garde celle dont l'**ensemble d'entrées**, trié dans l'ordre de
+//! `Valeur` (clé par clé pour une liste à plusieurs clés), est le plus petit lexicographiquement
+//! (on compare les deux suites triées terme à terme). Cette règle ne dépend pas du sens (A vers B ou
+//! B vers A), donc `diff(a, b).inverse() == diff(b, a)` tient (I9).
+//!
+//! Exemple : A = [1, 2, 3, 4], B = [4, 3, 2, 1]. La PLSC est de longueur 1 ; les ensembles possibles
+//! sont {1}, {2}, {3}, {4} ; le plus petit est {1}. L'entrée 1 reste en place ; **trois** `Deplace` :
+//!
+//! | Chemin | `avant` (dans A) | `apres` (dans B) |
+//! |---|---|---|
+//! | `…/regle[id='4']` | `Dernier` | `Avant([id='3'])` |
+//! | `…/regle[id='3']` | `Avant([id='4'])` | `Avant([id='2'])` |
+//! | `…/regle[id='2']` | `Avant([id='3'])` | `Avant([id='1'])` |
+//!
+//! (dans l'ordre de B : 4, 3, 2). L'édition correspondante émet 2, 3, 4 (ordre inverse de B) :
+//! 2 avant 1 donne [2, 1, 3, 4], 3 avant 2 donne [3, 2, 1, 4], 4 avant 3 donne [4, 3, 2, 1].
+//!
+//! # Normalisation préalable (M4, M5)
+//!
+//! `diff` traite un nœud marqué « défaut » comme un nœud ordinaire. Avant de comparer deux
+//! configurations dont l'une peut contenir des défauts (configuration lue sur un équipement),
+//! normaliser les deux avec `defauts::forme_reduite`, sans quoi des différences artificielles
+//! apparaissent.
+//!
 //! # Exemple chiffré
 //!
 //! Voir la proposition de contrat `WP102-contrat-nos-data.md`, §« diff : ordre et édition produite ».
@@ -260,7 +289,8 @@ impl Difference {
         unimplemented!()
     }
 
-    /// Chemins des changements, triés (ordre de `CheminDonnees`), sans doublon.
+    /// Chemins des changements, triés, sans doublon. Le tri est l'ordre `Ord` de `CheminDonnees`, donc
+    /// **textuel** sur les valeurs de clés (`[id='10']` avant `[id='9']`).
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { let _c = d.chemins_touches(); }
@@ -275,7 +305,7 @@ impl Difference {
     /// ancêtres (sans opération) et les clés des entrées de liste du chemin — rien d'autre.
     ///
     /// - `Supprime` : le nœud (une entrée de liste n'a que ses clés comme enfants) avec
-    ///   `operation = Some(Suppression)` ou `Some(Retrait)` selon `suppression` ; une feuille a
+    ///   `operation = Some(Effacement)` ou `Some(Retrait)` selon `suppression` ; une feuille a
     ///   `valeur: None` ; une entrée de liste de feuilles a sa `valeur`.
     /// - `Cree` : le contenu complet (ordre I5), sans opération (fusion).
     /// - `ValeurModifiee` : la feuille avec la nouvelle valeur, sans opération.
@@ -283,15 +313,21 @@ impl Difference {
     /// - Dans une liste `ordered-by user`, chaque entrée créée ou déplacée porte `insertion`
     ///   `Avant(clé ou valeur de l'entrée qui la suit dans B)` ou `Dernier`.
     ///
-    /// **Ordre des enfants** d'un même nœud de l'édition : d'abord les enfants supprimés (ordre de
-    /// `changements()`) — pour que la suppression d'un cas précède la création d'un autre cas ; puis
-    /// les autres dans l'ordre de leur premier changement dans `changements()`, sauf pour les entrées
-    /// d'une même liste `ordered-by user` : celles qui ne sont ni créées ni déplacées (elles ne
-    /// portent que des changements internes) d'abord, puis les entrées créées ou déplacées dans
-    /// l'ordre **inverse** de B, c'est-à-dire en respectant la contrainte « une entrée est émise
-    /// après l'entrée créée ou déplacée qui la suit dans B » ; à contraintes égales, l'entrée la
-    /// plus tardive dans `changements()` d'abord. Chaque entrée est ainsi placée devant une entrée
-    /// déjà à sa place finale (RFC 7950 §7.8.6 : traitement un par un, dans l'ordre des éléments).
+    /// **Ordre des enfants** d'un même nœud de l'édition : l'ordre du schéma, clés en premier (I5),
+    /// comme dans un arbre ; les entrées d'une liste `ordered-by system` par clés croissantes. Deux
+    /// règles particulières :
+    ///
+    /// - parmi les frères qui appartiennent au **même `choice`** (même `NoeudSchema::choix_parent`),
+    ///   les nœuds supprimés viennent d'abord (la suppression de l'ancien cas précède la création du
+    ///   nouveau, sinon le `delete` échouerait en `data-missing`), chacun groupe gardant l'ordre du
+    ///   schéma ; hors de ce cas, aucune suppression n'est avancée ;
+    /// - pour les entrées d'une même liste `ordered-by user` : d'abord les entrées qui ne sont ni
+    ///   créées ni déplacées (supprimées ou n'ayant que des changements internes), dans l'ordre de
+    ///   `changements()` ; puis les entrées créées ou déplacées dans l'ordre **inverse** de B,
+    ///   c'est-à-dire en respectant la contrainte « une entrée est émise après l'entrée créée ou
+    ///   déplacée qui la suit dans B » ; à contraintes égales, l'entrée la plus tardive dans
+    ///   `changements()` d'abord. Chaque entrée est ainsi placée devant une entrée déjà à sa place
+    ///   finale (RFC 7950 §7.8.6 : traitement un par un, dans l'ordre des éléments).
     ///
     /// Une différence vide donne une édition vide. Complexité O(taille de la différence × profondeur).
     ///

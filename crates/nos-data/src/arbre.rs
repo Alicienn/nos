@@ -392,7 +392,8 @@ impl ArbreDonnees {
     }
 
     /// Nombre de nœuds : chaque conteneur, entrée de liste, feuille (clés comprises) et entrée de
-    /// liste de feuilles compte pour 1. Les nœuds marqués « défaut » comptent. O(1) ou O(n).
+    /// liste de feuilles compte pour 1. Les nœuds marqués « défaut » comptent. **O(1)** (l'arbre tient le
+    /// compte).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::arbre::ArbreDonnees) { let _n = a.taille(); }
