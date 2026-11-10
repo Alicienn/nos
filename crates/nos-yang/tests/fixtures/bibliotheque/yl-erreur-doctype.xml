@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE yang-library [
+  <!ENTITY nomdupe "entite-developpee-boum">
+]>
+<yang-library xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
+  <module-set>
+    <name>commun</name>
+    <module>
+      <name>&nomdupe;</name>
+      <revision>2024-04-01</revision>
+      <namespace>urn:ex:biblio</namespace>
+    </module>
+  </module-set>
+  <schema>
+    <name>sch</name>
+    <module-set>commun</module-set>
+  </schema>
+  <datastore>
+    <name xmlns:ds="urn:ietf:params:xml:ns:yang:ietf-datastores">ds:running</name>
+    <schema>sch</schema>
+  </datastore>
+  <content-id>c-007</content-id>
+</yang-library>

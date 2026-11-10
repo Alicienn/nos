@@ -128,6 +128,22 @@ jobs:
           path: bench/resultats/local
           if-no-files-found: ignore
 
+  attente-machine:
+    # Tests en attente d'une machine adaptée (outils/verif-rouge/tests_attente_machine.txt, CATALOGUE §6 point 40) :
+    # retirés de la série de chaque fusion, lancés ici sur un Linux natif (pas de WSL2 en réseau miroir).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Outils (versions fixes)
+        run: cargo install --locked cargo-nextest --version 0.9.97
+      - name: Tests en attente de machine
+        run: cargo nextest run -p nos-testkit --test sim_flotte -E 'test(=flotte_mille)'
+
   banc:
     # Exécuteur avec Docker, containerlab et les images du banc (actions humaines).
     # Les identifiants du banc ne passent que par le `env:` des deux étapes avec-banc.sh ; les scripts du banc ne les affichent jamais.

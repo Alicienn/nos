@@ -1,0 +1,32 @@
+<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="101">
+  <data>
+    <yang-library xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
+      <module-set>
+        <name>a</name>
+        <module>
+          <name>ex-version-a</name>
+          <revision>2024-03-03</revision>
+          <namespace>urn:ex:version-a</namespace>
+        </module>
+      </module-set>
+      <schema>
+        <name>sch</name>
+        <module-set>a</module-set>
+      </schema>
+      <datastore>
+        <name xmlns:ds="urn:ietf:params:xml:ns:yang:ietf-datastores">ds:running</name>
+        <schema>sch</schema>
+      </datastore>
+      <content-id>c-A</content-id>
+    </yang-library>
+    <modules-state xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
+      <module-set-id>m-B</module-set-id>
+      <module>
+        <name>ex-version-b</name>
+        <revision>2024-03-04</revision>
+        <namespace>urn:ex:version-b</namespace>
+        <conformance-type>implement</conformance-type>
+      </module>
+    </modules-state>
+  </data>
+</rpc-reply>

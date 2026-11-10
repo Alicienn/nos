@@ -1,0 +1,11 @@
+# Tests en attente d'une machine adaptée (CATALOGUE §6 point 40).
+#
+# Format : <fichier de test Rust>::<nom exact du test>   # raison
+#
+# Ces tests ne sont NI modifiés NI désactivés : ils restent dans leur fichier, rouges sur la machine de
+# développement, et sont listés ici et dans agentwork/state/ORCHESTRATION.md. Comme les tests `banc_*`, ils sont
+# retirés de la série lancée à chaque paquet (tests_complets.sh) et lancés exprès, sur une machine Linux qui
+# convient, par la tâche de nuit de la CI (.github/workflows/nuit.yml, tâche `attente-machine`) et à la main :
+#   cargo nextest run -p nos-testkit --test sim_flotte -E 'test(=flotte_mille)'
+#
+crates/nos-testkit/tests/sim_flotte.rs::flotte_mille   # WSL2 en réseau miroir : ~10 ms par bind(), 1000 simulateurs > 10 s
