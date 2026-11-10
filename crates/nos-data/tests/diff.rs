@@ -782,6 +782,7 @@ fn d19_appliquer() {
         let mut c = a.clone();
         appliquer(&mut c, &d).attendu();
         egal(&c, &b);
+        assert_eq!(c, b);
     }
 }
 
@@ -827,6 +828,8 @@ fn d20_appliquer_conflit() {
     // Le nœud à supprimer existe mais son contenu diffère.
     let mut c = arb(&[(mtu_de("a"), "1400"), (mtu_de("b"), "1")]);
     conflit(&mut c, &d, &i("b"));
+    assert_eq!(c.taille(), 7);
+    assert!(c.obtenir(&p(&i("b"))).is_some());
 }
 
 fn edition_d17(suppression: Suppression) -> Vec<NoeudEdition> {

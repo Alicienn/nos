@@ -951,7 +951,8 @@ proptest! {
         q01(&a, &b)?;
         let (a, b) = c.libre();
         q01(&a, &b)?;
-    }
+            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+}
 
     // exigence: BRIEF-TEST-2, BRIEF-SIG-1
     #[test]
@@ -960,7 +961,8 @@ proptest! {
         q02(&a, &b, remove)?;
         let (a, b) = c.libre();
         q02(&a, &b, remove)?;
-    }
+            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+}
 
     // exigence: BRIEF-TEST-2
     #[test]
@@ -969,7 +971,8 @@ proptest! {
         q03(&a, &b)?;
         let (a, b) = c.libre();
         q03(&a, &b)?;
-    }
+            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+}
 
     // exigence: BRIEF-TEST-2
     #[test]
@@ -978,7 +981,8 @@ proptest! {
         q04(&a, &b)?;
         let (a, b) = c.libre();
         q04(&a, &b)?;
-    }
+            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+}
 }
 
 proptest! {
@@ -988,7 +992,8 @@ proptest! {
     #[test]
     fn prop_deterministe(c in cas()) {
         q05(&c)?;
-    }
+            prop_assert!(c.ops1.len() <= 8 && c.ops2.len() <= 8);
+}
 
     // exigence: BRIEF-TEST-2, RFC7950-7.8.6-MUST-1
     #[test]
@@ -997,7 +1002,8 @@ proptest! {
         q06(&a, &b)?;
         let (a, b) = c.libre();
         q06(&a, &b)?;
-    }
+            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+}
 
     // exigence: BRIEF-TEST-2
     #[test]
@@ -1006,7 +1012,8 @@ proptest! {
         q07(&a, &b)?;
         let (a, b) = c.libre();
         q07(&a, &b)?;
-    }
+            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+}
 
     // exigence: BRIEF-TEST-2, BRIEF-SIG-1
     #[test]
@@ -1015,7 +1022,8 @@ proptest! {
         q08(&a, &b)?;
         let (a, b) = c.libre();
         q08(&a, &b)?;
-    }
+            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+}
 
     // exigence: BRIEF-TEST-2
     #[test]
@@ -1026,7 +1034,8 @@ proptest! {
     ) {
         q09(&c.proche().0, &items, remplacement)?;
         q09(&c.libre().1, &items, remplacement)?;
-    }
+            prop_assert!(c.ops1.len() <= 8 && c.ops2.len() <= 8);
+}
 
     // exigence: BRIEF-TEST-2, BRIEF-TEST-3
     #[test]
@@ -1038,7 +1047,8 @@ proptest! {
     ) {
         q10(&c.proche().0, &items, pos, genre)?;
         q10(&c.libre().1, &items, pos, genre)?;
-    }
+            prop_assert!(c.ops1.len() <= 8 && c.ops2.len() <= 8);
+}
 
     // exigence: BRIEF-TEST-2
     #[test]
@@ -1047,5 +1057,6 @@ proptest! {
         q11(&a, &b, &x)?;
         let [a, b, x] = c.trio_libre();
         q11(&a, &b, &x)?;
-    }
+            prop_assert!(c.ops1.len() <= 8 && c.ops2.len() <= 8);
+}
 }

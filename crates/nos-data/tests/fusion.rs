@@ -359,6 +359,8 @@ fn f05_remplacement_cree() {
     texte(&mut attendu, &mtu_de("a"), "1400");
     texte(&mut attendu, &mtu_de("c"), "2000");
     egal(&a, &attendu);
+    assert_eq!(a, attendu);
+    assert_eq!(valeur_de(&a, &mtu_de("c")), u16v(2000));
 }
 
 // exigence: RFC7950-8.3.2-MUST-1
@@ -397,6 +399,8 @@ fn f07_creation_ok() {
     texte(&mut attendu, &mtu_de("a"), "1400");
     texte(&mut attendu, &mtu_de("c"), "2000");
     egal(&a, &attendu);
+    assert_eq!(a, attendu);
+    assert_eq!(valeur_de(&a, &mtu_de("c")), u16v(2000));
 }
 
 // exigence: BRIEF-TEST-3
