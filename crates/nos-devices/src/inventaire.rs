@@ -1,0 +1,1 @@
+//! Inventaire des équipements.

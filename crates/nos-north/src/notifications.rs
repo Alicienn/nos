@@ -1,0 +1,1 @@
+//! Notifications envoyées aux clients.

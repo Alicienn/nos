@@ -1,0 +1,32 @@
+[package]
+name = "nos-data"
+description = "Arbre de données, chemins, fusion, diff, validation, XPath, codecs XML et JSON"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-yang = { path = "../nos-yang" }
+quick-xml.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tracing-subscriber.workspace = true
+nos-testkit = { path = "../nos-testkit" }
+criterion.workspace = true
+
+[[bench]]
+name = "diff"
+harness = false
+
+[[bench]]
+name = "codec"
+harness = false

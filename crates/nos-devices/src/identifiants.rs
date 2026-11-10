@@ -1,0 +1,1 @@
+//! Identifiants chiffrés des équipements.

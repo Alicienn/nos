@@ -1,0 +1,32 @@
+[package]
+name = "nos-connect"
+description = "Connexion aux équipements : NETCONF sur SSH, gNMI, OpenConfig, profils, notifications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-yang = { path = "../nos-yang" }
+nos-data = { path = "../nos-data" }
+russh.workspace = true
+quick-xml.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+prost.workspace = true
+serde.workspace = true
+yaml_serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+tonic-build.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tracing-subscriber.workspace = true
+nos-testkit = { path = "../nos-testkit" }

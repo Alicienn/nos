@@ -1,0 +1,37 @@
+[package]
+name = "nos-server"
+description = "Serveur NOS : assemblage des modules, configuration, observabilité, cluster, mise à jour"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-yang = { path = "../nos-yang" }
+nos-data = { path = "../nos-data" }
+nos-store = { path = "../nos-store" }
+nos-txn = { path = "../nos-txn" }
+nos-devices = { path = "../nos-devices" }
+nos-connect = { path = "../nos-connect" }
+nos-services = { path = "../nos-services" }
+nos-north = { path = "../nos-north" }
+nos-compat = { path = "../nos-compat" }
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+opentelemetry.workspace = true
+opentelemetry-otlp.workspace = true
+tracing-opentelemetry.workspace = true
+prometheus.workspace = true
+openraft.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tracing-subscriber.workspace = true
+nos-testkit = { path = "../nos-testkit" }
+rcgen.workspace = true

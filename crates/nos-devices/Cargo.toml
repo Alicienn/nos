@@ -1,0 +1,31 @@
+[package]
+name = "nos-devices"
+description = "Inventaire, identifiants chiffrés, synchronisation, détection d'écarts, alarmes, flotte"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-yang = { path = "../nos-yang" }
+nos-data = { path = "../nos-data" }
+nos-store = { path = "../nos-store" }
+nos-connect = { path = "../nos-connect" }
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+aes-gcm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tracing-subscriber.workspace = true
+nos-testkit = { path = "../nos-testkit" }
+criterion.workspace = true
+
+[[bench]]
+name = "ecarts"
+harness = false

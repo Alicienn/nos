@@ -1,0 +1,1 @@
+//! Flotte d'équipements simulés.

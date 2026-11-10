@@ -1,0 +1,1 @@
+//! Profils déclaratifs des constructeurs.

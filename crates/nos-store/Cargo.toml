@@ -1,0 +1,43 @@
+[package]
+name = "nos-store"
+description = "Stockage transactionnel (redb), historique, empreintes, audit, export Git, réplication Raft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Banc de mesure de J2 : RocksDB comme moteur de comparaison.
+rocksdb = ["dep:rocksdb"]
+
+[dependencies]
+nos-yang = { path = "../nos-yang" }
+nos-data = { path = "../nos-data" }
+redb.workspace = true
+openraft.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+gix.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+prost.workspace = true
+rocksdb = { workspace = true, optional = true }
+
+[build-dependencies]
+tonic-build.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tracing-subscriber.workspace = true
+nos-testkit = { path = "../nos-testkit" }
+criterion.workspace = true
+
+[[bench]]
+name = "stockage"
+harness = false

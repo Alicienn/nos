@@ -1,0 +1,14 @@
+# Profil par défaut : exclut les binaires de test dont le nom commence par banc_ (tests/banc_*.rs), qui ont besoin
+# du banc. Jamais de #[ignore] pour cela (CATALOGUE §1.4).
+#
+# Équivalent de « not binary(/^banc_/) ». nextest refuse un filtre de binaire qui ne correspond à aucun binaire
+# connu (erreur « operator didn't match any binary names ») ; tant qu'aucun fichier banc_*.rs n'existe, le filtre
+# serait donc rejeté. On y ajoute le binaire de mesure criterion de nos-store (nos-store::bench/stockage), qui
+# n'est jamais un binaire de test, ce qui rend le filtre valide. outils/verif-rouge/test_rouge.py
+# (test_profils_nextest_banc) vérifie le comportement.
+[profile.default]
+default-filter = 'not binary_id(/::banc_[^:]*$|^nos-store::bench\/stockage$/)'
+
+# Profil banc : lance tout, y compris les tests du banc.
+[profile.banc]
+default-filter = "all()"

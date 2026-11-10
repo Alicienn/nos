@@ -1,0 +1,102 @@
+[package]
+name = "nos-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+nos-yang = { path = "../crates/nos-yang" }
+nos-data = { path = "../crates/nos-data" }
+nos-store = { path = "../crates/nos-store" }
+nos-txn = { path = "../crates/nos-txn" }
+nos-devices = { path = "../crates/nos-devices" }
+nos-connect = { path = "../crates/nos-connect" }
+nos-services = { path = "../crates/nos-services" }
+nos-north = { path = "../crates/nos-north" }
+nos-compat = { path = "../crates/nos-compat" }
+nos-server = { path = "../crates/nos-server" }
+
+# Reste hors du workspace racine.
+[workspace]
+
+[[bin]]
+name = "fuzz_xml"
+path = "fuzz_targets/fuzz_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_yang"
+path = "fuzz_targets/fuzz_yang.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_netconf_trame"
+path = "fuzz_targets/fuzz_netconf_trame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_netconf_serveur"
+path = "fuzz_targets/fuzz_netconf_serveur.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xpath"
+path = "fuzz_targets/fuzz_xpath.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_template"
+path = "fuzz_targets/fuzz_template.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_json"
+path = "fuzz_targets/fuzz_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_restconf_uri"
+path = "fuzz_targets/fuzz_restconf_uri.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_cli"
+path = "fuzz_targets/fuzz_cli.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_gnmi"
+path = "fuzz_targets/fuzz_gnmi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_paquet_meta"
+path = "fuzz_targets/fuzz_paquet_meta.rs"
+test = false
+doc = false
+bench = false
