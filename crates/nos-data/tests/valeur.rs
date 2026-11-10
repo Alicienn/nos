@@ -361,6 +361,20 @@ fn v11_union_premier_membre() {
     assert_eq!(accepte(vitesse, "+100"), Valeur::Uint32(100));
     refuse(vitesse, "-1");
     refuse(vitesse, "4294967296");
+
+    // I14 : conforme_a refuse une variante que M1 ne retiendrait pas pour ce membre.
+    let c = ctx();
+    let n = noeud(&c, vitesse);
+    assert_eq!(Valeur::Uint32(100).conforme_a(n), Ok(()));
+    assert_eq!(Valeur::Enumeration("auto".to_owned()).conforme_a(n), Ok(()));
+    assert!(matches!(
+        Valeur::Uint16(100).conforme_a(n),
+        Err(ErreurDonnees::ValeurInvalide { .. })
+    ));
+    assert!(matches!(
+        Valeur::Uint64(100).conforme_a(n),
+        Err(ErreurDonnees::ValeurInvalide { .. })
+    ));
 }
 
 // exigence: RFC7950-9.9.2-MUST-2
