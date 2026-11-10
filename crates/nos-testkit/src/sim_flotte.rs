@@ -263,3 +263,84 @@ async fn arreter_tous(simulateurs: Vec<PoigneeSimulateur>) {
     }
     while taches.join_next().await.is_some() {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim_netconf::Authentification;
+
+    fn gabarit() -> ConfigSimulateur {
+        ConfigSimulateur::nouvelle(
+            "gabarit",
+            Authentification::ClesPubliques {
+                utilisateur: "u".into(),
+                cles_openssh: Vec::new(),
+            },
+        )
+    }
+
+    fn flotte(nombre: usize, port_base: u16) -> ConfigFlotte {
+        ConfigFlotte {
+            prefixe_nom: "t-".into(),
+            nombre,
+            gabarit: gabarit(),
+            ip: IpAddr::from([127, 0, 0, 1]),
+            port_base,
+            surcharges: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn refuse_zero_equipement_et_ports_hors_limites() {
+        let r = Flotte::demarrer(flotte(0, 0)).await;
+        assert!(matches!(r, Err(ErreurSimulateur::Configuration { .. })));
+        let r = Flotte::demarrer(flotte(2, 65535)).await;
+        assert!(matches!(r, Err(ErreurSimulateur::Configuration { .. })));
+    }
+
+    #[tokio::test]
+    async fn dernier_port_permis_n_est_pas_une_erreur_de_configuration() {
+        // La borne 65535 est incluse. Le port peut être occupé sur la machine : seule une
+        // erreur de configuration serait un défaut.
+        match Flotte::demarrer(flotte(1, 65535)).await {
+            Ok(f) => {
+                assert_eq!(f.nombre(), 1);
+                f.arreter().await;
+            }
+            Err(e) => assert!(!matches!(e, ErreurSimulateur::Configuration { .. })),
+        }
+    }
+
+    #[tokio::test]
+    async fn port_occupe_donne_une_erreur_d_ecoute() {
+        let Ok(occupe) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            return;
+        };
+        let Ok(adresse) = occupe.local_addr() else {
+            return;
+        };
+        let r = Flotte::demarrer(flotte(1, adresse.port())).await;
+        assert!(matches!(r, Err(ErreurSimulateur::Ecoute { .. })));
+    }
+
+    #[tokio::test]
+    async fn noms_index_et_recherche() {
+        let Ok(f) = Flotte::demarrer(flotte(3, 0)).await else {
+            panic!("la flotte doit démarrer");
+        };
+        let noms: Vec<String> = f.equipements().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(noms, vec!["t-00001", "t-00002", "t-00003"]);
+        assert!(f.simulateur("t-00002").is_some());
+        assert!(f.simulateur("t-00004").is_none());
+        f.arreter().await;
+    }
+
+    #[test]
+    fn memoire_residente_plausible() {
+        if cfg!(target_os = "linux") {
+            assert!(memoire_residente_octets().is_some_and(|m| m > 1024 * 1024));
+        } else {
+            assert_eq!(memoire_residente_octets(), None);
+        }
+    }
+}

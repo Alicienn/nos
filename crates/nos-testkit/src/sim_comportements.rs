@@ -756,3 +756,270 @@ fn lire_version(valeur: &Value, champ: &str) -> Result<VersionBase, ErreurCompor
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valeur_erreur(texte: &str) -> Option<String> {
+        match Comportements::depuis_yaml(texte) {
+            Err(ErreurComportements::Valeur { champ, .. }) => Some(champ),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn alea_entre_borne_pleine_et_echangee() {
+        let mut a = Alea::nouveau(3);
+        // Intervalle complet de u64 : pas de débordement.
+        let _ = a.entre(0, u64::MAX);
+        let v = a.entre(10, 5);
+        assert!((5..=10).contains(&v));
+        assert_eq!(a.entre(7, 7), 7);
+        assert_ne!(Alea::nouveau(0).suivant(), 0);
+    }
+
+    #[test]
+    fn latence_sans_gigue_ne_consomme_pas_alea() {
+        let l = Latence {
+            fixe: Duration::from_millis(5),
+            gigue: Duration::ZERO,
+            par_kio: Duration::ZERO,
+        };
+        let mut a = Alea::nouveau(9);
+        assert_eq!(l.calculer(100_000, &mut a), Duration::from_millis(5));
+        assert_eq!(a.suivant(), Alea::nouveau(9).suivant());
+    }
+
+    #[test]
+    fn latence_gigue_bornee() {
+        let l = Latence {
+            gigue: Duration::from_nanos(7),
+            ..Latence::default()
+        };
+        let mut a = Alea::nouveau(1);
+        for _ in 0..200 {
+            assert!(l.calculer(0, &mut a) <= Duration::from_nanos(7));
+        }
+    }
+
+    #[test]
+    fn apres_messages_zero_declenche_au_premier() {
+        let p = Panne {
+            declencheur: Declencheur::ApresMessages(0),
+            effet: Effet::Muet,
+            repetition: Repetition::UneFois,
+        };
+        let mut e = EtatPannes::nouveau(&[p]);
+        assert_eq!(e.sur_message("get"), Some(Effet::Muet));
+        assert_eq!(e.sur_message("get"), None);
+    }
+
+    #[test]
+    fn apres_connexions_ne_se_declenche_pas_sur_message() {
+        let p = Panne {
+            declencheur: Declencheur::ApresConnexions(0),
+            effet: Effet::Muet,
+            repetition: Repetition::Toujours,
+        };
+        let mut e = EtatPannes::nouveau(&[p]);
+        assert_eq!(e.sur_message("get"), None);
+        assert_eq!(e.sur_connexion(), Some(Effet::Muet));
+    }
+
+    #[test]
+    fn panne_d_operation_ignoree_sur_connexion() {
+        let p = Panne {
+            declencheur: Declencheur::Operation("commit".into()),
+            effet: Effet::Muet,
+            repetition: Repetition::Toujours,
+        };
+        let mut e = EtatPannes::nouveau(&[p]);
+        assert_eq!(e.sur_connexion(), None);
+    }
+
+    #[test]
+    fn yaml_vide_ou_null() {
+        assert_eq!(
+            Comportements::depuis_yaml("").ok(),
+            Some(Comportements::default())
+        );
+        assert_eq!(
+            Comportements::depuis_yaml("latence:\npannes:\nparticularites:\n").ok(),
+            Some(Comportements::default())
+        );
+    }
+
+    #[test]
+    fn yaml_formes_de_declencheurs_et_effets() {
+        let texte = "pannes:
+  - {declencheur: toujours, effet: muet}
+  - {declencheur: {apres_connexions: 4}, effet: {delai_ms: 0}, repetition: toujours}
+  - {declencheur: {operation: lock}, effet: {erreur_rpc: {tag: lock-denied}}}
+";
+        let c = Comportements::depuis_yaml(texte).ok();
+        let pannes = c.map(|c| c.pannes).unwrap_or_default();
+        assert_eq!(pannes.len(), 3);
+        assert_eq!(pannes[0].repetition, Repetition::UneFois);
+        assert_eq!(pannes[0].declencheur, Declencheur::Toujours);
+        assert_eq!(pannes[1].declencheur, Declencheur::ApresConnexions(4));
+        assert_eq!(pannes[1].effet, Effet::Delai(Duration::ZERO));
+        assert_eq!(
+            pannes[2].effet,
+            Effet::ErreurRpc {
+                tag: TagErreur::LockDenied,
+                message: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn yaml_versions_sans_guillemets() {
+        let c = Comportements::depuis_yaml("particularites:\n  versions_base: [1.0, 1.1]\n").ok();
+        assert_eq!(
+            c.and_then(|c| c.particularites.versions_base),
+            Some(vec![VersionBase::V1_0, VersionBase::V1_1])
+        );
+    }
+
+    #[test]
+    fn yaml_erreurs_de_valeur() {
+        let cas = [
+            ("autre: 1\n", "autre"),
+            ("[1, 2]\n", "racine"),
+            ("graine: -1\n", "graine"),
+            ("graine: abc\n", "graine"),
+            ("latence: 3\n", "latence"),
+            ("latence:\n  vitesse: 3\n", "vitesse"),
+            ("pannes: 3\n", "pannes"),
+            ("pannes: [3]\n", "pannes[0]"),
+            ("pannes:\n  - {effet: muet}\n", "declencheur"),
+            ("pannes:\n  - {declencheur: toujours}\n", "effet"),
+            (
+                "pannes:\n  - {declencheur: toujours, effet: muet, x: 1}\n",
+                "x",
+            ),
+            (
+                "pannes:\n  - {declencheur: toujours, effet: muet, repetition: 3}\n",
+                "repetition",
+            ),
+            (
+                "pannes:\n  - {declencheur: {apres_messages: x}, effet: muet}\n",
+                "declencheur",
+            ),
+            (
+                "pannes:\n  - {declencheur: {a: 1, b: 2}, effet: muet}\n",
+                "declencheur",
+            ),
+            (
+                "pannes:\n  - {declencheur: 3, effet: muet}\n",
+                "declencheur",
+            ),
+            (
+                "pannes:\n  - {declencheur: {operation: 3}, effet: muet}\n",
+                "declencheur",
+            ),
+            (
+                "pannes:\n  - {declencheur: {toujours: 1}, effet: muet}\n",
+                "declencheur",
+            ),
+            (
+                "pannes:\n  - {declencheur: toujours, effet: {muet: 1}}\n",
+                "effet",
+            ),
+            (
+                "pannes:\n  - {declencheur: toujours, effet: {erreur_rpc: 3}}\n",
+                "erreur_rpc",
+            ),
+            (
+                "pannes:\n  - {declencheur: toujours, effet: {erreur_rpc: {message: m}}}\n",
+                "tag",
+            ),
+            (
+                "pannes:\n  - {declencheur: toujours, effet: {erreur_rpc: {tag: 3}}}\n",
+                "tag",
+            ),
+            (
+                "pannes:\n  - {declencheur: toujours, effet: {erreur_rpc: {tag: in-use, message: 3}}}\n",
+                "message",
+            ),
+            (
+                "pannes:\n  - {declencheur: toujours, effet: {erreur_rpc: {tag: in-use, z: 3}}}\n",
+                "z",
+            ),
+            ("particularites: 3\n", "particularites"),
+            ("particularites:\n  zzz: 3\n", "zzz"),
+            ("particularites:\n  capacites: 3\n", "capacites"),
+            ("particularites:\n  capacites: [3]\n", "capacites"),
+            (
+                "particularites:\n  versions_base: [true]\n",
+                "versions_base",
+            ),
+            ("particularites:\n  avec_candidate: oui\n", "avec_candidate"),
+            (
+                "particularites:\n  running_modifiable: 1\n",
+                "running_modifiable",
+            ),
+            ("particularites:\n  prefixe_reponse: 1\n", "prefixe_reponse"),
+            (
+                "particularites:\n  attributs_reponse: [[a]]\n",
+                "attributs_reponse",
+            ),
+            (
+                "particularites:\n  attributs_reponse: [[a, 1]]\n",
+                "attributs_reponse",
+            ),
+            (
+                "particularites:\n  attributs_reponse: [a]\n",
+                "attributs_reponse",
+            ),
+        ];
+        for (texte, fragment) in cas {
+            let champ = valeur_erreur(texte);
+            assert!(
+                champ.as_deref().is_some_and(|c| c.contains(fragment)),
+                "{texte:?} -> {champ:?}, attendu un champ contenant {fragment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn generateur_petites_cibles() {
+        for cible in 0..=40usize {
+            let (config, schema) = GenerateurConfig {
+                lignes_cible: cible,
+                graine: 5,
+            }
+            .generer();
+            let lignes = config.serialiser_indente().lines().count();
+            assert!(
+                lignes >= cible.min(7) && lignes <= cible + 9,
+                "cible {cible} : {lignes}"
+            );
+            assert_eq!(schema.listes.len(), 1);
+            if cible <= 1 {
+                assert!(config.enfants.is_empty());
+                assert_eq!(lignes, 1);
+            } else {
+                assert_eq!(config.enfants.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn generateur_cles_distinctes() {
+        let (config, _) = GenerateurConfig {
+            lignes_cible: 500,
+            graine: 2,
+        }
+        .generer();
+        let noms: Vec<Option<&str>> = config.enfants[0]
+            .enfants
+            .iter()
+            .map(|e| e.enfants.first().and_then(|n| n.texte.as_deref()))
+            .collect();
+        let uniques: std::collections::HashSet<_> = noms.iter().collect();
+        assert_eq!(uniques.len(), noms.len());
+        assert!(noms.iter().all(Option::is_some));
+    }
+}
