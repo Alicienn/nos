@@ -27,8 +27,11 @@
 //!
 //! # Contextes
 //!
-//! Deux arbres peuvent avoir des `Arc<ContexteYang>` distincts d'empreinte égale : l'implémentation
-//! ne doit jamais comparer des `IdNoeudSchema` entre arbres (elle compare (module, nom)).
+//! Deux arbres peuvent avoir des `Arc<ContexteYang>` distincts d'empreinte égale. Depuis la
+//! correction de WP101, un `IdNoeudSchema` est le rang du nœud dans l'ordre canonique et vaut
+//! entre deux contextes de **même empreinte** : l'implémentation peut le comparer et le passer d'un
+//! arbre à l'autre à cette condition seulement (toute opération qui combine deux arbres vérifie
+//! d'abord l'égalité des empreintes : `SchemaDifferent`).
 //!
 //! # Marque « valeur par défaut »
 //!

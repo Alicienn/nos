@@ -344,7 +344,7 @@ pub fn diff(_a: &ArbreDonnees, _b: &ArbreDonnees) -> Result<Difference, ErreurDo
 /// changements sont appliqués dans un ordre sûr choisi par l'implémentation (suppressions d'abord ;
 /// pour une liste `ordered-by user`, les entrées créées ou déplacées dans l'ordre inverse de leur
 /// séquence, voir `en_edition`). Aucun nœud n'est supprimé implicitement par la règle des choix (I3) :
-/// si, le résultat contiendrait deux cas d'un même choix, `CasMultiples`. Une position qui désigne
+/// si le résultat contenait deux cas d'un même choix : `CasMultiples`. Une position qui désigne
 /// une entrée absente de l'état final : `Conflit`.
 ///
 /// Erreurs : `SchemaDifferent` (empreintes de `arbre` et de `d`), `Conflit`, `CasMultiples`.
