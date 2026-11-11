@@ -6,7 +6,7 @@
 //! ```
 //!
 //! Codes de sortie : 0 aucun recul (ou aucune référence), 1 recul de plus de 5 %, 2 usage ou
-//! erreur d'exécution, 3 référence incompatible (autre machine ou autre profil).
+//! erreur d'exécution, 3 référence incompatible (autre machine, autre profil ou unités différentes).
 
 use std::process::ExitCode;
 
