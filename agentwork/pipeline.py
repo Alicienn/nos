@@ -1203,6 +1203,19 @@ def cmd_merge(args):
         sys.exit(1)
 
     # 5. Post-merge verification gate passing explicit effective_gate_base
+    # NOS (décision humaine du 2026-11-11) : si les crates (ou dossiers de premier niveau) touchés par le
+    # paquet sont identiques entre le commit contrôlé et la branche fusionnée, la mutation et la couverture déjà
+    # mesurées au portail ne sont pas relancées (variable lue par awlib/gate.py). Sinon tout est relancé.
+    touches = subprocess.run(["git", "diff", "--name-only", f"{effective_gate_base}...{candidate_sha}"],
+                             cwd=REPO_ROOT, capture_output=True, text=True).stdout.split()
+    racines = sorted({"/".join(p.split("/")[:2]) if p.startswith("crates/") else p.split("/")[0] for p in touches})
+    identiques = bool(racines) and subprocess.run(
+        ["git", "diff", "--quiet", candidate_sha, "HEAD", "--", *racines], cwd=REPO_ROOT).returncode == 0
+    if identiques:
+        os.environ["AW_APRES_FUSION_SANS_LOURD"] = "1"
+        print(f"Après fusion : {', '.join(racines)} identiques au commit contrôlé ; mutation et couverture non relancées.")
+    else:
+        os.environ.pop("AW_APRES_FUSION_SANS_LOURD", None)
     try:
         post_rc = run_process_with_group_timeout(self_cmd("gate", tid, str(REPO_ROOT), effective_gate_base), cwd=REPO_ROOT, timeout_sec=gate_timeout)
     except subprocess.TimeoutExpired:
