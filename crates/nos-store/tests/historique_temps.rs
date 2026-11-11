@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
+use nos_data::chemin::{CheminDonnees, Etape};
 use nos_data::diff::diff;
 use nos_store::erreurs::ErreurStockage;
 use nos_store::format::FournisseurSchemas;
@@ -338,7 +338,7 @@ trait Source {
     fn historique_chemin(
         &self,
         e: &str,
-        chemin: &str,
+        chemin: &CheminDonnees,
         f: &FiltreTemps,
     ) -> Result<Vec<ChangementChemin>, ErreurStockage>;
     fn schema_version(&self, e: &str, num: u64) -> Result<Option<EmpreinteSchema>, ErreurStockage>;
@@ -370,12 +370,12 @@ macro_rules! impl_source {
             fn historique_chemin(
                 &self,
                 e: &str,
-                chemin: &str,
+                chemin: &CheminDonnees,
                 f: &FiltreTemps,
             ) -> Result<Vec<ChangementChemin>, ErreurStockage> {
                 let schemas = ctx();
                 let fournisseur: &dyn FournisseurSchemas = &schemas;
-                <$t>::historique_chemin(self, &id(e), &ch(chemin), f, fournisseur)
+                <$t>::historique_chemin(self, &id(e), chemin, f, fournisseur)
             }
             fn schema_version(
                 &self,
@@ -457,7 +457,12 @@ fn bilan(s: &dyn Source) -> Bilan {
             .collect(),
         chemin: [feuille("eth0", "description"), "/ex-st:conf".to_owned()]
             .iter()
-            .map(|c| reussi(s.historique_chemin("r1", c, &tout()), "historique_chemin"))
+            .map(|c| {
+                reussi(
+                    s.historique_chemin("r1", &ch(c), &tout()),
+                    "historique_chemin",
+                )
+            })
             .collect(),
     }
 }
@@ -836,7 +841,7 @@ fn temps_historique_chemin_creation_modification() {
     );
     sur_les_deux(&banc, |s| {
         let l = reussi(
-            s.historique_chemin("r1", &feuille("eth0", "description"), &tout()),
+            s.historique_chemin("r1", &ch(&feuille("eth0", "description")), &tout()),
             "historique_chemin",
         );
         // Plus récent d'abord, avec auteur, date et message de chaque commit.
@@ -861,19 +866,19 @@ fn temps_historique_chemin_jamais_change() {
     sur_les_deux(&banc, |s| {
         // La feuille `mtu` n'a jamais existé ; `eth1` n'existe pas avant le commit 3.
         let jamais = reussi(
-            s.historique_chemin("r1", &feuille("eth0", "mtu"), &tout()),
+            s.historique_chemin("r1", &ch(&feuille("eth0", "mtu")), &tout()),
             "historique_chemin",
         );
         assert!(jamais.is_empty());
         // Un chemin valide mais absent partout : liste vide, sans erreur.
         let absent = reussi(
-            s.historique_chemin("r1", &feuille("eth7", "description"), &tout()),
+            s.historique_chemin("r1", &ch(&feuille("eth7", "description")), &tout()),
             "historique_chemin",
         );
         assert!(absent.is_empty());
         // `eth1` n'a changé qu'une fois (création au commit 3).
         let eth1 = reussi(
-            s.historique_chemin("r1", "/ex-st:conf/interface[name='eth1']", &tout()),
+            s.historique_chemin("r1", &ch("/ex-st:conf/interface[name='eth1']"), &tout()),
             "historique_chemin",
         );
         assert_eq!(eth1, vec![banc.chg(3, NatureChangement::Creation)]);
@@ -900,7 +905,7 @@ fn temps_historique_chemin_suppression() {
     sur_les_deux(&banc, |s| {
         let entree = "/ex-st:conf/interface[name='eth0']";
         let l = reussi(
-            s.historique_chemin("r1", entree, &tout()),
+            s.historique_chemin("r1", &ch(entree), &tout()),
             "historique_chemin",
         );
         // Création au 1, modification d'un descendant au 2, suppression au 3.
@@ -914,14 +919,14 @@ fn temps_historique_chemin_suppression() {
         );
         // Une feuille du sous-arbre supprimé : créée au 1, modifiée au 2, supprimée au 3.
         let feuille_d = reussi(
-            s.historique_chemin("r1", &feuille("eth0", "description"), &tout()),
+            s.historique_chemin("r1", &ch(&feuille("eth0", "description")), &tout()),
             "historique_chemin",
         );
         assert_eq!(numeros_chemin(&feuille_d), vec![3, 2, 1]);
         assert_eq!(feuille_d[0].nature, NatureChangement::Suppression);
         // Le frère `eth1` n'a pas bougé après sa création.
         let eth1 = reussi(
-            s.historique_chemin("r1", "/ex-st:conf/interface[name='eth1']", &tout()),
+            s.historique_chemin("r1", &ch("/ex-st:conf/interface[name='eth1']"), &tout()),
             "historique_chemin",
         );
         assert_eq!(numeros_chemin(&eth1), vec![1]);
@@ -946,22 +951,25 @@ fn temps_historique_chemin_descendant_compte() {
         &[("r1", cfg(&[("eth0", "b", "1501")]))],
     );
     sur_les_deux(&banc, |s| {
-        let hist = |chemin: &str| {
+        let hist = |chemin: &CheminDonnees| {
             numeros_chemin(&reussi(
                 s.historique_chemin("r1", chemin, &tout()),
                 "historique_chemin",
             ))
         };
         // Le parent voit tous les commits où un descendant a changé.
-        assert_eq!(hist("/ex-st:conf/interface[name='eth0']"), vec![3, 2, 1]);
-        assert_eq!(hist("/ex-st:conf"), vec![3, 2, 1]);
+        assert_eq!(
+            hist(&ch("/ex-st:conf/interface[name='eth0']")),
+            vec![3, 2, 1]
+        );
+        assert_eq!(hist(&ch("/ex-st:conf")), vec![3, 2, 1]);
         // Le chemin vide désigne toute la config.
-        assert_eq!(hist(""), vec![3, 2, 1]);
+        assert_eq!(hist(&CheminDonnees::racine()), vec![3, 2, 1]);
         // Une feuille ne voit pas les changements de sa sœur.
-        assert_eq!(hist(&feuille("eth0", "description")), vec![2, 1]);
-        assert_eq!(hist(&feuille("eth0", "mtu")), vec![3, 1]);
+        assert_eq!(hist(&ch(&feuille("eth0", "description"))), vec![2, 1]);
+        assert_eq!(hist(&ch(&feuille("eth0", "mtu"))), vec![3, 1]);
         let l = reussi(
-            s.historique_chemin("r1", "/ex-st:conf/interface[name='eth0']", &tout()),
+            s.historique_chemin("r1", &ch("/ex-st:conf/interface[name='eth0']"), &tout()),
             "historique_chemin",
         );
         assert_eq!(l[0].nature, NatureChangement::Modification);
@@ -988,7 +996,7 @@ fn temps_historique_chemin_auteur_et_date() {
     sur_les_deux(&banc, |s| {
         let chemin = feuille("eth0", "description");
         let l = reussi(
-            s.historique_chemin("r1", &chemin, &tout()),
+            s.historique_chemin("r1", &ch(&chemin), &tout()),
             "historique_chemin",
         );
         let attendu: Vec<(&str, u64, &str)> = vec![
@@ -1014,7 +1022,7 @@ fn temps_historique_chemin_auteur_et_date() {
             ..FiltreTemps::default()
         };
         let lb = reussi(
-            s.historique_chemin("r1", &chemin, &par_bob),
+            s.historique_chemin("r1", &ch(&chemin), &par_bob),
             "historique_chemin",
         );
         assert_eq!(numeros_chemin(&lb), vec![2]);
@@ -1024,7 +1032,7 @@ fn temps_historique_chemin_auteur_et_date() {
             ..FiltreTemps::default()
         };
         let lt = reussi(
-            s.historique_chemin("r1", &chemin, &borne),
+            s.historique_chemin("r1", &ch(&chemin), &borne),
             "historique_chemin",
         );
         assert_eq!(numeros_chemin(&lt), vec![2]);
@@ -1034,7 +1042,7 @@ fn temps_historique_chemin_auteur_et_date() {
             ..FiltreTemps::default()
         };
         let lp = reussi(
-            s.historique_chemin("r1", &chemin, &page),
+            s.historique_chemin("r1", &ch(&chemin), &page),
             "historique_chemin",
         );
         assert_eq!(numeros_chemin(&lp), vec![2]);
@@ -1044,7 +1052,7 @@ fn temps_historique_chemin_auteur_et_date() {
             ..FiltreTemps::default()
         };
         let la = reussi(
-            s.historique_chemin("r1", &chemin, &autre),
+            s.historique_chemin("r1", &ch(&chemin), &autre),
             "historique_chemin",
         );
         assert_eq!(numeros_chemin(&la), vec![3, 2, 1]);
@@ -1059,7 +1067,7 @@ fn temps_historique_chemin_equipement_inconnu() {
     sur_les_deux(&banc, |s| {
         // Sans fiche : liste vide, sans erreur (comme `journal`).
         let l = reussi(
-            s.historique_chemin("r9", &feuille("eth0", "description"), &tout()),
+            s.historique_chemin("r9", &ch(&feuille("eth0", "description")), &tout()),
             "historique_chemin",
         );
         assert!(l.is_empty());
@@ -1068,7 +1076,7 @@ fn temps_historique_chemin_equipement_inconnu() {
             ..FiltreTemps::default()
         };
         let lz = reussi(
-            s.historique_chemin("r1", &feuille("eth0", "description"), &zero),
+            s.historique_chemin("r1", &ch(&feuille("eth0", "description")), &zero),
             "historique_chemin",
         );
         assert!(lz.is_empty());
@@ -1080,12 +1088,17 @@ fn temps_historique_chemin_equipement_inconnu() {
 fn temps_historique_chemin_erreurs() {
     let banc = Banc::en_memoire();
     banc.trois_commits();
+    // `analyser` refuse un premier pas sans module : on construit le chemin à la main.
+    let sans_module = CheminDonnees::depuis_etapes(vec![
+        Etape::simple(None, "conf"),
+        Etape::simple(None, "interface"),
+    ]);
     sur_les_deux(&banc, |s| {
         // Chemin non normalisé (le premier pas n'a pas son module) : `CheminInvalide`.
-        let r = s.historique_chemin("r1", "/conf/interface[name='x']", &tout());
+        let r = s.historique_chemin("r1", &sans_module, &tout());
         assert!(matches!(r, Err(ErreurStockage::CheminInvalide { .. })));
         // Même ordre de contrôle pour un équipement inconnu (le chemin est contrôlé d'abord).
-        let r = s.historique_chemin("r9", "/conf/interface[name='x']", &tout());
+        let r = s.historique_chemin("r9", &sans_module, &tout());
         assert!(matches!(r, Err(ErreurStockage::CheminInvalide { .. })));
         // Intervalle à l'envers : `InstantInvalide`, avant tout contrôle de chemin.
         let envers = FiltreTemps {
@@ -1093,9 +1106,9 @@ fn temps_historique_chemin_erreurs() {
             jusqu_a: Some(h(100)),
             ..FiltreTemps::default()
         };
-        let r = s.historique_chemin("r1", "/conf/interface[name='x']", &envers);
+        let r = s.historique_chemin("r1", &sans_module, &envers);
         assert!(matches!(r, Err(ErreurStockage::InstantInvalide { .. })));
-        let r = s.historique_chemin("r1", &feuille("eth0", "description"), &envers);
+        let r = s.historique_chemin("r1", &ch(&feuille("eth0", "description")), &envers);
         assert!(matches!(r, Err(ErreurStockage::InstantInvalide { .. })));
     });
 }
@@ -1128,7 +1141,7 @@ fn temps_metadonnees_relues_a_l_identique() {
             let l = reussi(s.versions_entre(&tout()), "versions_entre");
             assert_eq!(l, vec![attendu.clone()]);
             let c = reussi(
-                s.historique_chemin("r1", &feuille("eth0", "description"), &tout()),
+                s.historique_chemin("r1", &ch(&feuille("eth0", "description")), &tout()),
                 "historique_chemin",
             );
             assert_eq!(
@@ -1276,7 +1289,7 @@ fn temps_marqueurs_visibles() {
         );
         // Aucun marqueur dans l'historique d'un chemin : aucune branche n'a changé.
         let c = reussi(
-            s.historique_chemin("r1", &feuille("eth0", "description"), &tout()),
+            s.historique_chemin("r1", &ch(&feuille("eth0", "description")), &tout()),
             "historique_chemin",
         );
         assert_eq!(numeros_chemin(&c), vec![4, 1]);
