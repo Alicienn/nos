@@ -750,9 +750,9 @@ pub async fn annuler<C: Connecteur>(
     })
 }
 
-/// Prolonge une attente : un **nouveau commit confirmé** avec `persist-id` (jeton inchangé) et le
-/// délai `delai` est envoyé à chaque équipement (demande à M6 : `commit_confirme_prolonge`), puis un
-/// nouveau marqueur d'attente (même jeton) est écrit. « Maintenant » est relevé **une fois, avant le
+/// Prolonge une attente : un **nouveau commit confirmé** avec `persist-id` et `persist` (même jeton
+/// inchangé) et le délai `delai` est envoyé à chaque équipement (demande à M6 :
+/// `commit_confirme_prolonge`), puis un nouveau marqueur d'attente (même jeton) est écrit. « Maintenant » est relevé **une fois, avant le
 /// premier nouveau commit confirmé** ; la nouvelle échéance est ce `maintenant + delai` (borne basse de
 /// l'échéance réelle de chaque équipement, comme au lancement).
 /// Si un équipement échoue : `EchecEquipement`, **aucun** nouveau marqueur n'est écrit ; le marqueur
@@ -811,10 +811,6 @@ pub async fn prolonger<C: Connecteur>(
             .0
             .saturating_add(delai.as_millis().min(u64::MAX as u128) as u64),
     );
-    let journal = ctx
-        .magasin
-        .journal(&FiltreJournal::default())
-        .map_err(ErreurTxn::Stockage)?;
     for id_eq in &attente.marque.equipements {
         let equipement = ctx
             .inventaire
@@ -823,30 +819,28 @@ pub async fn prolonger<C: Connecteur>(
             .ok_or_else(|| ErreurTxn::EquipementInconnu {
                 equipement: id_eq.clone(),
             })?;
-        let schema = ctx.fournisseur.schema(&equipement)?;
-        let reglages = ctx.fournisseur.reglages(&equipement)?;
-        let copie = ctx
-            .magasin
-            .lire_config(id_eq, &schema)
-            .map_err(ErreurTxn::Stockage)?
-            .ok_or_else(|| ErreurTxn::EquipementNonSynchronise {
-                equipement: id_eq.clone(),
-            })?;
         let cible = nos_devices::inventaire::Inventaire::cible_ssh(&equipement)
             .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
-        let params = crate::application::ParametresReprise {
-            equipement: &equipement,
-            cible: &cible,
-            copie: &copie,
-            schema: &schema,
-            reglages: &reglages,
-            jeton,
-            mode: crate::transaction::mode_protection(&equipement, &reglages),
-            cible_hachage: hash_cible_debut(&journal, attente.marque.id, id_eq),
-            ecraser: false,
-            delai: ctx.reglages.delai_preparation,
-        };
-        crate::application::prolonger_par_jeton(ctx.connecteur, &params, delai).await?;
+        let mut session =
+            ctx.connecteur
+                .ouvrir(&cible, None)
+                .await
+                .map_err(|e| ErreurTxn::EchecEquipement {
+                    equipement: id_eq.clone(),
+                    etape: "connexion".into(),
+                    effet: crate::erreurs::EffetSurEquipement::Inchange,
+                    source: Box::new(e),
+                })?;
+        session
+            .commit_confirme_prolonge(delai, jeton, Some(jeton))
+            .await
+            .map_err(|e| ErreurTxn::EchecEquipement {
+                equipement: id_eq.clone(),
+                etape: "commit".into(),
+                effet: crate::erreurs::EffetSurEquipement::Incertain,
+                source: Box::new(e),
+            })?;
+        let _ = session.fermer().await;
     }
     let marque = MarqueAttente {
         id: attente.marque.id,
