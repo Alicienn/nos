@@ -268,26 +268,27 @@ fn appel_motif(
     unsafe { ffi::ly_pattern_match(ctx, ptr::null(), texte.as_ptr(), longueur, code) }
 }
 
-fn appel_motif_texte(
+fn appel_motif_compiler(
     ctx: *const ffi::ly_ctx,
     expression: &CStr,
-    texte: &CStr,
-    longueur: u32,
+    code: &mut *mut ffi::pcre2_code_8,
 ) -> u32 {
-    // SÛRETÉ : ctx est valide (I-ctx) ; `expression` et `texte` sont des chaînes C valides
-    // terminées par NUL, `longueur` est la taille de `texte` en octets ; le pointeur de motif
-    // précompilé est nul : libyang compile l'expression dans un objet local, qu'il libère lui-même
-    // avant de rendre la main, sans rien écrire dans le schéma (I-fige). Son journal d'erreurs
-    // n'est touché que sous le verrou de `Liaison` (I-fil).
-    unsafe {
-        ffi::ly_pattern_match(
-            ctx,
-            expression.as_ptr(),
-            texte.as_ptr(),
-            longueur,
-            ptr::null_mut(),
-        )
+    // SÛRETÉ : ctx est valide (I-ctx) ; `expression` est une chaîne C valide terminée par NUL ;
+    // `code` est une variable locale valide pour l'écriture. libyang la met à nul avant de
+    // compiler et ne la remplit qu'en cas de succès : après une erreur il n'y a rien à libérer.
+    // Rien n'est écrit dans le schéma (I-fige) ; le journal d'erreurs n'est touché que sous le
+    // verrou de `Liaison` (I-fil).
+    unsafe { ffi::ly_pattern_compile(ctx, expression.as_ptr(), code) }
+}
+
+fn appel_motif_liberer(code: *mut ffi::pcre2_code_8) {
+    if code.is_null() {
+        return;
     }
+    // SÛRETÉ : `code` est non nul et vient de `ly_pattern_compile` appelé par cette crate ; il
+    // n'appartient à aucun schéma, n'a pas déjà été libéré (l'appelant le libère une seule fois,
+    // après le dernier usage) et personne d'autre ne le détient.
+    unsafe { ffi::pcre2_code_free_8(code) }
 }
 
 // Lectures de champs d'unions C (les unions n'ont pas de lecture sûre).
@@ -453,7 +454,18 @@ impl Liaison {
             .verrou
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let r = appel_motif_texte(self.ctx, &e, &t, longueur);
+        // Le journal d'erreurs est vidé d'abord : celle qu'on lit ensuite est bien la nôtre.
+        appel_err_clean(self.ctx);
+        let mut code: *mut ffi::pcre2_code_8 = ptr::null_mut();
+        let r = appel_motif_compiler(self.ctx, &e, &mut code);
+        let r = if r == ffi::LY_ERR::LY_SUCCESS {
+            // Motif précompilé : libyang ne le libère pas, même en cas d'erreur de PCRE2.
+            let resultat = appel_motif(self.ctx, &mut code, &t, longueur);
+            appel_motif_liberer(code);
+            resultat
+        } else {
+            r
+        };
         if r == ffi::LY_ERR::LY_SUCCESS {
             return Ok(true);
         }
@@ -462,7 +474,7 @@ impl Liaison {
         }
         let message = lire_erreurs(self.ctx)
             .into_iter()
-            .next()
+            .last()
             .map_or_else(|| format!("code {r}"), |x| x.message);
         Err(invalide(message))
     }
@@ -1263,8 +1275,14 @@ fn table_prefixes(
         .find(|e| e.prefix.is_null())
         .and_then(|e| reference(e.mod_));
     let mut table: Vec<(String, String)> = Vec::new();
+    // Les préfixes résolus par libyang d'abord : ils sont justes, sous-modules compris.
+    for e in entrees {
+        if let (Some(prefixe), Some(m)) = (chaine_opt(e.prefix), reference(e.mod_)) {
+            table.push((prefixe, chaine(m.name)));
+        }
+    }
     if let Some(m) = module {
-        table.push((chaine(m.prefix), chaine(m.name)));
+        let mut autres = vec![(chaine(m.prefix), chaine(m.name))];
         if let Some(p) = reference(m.parsed) {
             let mut imports: Vec<&ffi::lysp_import> = tranche(p.imports).iter().collect();
             for inc in tranche(p.includes) {
@@ -1274,18 +1292,17 @@ fn table_prefixes(
             }
             for i in imports {
                 if let Some(im) = reference(i.module) {
-                    table.push((chaine(i.prefix), chaine(im.name)));
+                    autres.push((chaine(i.prefix), chaine(im.name)));
                 }
             }
         }
-    }
-    for e in entrees {
-        if let (Some(prefixe), Some(m)) = (chaine_opt(e.prefix), reference(e.mod_)) {
-            table.push((prefixe, chaine(m.name)));
+        // Un préfixe déjà connu garde son module : la déduplication se fait sur le nom.
+        for (prefixe, nom) in autres {
+            if !table.iter().any(|(p, _)| *p == prefixe) {
+                table.push((prefixe, nom));
+            }
         }
     }
-    let mut vus = HashSet::new();
-    table.retain(|ligne| vus.insert(ligne.clone()));
     let nom = module.map_or_else(|| repli.to_owned(), |m| chaine(m.name));
     (nom, table)
 }
@@ -1357,11 +1374,15 @@ fn premier_frere(n: *const ffi::lysc_node) -> *const ffi::lysc_node {
     courant
 }
 
-/// Chemin relatif (noms de nœuds de données séparés par `/`) de `feuille` sous `liste`.
+/// Chemin relatif de `feuille` sous `liste` : noms des nœuds de données séparés par `/`, sans
+/// préfixe, sans `choice` ni `case` (l'arbre de données n'en a pas).
 fn chemin_relatif(feuille: *const ffi::lysc_node, liste: *const ffi::lysc_node) -> String {
     let mut noms = Vec::new();
     let mut courant = feuille;
-    while courant != liste {
+    for _ in 0..PROFONDEUR_MAX {
+        if courant == liste {
+            break;
+        }
         let Some(n) = reference(courant) else { break };
         if est_donnees(n) {
             noms.push(chaine(n.name));
@@ -1372,42 +1393,20 @@ fn chemin_relatif(feuille: *const ffi::lysc_node, liste: *const ffi::lysc_node) 
     noms.join("/")
 }
 
-/// Les clauses `unique` d'une liste. Le texte vient du nœud parsé (chemins tels qu'écrits) quand
-/// il correspond à la clause compilée ; sinon le chemin est reconstruit depuis les feuilles.
+/// Les clauses `unique` d'une liste, lues sur les feuilles **compilées** (les déviations sont déjà
+/// appliquées ; le texte parsé que libyang garde est celui d'avant elles). Chaque chemin est rendu
+/// sous la forme de [`chemin_relatif`], donc sans préfixe.
 fn lire_uniques(liste: *const ffi::lysc_node) -> Vec<Vec<String>> {
-    let (Some(ln), Some(l)) = (
-        reference(liste),
-        reference(liste.cast::<ffi::lysc_node_list>()),
-    ) else {
+    let Some(l) = reference(liste.cast::<ffi::lysc_node_list>()) else {
         return Vec::new();
-    };
-    let ecrits: &[ffi::lysp_qname] = match reference(ln.priv_.cast::<ffi::lysp_node>()) {
-        Some(pn) if pn.nodetype == ln.nodetype => reference(ln.priv_.cast::<ffi::lysp_node_list>())
-            .map_or(&[], |pl| tranche(pl.uniques.cast_const())),
-        _ => &[],
     };
     tranche(l.uniques.cast_const())
         .iter()
-        .enumerate()
-        .map(|(i, &clause)| {
-            let feuilles = tranche(clause.cast_const());
-            let texte: Vec<String> = ecrits
-                .get(i)
-                .map(|q| {
-                    chaine(q.str_)
-                        .split_whitespace()
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !feuilles.is_empty() && texte.len() == feuilles.len() {
-                texte
-            } else {
-                feuilles
-                    .iter()
-                    .map(|&f| chemin_relatif(f.cast::<ffi::lysc_node>().cast_const(), liste))
-                    .collect()
-            }
+        .map(|&clause| {
+            tranche(clause.cast_const())
+                .iter()
+                .map(|&f| chemin_relatif(f.cast::<ffi::lysc_node>().cast_const(), liste))
+                .collect()
         })
         .collect()
 }
@@ -1545,7 +1544,13 @@ impl Extracteur {
                 .collect();
             rangs.sort_unstable();
             rangs.dedup();
-            self.noeuds[noeud as usize].whens[rang].ajoutes = rangs;
+            if let Some(w) = self
+                .noeuds
+                .get_mut(noeud as usize)
+                .and_then(|n| n.whens.get_mut(rang))
+            {
+                w.ajoutes = rangs;
+            }
         }
     }
 
@@ -2994,5 +2999,96 @@ module edev {
         assert!(matches!(e, Err(ErreurYang::Libyang { .. })), "{e:?}");
         // Une erreur n'empêche pas l'appel suivant.
         assert_eq!(ctx.motif_correspond("[a-c]+", false, "abc"), Ok(true));
+    }
+
+    #[test]
+    fn motif_limite_pcre2_sans_fuite_ni_blocage() {
+        let ctx = compiler_texte(MODELE_EXPR);
+        let long = format!("{}b", "a".repeat(60));
+        for _ in 0..3 {
+            let e = ctx.motif_correspond("(.*a){25}", false, &long);
+            assert!(matches!(e, Err(ErreurYang::Libyang { .. })), "{e:?}");
+            // L'appel suivant, correct, n'est pas gêné par l'erreur précédente.
+            assert_eq!(ctx.motif_correspond("a+b", false, &long), Ok(true));
+        }
+    }
+
+    #[test]
+    fn unique_apres_deviate_delete_et_a_travers_un_choix() {
+        let modele = r#"
+module u {
+  yang-version 1.1;
+  namespace "urn:u"; prefix u;
+  list l {
+    key k;
+    leaf k { type string; }
+    leaf a { type string; }
+    leaf b { type string; }
+    leaf c { type string; }
+    leaf d { type string; }
+    choice ch { case cs { leaf e { type string; } } }
+    unique "a b";
+    unique "c d";
+    unique "ch/cs/e";
+  }
+}
+"#;
+        let deviation = r#"
+module udev {
+  yang-version 1.1;
+  namespace "urn:udev"; prefix ud;
+  import u { prefix u; }
+  deviation "/u:l" { deviate delete { unique "a b"; } }
+}
+"#;
+        let sans = compiler_texte(modele);
+        assert_eq!(
+            noeud(&sans, "/u:l").clauses_unique(),
+            [vec!["a", "b"], vec!["c", "d"], vec!["e"]]
+        );
+        let avec = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(modele, FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(deviation, FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        assert_eq!(
+            noeud(&avec, "/u:l").clauses_unique(),
+            [vec!["c", "d"], vec!["e"]]
+        );
+    }
+
+    #[test]
+    fn prefixe_d_un_sous_module_pour_un_autre_module() {
+        let autre = "module aut { namespace \"urn:aut\"; prefix a; leaf v { type uint32; } }";
+        let tiers = "module tie { namespace \"urn:tie\"; prefix t; leaf v { type uint32; } }";
+        let sous = "submodule sub { belongs-to prin { prefix p; } import aut { prefix x; } \
+                    leaf s { type uint32; must \"/x:v > 0\"; } }";
+        let prin = "module prin { namespace \"urn:prin\"; prefix p; import tie { prefix x; } \
+                    include sub; leaf m { type uint32; must \"/x:v > 0\"; } }";
+        let ctx = ConstructeurContexte::nouveau()
+            .ajouter_import_texte(autre, FormatSource::Yang)
+            .unwrap()
+            .ajouter_import_texte(tiers, FormatSource::Yang)
+            .unwrap()
+            .ajouter_import_texte(sous, FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(prin, FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        let x_de = |chemin: &str| {
+            let m = noeud(&ctx, chemin).contraintes_must();
+            assert_eq!(m.len(), 1);
+            assert_eq!(m[0].module_definition, "prin");
+            let xs: Vec<&(String, String)> =
+                m[0].prefixes.iter().filter(|(p, _)| p == "x").collect();
+            assert_eq!(xs.len(), 1, "{:?}", m[0].prefixes);
+            xs[0].1.clone()
+        };
+        assert_eq!(x_de("/prin:m"), "tie");
+        // Écrit dans le sous-module : son `x` désigne `aut`, pas le `x` du module principal.
+        assert_eq!(x_de("/prin:s"), "aut");
     }
 }

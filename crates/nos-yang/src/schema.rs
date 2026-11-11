@@ -519,9 +519,10 @@ impl<'c> NoeudSchema<'c> {
     }
 
     /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses`, d'un
-    /// `augment`, d'un `choice` ou d'un `case` qui s'applique à lui. Le `when` d'un autre ancêtre
-    /// ne compte pas. Vrai si et seulement si [`conditions_when`](NoeudSchema::conditions_when)
-    /// n'est pas vide ; le texte des conditions y est exposé.
+    /// `augment`, d'un `choice` ou d'un `case` qui s'applique à lui : un nœud sous un `case` ou un
+    /// `choice` qui a un `when` rend donc `true`. Le `when` d'un autre ancêtre ne compte pas. Vrai
+    /// si et seulement si [`conditions_when`](NoeudSchema::conditions_when) n'est pas vide ; le
+    /// texte des conditions y est exposé.
     ///
     /// ```no_run
     /// # fn exemple(role: nos_yang::schema::NoeudSchema<'_>) { assert!(role.a_condition_when()); }
@@ -836,7 +837,8 @@ pub struct ConditionWhen {
     pub contexte_parent: bool,
     /// Chemins de schéma des nœuds de données de premier niveau que l'énoncé (`uses`, `augment`,
     /// `choice`, `case`) ajoute, dans l'ordre de déclaration : leurs instances sont retirées de
-    /// l'arbre accessible pendant l'évaluation. Vide quand `contexte_parent` est faux.
+    /// l'arbre accessible pendant l'évaluation. Vide quand `contexte_parent` est faux. Un nœud
+    /// que `nos-yang` n'extrait pas (genre inconnu) n'y figure pas.
     pub noeuds_ajoutes: Vec<String>,
 }
 
@@ -881,9 +883,11 @@ impl<'c> NoeudSchema<'c> {
             .collect()
     }
 
-    /// Pour une `List` : un élément par clause `unique`, dans l'ordre de déclaration ; chaque
-    /// clause est la liste des chemins relatifs aux feuilles, tels qu'écrits (`"a/b"` reste un
-    /// seul chemin). Vide pour un autre genre ou une liste sans `unique`.
+    /// Pour une `List` : un élément par clause `unique` (déviations appliquées), dans l'ordre de
+    /// déclaration ; chaque clause est la liste des chemins des feuilles relatifs à la liste, sous
+    /// **une seule forme** : noms des nœuds de données séparés par `/` (`"a/b"` reste un seul
+    /// chemin), sans préfixe de module et sans nom de `choice` ni de `case`. Vide pour un autre
+    /// genre ou une liste sans `unique`.
     ///
     /// ```no_run
     /// # fn exemple(l: nos_yang::schema::NoeudSchema<'_>) {
