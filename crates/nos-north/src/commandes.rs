@@ -2462,6 +2462,512 @@ pub fn ligne_transaction(transaction: &TransactionInachevee) -> String {
     )
 }
 
+// ================================================================================================
+// Commandes J2 (contrat WP203, corps de WP219) : transactions sur plusieurs équipements, commit
+// confirmé, inventaire modifiable, historique dans le temps, retour. J1 (`Commande`, `Moteur`,
+// `executer`, `analyser_arguments`, `aide`, `separer_globales`) ne change pas.
+// ================================================================================================
+//
+// Grammaire J2 (texte exact de `aide_j2`, voir la proposition §7) :
+//
+// ```text
+// nos-server [globales] transaction plan <bloc>... [--format texte|xml]
+// nos-server [globales] transaction appliquer <bloc>... [--empreinte <hex>] [--message <texte>] [--auteur <nom>] [--confirme [<secondes>]] [--persist <jeton>]
+// nos-server [globales] transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]
+// nos-server [globales] transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]
+// nos-server [globales] transaction etat [<id>]
+// nos-server [globales] transaction reprendre [--auteur <nom>]
+// nos-server [globales] equipement <id> modifier [--hote <a>] [--port <n>] [--profil <p>] [--empreinte-hote <e>] [--auteur <nom>]
+// nos-server [globales] equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR> [--auteur <nom>]
+// nos-server [globales] equipement <id> show-config [<chemin>] [--a <instant>] [--version <n>]
+// nos-server [globales] historique [--equipement <id>] [--depuis <instant>] [--jusqu-a <instant>] [--auteur <nom>] [--chemin <chemin>] [--limite <n>] [--marqueurs]
+// nos-server [globales] retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]
+// <bloc> := --equipement <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)
+// [globales J2] --delai-preparation <s> --delai-decision <s> --delai-confirmation <s> --parallelisme <n> --delai-verrou <s> --metriques-fichier <chemin>
+// ```
+
+/// Un bloc `--equipement <id> <modification>...` d'une transaction : les modifications d'**un**
+/// équipement, dans l'ordre de la ligne. Un nouveau `--equipement` ouvre un nouveau bloc ; une
+/// modification avant tout `--equipement` est une erreur d'utilisation ; un bloc sans modification
+/// aussi ; le même équipement dans deux blocs : `Transaction::modifier` le refuse
+/// (`EquipementDejaModifie`).
+///
+/// ```
+/// use nos_north::commandes::BlocEquipement;
+///
+/// # fn exemple(b: &BlocEquipement) {
+/// assert!(!b.modifications.is_empty());
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlocEquipement {
+    /// Équipement visé.
+    pub id: IdEquipement,
+    /// Au moins une modification (`--set`, `--delete`, `--fichier`), dans l'ordre de la ligne.
+    pub modifications: Vec<Modification>,
+}
+
+/// Valeur de `--confirme [<secondes>]`.
+///
+/// ```
+/// use nos_north::commandes::DelaiConfirme;
+///
+/// assert_ne!(DelaiConfirme::Defaut, DelaiConfirme::Secondes(90));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelaiConfirme {
+    /// `--confirme` seul : `ReglagesTransaction::delai_confirmation` (600 s).
+    Defaut,
+    /// `--confirme <n>` : `n` secondes, entier ≥ 1 (0 : erreur d'utilisation).
+    Secondes(u64),
+}
+
+/// Options globales de J2 : celles de J1 plus les réglages de transaction. Aucune n'est un secret.
+/// Lues par [`separer_globales_j2`], avant la commande, chacune au plus une fois, valeur dans
+/// l'argument suivant. `--otlp` et `--metriques` n'existent pas en J2 (export OTLP repoussé à J7 ;
+/// aucun processus ne reste en vie pour exposer des métriques) ; `--metriques-fichier` reste.
+///
+/// ```
+/// use nos_north::commandes::OptionsGlobalesJ2;
+///
+/// assert!(OptionsGlobalesJ2::default().delai_preparation.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OptionsGlobalesJ2 {
+    /// Options de J1 (`--config`, `--donnees`, `--cache-schemas`, `--profils`).
+    pub base: OptionsGlobales,
+    /// `--delai-preparation <s>` (entier ≥ 1, secondes).
+    pub delai_preparation: Option<std::time::Duration>,
+    /// `--delai-decision <s>`.
+    pub delai_decision: Option<std::time::Duration>,
+    /// `--delai-confirmation <s>`.
+    pub delai_confirmation: Option<std::time::Duration>,
+    /// `--parallelisme <n>` (1 à 1024).
+    pub parallelisme: Option<usize>,
+    /// `--delai-verrou <s>` (`0` : un seul essai, sans attente).
+    pub delai_verrou: Option<std::time::Duration>,
+    /// `--metriques-fichier <chemin>` : fichier où les métriques sont écrites à la fin de la commande.
+    pub metriques_fichier: Option<PathBuf>,
+}
+
+/// Filtre de `historique` (J2). Tous les champs sont des conjonctions ; bornes **incluses**.
+/// `chemin` exige `equipement` (sinon `Usage`).
+///
+/// ```
+/// use nos_north::commandes::FiltreHistorique;
+///
+/// assert!(FiltreHistorique::default().depuis.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FiltreHistorique {
+    /// `--depuis <instant>`.
+    pub depuis: Option<Horodatage>,
+    /// `--jusqu-a <instant>`.
+    pub jusqu_a: Option<Horodatage>,
+    /// `--equipement <id>`.
+    pub equipement: Option<IdEquipement>,
+    /// `--auteur <nom>`.
+    pub auteur: Option<String>,
+    /// `--chemin <chemin>` : seulement les commits où ce sous-arbre a changé.
+    pub chemin: Option<CheminDonnees>,
+    /// `--limite <n>` (≥ 1), appliquée **après** le masquage des marqueurs.
+    pub limite: Option<usize>,
+    /// `--marqueurs` : montre les commits-marqueurs de transaction.
+    pub marqueurs: bool,
+}
+
+/// Une commande de J2 analysée. `Debug` est **manuel** (nom de la variante seulement : jamais un
+/// message, un auteur, une valeur de `--set` ni un nom de variable).
+#[derive(Clone, PartialEq, Eq)]
+pub enum CommandeJ2 {
+    /// Une commande de J1 (grammaire de J1 seule, sans option J2), exécutée comme par `executer`.
+    J1(Commande),
+    /// `transaction plan <bloc>... [--format texte|xml]` : aucune connexion.
+    TransactionPlan {
+        /// Blocs par équipement (au moins un).
+        blocs: Vec<BlocEquipement>,
+        /// `Texte` (défaut) ou `Xml` (voir §7.2 : un bloc XML par équipement, séparés par un saut de ligne).
+        format: FormatSortie,
+    },
+    /// `transaction appliquer <bloc>... [options]`.
+    TransactionAppliquer {
+        /// Blocs par équipement (au moins un).
+        blocs: Vec<BlocEquipement>,
+        /// `--empreinte` : empreinte du plan de transaction vue par l'utilisateur.
+        empreinte: Option<EmpreintePlan>,
+        /// `--message`.
+        message: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+        /// `--confirme [<secondes>]`.
+        confirme: Option<DelaiConfirme>,
+        /// `--persist <jeton>`.
+        persist: Option<String>,
+    },
+    /// `transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]`.
+    TransactionConfirmer {
+        /// Identifiant ; `None` : la seule en attente.
+        id: Option<nos_txn::suivi::IdTransaction>,
+        /// `--persist-id`.
+        persist_id: Option<String>,
+        /// `--message`.
+        message: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]`.
+    TransactionAnnuler {
+        /// Identifiant ; `None` : la seule en attente.
+        id: Option<nos_txn::suivi::IdTransaction>,
+        /// `--persist-id`.
+        persist_id: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `transaction etat [<id>]` : aucune connexion.
+    TransactionEtat {
+        /// Filtre sur une transaction.
+        id: Option<nos_txn::suivi::IdTransaction>,
+    },
+    /// `transaction reprendre [--auteur <nom>]`.
+    TransactionReprendre {
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `equipement <id> modifier [...]` : au moins une option.
+    EquipementModifier {
+        /// Équipement.
+        id: IdEquipement,
+        /// `--hote`.
+        hote: Option<String>,
+        /// `--port` (1 à 65535).
+        port: Option<u16>,
+        /// `--profil`.
+        profil: Option<String>,
+        /// `--empreinte-hote`.
+        empreinte_hote: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR>` : lit les
+    /// variables **au moment de la commande**, chiffre, enregistre. Aucun secret en argument.
+    EquipementIdentifiants {
+        /// Équipement.
+        id: IdEquipement,
+        /// Nom de la variable qui porte l'utilisateur.
+        var_utilisateur: String,
+        /// Nom de la variable qui porte le mot de passe.
+        var_mot_de_passe: String,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `equipement <id> show-config [<chemin>] [--a <instant>] [--version <n>]` (au moins `--a` ou
+    /// `--version`, pas les deux) : aucune connexion.
+    ShowConfigJ2 {
+        /// Équipement.
+        id: IdEquipement,
+        /// Sous-arbre.
+        chemin: Option<CheminDonnees>,
+        /// `--a <instant>` : version active à cet instant.
+        a: Option<Horodatage>,
+        /// `--version <n>`.
+        version: Option<NumeroCommit>,
+    },
+    /// `historique` avec au moins une option J2 (`--depuis`, `--jusqu-a`, `--auteur`, `--chemin`).
+    HistoriqueJ2 {
+        /// Filtre.
+        filtre: FiltreHistorique,
+    },
+    /// `retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]`.
+    Retour {
+        /// Version visée (≥ 1).
+        numero: NumeroCommit,
+        /// Équipements visés ; vide : tous ceux qui avaient une config à cette version.
+        equipements: Vec<IdEquipement>,
+        /// `--plan` : n'applique rien.
+        plan: bool,
+        /// `--message` ; défaut `retour vers la version <n>`.
+        message: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for CommandeJ2 {
+    /// Le nom de la variante seulement.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let nom = match self {
+            CommandeJ2::J1(_) => "J1",
+            CommandeJ2::TransactionPlan { .. } => "TransactionPlan",
+            CommandeJ2::TransactionAppliquer { .. } => "TransactionAppliquer",
+            CommandeJ2::TransactionConfirmer { .. } => "TransactionConfirmer",
+            CommandeJ2::TransactionAnnuler { .. } => "TransactionAnnuler",
+            CommandeJ2::TransactionEtat { .. } => "TransactionEtat",
+            CommandeJ2::TransactionReprendre { .. } => "TransactionReprendre",
+            CommandeJ2::EquipementModifier { .. } => "EquipementModifier",
+            CommandeJ2::EquipementIdentifiants { .. } => "EquipementIdentifiants",
+            CommandeJ2::ShowConfigJ2 { .. } => "ShowConfigJ2",
+            CommandeJ2::HistoriqueJ2 { .. } => "HistoriqueJ2",
+            CommandeJ2::Retour { .. } => "Retour",
+        };
+        f.write_str(nom)
+    }
+}
+
+/// Nature d'un changement d'un chemin dans l'historique (`historique --chemin`).
+///
+/// ```
+/// use nos_north::commandes::NatureChangement;
+///
+/// assert_ne!(NatureChangement::Creation, NatureChangement::Suppression);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NatureChangement {
+    /// Le sous-arbre n'existait pas avant le commit.
+    Creation,
+    /// Le sous-arbre existait avant et après, avec un contenu différent.
+    Modification,
+    /// Le sous-arbre n'existe plus après le commit.
+    Suppression,
+}
+
+/// Une ligne de `historique --chemin` : un commit et ce qui est arrivé au sous-arbre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LigneChemin {
+    /// Le commit.
+    pub commit: ResumeCommit,
+    /// Ce qui est arrivé au sous-arbre.
+    pub nature: NatureChangement,
+}
+
+/// Retour préparé par le moteur (lecture seule, aucune connexion) : pour chaque équipement qui avait
+/// une config à la version visée, cette config ; les autres sont **ignorés et listés**, jamais effacés.
+#[derive(Debug, Clone)]
+pub struct RetourPrepare {
+    /// Version visée.
+    pub cible: NumeroCommit,
+    /// Config à la version visée, par équipement (triés) : devient `CibleModification::Voulue`.
+    pub blocs: Vec<(IdEquipement, ArbreDonnees)>,
+    /// Équipements ignorés avec la raison (`pas de configuration à la version <n>`).
+    pub ignores: Vec<(IdEquipement, String)>,
+}
+
+/// Ce que `executer_j2` demande en plus de [`Moteur`]. **Supertrait** : tout moteur de J1 reste un
+/// moteur de J1 ; seuls les moteurs de J2 implémentent ces méthodes. Mêmes règles que `Moteur` :
+/// futures `Send`, le moteur possède l'horloge, erreurs rangées explicitement dans `ErreurNord`
+/// (`Transaction`, `Equipement`, `Stockage`), aucun secret dans les erreurs.
+pub trait MoteurTransactions: Moteur {
+    /// `Transaction::planifier` pour les blocs (construits par `executer_j2` en `CibleModification::
+    /// Edition` avec les modèles de `modeles(id)`, ou `Voulue` pour `retour`). **Aucune connexion.**
+    /// `confirme` et `persist` sont lus par la planification.
+    fn planifier_transaction(
+        &self,
+        cibles: Vec<(IdEquipement, CibleModification)>,
+        confirme: Option<std::time::Duration>,
+        persist: Option<String>,
+    ) -> impl Future<Output = Result<nos_txn::transaction::PlanTransaction, ErreurNord>> + Send;
+
+    /// `Transaction::appliquer` avec le plan donné (le même que celui affiché). Les erreurs de
+    /// `nos-txn` sont rangées **sans changement de variante** dans `ErreurNord::Transaction`.
+    fn appliquer_transaction(
+        &self,
+        plan: &nos_txn::transaction::PlanTransaction,
+        empreinte: Option<EmpreintePlan>,
+        message: &str,
+        auteur: &str,
+    ) -> impl Future<Output = Result<nos_txn::transaction::RapportTransaction, ErreurNord>> + Send;
+
+    /// `confirme::confirmer`.
+    fn confirmer_transaction(
+        &self,
+        id: Option<nos_txn::suivi::IdTransaction>,
+        persist_id: Option<&str>,
+        message: Option<&str>,
+        auteur: &str,
+    ) -> impl Future<Output = Result<nos_txn::confirme::RapportConfirmation, ErreurNord>> + Send;
+
+    /// `confirme::annuler`.
+    fn annuler_transaction(
+        &self,
+        id: Option<nos_txn::suivi::IdTransaction>,
+        persist_id: Option<&str>,
+        auteur: &str,
+    ) -> impl Future<Output = Result<nos_txn::confirme::RapportConfirmation, ErreurNord>> + Send;
+
+    /// `confirme::etat_confirmations` à l'heure du moteur : **aucune connexion**.
+    fn etat_transactions(
+        &self,
+    ) -> impl Future<Output = Result<Vec<nos_txn::confirme::ConfirmationEnCours>, ErreurNord>> + Send;
+
+    /// `reprendre_transactions`.
+    fn reprendre_transactions(
+        &self,
+        auteur: &str,
+    ) -> impl Future<Output = Result<nos_txn::transaction::RapportReprise, ErreurNord>> + Send;
+
+    /// `Inventaire::modifier` (profils connus du registre, horloge du moteur) ; `Ok(None)` : rien
+    /// changé, aucun commit.
+    fn modifier_equipement(
+        &self,
+        id: &IdEquipement,
+        modification: nos_devices::inventaire::ModificationEquipement,
+        auteur: &str,
+    ) -> impl Future<Output = Result<Option<NumeroCommit>, ErreurNord>> + Send;
+
+    /// Lit `var_utilisateur` et `var_mot_de_passe` dans l'environnement **au moment de l'appel**, lit la
+    /// clé maîtresse (`CleMaitresse::depuis_environnement`), chiffre, enregistre par
+    /// `Inventaire::modifier`. Rend le numéro du commit. Rien n'est écrit si une variable ou la clé
+    /// manque (`IdentifiantsAbsents` nomme la variable ; `CleMaitresseAbsente` nomme `NOS_CLE_MAITRESSE`).
+    fn enregistrer_identifiants(
+        &self,
+        id: &IdEquipement,
+        var_utilisateur: &str,
+        var_mot_de_passe: &str,
+        auteur: &str,
+    ) -> impl Future<Output = Result<NumeroCommit, ErreurNord>> + Send;
+
+    /// Version active d'un équipement à un instant (`version_a_pour` puis `lire_version`) : `Ok(None)`
+    /// si l'équipement n'avait pas de config à cet instant. Aucune connexion.
+    fn lire_config_a(
+        &self,
+        id: &IdEquipement,
+        instant: Horodatage,
+    ) -> impl Future<Output = Result<Option<ArbreDonnees>, ErreurNord>> + Send;
+
+    /// `versions_entre` : commits filtrés (instant, équipement, auteur), du plus récent au plus ancien,
+    /// **sans limite** ni masquage (appliqués par `executer_j2`).
+    fn journal_filtre(
+        &self,
+        filtre: &FiltreHistorique,
+    ) -> impl Future<Output = Result<Vec<ResumeCommit>, ErreurNord>> + Send;
+
+    /// `historique_chemin` : les commits où le sous-arbre du filtre a changé (exige `equipement` et
+    /// `chemin`).
+    fn historique_du_chemin(
+        &self,
+        filtre: &FiltreHistorique,
+    ) -> impl Future<Output = Result<Vec<LigneChemin>, ErreurNord>> + Send;
+
+    /// `preparer_retour` : lecture seule. `equipements` vide : tous.
+    fn preparer_retour(
+        &self,
+        cible: NumeroCommit,
+        equipements: &[IdEquipement],
+    ) -> impl Future<Output = Result<RetourPrepare, ErreurNord>> + Send;
+}
+
+/// Lit les options globales de J2 au début de `args` (celles de J1 aussi) et rend le reste.
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage` : valeur manquante ou mal écrite (entier ≥ 1), option donnée deux fois,
+/// `--parallelisme` hors de 1 à 1024. Le message nomme l'option, jamais la valeur.
+///
+/// ```no_run
+/// use nos_north::commandes::separer_globales_j2;
+///
+/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let args: Vec<String> = ["--delai-decision", "60", "transaction", "etat"].map(String::from).to_vec();
+/// let (globales, reste) = separer_globales_j2(&args)?;
+/// assert_eq!(globales.delai_decision.map(|d| d.as_secs()), Some(60));
+/// assert_eq!(reste.len(), 2);
+/// # Ok(()) }
+/// ```
+pub fn separer_globales_j2(_args: &[String]) -> Result<(OptionsGlobalesJ2, &[String]), ErreurNord> {
+    unimplemented!("WP219")
+}
+
+/// Analyse une ligne **sans** les options globales : la grammaire de J2 (ci-dessus) d'abord ; une
+/// commande de J1 sans option J2 est analysée par [`analyser_arguments`] et rendue dans
+/// `CommandeJ2::J1`. Fonction pure.
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage` pour : bloc sans modification, modification avant tout `--equipement`,
+/// `--confirme` suivi d'une valeur qui n'est pas un entier ≥ 1, option inconnue (citée par son nom),
+/// valeur manquante, `retour` sans numéro ou avec `0`, `historique --chemin` sans `--equipement`,
+/// `transaction` seul, instant mal écrit (le message cite la forme attendue), `--persist` hors de
+/// `[A-Za-z0-9._-]{1,64}`. Aucune erreur ne recopie la valeur d'une option.
+///
+/// ```no_run
+/// use nos_north::commandes::{analyser_arguments_j2, CommandeJ2};
+///
+/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let args: Vec<String> = ["transaction", "etat"].map(String::from).to_vec();
+/// assert!(matches!(analyser_arguments_j2(&args)?, CommandeJ2::TransactionEtat { id: None }));
+/// # Ok(()) }
+/// ```
+pub fn analyser_arguments_j2(_args: &[String]) -> Result<CommandeJ2, ErreurNord> {
+    unimplemented!("WP219")
+}
+
+/// Lit un instant ISO 8601 **avec fuseau** : `2023-11-14T22:13:20Z`, `2023-11-14T23:13:20+01:00`,
+/// `2023-11-14T22:13:20.250Z` (fraction de seconde facultative, au plus 3 chiffres retenus). Rend des
+/// millisecondes Unix UTC. Refuse : date seule, forme `14/11/2023`, mois ou jour hors bornes,
+/// chaîne vide, fuseau absent.
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage` : « instant invalide : attendu AAAA-MM-JJThh:mm:ss[.fff]Z ou ±hh:mm ».
+///
+/// ```no_run
+/// use nos_north::commandes::analyser_instant;
+/// use nos_store::moteur::Horodatage;
+///
+/// assert_eq!(analyser_instant("2023-11-14T22:13:20Z").ok(), Some(Horodatage(1_700_000_000_000)));
+/// ```
+pub fn analyser_instant(_texte: &str) -> Result<Horodatage, ErreurNord> {
+    unimplemented!("WP219")
+}
+
+/// Texte de l'aide de J2 : celui de [`aide`] suivi des lignes de grammaire J2 **telles qu'écrites**
+/// dans la proposition (§7.1) et d'un exemple par famille.
+///
+/// ```no_run
+/// assert!(nos_north::commandes::aide_j2().contains("transaction appliquer"));
+/// ```
+pub fn aide_j2() -> String {
+    unimplemented!("WP219")
+}
+
+/// Ligne de `transaction etat` : `<id>  en attente  jusqu'à <instant>  r1,r2` ou
+/// `<id>  expirée  jusqu'à <instant>  r1,r2` (deux espaces entre colonnes, instant par
+/// [`formater_horodatage`]).
+///
+/// ```no_run
+/// # fn exemple(c: &nos_txn::confirme::ConfirmationEnCours) {
+/// println!("{}", nos_north::commandes::ligne_confirmation(c));
+/// # }
+/// ```
+pub fn ligne_confirmation(_confirmation: &nos_txn::confirme::ConfirmationEnCours) -> String {
+    unimplemented!("WP219")
+}
+
+/// Point d'entrée de J2 : comme [`executer`] (mêmes règles de sortie : résultats sur `sortie`, erreurs
+/// et avertissements sur `erreurs` préfixés `erreur : ` / `avertissement : `, code de
+/// [`ErreurNord::code_sortie`]), pour la grammaire J2. Les commandes de J1 passent par
+/// `CommandeJ2::J1` et donnent **exactement** les mêmes sorties et codes que `executer`. Sorties
+/// exactes de chaque commande : proposition §7.2 à §7.12.
+///
+/// ```no_run
+/// use nos_north::commandes::{executer_j2, MoteurTransactions};
+///
+/// # async fn exemple<M: MoteurTransactions>(moteur: &M) {
+/// let args: Vec<String> = ["transaction", "etat"].map(String::from).to_vec();
+/// let (mut sortie, mut erreurs) = (std::io::stdout(), std::io::stderr());
+/// let code = executer_j2(&args, moteur, &mut sortie, &mut erreurs).await;
+/// std::process::exit(i32::from(code.valeur()));
+/// # }
+/// ```
+pub async fn executer_j2<M: MoteurTransactions, S: Write + ?Sized, E: Write + ?Sized>(
+    _args: &[String],
+    _moteur: &M,
+    _sortie: &mut S,
+    _erreurs: &mut E,
+) -> CodeSortie {
+    unimplemented!("WP219")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
