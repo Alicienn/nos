@@ -1,5 +1,7 @@
 //! Abonné `tracing` en texte lisible, réservé à la sortie d'erreur.
 
+use std::io::IsTerminal;
+
 use anyhow::{Context, Result};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -25,6 +27,7 @@ fn installer_avec_niveau(niveau: &str) -> Result<()> {
         niveau_filtre(niveau).with_context(|| format!("valeur NOS_LOG invalide « {niveau} »"))?;
     tracing_subscriber::fmt()
         .with_max_level(filtre)
+        .with_ansi(std::io::stderr().is_terminal())
         .with_writer(std::io::stderr)
         .with_span_events(evenements_span(filtre))
         .try_init()
