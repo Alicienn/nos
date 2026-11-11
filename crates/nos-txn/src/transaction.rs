@@ -1803,6 +1803,10 @@ impl Transaction {
         }
         if let Some((jusqu_a, persist_id)) = attente_confirmation {
             for (pe, _, _, _, _, _, mut pret) in prepares {
+                // Le commit provisoire applique running, mais certains équipements laissent encore
+                // candidate marqué comme modifié. Le vider avant fermeture permet à la reprise de
+                // reprendre son verrou et d'annuler proprement la confirmation.
+                let _ = pret.session.abandonner().await;
                 for step in &pe.sequence.fin {
                     if let EtapeTransaction::Deverrouiller(ds) = step {
                         let _ = pret.session.deverrouiller(*ds).await;

@@ -972,6 +972,12 @@ async fn rollback_confirmation<C: Connecteur>(
             ecraser: true,
             delai: ctx.reglages.delai_preparation,
         };
+        if !matches!(params.mode, crate::transaction::ModeProtection::RunningSeul)
+            && !vider_candidate(ctx, &equipement).await
+        {
+            echoues.push(id_eq.clone());
+            continue;
+        }
         if crate::application::retour_a_la_copie(ctx.connecteur, &params)
             .await
             .is_err()
@@ -980,6 +986,21 @@ async fn rollback_confirmation<C: Connecteur>(
         }
     }
     echoues
+}
+
+async fn vider_candidate<C: Connecteur>(
+    ctx: &ContexteTransaction<'_, C>,
+    equipement: &nos_devices::inventaire::Equipement,
+) -> bool {
+    let Ok(cible) = nos_devices::inventaire::Inventaire::cible_ssh(equipement) else {
+        return false;
+    };
+    let Ok(mut session) = ctx.connecteur.ouvrir(&cible, None).await else {
+        return false;
+    };
+    let resultat = session.abandonner().await.is_ok();
+    let _ = session.fermer().await;
+    resultat
 }
 
 #[cfg(test)]
