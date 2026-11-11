@@ -42,13 +42,19 @@
 //! # Ok(()) }
 //! ```
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use nos_connect::netconf_client::Connecteur;
-use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
+use nos_data::diff::diff;
+use nos_store::historique::FiltreJournal;
+use nos_store::moteur::{
+    ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+};
 
 use crate::erreurs::ErreurTxn;
 use crate::suivi::IdTransaction;
+use crate::suivi::{GenreMarque, analyser_message, message_de_commit};
 use crate::transaction::{ContexteTransaction, ResultatTransaction};
 
 /// Contenu d'un marqueur d'attente.
@@ -81,8 +87,22 @@ pub struct MarqueAttente {
 /// assert!(texte.lines().last().is_some_and(|l| l.contains(" : attente (")));
 /// # }
 /// ```
-pub fn message_attente(_marque: &MarqueAttente) -> String {
-    unimplemented!("WP217")
+pub fn message_attente(marque: &MarqueAttente) -> String {
+    let prefixe = if marque.message.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", marque.message)
+    };
+    let equipements = marque
+        .equipements
+        .iter()
+        .map(IdEquipement::as_str)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{prefixe}transaction {} : attente (jusqu'à {}, jeton {}, équipements {})",
+        marque.id, marque.jusqu_a.0, marque.jeton, equipements
+    )
 }
 
 /// Relit un marqueur d'attente : exactement l'inverse de [`message_attente`]. `None` pour tout autre
@@ -91,8 +111,37 @@ pub fn message_attente(_marque: &MarqueAttente) -> String {
 /// ```no_run
 /// assert!(nos_txn::confirme::analyser_message_attente("transaction 0000000000000001").is_none());
 /// ```
-pub fn analyser_message_attente(_message: &str) -> Option<MarqueAttente> {
-    unimplemented!("WP217")
+pub fn analyser_message_attente(message: &str) -> Option<MarqueAttente> {
+    let ligne = message.trim_end_matches(['\n', '\r']).rsplit('\n').next()?;
+    let reste = ligne.strip_prefix("transaction ")?;
+    let (id, corps) = reste.split_once(" : attente (jusqu'à ")?;
+    let id = id.parse::<IdTransaction>().ok()?;
+    let (echeance, reste) = corps.split_once(", jeton ")?;
+    let jusqu_a = Horodatage(echeance.parse().ok()?);
+    let (jeton, equipements) = reste.split_once(", équipements ")?;
+    let equipements = equipements.strip_suffix(')')?;
+    if !jeton_valide(jeton) || equipements.is_empty() {
+        return None;
+    }
+    let mut ids = Vec::new();
+    for texte in equipements.split(',') {
+        ids.push(IdEquipement::nouveau(texte).ok()?);
+    }
+    if ids.windows(2).any(|paire| paire[0] >= paire[1]) {
+        return None;
+    }
+    let avant = message
+        .trim_end_matches(['\n', '\r'])
+        .rsplit_once('\n')
+        .map_or("", |(prefixe, _)| prefixe);
+    let origine = avant.strip_suffix('\n').unwrap_or(avant).to_owned();
+    Some(MarqueAttente {
+        id,
+        jusqu_a,
+        jeton: jeton.to_owned(),
+        equipements: ids,
+        message: origine,
+    })
 }
 
 /// Où en est une confirmation.
@@ -132,7 +181,7 @@ pub enum EtatConfirmation {
 /// # }
 /// ```
 pub fn message_confirmation_en_cours(_id: IdTransaction, _jeton: &str) -> String {
-    unimplemented!("WP217")
+    format!("transaction {_id} : confirmation en cours (jeton {_jeton})")
 }
 
 /// Relit le marqueur « confirmation en cours » : rend l'identifiant et le jeton ; `None` pour tout autre
@@ -142,7 +191,17 @@ pub fn message_confirmation_en_cours(_id: IdTransaction, _jeton: &str) -> String
 /// assert!(nos_txn::confirme::analyser_message_confirmation_en_cours("rien").is_none());
 /// ```
 pub fn analyser_message_confirmation_en_cours(_message: &str) -> Option<(IdTransaction, String)> {
-    unimplemented!("WP217")
+    let ligne = _message
+        .trim_end_matches(['\n', '\r'])
+        .rsplit('\n')
+        .next()?;
+    let reste = ligne.strip_prefix("transaction ")?;
+    let (id, jeton) = reste.split_once(" : confirmation en cours (jeton ")?;
+    let jeton = jeton.strip_suffix(')')?;
+    if !jeton_valide(jeton) {
+        return None;
+    }
+    Some((id.parse().ok()?, jeton.to_owned()))
 }
 
 /// Hachage (SHA-256, `EmpreintePlan`) d'une config voulue : `"nos-txn-cible-v1"`, puis le XML canonique
@@ -157,10 +216,23 @@ pub fn analyser_message_confirmation_en_cours(_message: &str) -> Option<(IdTrans
 /// # }
 /// ```
 pub fn empreinte_configuration(
-    _arbre: &nos_data::arbre::ArbreDonnees,
-    _mode: nos_data::defauts::ModeDefauts,
+    arbre: &nos_data::arbre::ArbreDonnees,
+    mode: nos_data::defauts::ModeDefauts,
 ) -> crate::plan::EmpreintePlan {
-    unimplemented!("WP217")
+    use sha2::Digest;
+    let normalise = if mode == nos_data::defauts::ModeDefauts::Explicite {
+        nos_data::defauts::forme_explicite(arbre)
+    } else {
+        nos_data::defauts::forme_reduite(arbre)
+    };
+    let xml = nos_data::codec_xml::encoder_xml(
+        &normalise,
+        &nos_data::codec_xml::OptionsEncodage::default(),
+    );
+    let mut h = sha2::Sha256::new();
+    h.update(b"nos-txn-cible-v1");
+    h.update(xml.as_bytes());
+    crate::plan::EmpreintePlan::depuis_octets(h.finalize().into())
 }
 
 /// Une confirmation qui n'est pas terminée.
@@ -195,10 +267,89 @@ pub struct ConfirmationEnCours {
 /// # Ok(()) }
 /// ```
 pub fn etat_confirmations(
-    _magasin: &Magasin,
-    _maintenant: Horodatage,
+    magasin: &Magasin,
+    maintenant: Horodatage,
 ) -> Result<Vec<ConfirmationEnCours>, ErreurTxn> {
-    unimplemented!("WP217")
+    let mut journal = magasin
+        .journal(&FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
+    journal.sort_by_key(|c| c.numero);
+    let mut actifs: BTreeMap<IdTransaction, ConfirmationEnCours> = BTreeMap::new();
+    let mut clotures: BTreeMap<IdTransaction, BTreeSet<IdEquipement>> = BTreeMap::new();
+    for entree in journal {
+        if let Some(marque) = analyser_message_attente(&entree.message) {
+            actifs.insert(
+                marque.id,
+                ConfirmationEnCours {
+                    marque,
+                    auteur: entree.auteur,
+                    commit: entree.numero,
+                    etat: EtatConfirmation::EnAttente,
+                },
+            );
+            continue;
+        }
+        if let Some((id, jeton)) = analyser_message_confirmation_en_cours(&entree.message) {
+            if let Some(actif) = actifs.get_mut(&id)
+                && actif.marque.jeton == jeton
+            {
+                actif.etat = EtatConfirmation::EnConfirmation;
+            }
+            continue;
+        }
+        if let Some(m) = analyser_message(&entree.message) {
+            match m.genre {
+                GenreMarque::Succes => {
+                    actifs.remove(&m.id);
+                }
+                GenreMarque::Cloture { .. } => {
+                    if let Some(actif) = actifs.get(&m.id) {
+                        clotures.entry(m.id).or_default();
+                        let nb = clotures.get(&m.id).map_or(0, BTreeSet::len);
+                        if nb >= actif.marque.equipements.len() {
+                            actifs.remove(&m.id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(m) = crate::transaction::analyser_message_equipement(&entree.message)
+            && matches!(
+                m.genre,
+                crate::transaction::GenreMarqueEquipement::Cloture { .. }
+            )
+        {
+            clotures.entry(m.id).or_default().insert(m.equipement);
+            if actifs.get(&m.id).is_some_and(|a| {
+                clotures
+                    .get(&m.id)
+                    .is_some_and(|e| e.len() >= a.marque.equipements.len())
+            }) {
+                actifs.remove(&m.id);
+            }
+        }
+    }
+    let mut resultat: Vec<_> = actifs
+        .into_values()
+        .map(|mut c| {
+            if c.etat != EtatConfirmation::EnConfirmation {
+                c.etat = if c.marque.jusqu_a <= maintenant {
+                    EtatConfirmation::Expiree
+                } else {
+                    EtatConfirmation::EnAttente
+                };
+            }
+            c
+        })
+        .collect();
+    resultat.sort_by(|a, b| {
+        a.marque
+            .jusqu_a
+            .cmp(&b.marque.jusqu_a)
+            .then(a.marque.id.cmp(&b.marque.id))
+    });
+    Ok(resultat)
 }
 
 /// Paramètres de [`confirmer`], [`annuler`] et [`prolonger`].
@@ -278,11 +429,144 @@ pub struct RapportConfirmation {
 /// # Ok(()) }
 /// ```
 pub async fn confirmer<C: Connecteur>(
-    _ctx: &ContexteTransaction<'_, C>,
-    _id: Option<IdTransaction>,
-    _options: &OptionsConfirmation,
+    ctx: &ContexteTransaction<'_, C>,
+    id: Option<IdTransaction>,
+    options: &OptionsConfirmation,
 ) -> Result<RapportConfirmation, ErreurTxn> {
-    unimplemented!("WP217")
+    if options.auteur.is_empty() {
+        return Err(auteur_vide());
+    }
+    let attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    if attente.etat == EtatConfirmation::Expiree {
+        return Err(ErreurTxn::ConfirmationExpiree {
+            transaction: attente.marque.id,
+            jusqu_a: attente.marque.jusqu_a,
+        });
+    }
+    let jeton = options
+        .persist_id
+        .as_deref()
+        .unwrap_or(&attente.marque.jeton);
+    verifier_jeton(attente.marque.id, jeton, &attente.marque.jeton)?;
+    let garde = ctx
+        .verrous
+        .acquerir(
+            &attente.marque.equipements.iter().cloned().collect(),
+            attente.marque.id,
+            ctx.reglages.delai_verrou,
+        )
+        .await?;
+    let en_cours = NouveauCommit {
+        auteur: options.auteur.clone(),
+        message: message_confirmation_en_cours(attente.marque.id, jeton),
+        horodatage: ctx.horloge.maintenant(),
+        changements: Vec::new(),
+    };
+    ctx.magasin
+        .valider_commit(en_cours)
+        .map_err(ErreurTxn::Stockage)?;
+    let journal = ctx
+        .magasin
+        .journal(&FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
+    let mut changements = Vec::new();
+    let mut touched = Vec::new();
+    for id_eq in &attente.marque.equipements {
+        let equipement = ctx
+            .inventaire
+            .obtenir(id_eq)
+            .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+            .ok_or_else(|| ErreurTxn::EquipementInconnu {
+                equipement: id_eq.clone(),
+            })?;
+        let schema = ctx.fournisseur.schema(&equipement)?;
+        let reglages = ctx.fournisseur.reglages(&equipement)?;
+        let copie = ctx
+            .magasin
+            .lire_config(id_eq, &schema)
+            .map_err(ErreurTxn::Stockage)?
+            .ok_or_else(|| ErreurTxn::EquipementNonSynchronise {
+                equipement: id_eq.clone(),
+            })?;
+        let cible = nos_devices::inventaire::Inventaire::cible_ssh(&equipement)
+            .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+        let h_cible = hash_cible_debut(&journal, attente.marque.id, id_eq);
+        let params = crate::application::ParametresReprise {
+            equipement: &equipement,
+            cible: &cible,
+            copie: &copie,
+            schema: &schema,
+            reglages: &reglages,
+            jeton,
+            mode: crate::transaction::mode_protection(&equipement, &reglages),
+            cible_hachage: h_cible,
+            ecraser: false,
+            delai: ctx.reglages.delai_preparation,
+        };
+        match crate::application::confirmer_par_jeton(ctx.connecteur, &params).await {
+            Ok(relue) => {
+                let h = empreinte_configuration(&relue, reglages.mode_defauts);
+                if !h_cible.is_some_and(|cible_attendue| h == cible_attendue) {
+                    let err = ErreurTxn::VerificationEchouee {
+                        equipement: id_eq.clone(),
+                        difference: diff(&copie.arbre, &relue).map_err(ErreurTxn::Donnees)?,
+                    };
+                    let echoues = rollback_confirmation(ctx, &attente, jeton, &journal).await;
+                    if !echoues.is_empty() {
+                        return Err(ErreurTxn::AbandonIncomplet {
+                            transaction: attente.marque.id,
+                            equipements: echoues,
+                            cause: Box::new(err),
+                        });
+                    }
+                    return Err(err);
+                }
+                let difference = diff(&copie.arbre, &relue).map_err(ErreurTxn::Donnees)?;
+                if !difference.est_vide() {
+                    changements.push(ChangementEquipement::Config {
+                        equipement: id_eq.clone(),
+                        base: Some(copie.version),
+                        difference,
+                    });
+                }
+                touched.push(id_eq.clone());
+            }
+            Err(e) => {
+                let echoues = rollback_confirmation(ctx, &attente, jeton, &journal).await;
+                if !echoues.is_empty() {
+                    return Err(ErreurTxn::AbandonIncomplet {
+                        transaction: attente.marque.id,
+                        equipements: echoues,
+                        cause: Box::new(e),
+                    });
+                }
+                return Err(e);
+            }
+        }
+    }
+    let message = message_de_commit(
+        options
+            .message
+            .as_deref()
+            .unwrap_or(&attente.marque.message),
+        attente.marque.id,
+    );
+    let version = ctx
+        .magasin
+        .valider_commit(NouveauCommit {
+            auteur: options.auteur.clone(),
+            message,
+            horodatage: ctx.horloge.maintenant(),
+            changements,
+        })
+        .map_err(ErreurTxn::Stockage)?;
+    drop(garde);
+    Ok(RapportConfirmation {
+        id: attente.marque.id,
+        resultat: ResultatTransaction::Appliquee { version },
+        equipements: touched,
+        clotures: Vec::new(),
+    })
 }
 
 /// Annule une transaction en attente : pour chaque équipement `cancel-commit` avec `persist-id`,
@@ -298,11 +582,115 @@ pub async fn confirmer<C: Connecteur>(
 /// # Ok(()) }
 /// ```
 pub async fn annuler<C: Connecteur>(
-    _ctx: &ContexteTransaction<'_, C>,
-    _id: Option<IdTransaction>,
-    _options: &OptionsConfirmation,
+    ctx: &ContexteTransaction<'_, C>,
+    id: Option<IdTransaction>,
+    options: &OptionsConfirmation,
 ) -> Result<RapportConfirmation, ErreurTxn> {
-    unimplemented!("WP217")
+    if options.auteur.is_empty() {
+        return Err(auteur_vide());
+    }
+    let attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    if attente.etat == EtatConfirmation::Expiree {
+        return Err(ErreurTxn::ConfirmationExpiree {
+            transaction: attente.marque.id,
+            jusqu_a: attente.marque.jusqu_a,
+        });
+    }
+    let jeton = options
+        .persist_id
+        .as_deref()
+        .unwrap_or(&attente.marque.jeton);
+    verifier_jeton(attente.marque.id, jeton, &attente.marque.jeton)?;
+    let garde = ctx
+        .verrous
+        .acquerir(
+            &attente.marque.equipements.iter().cloned().collect(),
+            attente.marque.id,
+            ctx.reglages.delai_verrou,
+        )
+        .await?;
+    let journal = ctx
+        .magasin
+        .journal(&FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
+    let mut clotures = Vec::new();
+    let mut resolus = Vec::new();
+    let mut problemes = Vec::new();
+    for id_eq in &attente.marque.equipements {
+        let resultat = async {
+            let equipement = ctx
+                .inventaire
+                .obtenir(id_eq)
+                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+                .ok_or_else(|| ErreurTxn::EquipementInconnu {
+                    equipement: id_eq.clone(),
+                })?;
+            let schema = ctx.fournisseur.schema(&equipement)?;
+            let reglages = ctx.fournisseur.reglages(&equipement)?;
+            let copie = ctx
+                .magasin
+                .lire_config(id_eq, &schema)
+                .map_err(ErreurTxn::Stockage)?
+                .ok_or_else(|| ErreurTxn::EquipementNonSynchronise {
+                    equipement: id_eq.clone(),
+                })?;
+            let cible = nos_devices::inventaire::Inventaire::cible_ssh(&equipement)
+                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+            let params = crate::application::ParametresReprise {
+                equipement: &equipement,
+                cible: &cible,
+                copie: &copie,
+                schema: &schema,
+                reglages: &reglages,
+                jeton,
+                mode: crate::transaction::mode_protection(&equipement, &reglages),
+                cible_hachage: hash_cible_debut(&journal, attente.marque.id, id_eq),
+                ecraser: options.ecraser,
+                delai: ctx.reglages.delai_preparation,
+            };
+            crate::application::retour_a_la_copie(ctx.connecteur, &params).await
+        }
+        .await;
+        match resultat {
+            Ok(_) => {
+                let no = ctx
+                    .magasin
+                    .valider_commit(NouveauCommit {
+                        auteur: options.auteur.clone(),
+                        message: crate::transaction::message_cloture_equipement(
+                            attente.marque.id,
+                            id_eq,
+                            "annulée",
+                        ),
+                        horodatage: ctx.horloge.maintenant(),
+                        changements: Vec::new(),
+                    })
+                    .map_err(ErreurTxn::Stockage)?;
+                clotures.push(no);
+                resolus.push(id_eq.clone());
+            }
+            Err(e) => problemes.push((id_eq.clone(), e)),
+        }
+    }
+    drop(garde);
+    if !problemes.is_empty() {
+        let mut problemes = problemes.into_iter();
+        if let Some((premier, cause)) = problemes.next() {
+            return Err(ErreurTxn::AbandonIncomplet {
+                transaction: attente.marque.id,
+                equipements: std::iter::once(premier)
+                    .chain(problemes.map(|(e, _)| e))
+                    .collect(),
+                cause: Box::new(cause),
+            });
+        }
+    }
+    Ok(RapportConfirmation {
+        id: attente.marque.id,
+        resultat: ResultatTransaction::RienAFaire,
+        equipements: resolus,
+        clotures,
+    })
 }
 
 /// Prolonge une attente : un **nouveau commit confirmé** avec `persist-id` (jeton inchangé) et le
@@ -326,10 +714,268 @@ pub async fn annuler<C: Connecteur>(
 /// # Ok(()) }
 /// ```
 pub async fn prolonger<C: Connecteur>(
-    _ctx: &ContexteTransaction<'_, C>,
-    _id: Option<IdTransaction>,
-    _delai: Duration,
-    _options: &OptionsConfirmation,
+    ctx: &ContexteTransaction<'_, C>,
+    id: Option<IdTransaction>,
+    delai: Duration,
+    options: &OptionsConfirmation,
 ) -> Result<RapportConfirmation, ErreurTxn> {
-    unimplemented!("WP217")
+    if options.auteur.is_empty() {
+        return Err(auteur_vide());
+    }
+    if delai < Duration::from_secs(1) || delai > Duration::from_secs(24 * 60 * 60) {
+        return Err(ErreurTxn::JetonInvalide {
+            transaction: id,
+            raison: "délai de prolongation hors limites".into(),
+        });
+    }
+    let attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    if attente.etat == EtatConfirmation::Expiree {
+        return Err(ErreurTxn::ConfirmationExpiree {
+            transaction: attente.marque.id,
+            jusqu_a: attente.marque.jusqu_a,
+        });
+    }
+    let jeton = options
+        .persist_id
+        .as_deref()
+        .unwrap_or(&attente.marque.jeton);
+    verifier_jeton(attente.marque.id, jeton, &attente.marque.jeton)?;
+    let garde = ctx
+        .verrous
+        .acquerir(
+            &attente.marque.equipements.iter().cloned().collect(),
+            attente.marque.id,
+            ctx.reglages.delai_verrou,
+        )
+        .await?;
+    let maintenant = ctx.horloge.maintenant();
+    let jusqu_a = Horodatage(
+        maintenant
+            .0
+            .saturating_add(delai.as_millis().min(u64::MAX as u128) as u64),
+    );
+    let journal = ctx
+        .magasin
+        .journal(&FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
+    for id_eq in &attente.marque.equipements {
+        let equipement = ctx
+            .inventaire
+            .obtenir(id_eq)
+            .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+            .ok_or_else(|| ErreurTxn::EquipementInconnu {
+                equipement: id_eq.clone(),
+            })?;
+        let schema = ctx.fournisseur.schema(&equipement)?;
+        let reglages = ctx.fournisseur.reglages(&equipement)?;
+        let copie = ctx
+            .magasin
+            .lire_config(id_eq, &schema)
+            .map_err(ErreurTxn::Stockage)?
+            .ok_or_else(|| ErreurTxn::EquipementNonSynchronise {
+                equipement: id_eq.clone(),
+            })?;
+        let cible = nos_devices::inventaire::Inventaire::cible_ssh(&equipement)
+            .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+        let params = crate::application::ParametresReprise {
+            equipement: &equipement,
+            cible: &cible,
+            copie: &copie,
+            schema: &schema,
+            reglages: &reglages,
+            jeton,
+            mode: crate::transaction::mode_protection(&equipement, &reglages),
+            cible_hachage: hash_cible_debut(&journal, attente.marque.id, id_eq),
+            ecraser: false,
+            delai: ctx.reglages.delai_preparation,
+        };
+        crate::application::prolonger_par_jeton(ctx.connecteur, &params, delai).await?;
+    }
+    let marque = MarqueAttente {
+        id: attente.marque.id,
+        jusqu_a,
+        jeton: jeton.to_owned(),
+        equipements: attente.marque.equipements.clone(),
+        message: attente.marque.message.clone(),
+    };
+    ctx.magasin
+        .valider_commit(NouveauCommit {
+            auteur: attente.auteur,
+            message: message_attente(&marque),
+            horodatage: maintenant,
+            changements: Vec::new(),
+        })
+        .map_err(ErreurTxn::Stockage)?;
+    drop(garde);
+    Ok(RapportConfirmation {
+        id: marque.id,
+        resultat: ResultatTransaction::EnAttente {
+            jusqu_a,
+            persist_id: jeton.to_owned(),
+        },
+        equipements: marque.equipements,
+        clotures: Vec::new(),
+    })
+}
+
+fn jeton_valide(jeton: &str) -> bool {
+    !jeton.is_empty()
+        && jeton.len() <= 64
+        && jeton
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn auteur_vide() -> ErreurTxn {
+    ErreurTxn::Stockage(nos_store::erreurs::ErreurStockage::IdentifiantInvalide {
+        valeur: String::new(),
+        raison: "l'auteur ne doit pas être vide".to_owned(),
+    })
+}
+
+fn verifier_jeton(id: IdTransaction, jeton: &str, attendu: &str) -> Result<(), ErreurTxn> {
+    if !jeton_valide(jeton) || jeton != attendu {
+        return Err(ErreurTxn::JetonInvalide {
+            transaction: Some(id),
+            raison: "le jeton est invalide ou ne correspond pas à l'attente".into(),
+        });
+    }
+    Ok(())
+}
+
+fn selectionner(
+    magasin: &Magasin,
+    maintenant: Horodatage,
+    id: Option<IdTransaction>,
+) -> Result<ConfirmationEnCours, ErreurTxn> {
+    let etats = etat_confirmations(magasin, maintenant)?;
+    if let Some(id) = id {
+        return etats.into_iter().find(|c| c.marque.id == id).ok_or(
+            ErreurTxn::ConfirmationInconnue {
+                transaction: Some(id),
+            },
+        );
+    }
+    match etats.len() {
+        0 => Err(ErreurTxn::ConfirmationInconnue { transaction: None }),
+        1 => etats
+            .into_iter()
+            .next()
+            .ok_or(ErreurTxn::ConfirmationInconnue { transaction: None }),
+        _ => Err(ErreurTxn::ConfirmationAmbigue {
+            en_attente: etats.into_iter().map(|c| c.marque.id).collect(),
+        }),
+    }
+}
+
+fn hash_cible_debut(
+    journal: &[nos_store::historique::ResumeCommit],
+    id: IdTransaction,
+    equipement: &IdEquipement,
+) -> Option<crate::plan::EmpreintePlan> {
+    journal.iter().find(|c| analyser_message(&c.message).is_some_and(|m| m.id == id && matches!(m.genre, GenreMarque::Debut { equipement: ref eq, .. } if eq == equipement.as_str()))).and_then(|c| crate::transaction::cible_du_message(&c.message))
+}
+
+async fn rollback_confirmation<C: Connecteur>(
+    ctx: &ContexteTransaction<'_, C>,
+    attente: &ConfirmationEnCours,
+    jeton: &str,
+    journal: &[nos_store::historique::ResumeCommit],
+) -> Vec<IdEquipement> {
+    let mut echoues = Vec::new();
+    for id_eq in &attente.marque.equipements {
+        let Ok(Some(equipement)) = ctx.inventaire.obtenir(id_eq) else {
+            echoues.push(id_eq.clone());
+            continue;
+        };
+        let (Ok(schema), Ok(reglages)) = (
+            ctx.fournisseur.schema(&equipement),
+            ctx.fournisseur.reglages(&equipement),
+        ) else {
+            echoues.push(id_eq.clone());
+            continue;
+        };
+        let Ok(Some(copie)) = ctx.magasin.lire_config(id_eq, &schema) else {
+            echoues.push(id_eq.clone());
+            continue;
+        };
+        let Ok(cible) = nos_devices::inventaire::Inventaire::cible_ssh(&equipement) else {
+            echoues.push(id_eq.clone());
+            continue;
+        };
+        let params = crate::application::ParametresReprise {
+            equipement: &equipement,
+            cible: &cible,
+            copie: &copie,
+            schema: &schema,
+            reglages: &reglages,
+            jeton,
+            mode: crate::transaction::mode_protection(&equipement, &reglages),
+            cible_hachage: hash_cible_debut(journal, attente.marque.id, id_eq),
+            ecraser: true,
+            delai: ctx.reglages.delai_preparation,
+        };
+        if crate::application::retour_a_la_copie(ctx.connecteur, &params)
+            .await
+            .is_err()
+        {
+            echoues.push(id_eq.clone());
+        }
+    }
+    echoues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // exigence: BRIEF-TRACE-1
+    #[test]
+    fn marqueur_attente_conserve_message_multiligne() {
+        let marque = MarqueAttente {
+            id: IdTransaction::depuis_valeur(0x2a),
+            jusqu_a: Horodatage(1_700_000_090_000),
+            jeton: "jeton-42_a".to_owned(),
+            equipements: vec![
+                IdEquipement::nouveau("r1").expect("id valide"),
+                IdEquipement::nouveau("r2").expect("id valide"),
+            ],
+            message: "ligne 1\nligne 2".to_owned(),
+        };
+        let texte = message_attente(&marque);
+        assert_eq!(analyser_message_attente(&texte), Some(marque));
+        assert!(analyser_message(&texte).is_none());
+    }
+
+    // exigence: BRIEF-TRACE-1
+    #[test]
+    fn marqueur_attente_refuse_les_champs_ambigus() {
+        assert!(
+            analyser_message_attente(
+                "transaction 0000000000000001 : attente (jusqu'à 3, jeton x,y, équipements r1)"
+            )
+            .is_none()
+        );
+        assert!(
+            analyser_message_attente(
+                "transaction 0000000000000001 : attente (jusqu'à 3, jeton x, équipements r1,r1)"
+            )
+            .is_none()
+        );
+    }
+
+    // exigence: BRIEF-TRACE-1
+    #[test]
+    fn marqueur_confirmation_en_cours_est_separe_de_j1() {
+        let texte =
+            message_confirmation_en_cours(IdTransaction::depuis_valeur(7), "nos-0000000000000007");
+        assert_eq!(
+            analyser_message_confirmation_en_cours(&texte),
+            Some((
+                IdTransaction::depuis_valeur(7),
+                "nos-0000000000000007".to_owned()
+            ))
+        );
+        assert!(analyser_message(&texte).is_none());
+    }
 }
