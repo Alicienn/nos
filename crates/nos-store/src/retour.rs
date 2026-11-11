@@ -473,3 +473,28 @@ const _: fn() = || {
     envoyable::<CibleRetour>();
     envoyable::<PreparationRetour>();
 };
+
+#[cfg(test)]
+mod tests {
+    use super::{PreparationRetour, message_retour};
+    use crate::moteur::NumeroCommit;
+
+    #[test]
+    fn preparation_sans_equipement_est_vide() {
+        let preparation = PreparationRetour {
+            commit_cible: NumeroCommit(1),
+            equipements: Vec::new(),
+            ignores: Vec::new(),
+        };
+
+        assert!(preparation.est_vide());
+    }
+
+    #[test]
+    fn message_retour_inclut_le_numero_de_cible() {
+        assert_eq!(
+            message_retour(NumeroCommit(42)),
+            "retour vers la version 42"
+        );
+    }
+}
