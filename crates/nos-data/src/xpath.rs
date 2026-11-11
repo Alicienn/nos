@@ -2315,13 +2315,11 @@ fn appel(
                 let Valeur::Identityref(value) = value else {
                     continue;
                 };
-                if n == "derived-from-or-self" && value == &identity {
-                    matched = true;
-                } else if c
-                    .arbre
-                    .schema()
-                    .identites_derivees(&identity)
-                    .contains(value)
+                if (n == "derived-from-or-self" && value == &identity)
+                    || c.arbre
+                        .schema()
+                        .identites_derivees(&identity)
+                        .contains(value)
                 {
                     matched = true;
                 }
