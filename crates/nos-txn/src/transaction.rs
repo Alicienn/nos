@@ -1684,7 +1684,29 @@ impl Transaction {
                                 jeton: &jeton,
                                 delai_preparation: ctx.reglages.delai_etape_decision,
                             };
-                            let resultat = confirmer_equipement(pret, &params).await;
+                            let mut resultat = confirmer_equipement(pret, &params).await;
+                            if resultat.is_err() {
+                                if let Ok(mut session) = ctx.connecteur.ouvrir(cible, None).await {
+                                    if let Ok(relue) =
+                                        crate::application::relire_equipement(&mut session, &params)
+                                            .await
+                                    {
+                                        let correspond = nos_devices::ecarts::comparer(
+                                            &pe.plan.voulue,
+                                            &relue,
+                                            pe.plan.mode_defauts,
+                                        )
+                                        .is_ok_and(|d| d.est_vide());
+                                        if correspond {
+                                            pret.etat =
+                                                crate::application::EtatEquipement::Confirme;
+                                            pret.relue = Some(relue);
+                                            resultat = Ok(());
+                                        }
+                                    }
+                                    let _ = session.fermer().await;
+                                }
+                            }
                             (pe.plan.equipement.clone(), resultat)
                         }
                     })
