@@ -3382,8 +3382,9 @@ mode_defauts: explicit
         assert!(
             banc.running("r2").contains("ancienne-r2") && !banc.running("r2").contains("x1-r2")
         );
-        // L'historique garde toutes les versions antérieures.
-        let histo = banc.lancer(&["historique", "--equipement", "r1"]).await;
+        // L'historique garde toutes les versions antérieures. Historique complet : `v1` est le
+        // commit d'ajout de r2, qui ne touche pas r1 (`--equipement r1` ne le montre pas, WP107 § 4.11).
+        let histo = banc.lancer(&["historique"]).await;
         let n = numeros(&histo.out);
         assert!(
             n.contains(&version) && n.contains(&version_tx) && n.contains(&v1),
