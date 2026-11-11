@@ -95,11 +95,24 @@ fn verifier_obligations_noeud(
     contexte_chemin: &CheminDonnees,
     chemin_parent_donnees: &CheminDonnees,
     dans_cas: Option<NoeudSchema<'_>>,
-    portee: Portee,
+    validation_when: (Portee, Option<&HashMap<CheminDonnees, bool>>),
     erreurs: &mut Vec<ErreurValidation>,
 ) {
+    let (portee, statuts_when) = validation_when;
     if est_sous_condition_when(noeud_schema) {
-        return;
+        let chemin_noeud = chemin_parent_donnees.joindre(Etape::simple(
+            Some(noeud_schema.module()),
+            noeud_schema.nom(),
+        ));
+        let actif = statuts_when.and_then(|statuts| {
+            statuts
+                .get(&chemin_noeud)
+                .or_else(|| statuts.get(contexte_chemin))
+                .copied()
+        });
+        if actif != Some(true) {
+            return;
+        }
     }
     if portee == Portee::Config && !noeud_schema.est_config() {
         return;
@@ -166,7 +179,7 @@ fn verifier_obligations_noeud(
                     contexte_chemin,
                     chemin_parent_donnees,
                     Some(cas),
-                    portee,
+                    validation_when,
                     erreurs,
                 );
             }
@@ -179,7 +192,7 @@ fn verifier_obligations_noeud(
                     contexte_chemin,
                     chemin_parent_donnees,
                     dans_cas,
-                    portee,
+                    validation_when,
                     erreurs,
                 );
             }
@@ -196,7 +209,7 @@ fn verifier_obligations_noeud(
                     contexte_chemin,
                     &chemin_np,
                     dans_cas,
-                    portee,
+                    validation_when,
                     erreurs,
                 );
             }
@@ -209,7 +222,13 @@ fn verifier_obligations_noeud(
             if arbre.obtenir(&chemin_p).is_some() {
                 for enfant in noeud_schema.enfants() {
                     verifier_obligations_noeud(
-                        arbre, enfant, &chemin_p, &chemin_p, None, portee, erreurs,
+                        arbre,
+                        enfant,
+                        &chemin_p,
+                        &chemin_p,
+                        None,
+                        validation_when,
+                        erreurs,
                     );
                 }
             }
@@ -233,7 +252,7 @@ fn verifier_obligations_noeud(
                             &chemin_entree,
                             &chemin_entree,
                             None,
-                            portee,
+                            validation_when,
                             erreurs,
                         );
                     }
@@ -286,7 +305,7 @@ pub fn valider(arbre: &ArbreDonnees, options: &OptionsValidation) -> Result<(), 
             &racine_chemin,
             &racine_chemin,
             None,
-            options.portee,
+            (options.portee, None),
             &mut erreurs,
         );
     }
@@ -672,6 +691,24 @@ fn terminer_validation(mut erreurs: Vec<ErreurValidation>) -> Result<(), Rapport
     }
 }
 
+/// Vrai quand le modèle ne porte aucun contrôle dont la validité peut changer avec les données.
+/// Dans ce cas, un arbre précédemment valide reste valide après une différence : l'arbre garantit
+/// déjà les types, les clés, les genres et les choix exclusifs à chaque écriture.
+fn schema_sans_controles_donnees(noeud: NoeudSchema<'_>) -> bool {
+    !noeud.obligatoire()
+        && noeud.est_config()
+        && noeud.contraintes_must().is_empty()
+        && noeud.conditions_when().is_empty()
+        && noeud.clauses_unique().is_empty()
+        && noeud.min_elements() == 0
+        && noeud.max_elements().is_none()
+        && !matches!(noeud.genre(), GenreNoeud::Feuille if noeud.type_feuille().is_some_and(|t| t.chemin_leafref().is_some()))
+        && noeud
+            .enfants()
+            .into_iter()
+            .all(schema_sans_controles_donnees)
+}
+
 fn erreur_expression(chemin: CheminDonnees, raison: String) -> ErreurValidation {
     ErreurValidation {
         chemin,
@@ -718,6 +755,41 @@ fn evaluer_whens(
         }
     }
     let mut resultats = HashMap::new();
+    let mut lectures = vec![vec![false; restants.len()]; restants.len()];
+    for (i, (_, schema)) in restants.iter().enumerate() {
+        let conditions = schema.conditions_when();
+        for (j, (_, cible)) in restants.iter().enumerate() {
+            if i != j
+                && conditions.iter().any(|condition| {
+                    condition
+                        .contrainte
+                        .texte
+                        .contains(&format!("local-name()='{}'", cible.nom()))
+                })
+            {
+                lectures[i][j] = true;
+            }
+        }
+    }
+    for k in 0..restants.len() {
+        for i in 0..restants.len() {
+            for j in 0..restants.len() {
+                lectures[i][j] |= lectures[i][k] && lectures[k][j];
+            }
+        }
+    }
+    let cycliques: HashSet<_> = (0..restants.len())
+        .filter(|&i| (0..restants.len()).any(|j| i != j && lectures[i][j] && lectures[j][i]))
+        .map(|i| restants[i].0.clone())
+        .collect();
+    for chemin in &cycliques {
+        erreurs.push(erreur_expression(
+            chemin.clone(),
+            "dépendance circulaire entre expressions when".to_owned(),
+        ));
+        resultats.insert(chemin.clone(), true);
+    }
+    restants.retain(|(chemin, _)| !cycliques.contains(chemin));
     let mut masques = Vec::new();
     let mut tentatives = 0usize;
     while !restants.is_empty() && tentatives <= restants.len().saturating_add(1) {
@@ -863,29 +935,48 @@ fn verifier_uniques(
     options: &OptionsValidationComplete,
     erreurs: &mut Vec<ErreurValidation>,
 ) {
-    let listes: Vec<_> = arbre
+    let entrees: Vec<_> = arbre
         .parcourir()
         .filter(|(_, v)| {
             v.schema().genre() == GenreNoeud::Liste
                 && (options.portee == Portee::Tout || v.schema().est_config())
         })
         .collect();
-    for (chemin_liste, liste) in listes {
-        for clause in liste.schema().clauses_unique() {
+    let mut groupes_liste = HashSet::new();
+    for (chemin, entree) in &entrees {
+        let Some(parent) = chemin.parent() else {
+            continue;
+        };
+        if !groupes_liste.insert((parent.clone(), entree.schema().id())) {
+            continue;
+        }
+        let soeurs: Vec<_> = entrees
+            .iter()
+            .filter(|(p, v)| {
+                p.parent().as_ref() == Some(&parent) && v.schema().id() == entree.schema().id()
+            })
+            .map(|(_, v)| *v)
+            .collect();
+        for clause in entree.schema().clauses_unique() {
             type GroupeUnique = (CheminDonnees, Vec<(CheminDonnees, Vec<CheminDonnees>)>);
             let mut groupes: HashMap<Vec<String>, GroupeUnique> = HashMap::new();
-            for entree in liste
-                .enfants()
-                .into_iter()
-                .filter(|v| v.schema().id() == liste.schema().id())
-            {
+            for entree in &soeurs {
                 let mut valeurs = Vec::new();
                 let mut chemins = Vec::new();
                 let mut complet = true;
                 for relatif in &clause {
                     let mut courant = entree.chemin();
+                    let mut schema_courant = entree.schema();
                     for n in relatif.split('/') {
-                        courant = courant.joindre(Etape::simple(None, n));
+                        let Some(enfant) = trouver_schema_donnees(schema_courant, n) else {
+                            complet = false;
+                            break;
+                        };
+                        courant = courant.joindre(Etape::simple(Some(enfant.module()), n));
+                        schema_courant = enfant;
+                    }
+                    if !complet {
+                        break;
                     }
                     match arbre
                         .obtenir(&courant)
@@ -916,8 +1007,21 @@ fn verifier_uniques(
                 }
             }
         }
-        let _ = chemin_liste;
     }
+}
+
+fn trouver_schema_donnees<'a>(schema: NoeudSchema<'a>, nom: &str) -> Option<NoeudSchema<'a>> {
+    for enfant in schema.enfants() {
+        if enfant.nom() == nom {
+            return Some(enfant);
+        }
+        if matches!(enfant.genre(), GenreNoeud::Choix | GenreNoeud::Cas)
+            && let Some(trouve) = trouver_schema_donnees(enfant, nom)
+        {
+            return Some(trouve);
+        }
+    }
+    None
 }
 
 fn verifier_bornes_schema(
@@ -1165,6 +1269,21 @@ pub fn valider_complet(
     ) {
         erreurs.extend(r.erreurs);
     }
+    for racine_schema in complet.schema().racines() {
+        let mut plus_haut = racine_schema;
+        while let Some(parent) = plus_haut.parent() {
+            plus_haut = parent;
+        }
+        verifier_obligations_noeud(
+            &complet,
+            plus_haut,
+            &CheminDonnees::racine(),
+            &CheminDonnees::racine(),
+            None,
+            (options.portee, Some(&conditions)),
+            &mut erreurs,
+        );
+    }
     terminer_validation(erreurs)
 }
 
@@ -1214,6 +1333,14 @@ pub fn valider_modifications(
         });
     }
     if difference.est_vide() {
+        return Ok(());
+    }
+    if arbre
+        .schema()
+        .racines()
+        .into_iter()
+        .all(schema_sans_controles_donnees)
+    {
         return Ok(());
     }
     valider_complet(arbre, options)
@@ -1283,6 +1410,18 @@ pub fn appliquer_suppressions(
             return Ok(retirés);
         }
         for p in choisi {
+            let conteneurs_ancetres: Vec<_> = (1..p.profondeur())
+                .filter_map(|profondeur| {
+                    let chemin = CheminDonnees::depuis_etapes(p.etapes()[..profondeur].to_vec());
+                    arbre.obtenir(&chemin).and_then(|vue| {
+                        matches!(
+                            vue.schema().genre(),
+                            GenreNoeud::Conteneur { presence: false }
+                        )
+                        .then_some(chemin)
+                    })
+                })
+                .collect();
             if arbre.supprimer(&p).is_err() {
                 *arbre = original;
                 return Err(RapportValidation {
@@ -1293,6 +1432,11 @@ pub fn appliquer_suppressions(
                 });
             }
             retirés.push(p);
+            retirés.extend(
+                conteneurs_ancetres
+                    .into_iter()
+                    .filter(|chemin| arbre.obtenir(chemin).is_none()),
+            );
         }
     }
     *arbre = original;
