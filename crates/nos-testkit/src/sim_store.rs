@@ -2843,7 +2843,7 @@ mod tests {
         assert_eq!(c.attributs[0].espace_noms, None);
     }
 
-    // exigence: BRIEF-TEST-3
+    // comportement du simulateur : une candidate redevenue égale à running n’est plus marquée modifiée (pas d’exigence RFC précise)
     #[test]
     fn candidate_egale_mais_distincte_n_est_pas_modifiee() {
         let mut m = magasin();
