@@ -1002,3 +1002,152 @@ async fn repli_1_0_fin_de_session_retour_immediat() {
     assert!(t.sim.confirmation_en_attente().is_none());
     t.arreter().await;
 }
+
+// ---------------------------------------------------------------------------------------
+// Prolongation d'un commit confirmé (RFC 6241 §8.4.1 : nouveau `<commit><confirmed/>` pendant
+// l'attente ; avec `persist`, `<persist-id>` ancien et éventuellement `<persist>` nouveau)
+// ---------------------------------------------------------------------------------------
+
+/// `<commit><confirmed/><confirm-timeout>..</confirm-timeout>[<persist>nouveau</persist>]<persist-id>ancien</persist-id></commit>`.
+fn commit_prolonge(delai: u64, persist_id: Option<&str>, nouveau: Option<&str>) -> String {
+    let mut texte = format!("<commit><confirmed/><confirm-timeout>{delai}</confirm-timeout>");
+    if let Some(n) = nouveau {
+        texte.push_str(&format!("<persist>{n}</persist>"));
+    }
+    if let Some(p) = persist_id {
+        texte.push_str(&format!("<persist-id>{p}</persist-id>"));
+    }
+    texte.push_str("</commit>");
+    texte
+}
+
+// exigence: RFC6241-8.4.1-MUST-1, RFC6241-8.4.1-MUST-2
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prolongation_meme_session() {
+    let t = SimTest::j2().await;
+    let mut a = t.session().await;
+    let mut b = t.session().await;
+    assert!(editer_candidate(&mut a, "e1", 1600).await.ok);
+    assert!(rpc(&mut a, &commit_confirme(Some(10), None)).await.ok);
+    t.sim.avancer(secondes(5));
+    // Une autre session ne peut pas prolonger une attente sans `persist`.
+    let r = rpc(&mut b, &commit_prolonge(10, None, None)).await;
+    assert!(
+        !r.ok,
+        "prolongation par une autre session acceptée : {}",
+        r.brut
+    );
+    assert_eq!(
+        t.sim.confirmation_en_attente().map(|c| c.echeance),
+        Some(secondes(10))
+    );
+    // La même session prolonge à t = 5 s : nouvelle échéance 15 s, l'attente reste.
+    let r = rpc(&mut a, &commit_prolonge(10, None, None)).await;
+    assert!(r.ok, "prolongation : {}", r.brut);
+    let attente = t.sim.confirmation_en_attente();
+    assert_eq!(attente.as_ref().map(|c| c.echeance), Some(secondes(15)));
+    assert_eq!(attente.map(|c| c.persist), Some(None));
+    // Passé l'ancienne échéance (t = 12 s) : pas de retour.
+    t.sim.avancer(secondes(7));
+    assert_eq!(
+        t.running(),
+        paires(&[("e1", "1600")]),
+        "retour à l'ancienne échéance malgré la prolongation"
+    );
+    assert!(t.sim.confirmation_en_attente().is_some());
+    // Après la nouvelle (t = 16 s) : retour à l'état d'avant.
+    t.sim.avancer(secondes(4));
+    assert_eq!(t.running(), initial());
+    assert!(t.sim.confirmation_en_attente().is_none());
+    t.arreter().await;
+}
+
+// exigence: RFC6241-8.4.1-MUST-3
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prolongation_avec_persist_id_et_nouveau_jeton() {
+    for confirmer in [true, false] {
+        let t = SimTest::j2().await;
+        let mut a = t.session().await;
+        let mut b = t.session().await;
+        assert!(editer_candidate(&mut a, "e1", 1600).await.ok);
+        assert!(
+            rpc(&mut a, &commit_confirme(Some(10), Some("ancien")))
+                .await
+                .ok
+        );
+        assert!(ok(a.close_session().await, "close-session").ok);
+        assert_eq!(t.attendre_sessions(1).await, 1);
+        // Une autre session prolonge : `persist-id` ancien, `persist` nouveau, délai de 20 s.
+        t.sim.avancer(secondes(5));
+        let r = rpc(
+            &mut b,
+            &commit_prolonge(20, Some("ancien"), Some("nouveau")),
+        )
+        .await;
+        assert!(r.ok, "prolongation : {}", r.brut);
+        let attente = t.sim.confirmation_en_attente();
+        assert_eq!(
+            attente.as_ref().and_then(|c| c.persist.clone()),
+            Some("nouveau".to_string())
+        );
+        assert_eq!(attente.map(|c| c.echeance), Some(secondes(25)));
+        // L'ancien jeton ne sert plus (ni pour confirmer, ni pour annuler) ; l'attente reste.
+        let r = rpc(&mut b, &commit_persist_id("ancien")).await;
+        assert_eq!(tags(&r), vec![TagErreur::InvalidValue]);
+        let r = rpc(&mut b, &cancel_commit(Some("ancien"))).await;
+        assert_eq!(tags(&r), vec![TagErreur::InvalidValue]);
+        assert_eq!(t.running(), paires(&[("e1", "1600")]));
+        // Passé l'ancienne échéance (t = 15 s) : pas de retour.
+        t.sim.avancer(secondes(10));
+        assert_eq!(t.running(), paires(&[("e1", "1600")]));
+        // Seul le nouveau jeton confirme ou annule.
+        if confirmer {
+            let r = rpc(&mut b, &commit_persist_id("nouveau")).await;
+            assert!(r.ok, "confirmation avec le nouveau jeton : {}", r.brut);
+            assert!(t.sim.confirmation_en_attente().is_none());
+            t.sim.avancer(secondes(1000));
+            assert_eq!(t.running(), paires(&[("e1", "1600")]));
+        } else {
+            let r = rpc(&mut b, &cancel_commit(Some("nouveau"))).await;
+            assert!(r.ok, "annulation avec le nouveau jeton : {}", r.brut);
+            assert_eq!(t.running(), initial());
+            assert!(t.sim.confirmation_en_attente().is_none());
+        }
+        t.arreter().await;
+    }
+}
+
+// exigence: RFC6241-8.4.1-MUST-3
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prolongation_jeton_inconnu_refusee() {
+    let t = SimTest::j2().await;
+    let mut a = t.session().await;
+    let mut b = t.session().await;
+    assert!(editer_candidate(&mut a, "e1", 1600).await.ok);
+    assert!(
+        rpc(&mut a, &commit_confirme(Some(30), Some("jeton")))
+            .await
+            .ok
+    );
+    assert!(ok(a.close_session().await, "close-session").ok);
+    assert_eq!(t.attendre_sessions(1).await, 1);
+    let avant = t.sim.confirmation_en_attente();
+    let r = rpc(&mut b, &commit_prolonge(100, Some("faux"), Some("autre"))).await;
+    assert!(
+        !r.ok,
+        "prolongation avec un jeton inconnu acceptée : {}",
+        r.brut
+    );
+    assert_eq!(tags(&r), vec![TagErreur::InvalidValue]);
+    // L'attente est inchangée : même jeton, même échéance.
+    assert_eq!(t.sim.confirmation_en_attente(), avant);
+    assert_eq!(
+        avant.as_ref().map(|c| (c.persist.clone(), c.echeance)),
+        Some((Some("jeton".to_string()), secondes(30)))
+    );
+    assert_eq!(t.running(), paires(&[("e1", "1600")]));
+    // Pas prolongée : retour à l'échéance d'origine.
+    t.sim.avancer(secondes(31));
+    assert_eq!(t.running(), initial());
+    t.arreter().await;
+}
