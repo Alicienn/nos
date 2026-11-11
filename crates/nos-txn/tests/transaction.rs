@@ -1833,10 +1833,14 @@ struct VerificateurTest<'a> {
     appels: AtomicUsize,
     verrous_tenus: Mutex<Vec<bool>>,
     refuser: bool,
+    /// Cible recalculée rendue (config trouvée plus le retour).
+    recalculee: ArbreDonnees,
+    /// Version trouvée sous les verrous.
+    version_trouvee: NumeroCommit,
 }
 
 impl VerificateurRetour for VerificateurTest<'_> {
-    fn verifier_fraicheur(&self, retours: &[CibleRetour]) -> Result<(), ErreurTxn> {
+    fn verifier_fraicheur(&self, retours: &[CibleRetour]) -> Result<Vec<CibleRetour>, ErreurTxn> {
         self.appels.fetch_add(1, Ordering::SeqCst);
         let etat = self.verrous.etat();
         let tenus = retours
@@ -1852,7 +1856,15 @@ impl VerificateurRetour for VerificateurTest<'_> {
                 actuelle: Some(NumeroCommit(r.base.0 + 1)),
                 branches: Vec::new(),
             }),
-            _ => Ok(()),
+            // comme WP202 : `base` = version trouvée, `cible` = config trouvée plus le retour
+            _ => Ok(retours
+                .iter()
+                .map(|r| CibleRetour {
+                    equipement: r.equipement.clone(),
+                    cible: self.recalculee.clone(),
+                    base: self.version_trouvee,
+                })
+                .collect()),
         }
     }
 }
@@ -2124,12 +2136,18 @@ async fn txn_validation_locale_refusee_rien_envoye() {
         Ok(plan) => panic!("la planification devait échouer : {plan:?}"),
     };
     match &e {
-        ErreurTxn::ValidationRefusee(rapport) => assert!(
+        ErreurTxn::ValidationRefuseeEquipement {
+            equipement,
+            rapport,
+        } => {
+            assert_eq!(equipement.as_str(), "r2", "l'erreur nomme l'équipement");
+            assert!(
             rapport.erreurs.iter().any(|x| x.chemin.to_string().contains("sonde")
                 && matches!(&x.genre, GenreValidation::ObligatoireManquant { nom } if nom == "seuil")),
             "le rapport nomme le chemin et la règle : {rapport:?}"
-        ),
-        autre => panic!("ValidationRefusee attendue, obtenu {autre:?}"),
+            );
+        }
+        autre => panic!("ValidationRefuseeEquipement attendue, obtenu {autre:?}"),
     }
     // aucun équipement n'a reçu de message (pas même <hello>), aucun commit (pas même un marqueur)
     assert!(banc.aucun_message());
@@ -2961,7 +2979,7 @@ async fn txn_verrous_rendus_sur_tous_les_chemins() {
     );
     assert!(matches!(
         txn.planifier(&banc.ctx(), &banc.options()),
-        Err(ErreurTxn::ValidationRefusee(_))
+        Err(ErreurTxn::ValidationRefuseeEquipement { .. })
     ));
     verrous_rendus(banc, &["r1", "r2"]).await;
 
@@ -3230,13 +3248,6 @@ async fn txn_retour_verifie_sous_les_verrous() {
     reussi(t0.appliquer(&banc.ctx(), &plan0, &options).await);
     let v1 = banc.copie("r1").version;
     // 2. le retour est préparé : revenir à la config de départ, vue à la version v1
-    let verificateur = VerificateurTest {
-        verrous: &banc.verrous,
-        appels: AtomicUsize::new(0),
-        verrous_tenus: Mutex::new(Vec::new()),
-        refuser: false,
-    };
-    let ctx = banc.ctx().avec_verificateur_retour(&verificateur);
     let mut retour = Transaction::nouvelle();
     ok(
         retour.modifier_retour(CibleRetour {
@@ -3246,12 +3257,24 @@ async fn txn_retour_verifie_sous_les_verrous() {
         }),
         "retour",
     );
-    let plan = ok(retour.planifier(&ctx, &options), "plan du retour");
+    let plan = ok(retour.planifier(&banc.ctx(), &options), "plan du retour");
     // 3. une écriture faite ailleurs (autre branche : eth1) passe entre la préparation et l'application
     let autre = banc.transaction(&[("r1", config_desc("nouvelle", "autre"))]);
     let plan_autre = ok(autre.planifier(&banc.ctx(), &options), "plan de l'autre");
     reussi(autre.appliquer(&banc.ctx(), &plan_autre, &options).await);
-    assert_ne!(banc.copie("r1").version, v1);
+    let v2 = banc.copie("r1").version;
+    assert_ne!(v2, v1);
+    // le vérificateur rend la cible recalculée : config trouvée plus le seul retour (eth0)
+    let verificateur = VerificateurTest {
+        verrous: &banc.verrous,
+        appels: AtomicUsize::new(0),
+        verrous_tenus: Mutex::new(Vec::new()),
+        refuser: false,
+        recalculee: banc.arbre(&config_desc("ancienne", "autre")),
+        version_trouvee: v2,
+    };
+    let ctx = banc.ctx().avec_verificateur_retour(&verificateur);
+    banc.sim("r1").vider_journal();
     // 4. le retour s'applique : fraîcheur contrôlée sous les verrous, écriture ailleurs conservée
     let rapport = reussi(retour.appliquer(&ctx, &plan, &options).await);
     assert!(matches!(
@@ -3274,6 +3297,18 @@ async fn txn_retour_verifie_sous_les_verrous() {
         "retour fait, écriture ailleurs conservée"
     );
     assert!(banc.copie("r1").arbre == attendue);
+    // l'edit-config vient de la cible recalculée : il ne contient que le retour, pas l'écriture ailleurs
+    let edit = present(
+        octets_de(banc.sim("r1"), "edit-config:candidate"),
+        "edit-config",
+    );
+    assert!(contient_octets(&edit, b"ancienne"));
+    assert!(!contient_octets(&edit, b"autre"));
+    // la version attendue du commit final est la version trouvée sous les verrous
+    assert_eq!(
+        banc.commits_config().last().map(|c| c.numero),
+        Some(version_de(&rapport))
+    );
 }
 
 // exigence: NSO-TXN-CONCURRENCE-02, NSO-TXN-CONCURRENCE-04
@@ -3293,6 +3328,8 @@ async fn txn_retour_conflit_aucun_message() {
         appels: AtomicUsize::new(0),
         verrous_tenus: Mutex::new(Vec::new()),
         refuser: true,
+        recalculee: banc.depart(),
+        version_trouvee: v1,
     };
     let ctx = banc.ctx().avec_verificateur_retour(&verificateur);
     let mut retour = Transaction::nouvelle();
