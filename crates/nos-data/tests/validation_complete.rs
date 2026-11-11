@@ -944,7 +944,7 @@ fn vc_etiquettes_netconf_et_application() {
         message_modele: Some("m".to_owned()),
         etiquette_app_modele: Some("mon-tag".to_owned()),
     };
-    // (genre, error-tag, error-app-tag par défaut)
+    // (genre, error-tag, error-app-tag par défaut, error-app-tag final attendu)
     let table: Vec<(GenreValidation, &str, Option<&str>, Option<&str>)> = vec![
         (
             GenreValidation::ValeurNonUnique {
@@ -985,7 +985,7 @@ fn vc_etiquettes_netconf_et_application() {
             avec_modele.clone(),
             "operation-failed",
             Some("must-violation"),
-            Some("must-violation"),
+            Some("mon-tag"),
         ),
         (
             GenreValidation::InstanceRequise {
