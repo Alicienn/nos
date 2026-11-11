@@ -1,0 +1,24 @@
+# Profil petit (à chaque fusion) : mesures de l'outillage (simulateur), moins de 2 minutes.
+mesures:
+  - id: sim_demarrage_flotte_1000
+    type: demarrage_flotte
+    parametres:
+      nombre: 1000
+      lignes: 200
+    repetitions: 5
+  - id: sim_memoire_flotte_1000
+    type: memoire_flotte
+    parametres:
+      nombre: 1000
+      lignes: 200
+    repetitions: 5
+  - id: sim_traitement_get_config_10000_lignes
+    type: traitement_get_config
+    parametres:
+      lignes: 10000
+    repetitions: 5
+  - id: sim_traitement_edit_config
+    type: traitement_edit_config
+    parametres:
+      lignes: 10000
+    repetitions: 5
