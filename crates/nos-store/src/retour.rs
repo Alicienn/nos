@@ -257,8 +257,13 @@ impl PreparationRetour {
                 });
             }
 
-            let mut cible = config.arbre;
-            appliquer(&mut cible, &retour.difference).map_err(ErreurStockage::Donnees)?;
+            let cible = if config.version == retour.version_actuelle {
+                retour.cible.clone()
+            } else {
+                let mut cible = config.arbre;
+                appliquer(&mut cible, &retour.difference).map_err(ErreurStockage::Donnees)?;
+                cible
+            };
             cibles.push(CibleRetour {
                 equipement: retour.equipement.clone(),
                 base: config.version,
@@ -332,35 +337,32 @@ impl Instantane<'_> {
             return Err(ErreurStockage::CommitInconnu { numero: cible });
         }
 
+        let nommee = matches!(portee, PorteeRetour::Equipements(_));
         let mut connues = std::collections::BTreeSet::new();
         match portee {
             PorteeRetour::Tout => {
-                connues.extend(self.fiches()?.into_iter().map(|(id, _)| id));
                 for resume in self.journal(&FiltreJournal::default())? {
-                    if resume.numero <= cible {
-                        connues.extend(resume.equipements);
-                    }
+                    connues.extend(resume.equipements);
                 }
             }
             PorteeRetour::Equipements(equipements) => connues.extend(equipements.iter().cloned()),
         }
-        if let PorteeRetour::Equipements(equipements) = portee {
-            connues.extend(equipements.iter().cloned());
-        }
 
-        let mut resultats = Vec::with_capacity(connues.len());
+        // Première passe : appliquer seulement la table de décision aux empreintes d'index. Ainsi,
+        // un équipement nommé impossible est signalé avant toute erreur de schéma/configuration.
+        let mut candidats = Vec::with_capacity(connues.len());
         let mut ignores = Vec::new();
         for equipement in connues {
             let empreinte_cible = self.empreinte_schema_version(&equipement, cible)?;
             let empreinte_actuelle = self.empreinte_schema_version(&equipement, dernier)?;
             let Some(empreinte_cible) = empreinte_cible else {
-                if matches!(portee, PorteeRetour::Equipements(_)) {
+                if nommee {
                     return Err(ErreurStockage::RetourImpossible {
                         equipement,
                         raison: format!("aucune configuration à la version {cible}"),
                     });
                 }
-                if empreinte_actuelle.is_some() && self.lire_fiche(&equipement)?.is_some() {
+                if empreinte_actuelle.is_some() {
                     ignores.push(EquipementIgnore {
                         equipement,
                         raison: RaisonIgnore::SansConfigALaCible,
@@ -369,7 +371,7 @@ impl Instantane<'_> {
                 continue;
             };
             let Some(empreinte_actuelle) = empreinte_actuelle else {
-                if matches!(portee, PorteeRetour::Equipements(_)) {
+                if nommee {
                     return Err(ErreurStockage::RetourImpossible {
                         equipement,
                         raison: "la configuration a été retirée depuis la version cible".to_owned(),
@@ -381,6 +383,13 @@ impl Instantane<'_> {
                 });
                 continue;
             };
+            candidats.push((equipement, empreinte_cible, empreinte_actuelle));
+        }
+
+        // Seconde passe : seuls les équipements réellement ramenés nécessitent le schéma et les
+        // arbres. Les identifiants écartés en portée `Tout` ne provoquent aucun décodage de config.
+        let mut resultats = Vec::with_capacity(candidats.len());
+        for (equipement, empreinte_cible, empreinte_actuelle) in candidats {
             if empreinte_cible != empreinte_actuelle {
                 return Err(ErreurStockage::SchemaIncompatible {
                     equipement,
@@ -477,7 +486,28 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use super::{PreparationRetour, message_retour};
-    use crate::moteur::NumeroCommit;
+    use std::sync::Arc;
+
+    use nos_data::arbre::ArbreDonnees;
+    use nos_data::diff::diff;
+    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+
+    use crate::moteur::{
+        ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+    };
+
+    fn contexte(revision: &str) -> Arc<ContexteYang> {
+        let texte = format!(
+            "module retour-test {{ yang-version 1.1; namespace \"urn:nos:test:retour\"; prefix rt; revision {revision}; container config {{ leaf valeur {{ type string; }} }} }}"
+        );
+        Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(&texte, FormatSource::Yang)
+                .expect("ajouter le schéma")
+                .compiler()
+                .expect("compiler le schéma"),
+        )
+    }
 
     #[test]
     fn preparation_sans_equipement_est_vide() {
@@ -496,5 +526,74 @@ mod tests {
             message_retour(NumeroCommit(42)),
             "retour vers la version 42"
         );
+    }
+
+    #[test]
+    fn retour_impossible_precede_les_erreurs_de_schema() {
+        let ancien = contexte("2026-01-01");
+        let actuel = contexte("2026-02-01");
+        let magasin = Magasin::en_memoire().expect("magasin en mémoire");
+        let r1 = IdEquipement::nouveau("r1").expect("identifiant r1");
+        let arbre_ancien = ArbreDonnees::nouveau(Arc::clone(&ancien));
+        let difference_ancienne = diff(&arbre_ancien, &arbre_ancien).expect("différence ancienne");
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "test".to_owned(),
+                message: "ajout r1 en ancien schéma".to_owned(),
+                horodatage: Horodatage(1),
+                changements: vec![
+                    ChangementEquipement::Fiche {
+                        equipement: r1.clone(),
+                        fiche: Some(Vec::new()),
+                    },
+                    ChangementEquipement::Config {
+                        equipement: r1.clone(),
+                        base: None,
+                        difference: difference_ancienne,
+                    },
+                ],
+            })
+            .expect("premier commit");
+
+        let arbre_actuel = ArbreDonnees::nouveau(Arc::clone(&actuel));
+        let difference_actuelle = diff(&arbre_actuel, &arbre_actuel).expect("différence actuelle");
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "test".to_owned(),
+                message: "réécriture de r1 en nouveau schéma".to_owned(),
+                horodatage: Horodatage(2),
+                changements: vec![
+                    ChangementEquipement::Fiche {
+                        equipement: r1.clone(),
+                        fiche: None,
+                    },
+                    ChangementEquipement::Fiche {
+                        equipement: r1.clone(),
+                        fiche: Some(Vec::new()),
+                    },
+                    ChangementEquipement::Config {
+                        equipement: r1,
+                        base: None,
+                        difference: difference_actuelle,
+                    },
+                ],
+            })
+            .expect("second commit");
+
+        let erreur = magasin
+            .preparer_retour(
+                NumeroCommit(1),
+                &super::PorteeRetour::Equipements(vec![
+                    IdEquipement::nouveau("r1").expect("identifiant r1"),
+                    IdEquipement::nouveau("r9").expect("identifiant r9"),
+                ]),
+                &actuel,
+            )
+            .expect_err("r9 est impossible à retourner");
+        assert!(matches!(
+            erreur,
+            crate::erreurs::ErreurStockage::RetourImpossible { equipement, .. }
+                if equipement == IdEquipement::nouveau("r9").expect("identifiant r9")
+        ));
     }
 }
