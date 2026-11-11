@@ -63,14 +63,19 @@ use std::sync::Arc;
 
 use nos_data::arbre::ArbreDonnees;
 use nos_data::chemin::CheminDonnees;
-use nos_devices::ecarts::RapportEcarts;
+use nos_data::codec_xml::{OptionsDecodage, OptionsEncodage, decoder_edition_xml, encoder_xml};
+use nos_data::erreurs::ErreurDonnees;
+use nos_data::fusion::{Edition, GenreOperation};
+use nos_devices::ecarts::{EtatSynchro, RapportEcarts};
 use nos_devices::inventaire::Equipement;
 use nos_devices::synchro::RapportSynchro;
+use nos_store::format::ChangementEnregistre;
 use nos_store::historique::{DetailCommit, ResumeCommit};
 use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
-use nos_txn::application::RapportApplication;
+use nos_txn::application::{RapportApplication, ResultatApplication};
+use nos_txn::erreurs::ErreurTxn;
 use nos_txn::plan::{CibleModification, EmpreintePlan, Plan};
-use nos_txn::suivi::{EtatTransaction, TransactionInachevee};
+use nos_txn::suivi::{EtatTransaction, GenreMarque, TransactionInachevee};
 use nos_yang::contexte::ContexteYang;
 
 use crate::erreurs::ErreurNord;
@@ -613,8 +618,97 @@ pub trait Moteur {
 /// # Ok(()) }
 /// ```
 pub fn separer_globales(args: &[String]) -> Result<(OptionsGlobales, &[String]), ErreurNord> {
-    let _ = args;
-    unimplemented!("WP125")
+    let mut globales = OptionsGlobales::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => {
+                if globales.config.is_some() {
+                    return Err(ErreurNord::Usage {
+                        message: "l'option --config est donnée deux fois".to_owned(),
+                    });
+                }
+                if i + 1 >= args.len() {
+                    return Err(ErreurNord::Usage {
+                        message: "l'option --config attend une valeur".to_owned(),
+                    });
+                }
+                globales.config = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--donnees" => {
+                if globales.donnees.is_some() {
+                    return Err(ErreurNord::Usage {
+                        message: "l'option --donnees est donnée deux fois".to_owned(),
+                    });
+                }
+                if i + 1 >= args.len() {
+                    return Err(ErreurNord::Usage {
+                        message: "l'option --donnees attend une valeur".to_owned(),
+                    });
+                }
+                globales.donnees = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--cache-schemas" => {
+                if globales.cache_schemas.is_some() {
+                    return Err(ErreurNord::Usage {
+                        message: "l'option --cache-schemas est donnée deux fois".to_owned(),
+                    });
+                }
+                if i + 1 >= args.len() {
+                    return Err(ErreurNord::Usage {
+                        message: "l'option --cache-schemas attend une valeur".to_owned(),
+                    });
+                }
+                globales.cache_schemas = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--profils" => {
+                if globales.profils.is_some() {
+                    return Err(ErreurNord::Usage {
+                        message: "l'option --profils est donnée deux fois".to_owned(),
+                    });
+                }
+                if i + 1 >= args.len() {
+                    return Err(ErreurNord::Usage {
+                        message: "l'option --profils attend une valeur".to_owned(),
+                    });
+                }
+                globales.profils = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            _ => break,
+        }
+    }
+    Ok((globales, &args[i..]))
+}
+
+fn decouper_set(arg: &str) -> Result<(&str, &str), ErreurNord> {
+    let mut dans_crochets: usize = 0;
+    let mut guillemet: Option<char> = None;
+
+    for (idx, ch) in arg.char_indices() {
+        if let Some(g) = guillemet {
+            if ch == g {
+                guillemet = None;
+            }
+        } else if ch == '\'' || ch == '"' {
+            guillemet = Some(ch);
+        } else if ch == '[' {
+            dans_crochets += 1;
+        } else if ch == ']' && dans_crochets > 0 {
+            dans_crochets -= 1;
+        } else if ch == '=' && dans_crochets == 0 {
+            return Ok((&arg[..idx], &arg[idx + 1..]));
+        }
+    }
+
+    Err(ErreurNord::Usage {
+        message: format!(
+            "l'argument de --set ne contient pas de signe « = » séparant le chemin et la valeur : « {arg} »"
+        ),
+    })
 }
 
 /// Analyse les arguments (sans le nom du programme) : fonction **pure**, aucune entrée-sortie, aucune
@@ -651,8 +745,750 @@ pub fn separer_globales(args: &[String]) -> Result<(OptionsGlobales, &[String]),
 /// # Ok(()) }
 /// ```
 pub fn analyser_arguments(args: &[String]) -> Result<Commande, ErreurNord> {
-    let _ = args;
-    unimplemented!("WP125")
+    let (_, reste) = separer_globales(args)?;
+    if reste.is_empty() {
+        return Err(ErreurNord::Usage {
+            message: "commande manquante".to_owned(),
+        });
+    }
+
+    match reste[0].as_str() {
+        "aide" | "--help" | "-h" => {
+            if reste.len() > 1 {
+                return Err(ErreurNord::Usage {
+                    message: "argument inattendu pour la commande aide".to_owned(),
+                });
+            }
+            Ok(Commande::Aide)
+        }
+        "equipements" => {
+            if reste.len() > 1 {
+                return Err(ErreurNord::Usage {
+                    message: "argument inattendu pour la commande equipements".to_owned(),
+                });
+            }
+            Ok(Commande::Equipements)
+        }
+        "equipement" => {
+            if reste.len() == 1 {
+                return Err(ErreurNord::Usage {
+                    message: "l'argument <id> (nom de l'équipement) est manquant pour equipement"
+                        .to_owned(),
+                });
+            }
+            if reste.len() == 2 && reste[1] == "lister" {
+                return Ok(Commande::Equipements);
+            }
+            let id = IdEquipement::nouveau(&reste[1]).map_err(|e| ErreurNord::Usage {
+                message: format!("l'argument <id> est invalide : {e}"),
+            })?;
+            if reste.len() == 2 {
+                return Err(ErreurNord::Usage {
+                    message: format!("sous-commande manquante pour l'équipement {id}"),
+                });
+            }
+            let sub = &reste[2];
+            let sub_args = &reste[3..];
+            match sub.as_str() {
+                "ajouter" => {
+                    let mut hote = None;
+                    let mut port = None;
+                    let mut profil = None;
+                    let mut empreinte_hote = None;
+                    let mut var_utilisateur = None;
+                    let mut var_mot_de_passe = None;
+                    let mut i = 0;
+                    while i < sub_args.len() {
+                        match sub_args[i].as_str() {
+                            "--hote" => {
+                                if hote.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --hote est donnée deux fois".to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --hote attend une valeur".to_owned(),
+                                    });
+                                }
+                                hote = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            "--port" => {
+                                if port.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --port est donnée deux fois".to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --port attend une valeur".to_owned(),
+                                    });
+                                }
+                                let p: u16 =
+                                    sub_args[i + 1].parse().map_err(|_| ErreurNord::Usage {
+                                        message: "l'option --port attend un entier de 1 à 65535"
+                                            .to_owned(),
+                                    })?;
+                                if p == 0 {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --port attend un entier de 1 à 65535"
+                                            .to_owned(),
+                                    });
+                                }
+                                port = Some(p);
+                                i += 2;
+                            }
+                            "--profil" => {
+                                if profil.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --profil est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --profil attend une valeur".to_owned(),
+                                    });
+                                }
+                                profil = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            "--empreinte-hote" => {
+                                if empreinte_hote.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --empreinte-hote est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --empreinte-hote attend une valeur"
+                                            .to_owned(),
+                                    });
+                                }
+                                empreinte_hote = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            "--var-utilisateur" => {
+                                if var_utilisateur.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --var-utilisateur est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --var-utilisateur attend une valeur"
+                                            .to_owned(),
+                                    });
+                                }
+                                var_utilisateur = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            "--var-mot-de-passe" => {
+                                if var_mot_de_passe.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --var-mot-de-passe est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --var-mot-de-passe attend une valeur"
+                                            .to_owned(),
+                                    });
+                                }
+                                var_mot_de_passe = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            opt if opt.starts_with("--") => {
+                                return Err(ErreurNord::Usage {
+                                    message: format!(
+                                        "option inconnue « {opt} » pour la commande ajouter"
+                                    ),
+                                });
+                            }
+                            _ => {
+                                return Err(ErreurNord::Usage {
+                                    message: "argument inattendu pour la commande ajouter"
+                                        .to_owned(),
+                                });
+                            }
+                        }
+                    }
+                    let hote = hote.ok_or_else(|| ErreurNord::Usage {
+                        message:
+                            "l'option obligatoire --hote est manquante pour la commande ajouter"
+                                .to_owned(),
+                    })?;
+                    let profil = profil.ok_or_else(|| ErreurNord::Usage {
+                        message:
+                            "l'option obligatoire --profil est manquante pour la commande ajouter"
+                                .to_owned(),
+                    })?;
+                    let empreinte_hote = empreinte_hote.ok_or_else(|| ErreurNord::Usage {
+                        message:
+                            "l'option obligatoire --empreinte-hote est manquante pour la commande ajouter"
+                                .to_owned(),
+                    })?;
+                    let var_utilisateur = var_utilisateur.ok_or_else(|| ErreurNord::Usage {
+                        message:
+                            "l'option obligatoire --var-utilisateur est manquante pour la commande ajouter"
+                                .to_owned(),
+                    })?;
+                    let var_mot_de_passe = var_mot_de_passe.ok_or_else(|| ErreurNord::Usage {
+                        message:
+                            "l'option obligatoire --var-mot-de-passe est manquante pour la commande ajouter"
+                                .to_owned(),
+                    })?;
+                    Ok(Commande::Ajouter {
+                        id,
+                        hote,
+                        port,
+                        profil,
+                        empreinte_hote,
+                        var_utilisateur,
+                        var_mot_de_passe,
+                    })
+                }
+                "retirer" => {
+                    if let Some(a) = sub_args.first() {
+                        if a.starts_with("--") {
+                            return Err(ErreurNord::Usage {
+                                message: format!(
+                                    "option inconnue « {a} » pour la commande retirer"
+                                ),
+                            });
+                        }
+                        return Err(ErreurNord::Usage {
+                            message: "argument inattendu pour la commande retirer".to_owned(),
+                        });
+                    }
+                    Ok(Commande::Retirer { id })
+                }
+                "charger-modeles" => {
+                    if let Some(a) = sub_args.first() {
+                        if a.starts_with("--") {
+                            return Err(ErreurNord::Usage {
+                                message: format!(
+                                    "option inconnue « {a} » pour la commande charger-modeles"
+                                ),
+                            });
+                        }
+                        return Err(ErreurNord::Usage {
+                            message: "argument inattendu pour la commande charger-modeles"
+                                .to_owned(),
+                        });
+                    }
+                    Ok(Commande::ChargerModeles { id })
+                }
+                "sync-from" => {
+                    if let Some(a) = sub_args.first() {
+                        if a.starts_with("--") {
+                            return Err(ErreurNord::Usage {
+                                message: format!(
+                                    "option inconnue « {a} » pour la commande sync-from"
+                                ),
+                            });
+                        }
+                        return Err(ErreurNord::Usage {
+                            message: "argument inattendu pour la commande sync-from".to_owned(),
+                        });
+                    }
+                    Ok(Commande::SyncFrom { id })
+                }
+                "check-sync" => {
+                    if let Some(a) = sub_args.first() {
+                        if a.starts_with("--") {
+                            return Err(ErreurNord::Usage {
+                                message: format!(
+                                    "option inconnue « {a} » pour la commande check-sync"
+                                ),
+                            });
+                        }
+                        return Err(ErreurNord::Usage {
+                            message: "argument inattendu pour la commande check-sync".to_owned(),
+                        });
+                    }
+                    Ok(Commande::CheckSync { id })
+                }
+                "acquitter" => {
+                    let mut raison = None;
+                    let mut confirmer = false;
+                    let mut auteur = None;
+                    let mut i = 0;
+                    while i < sub_args.len() {
+                        match sub_args[i].as_str() {
+                            "--raison" => {
+                                if raison.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --raison est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --raison attend une valeur".to_owned(),
+                                    });
+                                }
+                                raison = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            "--confirmer" => {
+                                if confirmer {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --confirmer est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                confirmer = true;
+                                i += 1;
+                            }
+                            "--auteur" => {
+                                if auteur.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --auteur est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --auteur attend une valeur".to_owned(),
+                                    });
+                                }
+                                auteur = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            opt if opt.starts_with("--") => {
+                                return Err(ErreurNord::Usage {
+                                    message: format!(
+                                        "option inconnue « {opt} » pour la commande acquitter"
+                                    ),
+                                });
+                            }
+                            _ => {
+                                return Err(ErreurNord::Usage {
+                                    message: "argument inattendu pour la commande acquitter"
+                                        .to_owned(),
+                                });
+                            }
+                        }
+                    }
+                    if confirmer {
+                        match &raison {
+                            Some(r) if !r.trim().is_empty() => {}
+                            _ => {
+                                return Err(ErreurNord::Usage {
+                                    message: "l'option --raison (non vide) est obligatoire avec --confirmer pour la commande acquitter".to_owned(),
+                                });
+                            }
+                        }
+                    }
+                    Ok(Commande::Acquitter {
+                        id,
+                        raison,
+                        confirmer,
+                        auteur,
+                    })
+                }
+                "compare-config" => {
+                    if let Some(a) = sub_args.first() {
+                        if a.starts_with("--") {
+                            return Err(ErreurNord::Usage {
+                                message: format!(
+                                    "option inconnue « {a} » pour la commande compare-config"
+                                ),
+                            });
+                        }
+                        return Err(ErreurNord::Usage {
+                            message: "argument inattendu pour la commande compare-config"
+                                .to_owned(),
+                        });
+                    }
+                    Ok(Commande::CompareConfig { id })
+                }
+                "show-config" => {
+                    let mut chemin = None;
+                    for a in sub_args {
+                        if a.starts_with("--") {
+                            return Err(ErreurNord::Usage {
+                                message: format!(
+                                    "option inconnue « {a} » pour la commande show-config"
+                                ),
+                            });
+                        }
+                        if chemin.is_some() {
+                            return Err(ErreurNord::Usage {
+                                message: "argument inattendu pour la commande show-config"
+                                    .to_owned(),
+                            });
+                        }
+                        let c = CheminDonnees::analyser(a).map_err(|e| ErreurNord::Usage {
+                            message: format!("chemin invalide « {a} » : {e}"),
+                        })?;
+                        chemin = Some(c);
+                    }
+                    Ok(Commande::ShowConfig { id, chemin })
+                }
+                "plan" => {
+                    let mut modifications = Vec::new();
+                    let mut format = FormatSortie::Texte;
+                    let mut format_defini = false;
+                    let mut i = 0;
+                    while i < sub_args.len() {
+                        match sub_args[i].as_str() {
+                            "--set" => {
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --set attend une valeur".to_owned(),
+                                    });
+                                }
+                                let (chemin_str, valeur_str) = decouper_set(&sub_args[i + 1])?;
+                                let chemin = CheminDonnees::analyser(chemin_str).map_err(|e| {
+                                    ErreurNord::Usage {
+                                        message: format!("chemin invalide « {chemin_str} » : {e}"),
+                                    }
+                                })?;
+                                modifications.push(Modification::Definir {
+                                    chemin,
+                                    valeur: valeur_str.to_owned(),
+                                });
+                                i += 2;
+                            }
+                            "--delete" => {
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --delete attend une valeur".to_owned(),
+                                    });
+                                }
+                                let chemin =
+                                    CheminDonnees::analyser(&sub_args[i + 1]).map_err(|e| {
+                                        ErreurNord::Usage {
+                                            message: format!(
+                                                "chemin invalide « {} » : {e}",
+                                                sub_args[i + 1]
+                                            ),
+                                        }
+                                    })?;
+                                modifications.push(Modification::Supprimer { chemin });
+                                i += 2;
+                            }
+                            "--fichier" => {
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --fichier attend une valeur".to_owned(),
+                                    });
+                                }
+                                modifications
+                                    .push(Modification::Fichier(PathBuf::from(&sub_args[i + 1])));
+                                i += 2;
+                            }
+                            "--format" => {
+                                if format_defini {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --format est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --format attend une valeur".to_owned(),
+                                    });
+                                }
+                                match sub_args[i + 1].as_str() {
+                                    "texte" => format = FormatSortie::Texte,
+                                    "xml" => format = FormatSortie::Xml,
+                                    _ => {
+                                        return Err(ErreurNord::Usage {
+                                            message:
+                                                "la valeur de l'option --format doit être texte ou xml"
+                                                    .to_owned(),
+                                        });
+                                    }
+                                }
+                                format_defini = true;
+                                i += 2;
+                            }
+                            opt if opt.starts_with("--") => {
+                                return Err(ErreurNord::Usage {
+                                    message: format!(
+                                        "option inconnue « {opt} » pour la commande plan"
+                                    ),
+                                });
+                            }
+                            _ => {
+                                return Err(ErreurNord::Usage {
+                                    message: "argument inattendu pour la commande plan".to_owned(),
+                                });
+                            }
+                        }
+                    }
+                    if modifications.is_empty() {
+                        return Err(ErreurNord::Usage {
+                            message:
+                                "plan : au moins une modification est nécessaire (--set, --delete ou --fichier)"
+                                    .to_owned(),
+                        });
+                    }
+                    Ok(Commande::Plan {
+                        id,
+                        modifications,
+                        format,
+                    })
+                }
+                "appliquer" => {
+                    let mut modifications = Vec::new();
+                    let mut empreinte = None;
+                    let mut message = None;
+                    let mut auteur = None;
+                    let mut i = 0;
+                    while i < sub_args.len() {
+                        match sub_args[i].as_str() {
+                            "--set" => {
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --set attend une valeur".to_owned(),
+                                    });
+                                }
+                                let (chemin_str, valeur_str) = decouper_set(&sub_args[i + 1])?;
+                                let chemin = CheminDonnees::analyser(chemin_str).map_err(|e| {
+                                    ErreurNord::Usage {
+                                        message: format!("chemin invalide « {chemin_str} » : {e}"),
+                                    }
+                                })?;
+                                modifications.push(Modification::Definir {
+                                    chemin,
+                                    valeur: valeur_str.to_owned(),
+                                });
+                                i += 2;
+                            }
+                            "--delete" => {
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --delete attend une valeur".to_owned(),
+                                    });
+                                }
+                                let chemin =
+                                    CheminDonnees::analyser(&sub_args[i + 1]).map_err(|e| {
+                                        ErreurNord::Usage {
+                                            message: format!(
+                                                "chemin invalide « {} » : {e}",
+                                                sub_args[i + 1]
+                                            ),
+                                        }
+                                    })?;
+                                modifications.push(Modification::Supprimer { chemin });
+                                i += 2;
+                            }
+                            "--fichier" => {
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --fichier attend une valeur".to_owned(),
+                                    });
+                                }
+                                modifications
+                                    .push(Modification::Fichier(PathBuf::from(&sub_args[i + 1])));
+                                i += 2;
+                            }
+                            "--empreinte" => {
+                                if empreinte.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --empreinte est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --empreinte attend une valeur"
+                                            .to_owned(),
+                                    });
+                                }
+                                let emp = match sub_args[i + 1].parse::<EmpreintePlan>() {
+                                    Ok(e) => e,
+                                    Err(e) => return Err(ErreurNord::Transaction(Box::new(e))),
+                                };
+                                empreinte = Some(emp);
+                                i += 2;
+                            }
+                            "--message" => {
+                                if message.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --message est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --message attend une valeur".to_owned(),
+                                    });
+                                }
+                                message = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            "--auteur" => {
+                                if auteur.is_some() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --auteur est donnée deux fois"
+                                            .to_owned(),
+                                    });
+                                }
+                                if i + 1 >= sub_args.len() {
+                                    return Err(ErreurNord::Usage {
+                                        message: "l'option --auteur attend une valeur".to_owned(),
+                                    });
+                                }
+                                auteur = Some(sub_args[i + 1].clone());
+                                i += 2;
+                            }
+                            opt if opt.starts_with("--") => {
+                                return Err(ErreurNord::Usage {
+                                    message: format!(
+                                        "option inconnue « {opt} » pour la commande appliquer"
+                                    ),
+                                });
+                            }
+                            _ => {
+                                return Err(ErreurNord::Usage {
+                                    message: "argument inattendu pour la commande appliquer"
+                                        .to_owned(),
+                                });
+                            }
+                        }
+                    }
+                    if modifications.is_empty() {
+                        return Err(ErreurNord::Usage {
+                            message:
+                                "appliquer : au moins une modification est nécessaire (--set, --delete ou --fichier)"
+                                    .to_owned(),
+                        });
+                    }
+                    Ok(Commande::Appliquer {
+                        id,
+                        modifications,
+                        empreinte,
+                        message,
+                        auteur,
+                    })
+                }
+                autre => Err(ErreurNord::Usage {
+                    message: format!("commande inconnue « {autre} »"),
+                }),
+            }
+        }
+        "historique" => {
+            let sub_args = &reste[1..];
+            let mut numero = None;
+            let mut equipement = None;
+            let mut limite = None;
+            let mut marqueurs = false;
+            let mut i = 0;
+            while i < sub_args.len() {
+                match sub_args[i].as_str() {
+                    "--equipement" => {
+                        if equipement.is_some() {
+                            return Err(ErreurNord::Usage {
+                                message: "l'option --equipement est donnée deux fois".to_owned(),
+                            });
+                        }
+                        if i + 1 >= sub_args.len() {
+                            return Err(ErreurNord::Usage {
+                                message: "l'option --equipement attend une valeur".to_owned(),
+                            });
+                        }
+                        let eq = IdEquipement::nouveau(&sub_args[i + 1]).map_err(|e| {
+                            ErreurNord::Usage {
+                                message: format!("l'argument <id> est invalide : {e}"),
+                            }
+                        })?;
+                        equipement = Some(eq);
+                        i += 2;
+                    }
+                    "--limite" => {
+                        if limite.is_some() {
+                            return Err(ErreurNord::Usage {
+                                message: "l'option --limite est donnée deux fois".to_owned(),
+                            });
+                        }
+                        if i + 1 >= sub_args.len() {
+                            return Err(ErreurNord::Usage {
+                                message: "l'option --limite attend une valeur".to_owned(),
+                            });
+                        }
+                        let n: usize = sub_args[i + 1].parse().map_err(|_| ErreurNord::Usage {
+                            message: "l'option --limite attend un entier positif (≥ 1)".to_owned(),
+                        })?;
+                        if n == 0 {
+                            return Err(ErreurNord::Usage {
+                                message: "l'option --limite attend un entier positif (≥ 1)"
+                                    .to_owned(),
+                            });
+                        }
+                        limite = Some(n);
+                        i += 2;
+                    }
+                    "--marqueurs" => {
+                        if marqueurs {
+                            return Err(ErreurNord::Usage {
+                                message: "l'option --marqueurs est donnée deux fois".to_owned(),
+                            });
+                        }
+                        marqueurs = true;
+                        i += 1;
+                    }
+                    opt if opt.starts_with("--") => {
+                        return Err(ErreurNord::Usage {
+                            message: format!(
+                                "option inconnue « {opt} » pour la commande historique"
+                            ),
+                        });
+                    }
+                    arg => {
+                        if numero.is_some() {
+                            return Err(ErreurNord::Usage {
+                                message: "argument inattendu pour la commande historique"
+                                    .to_owned(),
+                            });
+                        }
+                        let n: u64 = arg.parse().map_err(|_| ErreurNord::Usage {
+                            message: "le numéro de commit doit être un entier positif (≥ 1)"
+                                .to_owned(),
+                        })?;
+                        if n == 0 {
+                            return Err(ErreurNord::Usage {
+                                message: "le numéro de commit doit être un entier positif (≥ 1)"
+                                    .to_owned(),
+                            });
+                        }
+                        numero = Some(NumeroCommit(n));
+                        i += 1;
+                    }
+                }
+            }
+            if let Some(n) = numero {
+                if limite.is_some() || marqueurs {
+                    return Err(ErreurNord::Usage {
+                        message:
+                            "les options --limite et --marqueurs ne sont pas autorisées avec un numéro de commit"
+                                .to_owned(),
+                    });
+                }
+                Ok(Commande::HistoriqueCommit {
+                    numero: n,
+                    equipement,
+                })
+            } else {
+                Ok(Commande::Historique {
+                    equipement,
+                    limite,
+                    marqueurs,
+                })
+            }
+        }
+        autre => Err(ErreurNord::Usage {
+            message: format!("commande inconnue « {autre} »"),
+        }),
+    }
 }
 
 /// Texte de l'aide : la grammaire complète (toutes les commandes, les options globales), un exemple
@@ -663,7 +1499,216 @@ pub fn analyser_arguments(args: &[String]) -> Result<Commande, ErreurNord> {
 /// assert!(nos_north::commandes::aide().contains("equipement"));
 /// ```
 pub fn aide() -> String {
-    unimplemented!("WP125")
+    r#"nos-server : gestion de configuration d'équipements réseau
+
+Usage : nos-server [options globales] <commande> [arguments]
+
+Options globales (avant la commande) :
+  --config <fichier>          Fichier de configuration du serveur
+  --donnees <dossier>         Dossier des données (magasin)
+  --cache-schemas <dossier>   Dossier de cache des schémas YANG
+  --profils <dossier>         Dossier des profils d'équipements
+
+Commandes :
+  nos-server [globales] aide | --help | -h
+  nos-server [globales] equipements
+  nos-server [globales] equipement <id> ajouter --hote <adresse> [--port <n>] --profil <nom> --empreinte-hote <sha256> --var-utilisateur <VARIABLE> --var-mot-de-passe <VARIABLE>
+  nos-server [globales] equipement <id> retirer
+  nos-server [globales] equipement <id> charger-modeles
+  nos-server [globales] equipement <id> sync-from
+  nos-server [globales] equipement <id> check-sync
+  nos-server [globales] equipement <id> acquitter [--raison <texte>] [--confirmer] [--auteur <nom>]
+  nos-server [globales] equipement <id> compare-config
+  nos-server [globales] equipement <id> show-config [<chemin>]
+  nos-server [globales] equipement <id> plan <modification>... [--format texte|xml]
+  nos-server [globales] equipement <id> appliquer <modification>... [--empreinte <hex>] [--message <texte>] [--auteur <nom>]
+  nos-server [globales] historique [--equipement <id>] [--limite <n>] [--marqueurs]
+  nos-server [globales] historique <numero> [--equipement <id>]
+
+<modification> := --set <chemin>=<valeur> | --delete <chemin> | --fichier <edition.xml>
+
+Exemples :
+  nos-server equipements
+  nos-server equipement r1 sync-from
+  nos-server equipement r1 check-sync
+  nos-server equipement r1 compare-config
+  nos-server equipement r1 show-config
+  nos-server equipement r1 plan --set "/ex-conf:conf/description=nouvelle"
+  nos-server equipement r1 appliquer --set "/ex-conf:conf/description=nouvelle"
+  nos-server equipement r1 acquitter --confirmer --raison "vérification manuelle"
+  nos-server historique --equipement r1
+"#
+    .to_owned()
+}
+
+fn construire_edition(
+    schema: &Arc<ContexteYang>,
+    modifications: &[Modification],
+) -> Result<Edition, ErreurNord> {
+    let mut edition = Edition::nouvelle(Arc::clone(schema));
+    let mut racines_fichiers: Vec<CheminDonnees> = Vec::new();
+
+    for m in modifications {
+        match m {
+            Modification::Definir { chemin, valeur } => {
+                if let Some(r) = racines_fichiers
+                    .iter()
+                    .find(|r| chemin.etapes().starts_with(r.etapes()))
+                {
+                    return Err(ErreurNord::Donnees(Box::new(
+                        ErreurDonnees::ElementDuplique { chemin: r.clone() },
+                    )));
+                }
+
+                let mut arbre_tmp = ArbreDonnees::nouveau(Arc::clone(schema));
+                arbre_tmp
+                    .definir_texte(chemin, valeur)
+                    .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                let val = arbre_tmp.obtenir(chemin).and_then(|v| v.valeur().cloned());
+
+                edition
+                    .ajouter(chemin, None, val, None)
+                    .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+            }
+            Modification::Supprimer { chemin } => {
+                if let Some(r) = racines_fichiers
+                    .iter()
+                    .find(|r| chemin.etapes().starts_with(r.etapes()))
+                {
+                    return Err(ErreurNord::Donnees(Box::new(
+                        ErreurDonnees::ElementDuplique { chemin: r.clone() },
+                    )));
+                }
+
+                edition
+                    .ajouter(chemin, Some(GenreOperation::Effacement), None, None)
+                    .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+            }
+            Modification::Fichier(fichier) => {
+                let contenu = std::fs::read(fichier).map_err(|err| ErreurNord::Io {
+                    chemin: fichier.clone(),
+                    message: err.to_string(),
+                })?;
+                let ed_f = decoder_edition_xml(schema, &contenu, &OptionsDecodage::default())
+                    .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+
+                for racine in ed_f.racines {
+                    if edition.racines.iter().any(|r| r.chemin == racine.chemin) {
+                        return Err(ErreurNord::Donnees(Box::new(
+                            ErreurDonnees::ElementDuplique {
+                                chemin: racine.chemin,
+                            },
+                        )));
+                    }
+                    racines_fichiers.push(racine.chemin.clone());
+                    edition.racines.push(racine);
+                }
+            }
+        }
+    }
+
+    Ok(edition)
+}
+
+fn formater_detail_commit(
+    detail: &DetailCommit,
+    equipement_filtre: Option<&IdEquipement>,
+    config_post: Option<Option<&ArbreDonnees>>,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("commit {}\n", detail.resume.numero));
+    out.push_str(&format!(
+        "date : {}\n",
+        formater_horodatage(detail.resume.horodatage)
+    ));
+    out.push_str(&format!("auteur : {}\n", detail.resume.auteur));
+    let eq_str = if detail.resume.equipements.is_empty() {
+        "-".to_owned()
+    } else {
+        detail
+            .resume
+            .equipements
+            .iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    out.push_str(&format!("équipements : {eq_str}\n"));
+    out.push_str("message :\n");
+    for l in detail.resume.message.lines() {
+        if l.is_empty() {
+            out.push('\n');
+        } else {
+            out.push_str(&format!("  {l}\n"));
+        }
+    }
+    out.push_str("changements :\n");
+    for c in &detail.changements {
+        if let Some(cible) = equipement_filtre
+            && c.equipement() != cible
+        {
+            continue;
+        }
+        match c {
+            ChangementEnregistre::Config {
+                equipement,
+                base,
+                difference,
+                ..
+            } => {
+                let base_str = match base {
+                    Some(b) => format!("base {b}"),
+                    None => "sans base".to_owned(),
+                };
+                let r = difference.resume();
+                out.push_str(&format!(
+                    "  {equipement} ({base_str}) : {} créé(s), {} supprimé(s), {} modifié(s), {} déplacé(s)\n",
+                    r.crees, r.supprimes, r.modifies, r.deplaces
+                ));
+                let rap = RapportEcarts {
+                    etat: nos_devices::ecarts::EtatSynchro::Ecart,
+                    difference: difference.clone(),
+                    version_reference: None,
+                };
+                for l in rap.texte().lines() {
+                    if !l.is_empty() {
+                        out.push_str(&format!("  {l}\n"));
+                    }
+                }
+            }
+            ChangementEnregistre::Fiche { equipement, fiche } => {
+                if fiche.is_some() {
+                    out.push_str(&format!("  {equipement} : fiche enregistrée\n"));
+                } else {
+                    out.push_str(&format!("  {equipement} : fiche retirée\n"));
+                }
+            }
+        }
+    }
+    if let Some(cible) = equipement_filtre {
+        out.push_str(&format!(
+            "configuration de {cible} après le commit {} :",
+            detail.resume.numero
+        ));
+        match config_post {
+            Some(Some(arbre)) if !arbre.est_vide() => {
+                out.push('\n');
+                let xml = encoder_xml(
+                    arbre,
+                    &OptionsEncodage {
+                        indentation: Some(2),
+                        ..OptionsEncodage::default()
+                    },
+                );
+                out.push_str(&xml);
+                out.push('\n');
+            }
+            _ => {
+                out.push_str(" aucune\n");
+            }
+        }
+    }
+    out
 }
 
 /// Le point d'entrée unique : analyse `args` (sans le nom du programme, globales comprises), exécute
@@ -716,8 +1761,597 @@ pub async fn executer<M: Moteur>(
     sortie: &mut dyn std::io::Write,
     erreurs: &mut dyn std::io::Write,
 ) -> CodeSortie {
-    let _ = (args, moteur, sortie, erreurs);
-    unimplemented!("WP125")
+    let commande = match analyser_arguments(args) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+            return e.code_sortie();
+        }
+    };
+
+    match commande {
+        Commande::Aide => {
+            let _ = writeln!(sortie, "{}", aide());
+            CodeSortie::Succes
+        }
+        Commande::Equipements => match moteur.lister_equipements().await {
+            Ok(liste) => {
+                for eq in &liste {
+                    let hote = if eq.hote.contains(':') {
+                        format!("[{}]", eq.hote)
+                    } else {
+                        eq.hote.clone()
+                    };
+                    let _ = writeln!(sortie, "{}  {}:{}  {}", eq.id, hote, eq.port, eq.profil);
+                }
+                CodeSortie::Succes
+            }
+            Err(e) => {
+                let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                e.code_sortie()
+            }
+        },
+        Commande::Ajouter {
+            id,
+            hote,
+            port,
+            profil,
+            empreinte_hote,
+            var_utilisateur,
+            var_mot_de_passe,
+        } => {
+            let equipement = Equipement {
+                id: id.clone(),
+                hote,
+                port: port.unwrap_or(830),
+                profil,
+                identifiants: nos_devices::inventaire::SourceIdentifiants::Environnement {
+                    utilisateur: var_utilisateur,
+                    mot_de_passe: var_mot_de_passe,
+                },
+                empreinte_hote,
+                capacites: Vec::new(),
+            };
+            let auteur = moteur.auteur_par_defaut();
+            match moteur.ajouter_equipement(equipement, &auteur).await {
+                Ok(commit) => {
+                    let _ = writeln!(sortie, "{id} : ajouté (commit {commit})");
+                    CodeSortie::Succes
+                }
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    e.code_sortie()
+                }
+            }
+        }
+        Commande::Retirer { id } => {
+            let auteur = moteur.auteur_par_defaut();
+            match moteur.retirer_equipement(&id, &auteur).await {
+                Ok(commit) => {
+                    let _ = writeln!(sortie, "{id} : retiré (commit {commit})");
+                    CodeSortie::Succes
+                }
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    e.code_sortie()
+                }
+            }
+        }
+        Commande::ChargerModeles { id } => {
+            let auteur = moteur.auteur_par_defaut();
+            match moteur.charger_modeles(&id, &auteur).await {
+                Ok(contexte) => {
+                    let nb_implementes = contexte
+                        .modules_ref()
+                        .iter()
+                        .filter(|m| m.implemente)
+                        .count();
+                    let total = contexte.modules_ref().len();
+                    let _ = writeln!(
+                        sortie,
+                        "{id} : modèles chargés ({nb_implementes} module(s) implémenté(s) sur {total})"
+                    );
+                    CodeSortie::Succes
+                }
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    e.code_sortie()
+                }
+            }
+        }
+        Commande::SyncFrom { id } => {
+            let auteur = moteur.auteur_par_defaut();
+            let rapport = match moteur.synchroniser_depuis(&id, &auteur).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    return e.code_sortie();
+                }
+            };
+
+            if !rapport.inchange {
+                let v = rapport.version.map(|v| v.to_string()).unwrap_or_default();
+                let c = &rapport.changements;
+                let _ = writeln!(
+                    sortie,
+                    "{id} : synchronisé (version {v} : {} créé(s), {} supprimé(s), {} modifié(s), {} déplacé(s) ; {} nœud(s))",
+                    c.crees, c.supprimes, c.modifies, c.deplaces, rapport.taille
+                );
+            } else if let Some(v) = rapport.version {
+                let _ = writeln!(
+                    sortie,
+                    "{id} : inchangé ({} nœud(s) ; capacités mises à jour, version {v})",
+                    rapport.taille
+                );
+            } else {
+                let _ = writeln!(sortie, "{id} : inchangé ({} nœud(s))", rapport.taille);
+            }
+
+            match moteur
+                .cloturer_transactions(&id, &auteur, &format!("sync-from {id}"))
+                .await
+            {
+                Ok(commits) => {
+                    if !commits.is_empty() {
+                        let commits_str = if commits.len() == 1 {
+                            format!("commit {}", commits[0])
+                        } else {
+                            format!(
+                                "commits {}",
+                                commits
+                                    .iter()
+                                    .map(|c| c.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        };
+                        let _ = writeln!(
+                            sortie,
+                            "{id} : {} transaction(s) close(s) ({commits_str})",
+                            commits.len()
+                        );
+                    }
+                    CodeSortie::Succes
+                }
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    e.code_sortie()
+                }
+            }
+        }
+        Commande::CheckSync { id } => {
+            let a_resoudre = moteur
+                .transactions_a_resoudre(&id)
+                .await
+                .unwrap_or_default();
+            let mut a_signaler = Vec::new();
+            let mut premier_effet = false;
+            for t in &a_resoudre {
+                match t.etat {
+                    EtatTransaction::Ouverte => {
+                        a_signaler.push(t);
+                    }
+                    EtatTransaction::EchecIncertain | EtatTransaction::EchecModifie => {
+                        if !premier_effet {
+                            a_signaler.push(t);
+                            premier_effet = true;
+                        }
+                    }
+                }
+            }
+            for t in &a_signaler {
+                let _ = writeln!(
+                    erreurs,
+                    "{id} : transaction {} à résoudre (commit {}) : {}",
+                    t.id,
+                    t.commit,
+                    etat_en_texte(t.etat)
+                );
+            }
+            if !a_signaler.is_empty() {
+                let _ = writeln!(
+                    erreurs,
+                    "{id} : remède : equipement {id} sync-from (ou equipement {id} acquitter --raison <texte> --confirmer)"
+                );
+            }
+
+            match moteur.verifier_ecarts(&id).await {
+                Ok(rapport) => match rapport.etat {
+                    EtatSynchro::EnPhase => {
+                        let _ = writeln!(sortie, "{id} : en phase");
+                        if a_signaler.is_empty() {
+                            CodeSortie::Succes
+                        } else {
+                            CodeSortie::Ecart
+                        }
+                    }
+                    EtatSynchro::Ecart => {
+                        let nb = rapport.difference.changements().len();
+                        let _ = writeln!(
+                            sortie,
+                            "{id} : écart avec la copie ({nb} changement(s) ; voir compare-config)"
+                        );
+                        CodeSortie::Ecart
+                    }
+                    EtatSynchro::JamaisSynchronise => {
+                        let _ = writeln!(sortie, "{id} : jamais synchronisé (lancer sync-from)");
+                        CodeSortie::Ecart
+                    }
+                },
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &a_resoudre));
+                    e.code_sortie()
+                }
+            }
+        }
+        Commande::Acquitter {
+            id,
+            raison,
+            confirmer,
+            auteur,
+        } => {
+            if !confirmer {
+                match moteur.transactions_a_resoudre(&id).await {
+                    Ok(transactions) => {
+                        if transactions.is_empty() {
+                            let _ = writeln!(sortie, "{id} : aucune transaction à résoudre");
+                            CodeSortie::Succes
+                        } else {
+                            let _ = writeln!(
+                                sortie,
+                                "{id} : {} transaction(s) à résoudre :",
+                                transactions.len()
+                            );
+                            for t in &transactions {
+                                let _ = writeln!(sortie, "{}", ligne_transaction(t));
+                            }
+                            let _ = writeln!(
+                                erreurs,
+                                "erreur : rien n'a été clos : relancer avec --raison <texte> --confirmer pour les clore"
+                            );
+                            CodeSortie::Usage
+                        }
+                    }
+                    Err(e) => {
+                        let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                        e.code_sortie()
+                    }
+                }
+            } else {
+                let auteur_defaut = moteur.auteur_par_defaut();
+                let auteur_str = auteur.as_deref().unwrap_or(&auteur_defaut);
+                let raison_str = raison.as_deref().unwrap_or("");
+                match moteur
+                    .cloturer_transactions(
+                        &id,
+                        auteur_str,
+                        &format!("acquittement manuel : {raison_str}"),
+                    )
+                    .await
+                {
+                    Ok(commits) => {
+                        if commits.is_empty() {
+                            let _ = writeln!(sortie, "{id} : aucune transaction à résoudre");
+                        } else {
+                            let commits_str = if commits.len() == 1 {
+                                format!("commit {}", commits[0])
+                            } else {
+                                format!(
+                                    "commits {}",
+                                    commits
+                                        .iter()
+                                        .map(|c| c.to_string())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                )
+                            };
+                            let _ = writeln!(
+                                sortie,
+                                "{id} : {} transaction(s) close(s) ({commits_str})",
+                                commits.len()
+                            );
+                        }
+                        CodeSortie::Succes
+                    }
+                    Err(e) => {
+                        let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                        e.code_sortie()
+                    }
+                }
+            }
+        }
+        Commande::CompareConfig { id } => match moteur.verifier_ecarts(&id).await {
+            Ok(rapport) => match rapport.etat {
+                EtatSynchro::JamaisSynchronise => {
+                    let _ = writeln!(
+                        erreurs,
+                        "erreur : équipement {id} : jamais synchronisé, lancer sync-from"
+                    );
+                    CodeSortie::Ecart
+                }
+                EtatSynchro::EnPhase => {
+                    let _ = write!(sortie, "{}", rapport.texte());
+                    CodeSortie::Succes
+                }
+                EtatSynchro::Ecart => {
+                    let _ = write!(sortie, "{}", rapport.texte());
+                    CodeSortie::Ecart
+                }
+            },
+            Err(e) => {
+                let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                e.code_sortie()
+            }
+        },
+        Commande::ShowConfig { id, chemin } => match moteur.lire_config(&id, None).await {
+            Ok(Some(arbre)) => {
+                let arbre_a_afficher = if let Some(ch) = &chemin {
+                    if arbre.obtenir(ch).is_none() {
+                        let err = ErreurNord::Usage {
+                            message: format!("le chemin {ch} n'existe pas dans la copie de {id}"),
+                        };
+                        let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&err, &[]));
+                        return err.code_sortie();
+                    }
+                    arbre.extraire(std::slice::from_ref(ch))
+                } else {
+                    arbre
+                };
+                let xml = encoder_xml(
+                    &arbre_a_afficher,
+                    &OptionsEncodage {
+                        indentation: Some(2),
+                        ..OptionsEncodage::default()
+                    },
+                );
+                let _ = writeln!(sortie, "{xml}");
+                CodeSortie::Succes
+            }
+            Ok(None) => {
+                let err = ErreurNord::Transaction(Box::new(ErreurTxn::EquipementNonSynchronise {
+                    equipement: id,
+                }));
+                let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&err, &[]));
+                err.code_sortie()
+            }
+            Err(e) => {
+                let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                e.code_sortie()
+            }
+        },
+        Commande::Plan {
+            id,
+            modifications,
+            format,
+        } => {
+            let schema = match moteur.modeles(&id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    return e.code_sortie();
+                }
+            };
+            let edition = match construire_edition(&schema, &modifications) {
+                Ok(ed) => ed,
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    return e.code_sortie();
+                }
+            };
+            match moteur
+                .calculer_plan(&id, CibleModification::Edition(edition))
+                .await
+            {
+                Ok(plan) => match format {
+                    FormatSortie::Texte => {
+                        let _ = write!(sortie, "{}", plan.afficher());
+                        CodeSortie::Succes
+                    }
+                    FormatSortie::Xml => {
+                        if plan.est_vide() {
+                            let _ = writeln!(erreurs, "aucun changement");
+                            CodeSortie::Succes
+                        } else {
+                            let _ = sortie.write_all(plan.natif());
+                            CodeSortie::Succes
+                        }
+                    }
+                },
+                Err(e) => {
+                    let a_resoudre = moteur
+                        .transactions_a_resoudre(&id)
+                        .await
+                        .unwrap_or_default();
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &a_resoudre));
+                    e.code_sortie()
+                }
+            }
+        }
+        Commande::Appliquer {
+            id,
+            modifications,
+            empreinte,
+            message,
+            auteur,
+        } => {
+            let schema = match moteur.modeles(&id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    return e.code_sortie();
+                }
+            };
+            let edition = match construire_edition(&schema, &modifications) {
+                Ok(ed) => ed,
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    return e.code_sortie();
+                }
+            };
+            let plan = match moteur
+                .calculer_plan(&id, CibleModification::Edition(edition))
+                .await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    let a_resoudre = moteur
+                        .transactions_a_resoudre(&id)
+                        .await
+                        .unwrap_or_default();
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &a_resoudre));
+                    return e.code_sortie();
+                }
+            };
+
+            let _ = write!(sortie, "{}", plan.afficher());
+
+            if plan.est_vide() {
+                let _ = writeln!(sortie);
+                let _ = writeln!(sortie, "aucun changement : rien n'a été envoyé");
+                return CodeSortie::Succes;
+            }
+
+            let auteur_defaut = moteur.auteur_par_defaut();
+            let auteur_str = auteur.as_deref().unwrap_or(&auteur_defaut);
+            let msg_str = message.as_deref().unwrap_or("");
+
+            match moteur
+                .appliquer_plan(&plan, empreinte, msg_str, auteur_str)
+                .await
+            {
+                Ok(rapport) => {
+                    for avert in &rapport.avertissements {
+                        let _ = writeln!(erreurs, "avertissement : {avert}");
+                    }
+                    match rapport.resultat {
+                        ResultatApplication::Applique(version) => {
+                            let _ = writeln!(sortie);
+                            let _ = writeln!(
+                                sortie,
+                                "appliqué : équipement {id}, version {version}, transaction {}",
+                                rapport.id
+                            );
+                            CodeSortie::Succes
+                        }
+                        ResultatApplication::RienAFaire => {
+                            let _ = writeln!(sortie);
+                            let _ = writeln!(sortie, "aucun changement : rien n'a été envoyé");
+                            CodeSortie::Succes
+                        }
+                    }
+                }
+                Err(e) => {
+                    let a_resoudre = moteur
+                        .transactions_a_resoudre(&id)
+                        .await
+                        .unwrap_or_default();
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &a_resoudre));
+                    e.code_sortie()
+                }
+            }
+        }
+        Commande::Historique {
+            equipement,
+            limite,
+            marqueurs,
+        } => match moteur.journal(None).await {
+            Ok(mut commits) => {
+                let mut tx_equipements = std::collections::HashMap::new();
+
+                for c in &commits {
+                    if let Some(marque) = nos_txn::suivi::analyser_message(&c.message) {
+                        match marque.genre {
+                            GenreMarque::Debut { ref equipement, .. } => {
+                                if let Ok(eq_id) = IdEquipement::nouveau(equipement) {
+                                    tx_equipements.entry(marque.id).or_insert(eq_id);
+                                }
+                            }
+                            GenreMarque::Cloture { ref raison } => {
+                                if let Some(suite) = raison.strip_prefix("sync-from ") {
+                                    let nom = suite.trim();
+                                    if let Ok(eq_id) = IdEquipement::nouveau(nom) {
+                                        tx_equipements.entry(marque.id).or_insert(eq_id);
+                                    }
+                                }
+                            }
+                            _ => {
+                                if let Some(eq) = c.equipements.first() {
+                                    tx_equipements
+                                        .entry(marque.id)
+                                        .or_insert_with(|| eq.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for c in &mut commits {
+                    if c.equipements.is_empty()
+                        && let Some(marque) = nos_txn::suivi::analyser_message(&c.message)
+                        && let Some(eq) = tx_equipements.get(&marque.id)
+                    {
+                        c.equipements = vec![eq.clone()];
+                    }
+                }
+
+                let filtre = commits.into_iter().filter(|c| {
+                    if let Some(ref eq) = equipement {
+                        c.equipements.contains(eq)
+                    } else if marqueurs {
+                        true
+                    } else {
+                        !est_commit_marqueur(&c.message)
+                    }
+                });
+                let lignes: Vec<ResumeCommit> = if let Some(n) = limite {
+                    filtre.take(n).collect()
+                } else {
+                    filtre.collect()
+                };
+                for c in &lignes {
+                    let _ = writeln!(sortie, "{}", ligne_historique(c));
+                }
+                CodeSortie::Succes
+            }
+            Err(e) => {
+                let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                e.code_sortie()
+            }
+        },
+        Commande::HistoriqueCommit { numero, equipement } => {
+            let detail = match moteur.detail_commit(numero).await {
+                Ok(Some(d)) => d,
+                Ok(None) => {
+                    let _ = writeln!(erreurs, "erreur : commit {numero} inconnu");
+                    return CodeSortie::Usage;
+                }
+                Err(e) => {
+                    let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                    return e.code_sortie();
+                }
+            };
+
+            let config_post = if let Some(eq) = &equipement {
+                match moteur.lire_config(eq, Some(numero)).await {
+                    Ok(cfg) => Some(cfg),
+                    Err(e) => {
+                        let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                        return e.code_sortie();
+                    }
+                }
+            } else {
+                None
+            };
+
+            let texte = formater_detail_commit(
+                &detail,
+                equipement.as_ref(),
+                config_post.as_ref().map(|c| c.as_ref()),
+            );
+            let _ = write!(sortie, "{texte}");
+            CodeSortie::Succes
+        }
+    }
 }
 
 /// Texte d'une erreur pour la sortie d'erreur (sans le préfixe `erreur : `) : le `Display` de
@@ -742,8 +2376,44 @@ pub async fn executer<M: Moteur>(
 /// assert!(texte_erreur(&e, &[]).contains("bidule"));
 /// ```
 pub fn texte_erreur(erreur: &ErreurNord, a_resoudre: &[TransactionInachevee]) -> String {
-    let _ = (erreur, a_resoudre);
-    unimplemented!("WP125")
+    match erreur {
+        ErreurNord::Transaction(boxed) => match boxed.as_ref() {
+            ErreurTxn::TransactionInachevee {
+                equipement,
+                transaction,
+                commit,
+            } => {
+                let etat_str = a_resoudre
+                    .iter()
+                    .find(|t| t.id == *transaction)
+                    .map(|t| etat_en_texte(t.etat))
+                    .unwrap_or("état inconnu");
+                format!(
+                    "équipement {equipement} : la transaction {transaction} (commit {commit}) n'est pas close : {etat_str} ; rien n'a été envoyé ; lancer « equipement {equipement} check-sync », puis « equipement {equipement} sync-from », ou « equipement {equipement} acquitter --raison <texte> --confirmer »"
+                )
+            }
+            ErreurTxn::HorsSynchro { difference, .. }
+            | ErreurTxn::VerificationEchouee { difference, .. } => {
+                let rapport = RapportEcarts {
+                    etat: nos_devices::ecarts::EtatSynchro::Ecart,
+                    difference: difference.clone(),
+                    version_reference: None,
+                };
+                let diff_txt = rapport.texte();
+                let diff_trim = diff_txt.trim_end_matches('\n');
+                if diff_trim.is_empty() {
+                    erreur.to_string()
+                } else {
+                    format!("{erreur}\n{diff_trim}")
+                }
+            }
+            _ => erreur.to_string(),
+        },
+        ErreurNord::Usage { message } => {
+            format!("{message}\nvoir : nos-server aide")
+        }
+        _ => erreur.to_string(),
+    }
 }
 
 /// Mot pour l'état d'une transaction à résoudre : `arrêt brutal` (`Ouverte`), `effet incertain`
@@ -765,6 +2435,20 @@ pub fn etat_en_texte(etat: EtatTransaction) -> &'static str {
     }
 }
 
+fn jours_en_ymd(jours: u64) -> (u32, u32, u32) {
+    let z = jours + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y as u32, m as u32, d as u32)
+}
+
 /// Horodatage en UTC au format `AAAA-MM-JJTHH:MM:SSZ` (les millisecondes sont tronquées).
 ///
 /// ```no_run
@@ -774,8 +2458,15 @@ pub fn etat_en_texte(etat: EtatTransaction) -> &'static str {
 /// assert_eq!(formater_horodatage(Horodatage(1_700_000_000_000)), "2023-11-14T22:13:20Z");
 /// ```
 pub fn formater_horodatage(horodatage: Horodatage) -> String {
-    let _ = horodatage;
-    unimplemented!("WP125")
+    let total_sec = horodatage.0 / 1000;
+    let sec = total_sec % 60;
+    let total_min = total_sec / 60;
+    let min = total_min % 60;
+    let total_hours = total_min / 60;
+    let hour = total_hours % 24;
+    let days = total_hours / 24;
+    let (y, m, d) = jours_en_ymd(days);
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
 /// `true` si le message est celui d'un commit-marqueur de transaction : début, échec ou clôture
@@ -789,8 +2480,14 @@ pub fn formater_horodatage(horodatage: Horodatage) -> String {
 /// assert!(!est_commit_marqueur("creer lo1\n\ntransaction 0000000000000003"));
 /// ```
 pub fn est_commit_marqueur(message: &str) -> bool {
-    let _ = message;
-    unimplemented!("WP125")
+    if let Some(marque) = nos_txn::suivi::analyser_message(message) {
+        matches!(
+            marque.genre,
+            GenreMarque::Debut { .. } | GenreMarque::Cloture { .. } | GenreMarque::Echec { .. }
+        )
+    } else {
+        false
+    }
 }
 
 /// Une ligne de `historique` (sans saut de ligne final) :
@@ -808,8 +2505,41 @@ pub fn est_commit_marqueur(message: &str) -> bool {
 /// # }
 /// ```
 pub fn ligne_historique(resume: &ResumeCommit) -> String {
-    let _ = resume;
-    unimplemented!("WP125")
+    let eq_str = if resume.equipements.is_empty() {
+        "-".to_owned()
+    } else {
+        resume
+            .equipements
+            .iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+
+    let mut lines = resume.message.lines();
+    let premiere = lines.next().unwrap_or("");
+    let reste_count = lines.count();
+
+    let message_formatte = if reste_count > 0 {
+        if let Some(marque) = nos_txn::suivi::analyser_message(&resume.message)
+            && matches!(marque.genre, GenreMarque::Succes)
+        {
+            format!("{} [transaction {}]", premiere, marque.id)
+        } else {
+            format!("{} (+{} ligne(s))", premiere, reste_count)
+        }
+    } else {
+        premiere.to_owned()
+    };
+
+    format!(
+        "{}  {}  {}  {}  {}",
+        resume.numero,
+        formater_horodatage(resume.horodatage),
+        resume.auteur,
+        eq_str,
+        message_formatte
+    )
 }
 
 /// Ligne d'une transaction à résoudre (sans saut de ligne final) :
@@ -825,6 +2555,1252 @@ pub fn ligne_historique(resume: &ResumeCommit) -> String {
 /// # }
 /// ```
 pub fn ligne_transaction(transaction: &TransactionInachevee) -> String {
-    let _ = transaction;
-    unimplemented!("WP125")
+    format!(
+        "{}  commit {}  {}  {}  {}",
+        transaction.id,
+        transaction.commit,
+        etat_en_texte(transaction.etat),
+        transaction.auteur,
+        formater_horodatage(transaction.horodatage)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_data::chemin::CheminDonnees;
+    use nos_data::diff::Difference;
+    use nos_data::erreurs::{ErreurDonnees, RapportValidation};
+    use nos_devices::erreurs::ErreurEquipement;
+    use nos_store::erreurs::ErreurStockage;
+    use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
+    use nos_txn::erreurs::{EffetSurEquipement, ErreurTxn};
+    use nos_txn::plan::EmpreintePlan;
+    use nos_txn::suivi::{EtatTransaction, IdTransaction, TransactionInachevee};
+
+    #[test]
+    fn test_formater_horodatage() {
+        assert_eq!(
+            formater_horodatage(Horodatage(1_700_000_000_000)),
+            "2023-11-14T22:13:20Z"
+        );
+        assert_eq!(formater_horodatage(Horodatage(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            formater_horodatage(Horodatage(1_700_000_000_999)),
+            "2023-11-14T22:13:20Z"
+        );
+    }
+
+    #[test]
+    fn test_est_commit_marqueur() {
+        assert!(est_commit_marqueur(
+            "transaction 0000000000000002 : échec (effet modifie)"
+        ));
+        assert!(est_commit_marqueur(
+            "transaction 0000000000000002 : début (équipement r1, empreinte 0000000000000000000000000000000000000000000000000000000000000000)"
+        ));
+        assert!(est_commit_marqueur(
+            "transaction 0000000000000002 : clôture (sync-from r1)"
+        ));
+        assert!(!est_commit_marqueur(
+            "creer lo1\n\ntransaction 0000000000000003"
+        ));
+        assert!(!est_commit_marqueur("sync-from r1 : 14 créé(s)"));
+        assert!(!est_commit_marqueur("autre message quelconque"));
+    }
+
+    #[test]
+    fn test_ligne_historique() {
+        let id_r1 = IdEquipement::nouveau("r1").expect("id valide");
+        let resume_simple = ResumeCommit {
+            numero: NumeroCommit(14),
+            auteur: "alice".to_owned(),
+            horodatage: Horodatage(1_700_000_000_000),
+            message: "message court".to_owned(),
+            equipements: vec![id_r1.clone()],
+        };
+        assert_eq!(
+            ligne_historique(&resume_simple),
+            "14  2023-11-14T22:13:20Z  alice  r1  message court"
+        );
+
+        let resume_multiligne_sans_succes = ResumeCommit {
+            numero: NumeroCommit(15),
+            auteur: "bob".to_owned(),
+            horodatage: Horodatage(1_700_000_000_000),
+            message: "ligne 1\nligne 2\nligne 3".to_owned(),
+            equipements: vec![],
+        };
+        assert_eq!(
+            ligne_historique(&resume_multiligne_sans_succes),
+            "15  2023-11-14T22:13:20Z  bob  -  ligne 1 (+2 ligne(s))"
+        );
+
+        let resume_multiligne_succes = ResumeCommit {
+            numero: NumeroCommit(16),
+            auteur: "alice".to_owned(),
+            horodatage: Horodatage(1_700_000_000_000),
+            message: "creer lo1\n\ntransaction 0000000067a1c2d3".to_owned(),
+            equipements: vec![id_r1],
+        };
+        assert_eq!(
+            ligne_historique(&resume_multiligne_succes),
+            "16  2023-11-14T22:13:20Z  alice  r1  creer lo1 [transaction 0000000067a1c2d3]"
+        );
+    }
+
+    #[test]
+    fn test_ligne_transaction() {
+        let t = TransactionInachevee {
+            id: IdTransaction::depuis_valeur(0x67a1c2d3),
+            equipement: IdEquipement::nouveau("r1").expect("id valide"),
+            empreinte: "0000000000000000000000000000000000000000000000000000000000000000"
+                .parse()
+                .expect("empreinte"),
+            commit: NumeroCommit(12),
+            auteur: "alice".to_owned(),
+            horodatage: Horodatage(1_700_000_000_000),
+            etat: EtatTransaction::EchecIncertain,
+        };
+        assert_eq!(
+            ligne_transaction(&t),
+            "0000000067a1c2d3  commit 12  effet incertain  alice  2023-11-14T22:13:20Z"
+        );
+    }
+
+    #[test]
+    fn test_table_erreurs_txn_17_variantes() {
+        use crate::erreurs::code_sortie_transaction;
+
+        let id = IdEquipement::nouveau("r1").expect("id valide");
+        let id_tx = IdTransaction::depuis_valeur(1);
+        let emp = "0000000000000000000000000000000000000000000000000000000000000000"
+            .parse::<EmpreintePlan>()
+            .expect("emp");
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .compiler()
+                .expect("contexte"),
+        );
+
+        // 1. ValidationRefusee -> 7
+        let e1 = ErreurTxn::ValidationRefusee(RapportValidation {
+            erreurs: Vec::new(),
+        });
+        assert_eq!(code_sortie_transaction(&e1), CodeSortie::ValidationRefusee);
+
+        // 2. Donnees -> 7
+        let e2 = ErreurTxn::Donnees(ErreurDonnees::CleImmuable {
+            chemin: CheminDonnees::racine(),
+        });
+        assert_eq!(code_sortie_transaction(&e2), CodeSortie::ValidationRefusee);
+
+        // 3. EmpreinteDifferente -> 5
+        let e3 = ErreurTxn::EmpreinteDifferente {
+            attendue: emp,
+            calculee: emp,
+        };
+        assert_eq!(code_sortie_transaction(&e3), CodeSortie::PlanPerime);
+
+        // 4. PlanPerime -> 5
+        let e4 = ErreurTxn::PlanPerime {
+            equipement: id.clone(),
+            base: NumeroCommit(1),
+            actuelle: Some(NumeroCommit(2)),
+        };
+        assert_eq!(code_sortie_transaction(&e4), CodeSortie::PlanPerime);
+
+        // 5. TransactionInachevee -> 5
+        let e5 = ErreurTxn::TransactionInachevee {
+            equipement: id.clone(),
+            transaction: id_tx,
+            commit: NumeroCommit(1),
+        };
+        assert_eq!(code_sortie_transaction(&e5), CodeSortie::PlanPerime);
+
+        // 6. VerificationEchouee -> 4
+        let e6 = ErreurTxn::VerificationEchouee {
+            equipement: id.clone(),
+            difference: Difference::vide(Arc::clone(&ctx)),
+        };
+        assert_eq!(
+            code_sortie_transaction(&e6),
+            CodeSortie::VerificationEchouee
+        );
+
+        // 7. ApplicationNonVerifiee -> 4
+        let e7 = ErreurTxn::ApplicationNonVerifiee {
+            equipement: id.clone(),
+            source: Box::new(ErreurEquipement::CapacitesInconnues {
+                equipement: id.clone(),
+            }),
+        };
+        assert_eq!(
+            code_sortie_transaction(&e7),
+            CodeSortie::VerificationEchouee
+        );
+
+        // 8. HorsSynchro -> 1
+        let e8 = ErreurTxn::HorsSynchro {
+            equipement: id.clone(),
+            difference: Difference::vide(Arc::clone(&ctx)),
+        };
+        assert_eq!(code_sortie_transaction(&e8), CodeSortie::Ecart);
+
+        // 9. EchecEquipement Inchange -> 3, Incertain -> 10, Modifie -> 4
+        let conn_err = Box::new(nos_connect::erreurs::ErreurConnexion::Reseau {
+            hote: "127.0.0.1:830".to_owned(),
+            message: "panne".to_owned(),
+        });
+        let e9_inc = ErreurTxn::EchecEquipement {
+            equipement: id.clone(),
+            etape: "commit".to_owned(),
+            effet: EffetSurEquipement::Inchange,
+            source: conn_err.clone(),
+        };
+        assert_eq!(code_sortie_transaction(&e9_inc), CodeSortie::Equipement);
+
+        let e9_incert = ErreurTxn::EchecEquipement {
+            equipement: id.clone(),
+            etape: "commit".to_owned(),
+            effet: EffetSurEquipement::Incertain,
+            source: conn_err.clone(),
+        };
+        assert_eq!(
+            code_sortie_transaction(&e9_incert),
+            CodeSortie::EffetInconnu
+        );
+
+        let e9_mod = ErreurTxn::EchecEquipement {
+            equipement: id.clone(),
+            etape: "commit".to_owned(),
+            effet: EffetSurEquipement::Modifie,
+            source: conn_err,
+        };
+        assert_eq!(
+            code_sortie_transaction(&e9_mod),
+            CodeSortie::VerificationEchouee
+        );
+
+        // 10. Equipement -> 3
+        let e10 = ErreurTxn::Equipement(Box::new(ErreurEquipement::CapacitesInconnues {
+            equipement: id.clone(),
+        }));
+        assert_eq!(code_sortie_transaction(&e10), CodeSortie::Equipement);
+
+        // 11. Stockage -> 6
+        let e11 = ErreurTxn::Stockage(ErreurStockage::BaseObsolete {
+            equipement: id.clone(),
+            attendue: Some(NumeroCommit(1)),
+            actuelle: Some(NumeroCommit(2)),
+        });
+        assert_eq!(code_sortie_transaction(&e11), CodeSortie::Stockage);
+
+        // 12. CopieNonEnregistree -> 6
+        let e12 = ErreurTxn::CopieNonEnregistree {
+            equipement: id.clone(),
+            base: NumeroCommit(1),
+            source: Box::new(ErreurStockage::BaseObsolete {
+                equipement: id.clone(),
+                attendue: Some(NumeroCommit(1)),
+                actuelle: Some(NumeroCommit(2)),
+            }),
+        };
+        assert_eq!(code_sortie_transaction(&e12), CodeSortie::Stockage);
+
+        // 13. EquipementInconnu -> 9
+        let e13 = ErreurTxn::EquipementInconnu {
+            equipement: id.clone(),
+        };
+        assert_eq!(code_sortie_transaction(&e13), CodeSortie::EquipementInconnu);
+
+        // 14. EquipementNonSynchronise -> 9
+        let e14 = ErreurTxn::EquipementNonSynchronise {
+            equipement: id.clone(),
+        };
+        assert_eq!(code_sortie_transaction(&e14), CodeSortie::EquipementInconnu);
+
+        // 15. EquipementDifferent -> 2
+        let e15 = ErreurTxn::EquipementDifferent {
+            plan: id.clone(),
+            fourni: IdEquipement::nouveau("r2").expect("id"),
+        };
+        assert_eq!(code_sortie_transaction(&e15), CodeSortie::Usage);
+
+        // 16. EmpreinteInvalide -> 2
+        let e16 = ErreurTxn::EmpreinteInvalide {
+            texte: "abc".to_owned(),
+            raison: "trop court".to_owned(),
+        };
+        assert_eq!(code_sortie_transaction(&e16), CodeSortie::Usage);
+
+        // 17. IdentifiantInvalide -> 2
+        let e17 = ErreurTxn::IdentifiantInvalide {
+            texte: "bad id".to_owned(),
+            raison: "invalide".to_owned(),
+        };
+        assert_eq!(code_sortie_transaction(&e17), CodeSortie::Usage);
+    }
+
+    #[test]
+    fn test_texte_erreur_transaction_inachevee() {
+        let id = IdEquipement::nouveau("r1").expect("id valide");
+        let id_tx = IdTransaction::depuis_valeur(0x67a1c2d3);
+        let err = ErreurNord::Transaction(Box::new(ErreurTxn::TransactionInachevee {
+            equipement: id.clone(),
+            transaction: id_tx,
+            commit: NumeroCommit(12),
+        }));
+
+        let t_ouverte = TransactionInachevee {
+            id: id_tx,
+            equipement: id.clone(),
+            empreinte: "0000000000000000000000000000000000000000000000000000000000000000"
+                .parse()
+                .expect("emp"),
+            commit: NumeroCommit(12),
+            auteur: "alice".to_owned(),
+            horodatage: Horodatage(1_700_000_000_000),
+            etat: EtatTransaction::Ouverte,
+        };
+        let txt_ouverte = texte_erreur(&err, std::slice::from_ref(&t_ouverte));
+        assert!(txt_ouverte.contains("arrêt brutal"));
+        assert!(txt_ouverte.contains("sync-from"));
+        assert!(txt_ouverte.contains("acquitter"));
+
+        let mut t_incertain = t_ouverte.clone();
+        t_incertain.etat = EtatTransaction::EchecIncertain;
+        let txt_incertain = texte_erreur(&err, &[t_incertain]);
+        assert!(txt_incertain.contains("effet incertain"));
+
+        let mut t_modifie = t_ouverte;
+        t_modifie.etat = EtatTransaction::EchecModifie;
+        let txt_modifie = texte_erreur(&err, &[t_modifie]);
+        assert!(txt_modifie.contains("effet modifié"));
+
+        let txt_inconnu = texte_erreur(&err, &[]);
+        assert!(txt_inconnu.contains("état inconnu"));
+    }
+
+    #[test]
+    fn test_texte_erreur_usage() {
+        let e = ErreurNord::Usage {
+            message: "commande inconnue « bidule »".to_owned(),
+        };
+        let txt = texte_erreur(&e, &[]);
+        assert!(txt.contains("bidule"));
+        assert!(txt.ends_with("voir : nos-server aide"));
+    }
+
+    #[test]
+    fn test_decouper_set() {
+        assert_eq!(
+            decouper_set("/ex-conf:conf/description=nouvelle").expect("valide"),
+            ("/ex-conf:conf/description", "nouvelle")
+        );
+        assert_eq!(
+            decouper_set("/ex-conf:conf/interface[nom='eth0=test']/mtu=1500").expect("valide"),
+            ("/ex-conf:conf/interface[nom='eth0=test']/mtu", "1500")
+        );
+        assert_eq!(
+            decouper_set(r#"/ex-conf:conf/interface[nom="a=b"]/description=val=1"#)
+                .expect("valide"),
+            (r#"/ex-conf:conf/interface[nom="a=b"]/description"#, "val=1")
+        );
+        assert_eq!(
+            decouper_set("/ex-conf:conf/description=").expect("valide"),
+            ("/ex-conf:conf/description", "")
+        );
+        assert!(decouper_set("/ex-conf:conf/description").is_err());
+    }
+
+    #[test]
+    fn test_analyser_arguments_globales() {
+        let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
+        let args = a(&["--donnees", "mon-dossier", "aide"]);
+        let (glob, reste) = separer_globales(&args).expect("globales valides");
+        assert_eq!(
+            glob.donnees.as_deref(),
+            Some(std::path::Path::new("mon-dossier"))
+        );
+        assert_eq!(reste, ["aide"]);
+
+        let args_doublon = a(&["--donnees", "d1", "--donnees", "d2", "aide"]);
+        let doublon = separer_globales(&args_doublon);
+        assert!(doublon.is_err());
+
+        let args_manque = a(&["--donnees"]);
+        let manque = separer_globales(&args_manque);
+        assert!(manque.is_err());
+    }
+
+    #[test]
+    fn test_analyser_arguments_commandes() {
+        let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
+
+        assert_eq!(
+            analyser_arguments(&a(&["aide"])).expect("aide"),
+            Commande::Aide
+        );
+        assert_eq!(
+            analyser_arguments(&a(&["--help"])).expect("help"),
+            Commande::Aide
+        );
+        assert_eq!(analyser_arguments(&a(&["-h"])).expect("-h"), Commande::Aide);
+        assert_eq!(
+            analyser_arguments(&a(&["equipements"])).expect("equipements"),
+            Commande::Equipements
+        );
+        assert_eq!(
+            analyser_arguments(&a(&["equipement", "lister"])).expect("equipement lister"),
+            Commande::Equipements
+        );
+
+        let c_sync = analyser_arguments(&a(&["equipement", "r1", "sync-from"])).expect("sync-from");
+        assert!(matches!(c_sync, Commande::SyncFrom { .. }));
+
+        let c_check =
+            analyser_arguments(&a(&["equipement", "r1", "check-sync"])).expect("check-sync");
+        assert!(matches!(c_check, Commande::CheckSync { .. }));
+
+        let c_cmp = analyser_arguments(&a(&["equipement", "r1", "compare-config"]))
+            .expect("compare-config");
+        assert!(matches!(c_cmp, Commande::CompareConfig { .. }));
+
+        let c_show =
+            analyser_arguments(&a(&["equipement", "r1", "show-config"])).expect("show-config");
+        assert!(matches!(c_show, Commande::ShowConfig { chemin: None, .. }));
+
+        let c_plan = analyser_arguments(&a(&[
+            "equipement",
+            "r1",
+            "plan",
+            "--set",
+            "/ex-conf:conf/description=nouvelle",
+        ]))
+        .expect("plan");
+        assert!(matches!(c_plan, Commande::Plan { .. }));
+
+        // Plan sans modification : erreur d'utilisation
+        assert!(analyser_arguments(&a(&["equipement", "r1", "plan"])).is_err());
+
+        // Acquitter sans confirmer
+        let c_acq = analyser_arguments(&a(&["equipement", "r1", "acquitter"])).expect("acquitter");
+        assert!(matches!(
+            c_acq,
+            Commande::Acquitter {
+                confirmer: false,
+                ..
+            }
+        ));
+
+        // Acquitter avec confirmer sans raison : erreur
+        assert!(analyser_arguments(&a(&["equipement", "r1", "acquitter", "--confirmer"])).is_err());
+
+        // Historique
+        let c_histo = analyser_arguments(&a(&["historique"])).expect("historique");
+        assert!(matches!(c_histo, Commande::Historique { .. }));
+
+        let c_h_num = analyser_arguments(&a(&["historique", "14"])).expect("historique 14");
+        assert!(matches!(
+            c_h_num,
+            Commande::HistoriqueCommit {
+                numero: NumeroCommit(14),
+                ..
+            }
+        ));
+
+        // Historique avec numéro et limite : erreur
+        assert!(analyser_arguments(&a(&["historique", "14", "--limite", "5"])).is_err());
+
+        // Commande inconnue
+        assert!(analyser_arguments(&a(&["bidule"])).is_err());
+    }
+
+    #[test]
+    fn test_format_debug_commandes_et_modifications() {
+        let ch = CheminDonnees::analyser("/ex-conf:conf/description").expect("chemin");
+        let m1 = Modification::Definir {
+            chemin: ch.clone(),
+            valeur: "secret_value".to_owned(),
+        };
+        let m2 = Modification::Supprimer { chemin: ch };
+        let m3 = Modification::Fichier(PathBuf::from("edition.xml"));
+        let dbg1 = format!("{m1:?}");
+        assert!(!dbg1.contains("secret_value"));
+        assert!(dbg1.contains("***"));
+        assert!(format!("{m2:?}").contains("Supprimer"));
+        assert!(format!("{m3:?}").contains("edition.xml"));
+
+        let id = IdEquipement::nouveau("r1").expect("id");
+        let cmds = vec![
+            Commande::Aide,
+            Commande::Equipements,
+            Commande::Ajouter {
+                id: id.clone(),
+                hote: "1.2.3.4".to_owned(),
+                port: Some(830),
+                profil: "p".to_owned(),
+                empreinte_hote: "sha".to_owned(),
+                var_utilisateur: "U".to_owned(),
+                var_mot_de_passe: "P".to_owned(),
+            },
+            Commande::Retirer { id: id.clone() },
+            Commande::ChargerModeles { id: id.clone() },
+            Commande::SyncFrom { id: id.clone() },
+            Commande::CheckSync { id: id.clone() },
+            Commande::Acquitter {
+                id: id.clone(),
+                raison: Some("r".to_owned()),
+                confirmer: true,
+                auteur: Some("a".to_owned()),
+            },
+            Commande::CompareConfig { id: id.clone() },
+            Commande::ShowConfig {
+                id: id.clone(),
+                chemin: None,
+            },
+            Commande::Plan {
+                id: id.clone(),
+                modifications: vec![m1.clone()],
+                format: FormatSortie::Texte,
+            },
+            Commande::Appliquer {
+                id: id.clone(),
+                modifications: vec![m1],
+                empreinte: None,
+                message: Some("m".to_owned()),
+                auteur: Some("a".to_owned()),
+            },
+            Commande::Historique {
+                equipement: Some(id.clone()),
+                limite: Some(5),
+                marqueurs: true,
+            },
+            Commande::HistoriqueCommit {
+                numero: NumeroCommit(1),
+                equipement: Some(id),
+            },
+        ];
+        for c in cmds {
+            let s = format!("{c:?}");
+            assert!(!s.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_codes_et_formats() {
+        assert_eq!(u8::from(CodeSortie::Succes), 0);
+        assert_eq!(u8::from(CodeSortie::Ecart), 1);
+        assert_eq!(u8::from(CodeSortie::Usage), 2);
+        assert_eq!(u8::from(CodeSortie::Equipement), 3);
+        assert_eq!(u8::from(CodeSortie::VerificationEchouee), 4);
+        assert_eq!(u8::from(CodeSortie::PlanPerime), 5);
+        assert_eq!(u8::from(CodeSortie::Stockage), 6);
+        assert_eq!(u8::from(CodeSortie::ValidationRefusee), 7);
+        assert_eq!(u8::from(CodeSortie::Modeles), 8);
+        assert_eq!(u8::from(CodeSortie::EquipementInconnu), 9);
+        assert_eq!(u8::from(CodeSortie::EffetInconnu), 10);
+        assert_ne!(FormatSortie::Texte, FormatSortie::Xml);
+        assert_eq!(
+            OptionsGlobales::default(),
+            OptionsGlobales {
+                config: None,
+                donnees: None,
+                cache_schemas: None,
+                profils: None,
+            }
+        );
+    }
+
+    #[test]
+    fn test_aide_et_separer_globales() {
+        let text = aide();
+        assert!(text.contains("nos-server"));
+        assert!(text.contains("equipement"));
+        assert!(text.contains("--set"));
+
+        let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
+        let binding = a(&[
+            "--config",
+            "cfg.yaml",
+            "--cache-schemas",
+            "cache",
+            "--profils",
+            "prof",
+            "aide",
+        ]);
+        let (glob, reste) = separer_globales(&binding).expect("globales");
+        assert_eq!(
+            glob.config.as_deref(),
+            Some(std::path::Path::new("cfg.yaml"))
+        );
+        assert_eq!(
+            glob.cache_schemas.as_deref(),
+            Some(std::path::Path::new("cache"))
+        );
+        assert_eq!(glob.profils.as_deref(), Some(std::path::Path::new("prof")));
+        assert_eq!(reste, ["aide"]);
+
+        assert!(separer_globales(&a(&["--config"])).is_err());
+        assert!(separer_globales(&a(&["--cache-schemas"])).is_err());
+        assert!(separer_globales(&a(&["--profils"])).is_err());
+        assert!(separer_globales(&a(&["--config", "c1", "--config", "c2", "aide"])).is_err());
+        assert!(
+            separer_globales(&a(&[
+                "--cache-schemas",
+                "c1",
+                "--cache-schemas",
+                "c2",
+                "aide"
+            ]))
+            .is_err()
+        );
+        assert!(separer_globales(&a(&["--profils", "p1", "--profils", "p2", "aide"])).is_err());
+    }
+
+    #[test]
+    fn test_analyser_arguments_erreurs_ajouter() {
+        let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
+        // Manque hote
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--profil",
+                "p",
+                "--empreinte-hote",
+                "s",
+                "--var-utilisateur",
+                "U",
+                "--var-mot-de-passe",
+                "P"
+            ]))
+            .is_err()
+        );
+        // Manque profil
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "h",
+                "--empreinte-hote",
+                "s",
+                "--var-utilisateur",
+                "U",
+                "--var-mot-de-passe",
+                "P"
+            ]))
+            .is_err()
+        );
+        // Manque empreinte
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "h",
+                "--profil",
+                "p",
+                "--var-utilisateur",
+                "U",
+                "--var-mot-de-passe",
+                "P"
+            ]))
+            .is_err()
+        );
+        // Manque var-utilisateur
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "h",
+                "--profil",
+                "p",
+                "--empreinte-hote",
+                "s",
+                "--var-mot-de-passe",
+                "P"
+            ]))
+            .is_err()
+        );
+        // Manque var-mot-de-passe
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "h",
+                "--profil",
+                "p",
+                "--empreinte-hote",
+                "s",
+                "--var-utilisateur",
+                "U"
+            ]))
+            .is_err()
+        );
+        // Port 0 ou invalide
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "h",
+                "--port",
+                "0",
+                "--profil",
+                "p",
+                "--empreinte-hote",
+                "s",
+                "--var-utilisateur",
+                "U",
+                "--var-mot-de-passe",
+                "P"
+            ]))
+            .is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "h",
+                "--port",
+                "abc",
+                "--profil",
+                "p",
+                "--empreinte-hote",
+                "s",
+                "--var-utilisateur",
+                "U",
+                "--var-mot-de-passe",
+                "P"
+            ]))
+            .is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "h",
+                "--port"
+            ]))
+            .is_err()
+        );
+        // Option inconnue
+        assert!(analyser_arguments(&a(&["equipement", "r1", "ajouter", "--inconnu"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "ajouter", "inattendu"])).is_err());
+        // Options sans valeur
+        assert!(analyser_arguments(&a(&["equipement", "r1", "ajouter", "--hote"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "ajouter", "--profil"])).is_err());
+        assert!(
+            analyser_arguments(&a(&["equipement", "r1", "ajouter", "--empreinte-hote"])).is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&["equipement", "r1", "ajouter", "--var-utilisateur"])).is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&["equipement", "r1", "ajouter", "--var-mot-de-passe"])).is_err()
+        );
+        // Options répétées
+        let base = &[
+            "equipement",
+            "r1",
+            "ajouter",
+            "--hote",
+            "h",
+            "--profil",
+            "p",
+            "--empreinte-hote",
+            "s",
+            "--var-utilisateur",
+            "U",
+            "--var-mot-de-passe",
+            "P",
+        ];
+        let avec = |extra: &[&str]| -> Vec<String> {
+            let mut v = a(base);
+            v.extend(a(extra));
+            v
+        };
+        assert!(analyser_arguments(&avec(&["--hote", "h2"])).is_err());
+        assert!(analyser_arguments(&avec(&["--profil", "p2"])).is_err());
+        assert!(analyser_arguments(&avec(&["--empreinte-hote", "s2"])).is_err());
+        assert!(analyser_arguments(&avec(&["--var-utilisateur", "U2"])).is_err());
+        assert!(analyser_arguments(&avec(&["--var-mot-de-passe", "P2"])).is_err());
+        assert!(analyser_arguments(&avec(&["--port", "830", "--port", "831"])).is_err());
+    }
+
+    #[test]
+    fn test_analyser_arguments_erreurs_autres_commandes() {
+        let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
+        // equipement sans sous-commande
+        assert!(analyser_arguments(&a(&["equipement"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1"])).is_err());
+
+        // retirer, charger-modeles, sync-from, check-sync, compare-config avec arguments inattendus
+        assert!(analyser_arguments(&a(&["equipement", "r1", "retirer", "--extra"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "retirer", "extra"])).is_err());
+        assert!(
+            analyser_arguments(&a(&["equipement", "r1", "charger-modeles", "--extra"])).is_err()
+        );
+        assert!(analyser_arguments(&a(&["equipement", "r1", "charger-modeles", "extra"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "sync-from", "--extra"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "sync-from", "extra"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "check-sync", "--extra"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "check-sync", "extra"])).is_err());
+        assert!(
+            analyser_arguments(&a(&["equipement", "r1", "compare-config", "--extra"])).is_err()
+        );
+        assert!(analyser_arguments(&a(&["equipement", "r1", "compare-config", "extra"])).is_err());
+
+        // show-config
+        assert!(analyser_arguments(&a(&["equipement", "r1", "show-config", "--extra"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "show-config", "c1", "c2"])).is_err());
+        assert!(
+            analyser_arguments(&a(&["equipement", "r1", "show-config", "chemin invalide"]))
+                .is_err()
+        );
+
+        // acquitter
+        assert!(analyser_arguments(&a(&["equipement", "r1", "acquitter", "--raison"])).is_err());
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "acquitter",
+                "--raison",
+                "r1",
+                "--raison",
+                "r2"
+            ]))
+            .is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "acquitter",
+                "--confirmer",
+                "--confirmer"
+            ]))
+            .is_err()
+        );
+        assert!(analyser_arguments(&a(&["equipement", "r1", "acquitter", "--auteur"])).is_err());
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "acquitter",
+                "--auteur",
+                "a1",
+                "--auteur",
+                "a2"
+            ]))
+            .is_err()
+        );
+        assert!(analyser_arguments(&a(&["equipement", "r1", "acquitter", "--inconnu"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "acquitter", "inattendu"])).is_err());
+
+        // plan
+        assert!(analyser_arguments(&a(&["equipement", "r1", "plan", "--format"])).is_err());
+        assert!(
+            analyser_arguments(&a(&["equipement", "r1", "plan", "--format", "invalide"])).is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "plan",
+                "--format",
+                "texte",
+                "--format",
+                "xml"
+            ]))
+            .is_err()
+        );
+        assert!(analyser_arguments(&a(&["equipement", "r1", "plan", "--set"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "plan", "--delete"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "plan", "--fichier"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "plan", "--inconnu"])).is_err());
+        assert!(analyser_arguments(&a(&["equipement", "r1", "plan", "inattendu"])).is_err());
+
+        // appliquer
+        assert!(analyser_arguments(&a(&["equipement", "r1", "appliquer"])).is_err());
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "appliquer",
+                "--set",
+                "/c=1",
+                "--empreinte"
+            ]))
+            .is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "appliquer",
+                "--set",
+                "/c=1",
+                "--empreinte",
+                "abc"
+            ]))
+            .is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "appliquer",
+                "--set",
+                "/c=1",
+                "--message"
+            ]))
+            .is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "appliquer",
+                "--set",
+                "/c=1",
+                "--auteur"
+            ]))
+            .is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "appliquer",
+                "--set",
+                "/c=1",
+                "--inconnu"
+            ]))
+            .is_err()
+        );
+        assert!(
+            analyser_arguments(&a(&[
+                "equipement",
+                "r1",
+                "appliquer",
+                "--set",
+                "/c=1",
+                "inattendu"
+            ]))
+            .is_err()
+        );
+
+        // historique
+        assert!(analyser_arguments(&a(&["historique", "--equipement"])).is_err());
+        assert!(
+            analyser_arguments(&a(&[
+                "historique",
+                "--equipement",
+                "r1",
+                "--equipement",
+                "r2"
+            ]))
+            .is_err()
+        );
+        assert!(analyser_arguments(&a(&["historique", "--limite"])).is_err());
+        assert!(analyser_arguments(&a(&["historique", "--limite", "0"])).is_err());
+        assert!(analyser_arguments(&a(&["historique", "--limite", "abc"])).is_err());
+        assert!(analyser_arguments(&a(&["historique", "--limite", "5", "--limite", "6"])).is_err());
+        assert!(analyser_arguments(&a(&["historique", "--marqueurs", "--marqueurs"])).is_err());
+        assert!(analyser_arguments(&a(&["historique", "--inconnu"])).is_err());
+        assert!(analyser_arguments(&a(&["historique", "0"])).is_err());
+        assert!(analyser_arguments(&a(&["historique", "abc"])).is_err());
+        assert!(analyser_arguments(&a(&["historique", "1", "2"])).is_err());
+
+        // globales après la commande
+        assert!(analyser_arguments(&a(&["aide", "--donnees", "d"])).is_err());
+    }
+
+    #[test]
+    fn test_texte_erreur_toutes_variantes() {
+        let e_io = ErreurNord::Io {
+            chemin: PathBuf::from("f.xml"),
+            message: "non trouvé".to_owned(),
+        };
+        assert!(texte_erreur(&e_io, &[]).contains("non trouvé"));
+
+        let e_srv = ErreurNord::ConfigServeur {
+            raison: "mauvaise config".to_owned(),
+        };
+        assert!(texte_erreur(&e_srv, &[]).contains("mauvaise config"));
+
+        let e_mod =
+            ErreurNord::Modeles(Box::new(nos_yang::erreurs::ErreurYang::ModuleIntrouvable {
+                nom: "mod".to_owned(),
+                revision: None,
+            }));
+        assert!(texte_erreur(&e_mod, &[]).contains("mod"));
+
+        let e_don = ErreurNord::Donnees(Box::new(nos_data::erreurs::ErreurDonnees::CleImmuable {
+            chemin: CheminDonnees::racine(),
+        }));
+        assert!(texte_erreur(&e_don, &[]).contains("données"));
+    }
+
+    #[test]
+    fn test_formater_detail_commit() {
+        let id = IdEquipement::nouveau("r1").expect("id");
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .compiler()
+                .expect("ctx"),
+        );
+        let arbre = ArbreDonnees::nouveau(ctx);
+        let detail = DetailCommit {
+            resume: ResumeCommit {
+                numero: NumeroCommit(14),
+                auteur: "alice".to_owned(),
+                horodatage: Horodatage(1_700_000_000_000),
+                message: "ligne1\n\nligne2".to_owned(),
+                equipements: vec![id.clone()],
+            },
+            changements: vec![
+                ChangementEnregistre::Fiche {
+                    equipement: id.clone(),
+                    fiche: Some(b"fiche".to_vec()),
+                },
+                ChangementEnregistre::Fiche {
+                    equipement: id.clone(),
+                    fiche: None,
+                },
+            ],
+        };
+        let s1 = formater_detail_commit(&detail, Some(&id), Some(Some(&arbre)));
+        assert!(s1.contains("fiche enregistrée"));
+        assert!(s1.contains("fiche retirée"));
+        assert!(s1.contains("configuration de r1"));
+
+        let s2 = formater_detail_commit(&detail, None, None);
+        assert!(s2.contains("commit 14"));
+    }
+
+    struct MoteurTest {
+        ctx: Arc<ContexteYang>,
+    }
+
+    impl Moteur for MoteurTest {
+        fn auteur_par_defaut(&self) -> String {
+            "testeur".to_owned()
+        }
+        async fn lister_equipements(&self) -> Result<Vec<Equipement>, ErreurNord> {
+            let eq = Equipement::nouveau(
+                "r1",
+                "127.0.0.1",
+                "nokia-sros",
+                nos_devices::inventaire::SourceIdentifiants::Environnement {
+                    utilisateur: "U".to_owned(),
+                    mot_de_passe: "P".to_owned(),
+                },
+                "sha",
+            )
+            .expect("eq");
+            Ok(vec![eq])
+        }
+        async fn ajouter_equipement(
+            &self,
+            _eq: Equipement,
+            _auteur: &str,
+        ) -> Result<NumeroCommit, ErreurNord> {
+            Ok(NumeroCommit(1))
+        }
+        async fn retirer_equipement(
+            &self,
+            _id: &IdEquipement,
+            _auteur: &str,
+        ) -> Result<NumeroCommit, ErreurNord> {
+            Ok(NumeroCommit(2))
+        }
+        async fn charger_modeles(
+            &self,
+            _id: &IdEquipement,
+            _auteur: &str,
+        ) -> Result<Arc<ContexteYang>, ErreurNord> {
+            Ok(Arc::clone(&self.ctx))
+        }
+        async fn modeles(&self, _id: &IdEquipement) -> Result<Arc<ContexteYang>, ErreurNord> {
+            Ok(Arc::clone(&self.ctx))
+        }
+        async fn synchroniser_depuis(
+            &self,
+            _id: &IdEquipement,
+            _auteur: &str,
+        ) -> Result<RapportSynchro, ErreurNord> {
+            Ok(RapportSynchro {
+                version: Some(NumeroCommit(3)),
+                inchange: true,
+                taille: 10,
+                changements: nos_data::diff::ResumeDifference::default(),
+                capacites: Vec::new(),
+                duree: std::time::Duration::ZERO,
+            })
+        }
+        async fn cloturer_transactions(
+            &self,
+            _id: &IdEquipement,
+            _auteur: &str,
+            _raison: &str,
+        ) -> Result<Vec<NumeroCommit>, ErreurNord> {
+            Ok(vec![NumeroCommit(4)])
+        }
+        async fn transactions_a_resoudre(
+            &self,
+            _id: &IdEquipement,
+        ) -> Result<Vec<TransactionInachevee>, ErreurNord> {
+            Ok(Vec::new())
+        }
+        async fn verifier_ecarts(&self, _id: &IdEquipement) -> Result<RapportEcarts, ErreurNord> {
+            Ok(RapportEcarts {
+                etat: EtatSynchro::JamaisSynchronise,
+                difference: Difference::vide(Arc::clone(&self.ctx)),
+                version_reference: None,
+            })
+        }
+        async fn lire_config(
+            &self,
+            _id: &IdEquipement,
+            _v: Option<NumeroCommit>,
+        ) -> Result<Option<ArbreDonnees>, ErreurNord> {
+            Ok(Some(ArbreDonnees::nouveau(Arc::clone(&self.ctx))))
+        }
+        async fn calculer_plan(
+            &self,
+            _id: &IdEquipement,
+            _c: CibleModification,
+        ) -> Result<Plan, ErreurNord> {
+            Err(ErreurNord::Usage {
+                message: "non supporté en test simple".to_owned(),
+            })
+        }
+        async fn appliquer_plan(
+            &self,
+            _p: &Plan,
+            _emp: Option<EmpreintePlan>,
+            _msg: &str,
+            _aut: &str,
+        ) -> Result<RapportApplication, ErreurNord> {
+            Err(ErreurNord::Usage {
+                message: "non supporté en test simple".to_owned(),
+            })
+        }
+        async fn journal(
+            &self,
+            _eq: Option<&IdEquipement>,
+        ) -> Result<Vec<ResumeCommit>, ErreurNord> {
+            Ok(Vec::new())
+        }
+        async fn detail_commit(
+            &self,
+            _n: NumeroCommit,
+        ) -> Result<Option<DetailCommit>, ErreurNord> {
+            Ok(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn test_executer_branches_diverses() {
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .compiler()
+                .expect("ctx"),
+        );
+        let moteur = MoteurTest { ctx };
+        let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            executer(&a(&["aide"]), &moteur, &mut out, &mut err).await,
+            CodeSortie::Succes
+        );
+        assert_eq!(
+            executer(&a(&["equipements"]), &moteur, &mut out, &mut err).await,
+            CodeSortie::Succes
+        );
+        assert_eq!(
+            executer(
+                &a(&["equipement", "r1", "retirer"]),
+                &moteur,
+                &mut out,
+                &mut err
+            )
+            .await,
+            CodeSortie::Succes
+        );
+        assert_eq!(
+            executer(
+                &a(&["equipement", "r1", "charger-modeles"]),
+                &moteur,
+                &mut out,
+                &mut err
+            )
+            .await,
+            CodeSortie::Succes
+        );
+        assert_eq!(
+            executer(
+                &a(&["equipement", "r1", "sync-from"]),
+                &moteur,
+                &mut out,
+                &mut err
+            )
+            .await,
+            CodeSortie::Succes
+        );
+        assert_eq!(
+            executer(
+                &a(&["equipement", "r1", "compare-config"]),
+                &moteur,
+                &mut out,
+                &mut err
+            )
+            .await,
+            CodeSortie::Ecart
+        );
+        assert_eq!(
+            executer(
+                &a(&["equipement", "r1", "show-config"]),
+                &moteur,
+                &mut out,
+                &mut err
+            )
+            .await,
+            CodeSortie::Succes
+        );
+        assert_eq!(
+            executer(&a(&["historique", "99"]), &moteur, &mut out, &mut err).await,
+            CodeSortie::Usage
+        );
+        assert_eq!(
+            executer(
+                &a(&["historique", "--limite", "5"]),
+                &moteur,
+                &mut out,
+                &mut err
+            )
+            .await,
+            CodeSortie::Succes
+        );
+    }
 }
