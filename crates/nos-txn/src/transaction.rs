@@ -2367,9 +2367,14 @@ pub async fn reprendre_transactions<C: Connecteur>(
                 .iter()
                 .find(|c| {
                     cible_du_message(&c.message).is_some()
-                        && analyser_message(&c.message).is_some_and(|m| m.id == id)
-                        && analyser_message_equipement(&c.message)
-                            .is_some_and(|m| m.equipement == t.equipement)
+                        && analyser_message(&c.message).is_some_and(|m| {
+                            m.id == id
+                                && matches!(
+                                    m.genre,
+                                    GenreMarque::Debut { ref equipement, .. }
+                                        if equipement == t.equipement.as_str()
+                                )
+                        })
                 })
                 .and_then(|c| cible_du_message(&c.message));
             let mut cles = std::collections::BTreeSet::new();
