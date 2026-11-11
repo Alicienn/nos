@@ -462,7 +462,7 @@ impl fmt::Display for EtapeTransaction {
                 if *avec_persist { " (persist)" } else { "" }
             ),
             Self::CommitSimple => "commit".to_owned(),
-            Self::Confirmer { avec_persist: true } => "commit persist-id".to_owned(),
+            Self::Confirmer { avec_persist: true } => "commit (persist-id)".to_owned(),
             Self::Confirmer {
                 avec_persist: false,
             } => "commit".to_owned(),
@@ -513,10 +513,7 @@ impl EtapeTransaction {
             | Self::Annuler { .. } => {
                 if matches!(
                     source.cause(),
-                    EC::Rpc { .. }
-                        | EC::CapaciteAbsente { .. }
-                        | EC::OperationRefusee { .. }
-                        | EC::SessionFermee
+                    EC::Rpc { .. } | EC::CapaciteAbsente { .. } | EC::OperationRefusee { .. }
                 ) {
                     EffetSurEquipement::Inchange
                 } else {
@@ -1237,6 +1234,19 @@ impl Transaction {
                     .saturating_mul(lots as u32),
             )
             .max(ctx.reglages.delai_decision);
+        for equipement in &mut resultats {
+            for etape in &mut equipement.sequence.preparation {
+                if matches!(etape, EtapeTransaction::CommitConfirme { .. }) {
+                    *etape = EtapeTransaction::CommitConfirme {
+                        delai: effectif,
+                        avec_persist: matches!(
+                            equipement.sequence.mode,
+                            ModeProtection::CandidateConfirme { avec_persist: true }
+                        ),
+                    };
+                }
+            }
+        }
         let mut h = Sha256::new();
         h.update(b"nos-txn-plan-multi-v1");
         h.update((n as u32).to_le_bytes());
@@ -1397,9 +1407,11 @@ impl Transaction {
             ids.insert(id.clone());
             lignes.push((pe.clone(), eq, cible, copie, schema, reglages));
         }
+        let span_racine = tracing::info_span!("transaction", transaction_id = %plan.id, empreinte_plan = %plan.empreinte);
         let _garde = ctx
             .verrous
             .acquerir(&ids, plan.id, ctx.reglages.delai_verrou)
+            .instrument(span_racine.clone())
             .await?;
         // Recheck all versions and markers while the complete lock set is held.
         for (pe, _, _, _, schema, _) in &lignes {
@@ -1448,7 +1460,6 @@ impl Transaction {
                 .map_err(ErreurTxn::Stockage)?;
         }
         let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
-        let span_racine = tracing::info_span!("transaction", transaction_id = %plan.id, empreinte_plan = %plan.empreinte);
         let taches = joindre_tout(
             lignes
                 .iter()
@@ -1456,6 +1467,9 @@ impl Transaction {
                   let parent = span_racine.clone();
                   async move {
                     let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.equipement);
+                    let connexion = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.equipement);
+                    let _verrou = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, equipement = %pe.plan.equipement);
+                    let envoi = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, equipement = %pe.plan.equipement);
                     let params = ParametresEquipement {
                         equipement: eq,
                         cible,
@@ -1467,7 +1481,8 @@ impl Transaction {
                         jeton: &plan.jeton,
                         delai_preparation: ctx.reglages.delai_preparation,
                     };
-                    preparer_equipement(ctx.connecteur, &params).instrument(span).await
+                    let futur = preparer_equipement(ctx.connecteur, &params).instrument(envoi);
+                    futur.instrument(connexion).instrument(span).await
                   }
                 })
                 .collect(),
@@ -1623,10 +1638,15 @@ impl Transaction {
                 let Some((equipement, base)) = premier else {
                     return Err(ErreurTxn::Stockage(e));
                 };
-                let cause = ErreurTxn::CopieNonEnregistree {
-                    equipement,
-                    base,
-                    source: Box::new(e),
+                let cause = if matches!(&e, nos_store::erreurs::ErreurStockage::BaseObsolete { .. })
+                {
+                    ErreurTxn::Stockage(e)
+                } else {
+                    ErreurTxn::CopieNonEnregistree {
+                        equipement,
+                        base,
+                        source: Box::new(e),
+                    }
                 };
                 if !cause.copie_certainement_inchangee() {
                     for (_, _, _, _, _, _, pret) in prepares {
@@ -1683,6 +1703,7 @@ impl Transaction {
         } else {
             ResultatTransaction::Appliquee { version }
         };
+        span_racine.in_scope(|| drop(_garde));
         Ok(RapportTransaction {
             id: plan.id,
             resultat,

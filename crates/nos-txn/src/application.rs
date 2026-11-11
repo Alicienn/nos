@@ -1584,8 +1584,14 @@ pub async fn preparer_equipement<C: Connecteur>(
         }
         Err(_) => {
             return Err(Box::new(EchecOperationEquipement {
-                erreur: ErreurTxn::EquipementInconnu {
+                erreur: ErreurTxn::EchecEquipement {
                     equipement: parametres.plan.equipement.clone(),
+                    etape: "connexion".into(),
+                    effet: EffetSurEquipement::Inchange,
+                    source: Box::new(ErreurConnexion::DelaiDepasse {
+                        operation: "connexion".into(),
+                        duree: parametres.delai_preparation,
+                    }),
                 },
                 etat: EtatEquipement::Intact,
                 session: None,
@@ -1597,140 +1603,200 @@ pub async fn preparer_equipement<C: Connecteur>(
     let mut relue = None;
     let steps = &parametres.sequence.preparation;
     for step in steps {
-        let action: Result<(), ErreurTxn> = match *step {
-            ET::Verrouiller(ds) => {
-                session
-                    .verrouiller(ds)
-                    .await
-                    .map_err(|e| ErreurTxn::EchecEquipement {
-                        equipement: parametres.plan.equipement.clone(),
-                        etape: "verrou".into(),
-                        effet: EffetSurEquipement::Inchange,
-                        source: Box::new(e),
-                    })
-            }
-            ET::Abandonner => session
-                .abandonner()
-                .await
-                .map_err(|e| ErreurTxn::EchecEquipement {
-                    equipement: parametres.plan.equipement.clone(),
-                    etape: "abandon".into(),
-                    effet: EffetSurEquipement::Inchange,
-                    source: Box::new(e),
-                }),
-            ET::ControlerSynchro => match lire_config_equipement(
-                &parametres.plan.equipement,
-                &mut session,
-                parametres.reglages,
-                parametres.schema,
-            )
-            .await
-            {
-                Ok(a) => match nos_devices::ecarts::comparer(
-                    &parametres.copie.arbre,
-                    &a,
-                    parametres.plan.mode_defauts,
-                ) {
-                    Ok(d) if d.est_vide() => Ok(()),
-                    Ok(d) => Err(ErreurTxn::HorsSynchro {
-                        equipement: parametres.plan.equipement.clone(),
-                        difference: d,
-                    }),
-                    Err(e) => Err(ErreurTxn::Donnees(e)),
-                },
-                Err(e) => Err(ErreurTxn::Equipement(Box::new(e))),
-            },
-            ET::Editer(ds) => {
-                if ds == nos_data::arbre::IdDatastore::Candidate {
-                    etat = EtatEquipement::CandidateEditee;
-                } else {
-                    etat = EtatEquipement::Applique;
+        let operation = match *step {
+            ET::Verrouiller(_) => "verrou",
+            ET::Abandonner => "abandon",
+            ET::ControlerSynchro => "get-config",
+            ET::Editer(_) => "edit-config",
+            ET::Valider(_) => "validate",
+            ET::CommitConfirme { .. } => "commit",
+            ET::Relire => "get-config",
+            _ => "préparation",
+        };
+        let action = match tokio::time::timeout(parametres.delai_preparation, async {
+            match *step {
+                ET::Verrouiller(ds) => {
+                    session
+                        .verrouiller(ds)
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "verrou".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
                 }
-                let options = OptionsEdition {
-                    operation_defaut: Some(parametres.plan.operation_defaut),
-                    test: if session.capacites().validate {
-                        Some(OptionTest::TestThenSet)
-                    } else {
-                        None
-                    },
-                    erreur: if session.capacites().rollback_on_error {
-                        Some(OptionErreur::RollbackOnError)
-                    } else {
-                        None
-                    },
-                };
-                match session.editer(ds, &parametres.plan.charge, &options).await {
-                    Ok(()) => Ok(()),
-                    Err(e) => Err(ErreurTxn::EchecEquipement {
-                        equipement: parametres.plan.equipement.clone(),
-                        etape: "envoi".into(),
-                        effet: if ds == nos_data::arbre::IdDatastore::Running {
-                            ET::Editer(ds)
-                                .effet_apres_echec(&e, session.capacites().rollback_on_error)
-                        } else {
-                            EffetSurEquipement::Inchange
-                        },
-                        source: Box::new(e),
-                    }),
+                ET::Abandonner => {
+                    session
+                        .abandonner()
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "abandon".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
                 }
-            }
-            ET::Valider(ds) => session
-                .valider(ds)
+                ET::ControlerSynchro => match lire_config_equipement(
+                    &parametres.plan.equipement,
+                    &mut session,
+                    parametres.reglages,
+                    parametres.schema,
+                )
                 .await
-                .map_err(|e| ErreurTxn::EchecEquipement {
-                    equipement: parametres.plan.equipement.clone(),
-                    etape: "validation".into(),
-                    effet: EffetSurEquipement::Inchange,
-                    source: Box::new(e),
-                }),
-            ET::CommitConfirme {
-                delai,
-                avec_persist,
-            } => {
-                let jeton = if avec_persist {
-                    Some(parametres.jeton)
-                } else {
-                    None
-                };
-                match session
-                    .commit_confirme(delai.max(Duration::from_secs(1)), jeton)
-                    .await
                 {
-                    Ok(()) => {
-                        etat = EtatEquipement::CommitProvisoire;
-                        Ok(())
-                    }
-                    Err(e) => Err(ErreurTxn::EchecEquipement {
-                        equipement: parametres.plan.equipement.clone(),
-                        etape: "commit".into(),
-                        effet: ET::CommitConfirme {
-                            delai,
-                            avec_persist,
-                        }
-                        .effet_apres_echec(&e, false),
-                        source: Box::new(e),
-                    }),
-                }
-            }
-            ET::Relire => match relire_equipement(&mut session, parametres).await {
-                Ok(a) => match nos_devices::ecarts::comparer(
-                    &parametres.plan.voulue,
-                    &a,
-                    parametres.plan.mode_defauts,
-                ) {
-                    Ok(d) if d.est_vide() => {
-                        relue = Some(a);
-                        Ok(())
-                    }
-                    Ok(d) => Err(ErreurTxn::VerificationEchouee {
-                        equipement: parametres.plan.equipement.clone(),
-                        difference: d,
-                    }),
-                    Err(e) => Err(ErreurTxn::Donnees(e)),
+                    Ok(a) => match nos_devices::ecarts::comparer(
+                        &parametres.copie.arbre,
+                        &a,
+                        parametres.plan.mode_defauts,
+                    ) {
+                        Ok(d) if d.est_vide() => Ok(()),
+                        Ok(d) => Err(ErreurTxn::HorsSynchro {
+                            equipement: parametres.plan.equipement.clone(),
+                            difference: d,
+                        }),
+                        Err(e) => Err(ErreurTxn::Donnees(e)),
+                    },
+                    Err(e) => Err(ErreurTxn::Equipement(Box::new(e))),
                 },
-                Err(e) => Err(e),
-            },
-            _ => Ok(()),
+                ET::Editer(ds) => {
+                    if ds == nos_data::arbre::IdDatastore::Candidate {
+                        etat = EtatEquipement::CandidateEditee;
+                    } else {
+                        etat = EtatEquipement::Applique;
+                    }
+                    let options = OptionsEdition {
+                        operation_defaut: Some(parametres.plan.operation_defaut),
+                        test: if session.capacites().validate {
+                            Some(OptionTest::TestThenSet)
+                        } else {
+                            None
+                        },
+                        erreur: if session.capacites().rollback_on_error {
+                            Some(OptionErreur::RollbackOnError)
+                        } else {
+                            None
+                        },
+                    };
+                    match session.editer(ds, &parametres.plan.charge, &options).await {
+                        Ok(()) => Ok(()),
+                        Err(e) => Err(ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "envoi".into(),
+                            effet: if ds == nos_data::arbre::IdDatastore::Running {
+                                ET::Editer(ds)
+                                    .effet_apres_echec(&e, session.capacites().rollback_on_error)
+                            } else {
+                                EffetSurEquipement::Inchange
+                            },
+                            source: Box::new(e),
+                        }),
+                    }
+                }
+                ET::Valider(ds) => {
+                    session
+                        .valider(ds)
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "validation".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
+                }
+                ET::CommitConfirme {
+                    delai,
+                    avec_persist,
+                } => {
+                    let jeton = if avec_persist {
+                        Some(parametres.jeton)
+                    } else {
+                        None
+                    };
+                    match session
+                        .commit_confirme(delai.max(Duration::from_secs(1)), jeton)
+                        .await
+                    {
+                        Ok(()) => {
+                            etat = EtatEquipement::CommitProvisoire;
+                            Ok(())
+                        }
+                        Err(e) => Err(ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "commit".into(),
+                            effet: ET::CommitConfirme {
+                                delai,
+                                avec_persist,
+                            }
+                            .effet_apres_echec(&e, false),
+                            source: Box::new(e),
+                        }),
+                    }
+                }
+                ET::Relire => match relire_equipement(&mut session, parametres).await {
+                    Ok(a) => match nos_devices::ecarts::comparer(
+                        &parametres.plan.voulue,
+                        &a,
+                        parametres.plan.mode_defauts,
+                    ) {
+                        Ok(d) if d.est_vide() => {
+                            relue = Some(a);
+                            Ok(())
+                        }
+                        Ok(d) => Err(ErreurTxn::VerificationEchouee {
+                            equipement: parametres.plan.equipement.clone(),
+                            difference: d,
+                        }),
+                        Err(e) => Err(ErreurTxn::Donnees(e)),
+                    },
+                    Err(e) => Err(e),
+                },
+                _ => Ok(()),
+            }
+        })
+        .await
+        {
+            Ok(action) => action,
+            Err(_) => Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.plan.equipement.clone(),
+                etape: match *step {
+                    ET::Verrouiller(_) => "verrou",
+                    ET::Editer(_) => "envoi",
+                    ET::Valider(_) => "validation",
+                    ET::CommitConfirme { .. } => "commit",
+                    ET::Relire | ET::ControlerSynchro => "controle_synchro",
+                    _ => "abandon",
+                }
+                .into(),
+                effet: match *step {
+                    ET::Editer(ds) => ET::Editer(ds).effet_apres_echec(
+                        &ErreurConnexion::DelaiDepasse {
+                            operation: operation.into(),
+                            duree: parametres.delai_preparation,
+                        },
+                        session.capacites().rollback_on_error,
+                    ),
+                    ET::CommitConfirme {
+                        delai,
+                        avec_persist,
+                    } => ET::CommitConfirme {
+                        delai,
+                        avec_persist,
+                    }
+                    .effet_apres_echec(
+                        &ErreurConnexion::DelaiDepasse {
+                            operation: operation.into(),
+                            duree: parametres.delai_preparation,
+                        },
+                        false,
+                    ),
+                    _ => EffetSurEquipement::Inchange,
+                },
+                source: Box::new(ErreurConnexion::DelaiDepasse {
+                    operation: operation.into(),
+                    duree: parametres.delai_preparation,
+                }),
+            }),
         };
         if let Err(erreur) = action {
             return Err(Box::new(EchecOperationEquipement {
