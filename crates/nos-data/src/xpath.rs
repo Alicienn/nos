@@ -115,8 +115,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use nos_yang::contexte::Identite;
+use nos_yang::schema::{GenreNoeud, GenreType};
+
 use crate::arbre::ArbreDonnees;
-use crate::chemin::CheminDonnees;
+use crate::chemin::{CheminDonnees, Etape, Predicat};
 use crate::erreurs::ErreurXPath;
 use crate::erreurs::LimiteXPath;
 use crate::valeur::Valeur;
@@ -426,6 +429,7 @@ enum Expr {
     Chaine(String),
     Variable(String),
     Appel(String, Vec<Expr>),
+    Filtre(Box<Expr>, Vec<Expr>),
     Unaire(usize, Box<Expr>),
     Binaire(&'static str, Box<Expr>, Box<Expr>),
     Chemin {
@@ -509,6 +513,13 @@ fn lex(texte: &str) -> Result<Vec<Jeton>, ErreurXPath> {
             continue;
         }
         let start = i;
+        if c.is_control() {
+            return Err(xpath_syntaxe(
+                texte,
+                start,
+                "caractère de contrôle interdit",
+            ));
+        }
         let push = |out: &mut Vec<Jeton>, genre| {
             out.push(Jeton {
                 genre,
@@ -777,6 +788,13 @@ impl<'a> Analyseur<'a> {
             if descendant {
                 self.prend();
             }
+            if descendant && matches!(self.courant(), GenreJeton::Fin) {
+                return Err(xpath_syntaxe(
+                    self.texte,
+                    self.texte.len(),
+                    "pas après // attendu",
+                ));
+            }
             let mut ps = Vec::new();
             if !matches!(
                 self.courant(),
@@ -948,7 +966,11 @@ impl<'a> Analyseur<'a> {
             _ => {
                 return Err(xpath_syntaxe(
                     self.texte,
-                    self.ts[self.i.saturating_sub(1)].debut,
+                    if matches!(self.courant(), GenreJeton::Fin) {
+                        self.texte.len()
+                    } else {
+                        self.ts[self.i.saturating_sub(1)].debut
+                    },
                     "test de nœud attendu",
                 ));
             }
@@ -962,13 +984,21 @@ impl<'a> Analyseur<'a> {
     fn predicats(&mut self) -> Result<Vec<Expr>, ErreurXPath> {
         let mut p = Vec::new();
         while self.sym('[') {
-            let e = self.niveau(|s| s.ou())?;
-            if !self.sym(']') {
+            if matches!(self.courant(), GenreJeton::Fin) {
                 return Err(xpath_syntaxe(
                     self.texte,
-                    self.ts[self.i].debut,
-                    "']' attendu",
+                    self.texte.len(),
+                    "expression de prédicat attendue",
                 ));
+            }
+            let e = self.niveau(|s| s.ou())?;
+            if !self.sym(']') {
+                let position = if matches!(self.courant(), GenreJeton::Fin) {
+                    self.texte.len()
+                } else {
+                    self.ts[self.i].debut
+                };
+                return Err(xpath_syntaxe(self.texte, position, "']' attendu"));
             }
             p.push(e);
         }
@@ -1024,7 +1054,12 @@ impl<'a> Analyseur<'a> {
                         "')' attendu",
                     ));
                 }
-                Ok(e)
+                let predicates = self.predicats()?;
+                if predicates.is_empty() {
+                    Ok(e)
+                } else {
+                    Ok(Expr::Filtre(Box::new(e), predicates))
+                }
             }
             GenreJeton::Nom(n) if self.sym('(') => {
                 let args = self.arguments()?;
@@ -1053,7 +1088,11 @@ impl<'a> Analyseur<'a> {
             }
             _ => Err(xpath_syntaxe(
                 self.texte,
-                self.ts[self.i.saturating_sub(1)].debut,
+                if matches!(self.courant(), GenreJeton::Fin) {
+                    self.texte.len()
+                } else {
+                    self.ts[self.i.saturating_sub(1)].debut
+                },
                 "expression attendue",
             )),
         }
@@ -1160,6 +1199,12 @@ impl Expression {
         if !_contexte.noeud.est_racine() && _contexte.arbre.obtenir(&_contexte.noeud).is_none() {
             return Err(ErreurXPath::NoeudInconnu {
                 chemin: _contexte.noeud.clone(),
+            });
+        }
+        verifier_prefixes_schema(_contexte, &self.prefixes, &self.arbre)?;
+        if profondeur_expr(&self.arbre, 0) > _contexte.limites.profondeur {
+            return Err(ErreurXPath::LimiteDepassee {
+                limite: LimiteXPath::Profondeur,
             });
         }
         {
@@ -1423,6 +1468,78 @@ fn xpath_syntaxe(_texte: &str, position: usize, raison: &str) -> ErreurXPath {
         raison: raison.to_owned(),
     }
 }
+
+fn profondeur_expr(expr: &Expr, niveau: usize) -> usize {
+    match expr {
+        Expr::Appel(_, args) => args
+            .iter()
+            .map(|e| profondeur_expr(e, niveau + 1))
+            .max()
+            .unwrap_or(niveau + 1),
+        Expr::Chemin { base, pas, .. } => base
+            .iter()
+            .map(|e| profondeur_expr(e, niveau))
+            .chain(
+                pas.iter()
+                    .flat_map(|p| p.predicats.iter().map(|e| profondeur_expr(e, niveau + 1))),
+            )
+            .max()
+            .unwrap_or(niveau),
+        Expr::Filtre(base, predicates) => predicates
+            .iter()
+            .map(|e| profondeur_expr(e, niveau + 1))
+            .fold(profondeur_expr(base, niveau), usize::max),
+        Expr::Unaire(_, e) => profondeur_expr(e, niveau),
+        Expr::Binaire(_, a, b) => profondeur_expr(a, niveau).max(profondeur_expr(b, niveau)),
+        _ => niveau,
+    }
+}
+
+fn verifier_prefixes_schema(
+    c: &ContexteXPath<'_>,
+    p: &Prefixes,
+    expr: &Expr,
+) -> Result<(), ErreurXPath> {
+    let mut prefixes = Vec::new();
+    fn parcourir(expr: &Expr, prefixes: &mut Vec<String>) {
+        match expr {
+            Expr::Chemin { base, pas, .. } => {
+                if let Some(base) = base {
+                    parcourir(base, prefixes);
+                }
+                for step in pas {
+                    if let TestXPath::Nom(Some(pre), _) = &step.test {
+                        prefixes.push(pre.clone());
+                    }
+                    for pred in &step.predicats {
+                        parcourir(pred, prefixes);
+                    }
+                }
+            }
+            Expr::Filtre(base, predicates) => {
+                parcourir(base, prefixes);
+                predicates.iter().for_each(|e| parcourir(e, prefixes));
+            }
+            Expr::Appel(_, args) => args.iter().for_each(|e| parcourir(e, prefixes)),
+            Expr::Unaire(_, e) => parcourir(e, prefixes),
+            Expr::Binaire(_, a, b) => {
+                parcourir(a, prefixes);
+                parcourir(b, prefixes);
+            }
+            _ => {}
+        }
+    }
+    parcourir(expr, &mut prefixes);
+    for prefix in prefixes {
+        let Some(module) = p.module(&prefix) else {
+            continue;
+        };
+        if c.arbre.schema().module(module).is_none() {
+            return Err(ErreurXPath::PrefixeInconnu { prefixe: prefix });
+        }
+    }
+    Ok(())
+}
 fn chaine_xpath(texte: String, c: &ContexteXPath<'_>) -> Result<ValeurXPath, ErreurXPath> {
     if texte.len() > c.limites.longueur_texte {
         return Err(ErreurXPath::LimiteDepassee {
@@ -1441,7 +1558,7 @@ fn evaluer_expr(
 ) -> Result<ValeurXPath, ErreurXPath> {
     st.step(c)?;
     match expr {
-        Expr::Nombre(n) => Ok(ValeurXPath::Nombre(n.parse().unwrap_or(f64::NAN))),
+        Expr::Nombre(n) => Ok(ValeurXPath::Nombre(nombre_depuis_chaine(n))),
         Expr::Chaine(s) => Ok(ValeurXPath::Chaine(s.clone())),
         Expr::Variable(n) => c
             .variable(n)
@@ -1468,7 +1585,7 @@ fn evaluer_expr(
                         return Err(xpath_type("union exige des ensembles de nœuds"));
                     };
                     l.extend(r);
-                    l.sort_by_key(|q| st.rank(c, q));
+                    l.sort_by_key(|q| (st.rank(c, q), q.clone()));
                     l.dedup();
                     check_size(c, l.len())?;
                     Ok(ValeurXPath::Noeuds(l))
@@ -1501,6 +1618,40 @@ fn evaluer_expr(
                 vec![focus.node.clone()]
             };
             evaluer_pas(seeds, pas, c, p, st, focus)
+        }
+        Expr::Filtre(base, predicates) => {
+            let mut nodes = match evaluer_expr(base, c, p, st, focus)? {
+                ValeurXPath::Noeuds(nodes) => nodes,
+                _ => return Err(xpath_type("filtre exige un ensemble de nœuds")),
+            };
+            for pred in predicates {
+                let size = nodes.len();
+                let mut kept = Vec::new();
+                for (i, node) in nodes.into_iter().enumerate() {
+                    let local_focus = Focus {
+                        node: node.clone(),
+                        position: i + 1,
+                        last: size,
+                    };
+                    st.profondeur += 1;
+                    if st.profondeur > c.limites.profondeur {
+                        st.profondeur -= 1;
+                        return Err(ErreurXPath::LimiteDepassee {
+                            limite: LimiteXPath::Profondeur,
+                        });
+                    }
+                    let value = evaluer_expr(pred, c, p, st, &local_focus)?;
+                    st.profondeur -= 1;
+                    if matches!(value, ValeurXPath::Nombre(n) if n == local_focus.position as f64)
+                        || (!matches!(value, ValeurXPath::Nombre(_)) && value.en_booleen())
+                    {
+                        kept.push(node);
+                    }
+                }
+                nodes = kept;
+            }
+            check_size(c, nodes.len())?;
+            Ok(ValeurXPath::Noeuds(nodes))
         }
         Expr::Appel(n, args) => {
             st.profondeur += 1;
@@ -1590,18 +1741,14 @@ fn descendants(
         if (include || path != *from) && accessible(c, &path) {
             out.push(path.clone());
         }
-        if path.est_racine() {
-            let mut roots = c.arbre.racines();
-            roots.reverse();
-            for child in roots {
-                stack.push(child.chemin());
-            }
-        } else if let Some(v) = c.arbre.obtenir(&path) {
-            let mut kids = v.enfants();
+        if !c
+            .factices
+            .iter()
+            .any(|f| path.etapes().starts_with(f.etapes()))
+        {
+            let mut kids = enfants_accessibles(&path, c);
             kids.reverse();
-            for k in kids {
-                stack.push(k.chemin());
-            }
+            stack.extend(kids);
         }
     }
     Ok(out)
@@ -1665,7 +1812,7 @@ fn evaluer_pas(
             }
             next.extend(axis_nodes);
         }
-        next.sort_by_key(|q| st.rank(c, q));
+        next.sort_by_key(|q| (st.rank(c, q), q.clone()));
         next.dedup();
         check_size(c, next.len())?;
         nodes = next;
@@ -1680,20 +1827,7 @@ fn axe(
 ) -> Result<Vec<CheminDonnees>, ErreurXPath> {
     let one = |q: Option<CheminDonnees>| q.into_iter().collect();
     Ok(match a {
-        AxeXPath::Child if n.est_racine() => {
-            c.arbre.racines().into_iter().map(|x| x.chemin()).collect()
-        }
-        AxeXPath::Child => c
-            .arbre
-            .obtenir(n)
-            .map(|v| {
-                v.enfants()
-                    .into_iter()
-                    .map(|x| x.chemin())
-                    .filter(|x| accessible(c, x))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        AxeXPath::Child => enfants_accessibles(n, c),
         AxeXPath::Parent => one(n.parent()),
         AxeXPath::SelfAxis => one(Some(n.clone())),
         AxeXPath::Descendant => descendants(c, n, false, st)?,
@@ -1760,7 +1894,29 @@ fn test_noeud(
         return matches!(t, TestXPath::Node);
     }
     let Some(v) = c.arbre.obtenir(path) else {
-        return false;
+        let Some(schema) = schema_du_noeud(c, path) else {
+            return false;
+        };
+        if !matches!(schema.genre(), GenreNoeud::Conteneur { presence: false })
+            || !accessible(c, path)
+        {
+            return false;
+        }
+        return match t {
+            TestXPath::Tout | TestXPath::Node => true,
+            TestXPath::Text => false,
+            TestXPath::Nom(pre, nom) => {
+                schema.nom() == nom
+                    && match pre {
+                        Some(prefix) => p.module(prefix) == Some(schema.module()),
+                        None => context
+                            .etapes()
+                            .last()
+                            .and_then(|e| e.module.as_deref())
+                            .is_none_or(|m| m == schema.module()),
+                    }
+            }
+        };
     };
     match t {
         TestXPath::Tout | TestXPath::Node => true,
@@ -1780,6 +1936,51 @@ fn test_noeud(
             }
         }
     }
+}
+
+fn enfants_accessibles(n: &CheminDonnees, c: &ContexteXPath<'_>) -> Vec<CheminDonnees> {
+    if c.factices
+        .iter()
+        .any(|f| n.etapes().starts_with(f.etapes()))
+    {
+        return Vec::new();
+    }
+    let mut out: Vec<_> = if n.est_racine() {
+        c.arbre.racines().into_iter().map(|v| v.chemin()).collect()
+    } else {
+        c.arbre.obtenir(n).map_or_else(Vec::new, |v| {
+            v.enfants().into_iter().map(|v| v.chemin()).collect()
+        })
+    };
+    let schema_parent = if n.est_racine() {
+        None
+    } else {
+        let mut texte = String::new();
+        for step in n.etapes() {
+            texte.push('/');
+            texte.push_str(step.module.as_deref().unwrap_or(""));
+            texte.push(':');
+            texte.push_str(&step.nom);
+        }
+        c.arbre.schema().noeud(&texte).ok()
+    };
+    let schemas = schema_parent.map_or_else(|| c.arbre.schema().racines(), |s| s.enfants_donnees());
+    for schema in schemas {
+        if matches!(schema.genre(), GenreNoeud::Conteneur { presence: false }) {
+            let mut etapes = n.etapes().to_vec();
+            etapes.push(Etape::nouvelle(
+                Some(schema.module()),
+                schema.nom(),
+                Predicat::Aucun,
+            ));
+            let path = CheminDonnees::depuis_etapes(etapes);
+            if c.arbre.obtenir(&path).is_none() && accessible(c, &path) {
+                out.push(path);
+            }
+        }
+    }
+    out.retain(|x| accessible(c, x));
+    out
 }
 fn compare_xpath(
     a: &ValeurXPath,
@@ -2098,6 +2299,151 @@ fn appel(
                     .map_err(|_| xpath_type("motif invalide"))?,
             ))
         }
+        "derived-from" | "derived-from-or-self" => {
+            arity(2, 2)?;
+            let ValeurXPath::Noeuds(nodes) = &args[0] else {
+                return Err(xpath_type("ensemble de nœuds attendu"));
+            };
+            let identity_text = args[1].en_chaine(c)?;
+            let identity = identite_depuis_texte(&identity_text, c, _p)?
+                .ok_or_else(|| xpath_type("identité YANG inconnue"))?;
+            let mut matched = false;
+            for path in nodes {
+                let Some(value) = c.arbre.obtenir(path).and_then(|v| v.valeur()) else {
+                    continue;
+                };
+                let Valeur::Identityref(value) = value else {
+                    continue;
+                };
+                if n == "derived-from-or-self" && value == &identity {
+                    matched = true;
+                } else if c
+                    .arbre
+                    .schema()
+                    .identites_derivees(&identity)
+                    .contains(value)
+                {
+                    matched = true;
+                }
+            }
+            Ok(ValeurXPath::Booleen(matched))
+        }
+        "enum-value" => {
+            arity(1, 1)?;
+            let ValeurXPath::Noeuds(nodes) = &args[0] else {
+                return Err(xpath_type("ensemble de nœuds attendu"));
+            };
+            let Some(path) = nodes.first() else {
+                return Ok(ValeurXPath::Nombre(f64::NAN));
+            };
+            let Some(value) = c.arbre.obtenir(path).and_then(|v| v.valeur()) else {
+                return Ok(ValeurXPath::Nombre(f64::NAN));
+            };
+            let (Some(schema), Valeur::Enumeration(name)) = (schema_du_noeud(c, path), value)
+            else {
+                return Ok(ValeurXPath::Nombre(f64::NAN));
+            };
+            if schema
+                .type_feuille()
+                .is_none_or(|t| t.genre() != GenreType::Enumeration)
+            {
+                return Ok(ValeurXPath::Nombre(f64::NAN));
+            }
+            let value = schema.type_feuille().and_then(|t| {
+                t.enumerations()
+                    .into_iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, v)| v)
+            });
+            Ok(ValeurXPath::Nombre(value.map_or(f64::NAN, f64::from)))
+        }
+        "bit-is-set" => {
+            arity(2, 2)?;
+            let ValeurXPath::Noeuds(nodes) = &args[0] else {
+                return Err(xpath_type("ensemble de nœuds attendu"));
+            };
+            let bit = args[1].en_chaine(c)?;
+            let Some(path) = nodes.first() else {
+                return Ok(ValeurXPath::Booleen(false));
+            };
+            let Some(value) = c.arbre.obtenir(path).and_then(|v| v.valeur()) else {
+                return Ok(ValeurXPath::Booleen(false));
+            };
+            let (Some(schema), Valeur::Bits(bits)) = (schema_du_noeud(c, path), value) else {
+                return Ok(ValeurXPath::Booleen(false));
+            };
+            let is_bits = schema
+                .type_feuille()
+                .is_some_and(|t| t.genre() == GenreType::Bits);
+            Ok(ValeurXPath::Booleen(
+                is_bits && bits.iter().any(|b| b == &bit),
+            ))
+        }
+        "deref" => {
+            arity(1, 1)?;
+            let ValeurXPath::Noeuds(nodes) = &args[0] else {
+                return Err(xpath_type("ensemble de nœuds attendu"));
+            };
+            let Some(source) = nodes.first() else {
+                return Ok(ValeurXPath::Noeuds(Vec::new()));
+            };
+            let Some(node) = c.arbre.obtenir(source) else {
+                return Ok(ValeurXPath::Noeuds(Vec::new()));
+            };
+            let Some(value) = node.valeur() else {
+                return Ok(ValeurXPath::Noeuds(Vec::new()));
+            };
+            let Some(schema) = schema_du_noeud(c, source) else {
+                return Ok(ValeurXPath::Noeuds(Vec::new()));
+            };
+            let Some(ty) = schema.type_feuille() else {
+                return Ok(ValeurXPath::Noeuds(Vec::new()));
+            };
+            if let Valeur::InstanceIdentifier(path) = value {
+                return Ok(ValeurXPath::Noeuds(
+                    c.arbre
+                        .obtenir(path)
+                        .filter(|_| accessible(c, path))
+                        .map(|_| vec![path.clone()])
+                        .unwrap_or_default(),
+                ));
+            }
+            if ty.genre() != GenreType::Leafref {
+                return Ok(ValeurXPath::Noeuds(Vec::new()));
+            }
+            let Some(target) = ty.cible_leafref() else {
+                return Ok(ValeurXPath::Noeuds(Vec::new()));
+            };
+            let Some(target_path) = ty.chemin_leafref() else {
+                return Ok(ValeurXPath::Noeuds(Vec::new()));
+            };
+            let (module, imports) = ty.contexte_leafref().unwrap_or_default();
+            let mut prefixes = Prefixes::nouveau().avec_module_courant(&module);
+            for (prefix, imported) in imports {
+                prefixes = prefixes.avec(&prefix, &imported);
+            }
+            if let Some(info) = c.arbre.schema().module(&module) {
+                prefixes = prefixes.avec(&info.prefixe, &module);
+            }
+            let expr = Expression::analyser(&target_path, &prefixes)?;
+            let context = ContexteXPath::nouveau(c.arbre, source);
+            let targets = match expr.evaluer(&context)? {
+                ValeurXPath::Noeuds(v) => v,
+                _ => Vec::new(),
+            };
+            let wanted = valeur_noeud(c, source)?;
+            let target_module = target.module().to_owned();
+            let target_name = target.nom().to_owned();
+            let out = targets
+                .into_iter()
+                .filter(|path| {
+                    path.etapes().last().is_some_and(|e| {
+                        e.module.as_deref() == Some(&target_module) && e.nom == target_name
+                    }) && valeur_noeud(c, path).is_ok_and(|v| v == wanted)
+                })
+                .collect();
+            Ok(ValeurXPath::Noeuds(out))
+        }
         _ => c
             .fonction(n)
             .ok_or_else(|| ErreurXPath::FonctionInconnue { nom: n.to_owned() })?
@@ -2128,7 +2474,14 @@ fn valeur_noeud(c: &ContexteXPath<'_>, path: &CheminDonnees) -> Result<String, E
             Valeur::Booleen(b) => b.to_string(),
             Valeur::Enumeration(s) => s.clone(),
             Valeur::Bits(bs) => bs.join(" "),
-            Valeur::Identityref(id) => format!("{}:{}", id.module, id.nom),
+            Valeur::Identityref(id) => {
+                let prefix = c
+                    .arbre
+                    .schema()
+                    .module(&id.module)
+                    .map_or_else(|| id.module.clone(), |m| m.prefixe);
+                format!("{prefix}:{}", id.nom)
+            }
             Valeur::Vide => String::new(),
             _ => x.canonique(),
         });
@@ -2144,6 +2497,44 @@ fn valeur_noeud(c: &ContexteXPath<'_>, path: &CheminDonnees) -> Result<String, E
         }
     }
     Ok(out)
+}
+
+fn schema_du_noeud<'a>(
+    c: &'a ContexteXPath<'_>,
+    path: &CheminDonnees,
+) -> Option<nos_yang::schema::NoeudSchema<'a>> {
+    if path.est_racine() {
+        return None;
+    }
+    let mut texte = String::new();
+    for step in path.etapes() {
+        texte.push('/');
+        texte.push_str(step.module.as_deref().unwrap_or(""));
+        texte.push(':');
+        texte.push_str(&step.nom);
+    }
+    c.arbre.schema().noeud(&texte).ok()
+}
+
+fn identite_depuis_texte(
+    texte: &str,
+    c: &ContexteXPath<'_>,
+    p: &Prefixes,
+) -> Result<Option<Identite>, ErreurXPath> {
+    let (module, name) = if let Some((prefix, name)) = texte.split_once(':') {
+        let module = p
+            .module(prefix)
+            .ok_or_else(|| ErreurXPath::PrefixeInconnu {
+                prefixe: prefix.to_owned(),
+            })?;
+        (module, name)
+    } else {
+        let Some(module) = p.module_courant() else {
+            return Ok(None);
+        };
+        (module, texte)
+    };
+    Ok(c.arbre.schema().identite(module, name))
 }
 
 // Assertions de compilation : ces types passent d'un fil à l'autre (validation parallèle par
