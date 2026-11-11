@@ -74,6 +74,57 @@ type LigneEquipement = (
     Arc<ContexteYang>,
     ReglagesEffectifs,
 );
+
+struct GardeInterruptionTransaction {
+    id: IdTransaction,
+    equipements: Vec<IdEquipement>,
+    active: bool,
+}
+
+impl Drop for GardeInterruptionTransaction {
+    fn drop(&mut self) {
+        if self.active {
+            tracing::error!(
+                transaction_id = %self.id,
+                equipements = self.equipements.len(),
+                effet = "incertain",
+                "transaction interrompue avant sa clôture"
+            );
+        }
+    }
+}
+
+async fn annuler_ou_reprendre<C: Connecteur>(
+    ctx: &ContexteTransaction<'_, C>,
+    pret: &mut crate::application::EquipementPret<C::Session>,
+    params: &crate::application::ParametresEquipement<'_>,
+    delai: Duration,
+) -> Result<(), ErreurTxn> {
+    if pret.session.est_utilisable() {
+        return crate::application::annuler_equipement(pret, params).await;
+    }
+
+    let cible =
+        Inventaire::cible_ssh(params.equipement).map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+    let reprise = crate::application::ParametresReprise {
+        equipement: params.equipement,
+        cible: &cible,
+        copie: params.copie,
+        schema: params.schema,
+        reglages: params.reglages,
+        jeton: params.jeton,
+        mode: params.sequence.mode,
+        cible_hachage: Some(empreinte_cible(
+            &params.plan.voulue,
+            params.plan.mode_defauts,
+        )),
+        ecraser: false,
+        delai,
+    };
+    crate::application::retour_a_la_copie(ctx.connecteur, &reprise)
+        .await
+        .map(|_| ())
+}
 type EquipementPrepare<S> = (
     PlanEquipement,
     nos_devices::inventaire::Equipement,
@@ -891,6 +942,7 @@ impl fmt::Debug for RapportTransaction {
 pub struct Transaction {
     id: IdTransaction,
     _modifications: BTreeMap<IdEquipement, CibleModification>,
+    _retours: BTreeMap<IdEquipement, CibleRetour>,
 }
 
 impl Transaction {
@@ -905,6 +957,7 @@ impl Transaction {
         Transaction {
             id: IdTransaction::nouveau(),
             _modifications: BTreeMap::new(),
+            _retours: BTreeMap::new(),
         }
     }
 
@@ -957,10 +1010,13 @@ impl Transaction {
     /// # Ok(()) }
     /// ```
     pub fn modifier_retour(&mut self, cible: CibleRetour) -> Result<(), ErreurTxn> {
+        let equipement = cible.equipement.clone();
         self.modifier(
-            cible.equipement.clone(),
+            equipement.clone(),
             CibleModification::Voulue(cible.cible.clone()),
-        )
+        )?;
+        self._retours.insert(equipement, cible);
+        Ok(())
     }
 
     /// **Planification, sans aucune connexion** (temps 1 du déroulé). Dans l'ordre : transaction non
@@ -1309,6 +1365,7 @@ impl Transaction {
         use nos_data::diff::diff;
         use nos_store::moteur::{ChangementEquipement, NouveauCommit};
         use std::collections::BTreeSet;
+        let mut plan = plan.clone();
         if let Some(attendue) = options.empreinte_attendue
             && attendue != plan.empreinte
         {
@@ -1382,7 +1439,7 @@ impl Transaction {
                     base: pe.plan.version_base,
                     actuelle: None,
                 })?;
-            if copie.version != pe.plan.version_base {
+            if copie.version != pe.plan.version_base && !self._retours.contains_key(id) {
                 let ancienne = ctx
                     .magasin
                     .lire_version(id, pe.plan.version_base, &schema)
@@ -1414,7 +1471,7 @@ impl Transaction {
             .instrument(span_racine.clone())
             .await?;
         // Recheck all versions and markers while the complete lock set is held.
-        for (pe, _, _, _, schema, _) in &lignes {
+        for (pe, _, _, copie, schema, reglages) in &mut lignes {
             let current = ctx
                 .magasin
                 .lire_config(&pe.plan.equipement, schema)
@@ -1425,12 +1482,51 @@ impl Transaction {
                     actuelle: None,
                 })?;
             if current.version != pe.plan.version_base {
-                return Err(ErreurTxn::ConflitTransaction {
-                    equipement: pe.plan.equipement.clone(),
-                    base: pe.plan.version_base,
-                    actuelle: Some(current.version),
-                    branches: Vec::new(),
-                });
+                if let Some(retour) = self._retours.get(&pe.plan.equipement) {
+                    let Some(verificateur) = ctx.retour else {
+                        return Err(ErreurTxn::ConflitTransaction {
+                            equipement: pe.plan.equipement.clone(),
+                            base: retour.base,
+                            actuelle: Some(current.version),
+                            branches: Vec::new(),
+                        });
+                    };
+                    let recalculees =
+                        verificateur.verifier_fraicheur(std::slice::from_ref(retour))?;
+                    let Some(recalculee) = recalculees.into_iter().next() else {
+                        return Err(ErreurTxn::ConflitTransaction {
+                            equipement: pe.plan.equipement.clone(),
+                            base: retour.base,
+                            actuelle: Some(current.version),
+                            branches: Vec::new(),
+                        });
+                    };
+                    let mut nouveau = crate::plan::preparer_plan(
+                        &pe.plan.equipement,
+                        CibleModification::Voulue(recalculee.cible),
+                        &ctx.inventaire,
+                        ctx.magasin,
+                        schema,
+                        reglages,
+                    )?;
+                    nouveau.id = plan.id;
+                    pe.plan = nouveau;
+                    *copie = current;
+                    if let Some(dans_plan) = plan
+                        .equipements
+                        .iter_mut()
+                        .find(|p| p.sequence.equipement == pe.sequence.equipement)
+                    {
+                        dans_plan.plan = pe.plan.clone();
+                    }
+                } else {
+                    return Err(ErreurTxn::ConflitTransaction {
+                        equipement: pe.plan.equipement.clone(),
+                        base: pe.plan.version_base,
+                        actuelle: Some(current.version),
+                        branches: Vec::new(),
+                    });
+                }
             }
             if let Some(t) = transactions_multiples_inachevees(ctx.magasin)?
                 .into_iter()
@@ -1459,7 +1555,13 @@ impl Transaction {
                 })
                 .map_err(ErreurTxn::Stockage)?;
         }
+        let mut garde_interruption = GardeInterruptionTransaction {
+            id: plan.id,
+            equipements: lignes.iter().map(|l| l.0.plan.equipement.clone()).collect(),
+            active: true,
+        };
         let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
+        let mut echecs_abandon = BTreeSet::new();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(ctx.reglages.parallelisme));
         let taches = joindre_tout(
             lignes
@@ -1467,6 +1569,7 @@ impl Transaction {
                 .map(|(pe, eq, cible, copie, schema, reglages)| {
                   let parent = span_racine.clone();
                   let semaphore = Arc::clone(&semaphore);
+                  let jeton = plan.jeton.clone();
                   async move {
                     let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.equipement);
                     let connexion = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.equipement);
@@ -1480,7 +1583,7 @@ impl Transaction {
                         copie,
                         schema,
                         reglages,
-                        jeton: &plan.jeton,
+                        jeton: &jeton,
                         delai_preparation: ctx.reglages.delai_preparation,
                     };
                     let Ok(_permis) = semaphore.acquire_owned().await else {
@@ -1545,14 +1648,20 @@ impl Transaction {
                             jeton: &plan.jeton,
                             delai_preparation: ctx.reglages.delai_preparation,
                         };
-                        if annuler_equipement(&mut pret, &params).await.is_err() {
-                            cause = Some(ErreurTxn::AbandonIncomplet {
-                                transaction: plan.id,
-                                equipements: vec![pe.plan.equipement.clone()],
-                                cause: Box::new(cause.take().unwrap_or(ErreurTxn::TransactionVide)),
-                            });
+                        if annuler_ou_reprendre(
+                            ctx,
+                            &mut pret,
+                            &params,
+                            ctx.reglages.delai_preparation,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            echecs_abandon.insert(pe.plan.equipement.clone());
                         }
-                        let _ = pret.session.fermer().await;
+                        if pret.session.est_utilisable() {
+                            let _ = pret.session.fermer().await;
+                        }
                     }
                 }
             }
@@ -1561,8 +1670,9 @@ impl Transaction {
             let decisions = joindre_tout(
                 prepares
                     .iter_mut()
-                    .map(
-                        |(pe, eq, cible, copie, schema, reglages, pret)| async move {
+                    .map(|(pe, eq, cible, copie, schema, reglages, pret)| {
+                        let jeton = plan.jeton.clone();
+                        async move {
                             let params = ParametresEquipement {
                                 equipement: eq,
                                 cible,
@@ -1571,13 +1681,13 @@ impl Transaction {
                                 copie,
                                 schema,
                                 reglages,
-                                jeton: &plan.jeton,
+                                jeton: &jeton,
                                 delai_preparation: ctx.reglages.delai_etape_decision,
                             };
                             let resultat = confirmer_equipement(pret, &params).await;
                             (pe.plan.equipement.clone(), resultat)
-                        },
-                    )
+                        }
+                    })
                     .collect(),
             )
             .await;
@@ -1586,7 +1696,6 @@ impl Transaction {
                 .find_map(|(_, resultat)| resultat.err());
         }
         if let Some(cause) = cause {
-            let mut echoues = Vec::new();
             for (pe, eq, cible, copie, schema, reglages, mut pret) in prepares {
                 let params = ParametresEquipement {
                     equipement: &eq,
@@ -1599,30 +1708,38 @@ impl Transaction {
                     jeton: &plan.jeton,
                     delai_preparation: ctx.reglages.delai_preparation,
                 };
-                if annuler_equipement(&mut pret, &params).await.is_err() {
-                    echoues.push(pe.plan.equipement.clone());
+                if annuler_ou_reprendre(ctx, &mut pret, &params, ctx.reglages.delai_preparation)
+                    .await
+                    .is_err()
+                {
+                    echecs_abandon.insert(pe.plan.equipement.clone());
                 }
-                let _ = pret.session.fermer().await;
+                if pret.session.est_utilisable() {
+                    let _ = pret.session.fermer().await;
+                }
             }
             for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
+                let effet = if echecs_abandon.contains(&pe.plan.equipement) {
+                    cause.effet_sur_equipement()
+                } else {
+                    EffetSurEquipement::Inchange
+                };
                 let _ = ctx.magasin.valider_commit(NouveauCommit {
                     auteur: options.auteur.clone(),
-                    message: message_echec_equipement(
-                        plan.id,
-                        &pe.plan.equipement,
-                        cause.effet_sur_equipement(),
-                    ),
+                    message: message_echec_equipement(plan.id, &pe.plan.equipement, effet),
                     horodatage: ctx.horloge.maintenant(),
                     changements: Vec::new(),
                 });
             }
-            if !echoues.is_empty() {
+            if !echecs_abandon.is_empty() {
+                garde_interruption.active = false;
                 return Err(ErreurTxn::AbandonIncomplet {
                     transaction: plan.id,
-                    equipements: echoues,
+                    equipements: echecs_abandon.into_iter().collect(),
                     cause: Box::new(cause),
                 });
             }
+            garde_interruption.active = false;
             return Err(cause);
         }
         let mut changements = Vec::new();
@@ -1676,6 +1793,7 @@ impl Transaction {
                     for (_, _, _, _, _, _, pret) in prepares {
                         let _ = pret.session.fermer().await;
                     }
+                    garde_interruption.active = false;
                     return Err(cause);
                 }
                 let mut echoues = Vec::new();
@@ -1697,12 +1815,14 @@ impl Transaction {
                     let _ = pret.session.fermer().await;
                 }
                 if !echoues.is_empty() {
+                    garde_interruption.active = false;
                     return Err(ErreurTxn::AbandonIncomplet {
                         transaction: plan.id,
                         equipements: echoues,
                         cause: Box::new(cause),
                     });
                 }
+                garde_interruption.active = false;
                 return Err(cause);
             }
         };
@@ -1728,6 +1848,7 @@ impl Transaction {
             ResultatTransaction::Appliquee { version }
         };
         span_racine.in_scope(|| drop(_garde));
+        garde_interruption.active = false;
         Ok(RapportTransaction {
             id: plan.id,
             resultat,
