@@ -18,6 +18,18 @@ pub struct Configuration {
 }
 
 /// Analyse les arguments globaux et résout chaque dossier selon option, variable, défaut.
+///
+/// Entrée : `args`, les arguments de la ligne de commande (sans le nom du binaire).
+/// Sortie : la [`Configuration`] résolue et la tranche des arguments restants (la commande).
+/// Erreurs : option globale mal formée ou dossier `--cache-schemas` situé à l'intérieur du dépôt git.
+///
+/// ```no_run
+/// use nos_server::config::charger;
+///
+/// let args = vec!["--donnees".to_owned(), "/tmp/nos-d".to_owned(), "aide".to_owned()];
+/// let (cfg, reste) = charger(&args).expect("options valides");
+/// assert_eq!(reste, &["aide".to_owned()]);
+/// ```
 pub fn charger(args: &[String]) -> Result<(Configuration, &[String])> {
     let (globales, reste) = separer_globales(args).context("analyse des options globales")?;
     let configuration = depuis_globales(&globales, |nom| env::var_os(nom))?;
@@ -98,6 +110,7 @@ mod tests {
         move |key| map.get(key).map(std::ffi::OsString::from)
     }
 
+    // exigence: BRIEF-J1-1
     #[test]
     fn option_variable_defaut_pour_les_trois_dossiers() {
         let options = OptionsGlobales {
@@ -146,6 +159,7 @@ mod tests {
         );
     }
 
+    // exigence: BRIEF-MOD-1
     #[test]
     fn cache_dans_depot_refuse() {
         let base = env::current_dir().expect("répertoire courant");

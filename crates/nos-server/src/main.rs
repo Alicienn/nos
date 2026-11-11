@@ -19,11 +19,19 @@ async fn main() -> ExitCode {
 async fn lancer() -> anyhow::Result<u8> {
     observabilite::installer()?;
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        arguments.first().map(String::as_str),
+        Some("--help" | "-h" | "aide")
+    ) && arguments.len() == 1
+    {
+        println!("{}", aide());
+        return Ok(0);
+    }
     let (configuration, commande) = config::charger(&arguments)?;
-    if commande.is_empty()
-        || commande[0] == "--help"
-        || commande[0] == "-h"
-        || commande[0] == "aide"
+    if matches!(
+        commande.first().map(String::as_str),
+        Some("--help" | "-h" | "aide")
+    ) && commande.len() == 1
     {
         println!("{}", aide());
         return Ok(0);
