@@ -523,11 +523,28 @@ pub fn transactions_inachevees(
         .journal(&nos_store::historique::FiltreJournal::default())
         .map_err(ErreurTxn::Stockage)?;
 
+    // L'état est commun à la transaction, mais son marqueur de début est écrit une fois
+    // par équipement. Ne consommer l'état qu'au premier début perdrait les autres cibles.
     let mut etats: std::collections::HashMap<IdTransaction, Option<EtatTransaction>> =
         std::collections::HashMap::new();
     let mut inachevees = Vec::new();
+    let mut fins_par_equipement = std::collections::HashSet::new();
 
     for commit in journal {
+        if let Some(marque) = crate::transaction::analyser_message_equipement(&commit.message) {
+            let cle = (marque.id, marque.equipement.clone());
+            match marque.genre {
+                crate::transaction::GenreMarqueEquipement::Cloture { .. } => {
+                    fins_par_equipement.insert(cle);
+                }
+                crate::transaction::GenreMarqueEquipement::Echec { ref effet }
+                    if effet == "inchange" =>
+                {
+                    fins_par_equipement.insert(cle);
+                }
+                _ => {}
+            }
+        }
         let Some(marque) = analyser_message(&commit.message) else {
             continue;
         };
@@ -553,9 +570,7 @@ pub fn transactions_inachevees(
                 equipement: ref eq_nom,
                 empreinte: ref emp_str,
             } => {
-                let statut = etats.entry(id).or_insert(Some(EtatTransaction::Ouverte));
-                let etat_opt = *statut;
-                *statut = None;
+                let etat_opt = *etats.entry(id).or_insert(Some(EtatTransaction::Ouverte));
 
                 if let Some(etat) = etat_opt {
                     let Ok(eq_id) = IdEquipement::nouveau(eq_nom) else {
@@ -565,7 +580,9 @@ pub fn transactions_inachevees(
                         continue;
                     };
 
-                    if equipement.is_none() || equipement == Some(&eq_id) {
+                    if !fins_par_equipement.contains(&(id, eq_id.clone()))
+                        && (equipement.is_none() || equipement == Some(&eq_id))
+                    {
                         inachevees.push(TransactionInachevee {
                             id,
                             equipement: eq_id,
@@ -620,8 +637,19 @@ pub fn cloturer_transactions_inachevees(
     }
 
     let mut numeros = Vec::with_capacity(inachevees.len());
+    let journal = magasin
+        .journal(&nos_store::historique::FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
     for t in inachevees {
-        let msg = message_cloture(t.id, raison);
+        let est_j2 = journal.iter().any(|c| {
+            c.message.starts_with("cible ")
+                && analyser_message(&c.message).is_some_and(|m| m.id == t.id)
+        });
+        let msg = if est_j2 {
+            crate::transaction::message_cloture_equipement(t.id, equipement, raison)
+        } else {
+            message_cloture(t.id, raison)
+        };
         let commit = nos_store::moteur::NouveauCommit {
             auteur: auteur.to_owned(),
             message: msg,
@@ -850,6 +878,36 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn suivi_transaction_inachevee_couvre_tous_les_equipements() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let r2 = IdEquipement::nouveau("r2").unwrap();
+        let id = IdTransaction::nouveau();
+        let empreinte = EmpreintePlan::depuis_octets([7; 32]);
+        for (index, equipement) in [(&r1, 1), (&r2, 2)] {
+            magasin
+                .valider_commit(NouveauCommit {
+                    auteur: "alice".to_owned(),
+                    message: message_debut(id, index, &empreinte),
+                    horodatage: Horodatage(equipement),
+                    changements: Vec::new(),
+                })
+                .unwrap();
+        }
+
+        let inachevees = transactions_inachevees(&magasin, None).unwrap();
+        assert_eq!(inachevees.len(), 2);
+        assert!(
+            inachevees
+                .iter()
+                .all(|t| t.id == id && t.etat == EtatTransaction::Ouverte)
+        );
+        assert!(inachevees.iter().any(|t| t.equipement == r1));
+        assert!(inachevees.iter().any(|t| t.equipement == r2));
     }
 
     // exigence: BRIEF-SIG-3, BRIEF-SIG-4
