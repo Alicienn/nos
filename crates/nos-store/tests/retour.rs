@@ -433,11 +433,11 @@ fn retour_application_nouvelle_version_historique_intact() {
     assert_eq!(b.a_la_version("r2", 3), v3_r2);
     let apres_journal = b.journal();
     assert_eq!(apres_journal.len(), avant_journal.len() + 1);
-    assert_eq!(apres_journal[..avant_journal.len()], avant_journal[..]);
-    assert_eq!(
-        apres_journal[avant_journal.len()].message,
-        "retour vers la version 1"
-    );
+    // Le journal va du plus récent au plus ancien : le commit de retour est en tête, l'ancien
+    // historique est intact en suffixe.
+    assert_eq!(apres_journal[0].numero, n(4));
+    assert_eq!(apres_journal[0].message, "retour vers la version 1");
+    assert_eq!(apres_journal[1..], avant_journal[..]);
 }
 
 #[test]
