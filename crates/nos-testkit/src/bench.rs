@@ -1,13 +1,26 @@
 //! Objectifs de performance, mesures et détection de recul.
 //!
-//! Contrat de WP019. Tous les corps sont `unimplemented!()` ici. Les fichiers YAML
-//! (`bench/objectifs.yaml`, résultats, `bench/scenarios/<profil>.yaml`) utilisent comme clés
-//! les noms des champs des types de ce module.
+//! Contrat de WP019. Les fichiers YAML (`bench/objectifs.yaml`, résultats,
+//! `bench/scenarios/<profil>.yaml`) utilisent comme clés les noms des champs des types de ce
+//! module. Les mesures de J0 portent sur l'outillage (le simulateur) : elles ne disent rien
+//! des performances du produit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
+use yaml_serde::{Mapping, Value};
+
+use crate::sim_comportements::GenerateurConfig;
+use crate::sim_flotte::{ConfigFlotte, Flotte, memoire_residente_octets};
+use crate::sim_netconf::{Authentification, ConfigSimulateur, ProcesseurNetconf};
+use crate::sim_store::MagasinSimule;
+
+/// Seuil de recul qui bloque la fusion : plus de 5 % de moins bien (`BRIEF-PERF-10`).
+pub const SEUIL_RECUL: f64 = 0.05;
 
 /// Sens d'amélioration d'une mesure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +71,26 @@ pub struct Objectif {
 /// let objectifs = charger_objectifs(Path::new("bench/objectifs.yaml"));
 /// assert!(objectifs.is_ok());
 /// ```
-pub fn charger_objectifs(_chemin: &Path) -> Result<Vec<Objectif>, ErreurBench> {
-    unimplemented!()
+pub fn charger_objectifs(chemin: &Path) -> Result<Vec<Objectif>, ErreurBench> {
+    let racine = lire_yaml(chemin)?;
+    let liste = sous_liste(&racine, "objectifs", chemin)?;
+    liste
+        .iter()
+        .enumerate()
+        .map(|(rang, v)| {
+            let ou = format!("objectifs[{rang}]");
+            let t = table(v, &ou, chemin)?;
+            Ok(Objectif {
+                id: texte(t, "id", &ou, chemin)?,
+                description: texte(t, "description", &ou, chemin)?,
+                mesure: texte(t, "mesure", &ou, chemin)?,
+                seuil: nombre(t, "seuil", &ou, chemin)?,
+                unite: texte(t, "unite", &ou, chemin)?,
+                sens: sens(t, &ou, chemin)?,
+                jalon: texte(t, "jalon", &ou, chemin)?,
+            })
+        })
+        .collect()
 }
 
 /// Une mesure : plusieurs échantillons d'une même grandeur.
@@ -90,7 +121,19 @@ impl Mesure {
     /// assert_eq!(m.mediane(), Some(2.0));
     /// ```
     pub fn mediane(&self) -> Option<f64> {
-        unimplemented!()
+        if self.echantillons.is_empty() {
+            return None;
+        }
+        let mut tries = self.echantillons.clone();
+        tries.sort_by(f64::total_cmp);
+        let milieu = tries.len() / 2;
+        let haut = *tries.get(milieu)?;
+        if tries.len() % 2 == 1 {
+            Some(haut)
+        } else {
+            let bas = *tries.get(milieu - 1)?;
+            Some((bas + haut) / 2.0)
+        }
     }
 }
 
@@ -99,9 +142,9 @@ impl Mesure {
 pub struct ResultatsMesures {
     /// Profil mesuré.
     pub profil: Profil,
-    /// Identifiant de la machine : fourni par `nos-bench` (option `--machine`, sinon le nom
-    /// d'hôte lu dans `/etc/hostname`, sinon `inconnue`). Deux résultats ne sont
-    /// comparables que si ce texte est identique.
+    /// Identifiant de la machine : fourni par `nos-bench` (option `--machine`, sinon la
+    /// variable `NOS_BENCH_MACHINE`, sinon le nom d'hôte lu dans `/etc/hostname`, sinon
+    /// `inconnue`). Deux résultats ne sont comparables que si ce texte est identique.
     pub machine: String,
     /// Commit mesuré : fourni par `nos-bench` (option `--commit`, sinon la sortie de
     /// `git rev-parse HEAD`, sinon `inconnu`). Informatif, jamais comparé.
@@ -113,6 +156,9 @@ pub struct ResultatsMesures {
 impl ResultatsMesures {
     /// Lit un fichier de résultats YAML.
     ///
+    /// Une mesure doit porter la clé `echantillons` (une liste, éventuellement vide) ; son
+    /// absence est une erreur qui nomme la mesure.
+    ///
     /// # Erreurs
     ///
     /// [`ErreurBench::Lecture`] ou [`ErreurBench::Yaml`].
@@ -123,11 +169,77 @@ impl ResultatsMesures {
     /// let r = ResultatsMesures::charger(Path::new("bench/resultats/petit.yaml"));
     /// assert!(r.is_ok());
     /// ```
-    pub fn charger(_chemin: &Path) -> Result<ResultatsMesures, ErreurBench> {
-        unimplemented!()
+    pub fn charger(chemin: &Path) -> Result<ResultatsMesures, ErreurBench> {
+        let racine = lire_yaml(chemin)?;
+        let t = table(&racine, "(racine)", chemin)?;
+        let profil = match texte(t, "profil", "(racine)", chemin)?.as_str() {
+            "petit" => Profil::Petit,
+            "gros" => Profil::Gros,
+            autre => {
+                return Err(erreur_yaml(
+                    chemin,
+                    format!("profil : « {autre} » inconnu (attendu : petit ou gros)"),
+                ));
+            }
+        };
+        let machine = texte(t, "machine", "(racine)", chemin)?;
+        let commit = texte(t, "commit", "(racine)", chemin)?;
+        let liste = sous_liste(&racine, "mesures", chemin)?;
+        let mut vus = HashSet::new();
+        let mut mesures = Vec::with_capacity(liste.len());
+        for (rang, v) in liste.iter().enumerate() {
+            let ou = format!("mesures[{rang}]");
+            let m = table(v, &ou, chemin)?;
+            let id = texte(m, "id", &ou, chemin)?;
+            if !vus.insert(id.clone()) {
+                return Err(ErreurBench::IdentifiantEnDouble {
+                    chemin: chemin.to_path_buf(),
+                    id,
+                });
+            }
+            let ou = format!("mesure « {id} »");
+            let unite = texte(m, "unite", &ou, chemin)?;
+            let sens = sens(m, &ou, chemin)?;
+            let Some(brut) = m.get("echantillons") else {
+                return Err(erreur_yaml(
+                    chemin,
+                    format!("{ou} : la clé « echantillons » est absente (liste attendue)"),
+                ));
+            };
+            let Some(valeurs) = brut.as_sequence() else {
+                return Err(erreur_yaml(
+                    chemin,
+                    format!("{ou} : « echantillons » doit être une liste de nombres"),
+                ));
+            };
+            let mut echantillons = Vec::with_capacity(valeurs.len());
+            for valeur in valeurs {
+                let Some(x) = valeur.as_f64() else {
+                    return Err(erreur_yaml(
+                        chemin,
+                        format!("{ou} : échantillon non numérique"),
+                    ));
+                };
+                echantillons.push(x);
+            }
+            mesures.push(Mesure {
+                id,
+                unite,
+                sens,
+                echantillons,
+            });
+        }
+        Ok(ResultatsMesures {
+            profil,
+            machine,
+            commit,
+            mesures,
+        })
     }
 
     /// Écrit les résultats en YAML, mesures triées par `id`.
+    ///
+    /// Le fichier est déterministe : aucune date, mêmes octets pour un même contenu.
     ///
     /// # Erreurs
     ///
@@ -139,8 +251,29 @@ impl ResultatsMesures {
     /// let _r = resultats.ecrire(Path::new("bench/resultats/petit.yaml"));
     /// # }
     /// ```
-    pub fn ecrire(&self, _chemin: &Path) -> Result<(), ErreurBench> {
-        unimplemented!()
+    pub fn ecrire(&self, chemin: &Path) -> Result<(), ErreurBench> {
+        let mut triees: Vec<&Mesure> = self.mesures.iter().collect();
+        triees.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut sortie = String::new();
+        sortie.push_str(&format!("profil: {}\n", nom_profil(self.profil)));
+        sortie.push_str(&format!("machine: {}\n", scalaire(&self.machine)));
+        sortie.push_str(&format!("commit: {}\n", scalaire(&self.commit)));
+        if triees.is_empty() {
+            sortie.push_str("mesures: []\n");
+        } else {
+            sortie.push_str("mesures:\n");
+        }
+        for m in triees {
+            let valeurs: Vec<String> = m.echantillons.iter().map(|v| flottant(*v)).collect();
+            sortie.push_str(&format!("  - id: {}\n", scalaire(&m.id)));
+            sortie.push_str(&format!("    unite: {}\n", scalaire(&m.unite)));
+            sortie.push_str(&format!("    sens: {}\n", nom_sens(m.sens)));
+            sortie.push_str(&format!("    echantillons: [{}]\n", valeurs.join(", ")));
+        }
+        std::fs::write(chemin, sortie).map_err(|e| ErreurBench::Ecriture {
+            chemin: chemin.to_path_buf(),
+            raison: e.to_string(),
+        })
     }
 }
 
@@ -159,8 +292,23 @@ impl ResultatsMesures {
 /// let ecart = ecart_relatif(100.0, 110.0, SensMesure::PlusPetitMeilleur);
 /// assert!((ecart - 0.1).abs() < 1e-9);
 /// ```
-pub fn ecart_relatif(_reference: f64, _nouvelle: f64, _sens: SensMesure) -> f64 {
-    unimplemented!()
+pub fn ecart_relatif(reference: f64, nouvelle: f64, sens: SensMesure) -> f64 {
+    let pire = match sens {
+        SensMesure::PlusPetitMeilleur => nouvelle - reference,
+        SensMesure::PlusGrandMeilleur => reference - nouvelle,
+    };
+    if reference == 0.0 {
+        return if pire.is_nan() {
+            f64::NAN
+        } else if pire > 0.0 {
+            f64::INFINITY
+        } else if pire < 0.0 {
+            f64::NEG_INFINITY
+        } else {
+            0.0
+        };
+    }
+    pire / reference
 }
 
 /// Un recul détecté.
@@ -180,6 +328,7 @@ pub struct Recul {
 ///
 /// Il y a recul si l'écart relatif des médianes est **strictement** supérieur au `seuil`
 /// (par exemple 0,05 pour 5 %). Une mesure de la référence absente du nouveau est un recul.
+/// Une mesure de la référence sans aucun échantillon n'a rien à comparer : elle est ignorée.
 ///
 /// # Erreurs
 ///
@@ -195,11 +344,91 @@ pub struct Recul {
 /// # }
 /// ```
 pub fn detecter_reculs(
-    _reference: &ResultatsMesures,
-    _nouveau: &ResultatsMesures,
-    _seuil: f64,
+    reference: &ResultatsMesures,
+    nouveau: &ResultatsMesures,
+    seuil: f64,
 ) -> Result<Vec<Recul>, ErreurBench> {
-    unimplemented!()
+    verifier_compatibilite(reference, nouveau.profil, &nouveau.machine)?;
+    for ancienne in &reference.mesures {
+        if let Some(nouvelle) = nouveau.mesures.iter().find(|m| m.id == ancienne.id)
+            && ancienne.unite != nouvelle.unite
+        {
+            return Err(ErreurBench::ReferenceIncompatible {
+                raison: format!(
+                    "mesure « {} » : unités incompatibles (« {} » dans la référence, « {} » dans la campagne)",
+                    ancienne.id, ancienne.unite, nouvelle.unite
+                ),
+            });
+        }
+    }
+    let mut reculs = Vec::new();
+    for ancienne in &reference.mesures {
+        let Some(valeur_reference) = ancienne.mediane() else {
+            continue;
+        };
+        let valeur_nouvelle = nouveau
+            .mesures
+            .iter()
+            .find(|m| m.id == ancienne.id)
+            .and_then(Mesure::mediane);
+        let Some(valeur_nouvelle) = valeur_nouvelle else {
+            reculs.push(Recul {
+                mesure: ancienne.id.clone(),
+                reference: valeur_reference,
+                nouvelle: None,
+                ecart_relatif: None,
+            });
+            continue;
+        };
+        let ecart = ecart_relatif(valeur_reference, valeur_nouvelle, ancienne.sens);
+        if ecart > seuil {
+            reculs.push(Recul {
+                mesure: ancienne.id.clone(),
+                reference: valeur_reference,
+                nouvelle: Some(valeur_nouvelle),
+                ecart_relatif: Some(ecart),
+            });
+        }
+    }
+    Ok(reculs)
+}
+
+/// Vérifie qu'une référence est comparable à une campagne du `profil` donné sur la `machine`
+/// donnée.
+///
+/// # Erreurs
+///
+/// [`ErreurBench::ReferenceIncompatible`] si le profil ou la machine diffèrent.
+///
+/// ```no_run
+/// use nos_testkit::bench::{verifier_compatibilite, Profil, ResultatsMesures};
+/// # fn f(reference: &ResultatsMesures) {
+/// assert!(verifier_compatibilite(reference, Profil::Petit, "banc-1").is_ok());
+/// # }
+/// ```
+pub fn verifier_compatibilite(
+    reference: &ResultatsMesures,
+    profil: Profil,
+    machine: &str,
+) -> Result<(), ErreurBench> {
+    if reference.profil != profil {
+        return Err(ErreurBench::ReferenceIncompatible {
+            raison: format!(
+                "profil {} dans la référence, {} dans la campagne",
+                nom_profil(reference.profil),
+                nom_profil(profil)
+            ),
+        });
+    }
+    if reference.machine != machine {
+        return Err(ErreurBench::ReferenceIncompatible {
+            raison: format!(
+                "machine « {} » dans la référence, « {machine} » dans la campagne",
+                reference.machine
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Définition d'une mesure dans `bench/scenarios/<profil>.yaml`.
@@ -239,12 +468,58 @@ impl ScenarioMesures {
     /// let s = ScenarioMesures::charger(Path::new("bench/scenarios/petit.yaml"));
     /// assert!(s.is_ok());
     /// ```
-    pub fn charger(_chemin: &Path) -> Result<ScenarioMesures, ErreurBench> {
-        unimplemented!()
+    pub fn charger(chemin: &Path) -> Result<ScenarioMesures, ErreurBench> {
+        let racine = lire_yaml(chemin)?;
+        let liste = sous_liste(&racine, "mesures", chemin)?;
+        let mut vus = HashSet::new();
+        let mut mesures = Vec::with_capacity(liste.len());
+        for (rang, v) in liste.iter().enumerate() {
+            let ou = format!("mesures[{rang}]");
+            let t = table(v, &ou, chemin)?;
+            let id = texte(t, "id", &ou, chemin)?;
+            if !vus.insert(id.clone()) {
+                return Err(ErreurBench::IdentifiantEnDouble {
+                    chemin: chemin.to_path_buf(),
+                    id,
+                });
+            }
+            let ou = format!("mesure « {id} »");
+            let type_mesure = texte(t, "type", &ou, chemin)?;
+            let mut parametres = BTreeMap::new();
+            if let Some(brut) = t.get("parametres") {
+                let Some(p) = brut.as_mapping() else {
+                    return Err(erreur_yaml(
+                        chemin,
+                        format!("{ou} : « parametres » doit être une table"),
+                    ));
+                };
+                for (cle, valeur) in p {
+                    let (Some(cle), Some(x)) = (cle.as_str(), valeur.as_u64()) else {
+                        return Err(erreur_yaml(
+                            chemin,
+                            format!("{ou} : chaque paramètre est de la forme « nom: entier »"),
+                        ));
+                    };
+                    parametres.insert(cle.to_string(), x);
+                }
+            }
+            let repetitions = entier(t, "repetitions", &ou, chemin)?;
+            mesures.push(DefinitionMesure {
+                id,
+                type_mesure,
+                parametres,
+                repetitions,
+            });
+        }
+        Ok(ScenarioMesures { mesures })
     }
 }
 
 /// Exécute les mesures d'un scénario pour un profil.
+///
+/// Chaque mesure fait une répétition de chauffe, non comptée, puis `repetitions` échantillons.
+/// Les types et les paramètres sont vérifiés avant la première mesure. Les résultats portent
+/// `machine = "inconnue"` et `commit = "inconnu"` : c'est `nos-bench` qui les renseigne.
 ///
 /// # Erreurs
 ///
@@ -259,10 +534,36 @@ impl ScenarioMesures {
 /// # }
 /// ```
 pub async fn executer_mesures(
-    _scenario: &ScenarioMesures,
-    _profil: Profil,
+    scenario: &ScenarioMesures,
+    profil: Profil,
 ) -> Result<ResultatsMesures, ErreurBench> {
-    unimplemented!()
+    let mut plan = Vec::with_capacity(scenario.mesures.len());
+    for d in &scenario.mesures {
+        plan.push((d, preparer_mesure(d)?));
+    }
+    let mut mesures = Vec::with_capacity(plan.len());
+    for (d, genre) in plan {
+        let mut echantillons = Vec::new();
+        for rang in 0..=d.repetitions {
+            let valeur = mesurer_une_fois(d, genre).await?;
+            // Le rang 0 est la répétition de chauffe.
+            if rang > 0 {
+                echantillons.push(valeur);
+            }
+        }
+        mesures.push(Mesure {
+            id: d.id.clone(),
+            unite: genre.unite().to_string(),
+            sens: SensMesure::PlusPetitMeilleur,
+            echantillons,
+        });
+    }
+    Ok(ResultatsMesures {
+        profil,
+        machine: "inconnue".to_string(),
+        commit: "inconnu".to_string(),
+        mesures,
+    })
 }
 
 /// État d'un objectif après une campagne.
@@ -297,10 +598,34 @@ pub enum EtatObjectif {
 /// # }
 /// ```
 pub fn etat_objectifs(
-    _resultats: &ResultatsMesures,
-    _objectifs: &[Objectif],
+    resultats: &ResultatsMesures,
+    objectifs: &[Objectif],
 ) -> Vec<(String, EtatObjectif)> {
-    unimplemented!()
+    objectifs
+        .iter()
+        .map(|o| {
+            let mediane = resultats
+                .mesures
+                .iter()
+                .find(|m| m.id == o.mesure)
+                .and_then(Mesure::mediane);
+            let etat = match mediane {
+                None => EtatObjectif::NonMesure,
+                Some(valeur) => {
+                    let respecte = match o.sens {
+                        SensMesure::PlusPetitMeilleur => valeur <= o.seuil,
+                        SensMesure::PlusGrandMeilleur => valeur >= o.seuil,
+                    };
+                    if respecte {
+                        EtatObjectif::Atteint { valeur }
+                    } else {
+                        EtatObjectif::NonAtteint { valeur }
+                    }
+                }
+            };
+            (o.mesure.clone(), etat)
+        })
+        .collect()
 }
 
 /// Erreur du module de mesures.
@@ -330,7 +655,7 @@ pub enum ErreurBench {
         /// Message de l'analyseur YAML.
         message: String,
     },
-    /// La référence n'est pas comparable (profil ou machine différents).
+    /// La référence n'est pas comparable (profil, machine ou unités différents).
     #[error("référence incompatible : {raison}")]
     ReferenceIncompatible {
         /// Pourquoi.
@@ -344,4 +669,1234 @@ pub enum ErreurBench {
         /// Cause.
         raison: String,
     },
+    /// Un identifiant de mesure apparaît plusieurs fois dans le même fichier.
+    #[error("identifiant « {id} » en double dans {chemin:?}")]
+    IdentifiantEnDouble {
+        /// Le chemin du fichier concerné.
+        chemin: PathBuf,
+        /// L'identifiant de mesure en double.
+        id: String,
+    },
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lecture et écriture YAML
+// ---------------------------------------------------------------------------------------------
+
+fn erreur_yaml(chemin: &Path, message: String) -> ErreurBench {
+    ErreurBench::Yaml {
+        chemin: chemin.to_path_buf(),
+        message,
+    }
+}
+
+fn lire_yaml(chemin: &Path) -> Result<Value, ErreurBench> {
+    let brut = std::fs::read_to_string(chemin).map_err(|e| ErreurBench::Lecture {
+        chemin: chemin.to_path_buf(),
+        raison: e.to_string(),
+    })?;
+    yaml_serde::from_str(&brut).map_err(|e| erreur_yaml(chemin, e.to_string()))
+}
+
+fn table<'a>(valeur: &'a Value, ou: &str, chemin: &Path) -> Result<&'a Mapping, ErreurBench> {
+    valeur.as_mapping().ok_or_else(|| {
+        erreur_yaml(
+            chemin,
+            format!("{ou} : une table (clé: valeur) est attendue"),
+        )
+    })
+}
+
+fn sous_liste<'a>(
+    racine: &'a Value,
+    cle: &str,
+    chemin: &Path,
+) -> Result<&'a Vec<Value>, ErreurBench> {
+    let t = table(racine, "(racine)", chemin)?;
+    let Some(brut) = t.get(cle) else {
+        return Err(erreur_yaml(chemin, format!("la clé « {cle} » est absente")));
+    };
+    brut.as_sequence()
+        .ok_or_else(|| erreur_yaml(chemin, format!("« {cle} » doit être une liste")))
+}
+
+fn champ<'a>(t: &'a Mapping, cle: &str, ou: &str, chemin: &Path) -> Result<&'a Value, ErreurBench> {
+    t.get(cle)
+        .ok_or_else(|| erreur_yaml(chemin, format!("{ou} : la clé « {cle} » est absente")))
+}
+
+fn texte(t: &Mapping, cle: &str, ou: &str, chemin: &Path) -> Result<String, ErreurBench> {
+    champ(t, cle, ou, chemin)?
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| erreur_yaml(chemin, format!("{ou} : « {cle} » doit être un texte")))
+}
+
+fn nombre(t: &Mapping, cle: &str, ou: &str, chemin: &Path) -> Result<f64, ErreurBench> {
+    champ(t, cle, ou, chemin)?
+        .as_f64()
+        .ok_or_else(|| erreur_yaml(chemin, format!("{ou} : « {cle} » doit être un nombre")))
+}
+
+fn entier(t: &Mapping, cle: &str, ou: &str, chemin: &Path) -> Result<u32, ErreurBench> {
+    champ(t, cle, ou, chemin)?
+        .as_u64()
+        .and_then(|x| u32::try_from(x).ok())
+        .ok_or_else(|| {
+            erreur_yaml(
+                chemin,
+                format!("{ou} : « {cle} » doit être un entier positif"),
+            )
+        })
+}
+
+fn sens(t: &Mapping, ou: &str, chemin: &Path) -> Result<SensMesure, ErreurBench> {
+    match texte(t, "sens", ou, chemin)?.as_str() {
+        "plus_petit_meilleur" => Ok(SensMesure::PlusPetitMeilleur),
+        "plus_grand_meilleur" => Ok(SensMesure::PlusGrandMeilleur),
+        autre => Err(erreur_yaml(
+            chemin,
+            format!(
+                "{ou} : sens « {autre} » inconnu (attendu : plus_petit_meilleur ou plus_grand_meilleur)"
+            ),
+        )),
+    }
+}
+
+fn nom_profil(profil: Profil) -> &'static str {
+    match profil {
+        Profil::Petit => "petit",
+        Profil::Gros => "gros",
+    }
+}
+
+fn nom_sens(sens: SensMesure) -> &'static str {
+    match sens {
+        SensMesure::PlusPetitMeilleur => "plus_petit_meilleur",
+        SensMesure::PlusGrandMeilleur => "plus_grand_meilleur",
+    }
+}
+
+/// Texte YAML d'un scalaire : nu quand c'est possible, entre guillemets sinon.
+fn scalaire(s: &str) -> String {
+    match yaml_serde::to_string(s) {
+        Ok(t) if !t.trim_end().contains('\n') => t.trim_end().to_string(),
+        _ => serde_json::to_string(s).unwrap_or_else(|_| "''".to_string()),
+    }
+}
+
+/// Nombre YAML qui se relit à l'identique (représentation la plus courte).
+fn flottant(v: f64) -> String {
+    if v.is_nan() {
+        ".nan".to_string()
+    } else if v == f64::INFINITY {
+        ".inf".to_string()
+    } else if v == f64::NEG_INFINITY {
+        "-.inf".to_string()
+    } else {
+        format!("{v:?}")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mesures de J0 sur le simulateur
+// ---------------------------------------------------------------------------------------------
+
+/// Genre de mesure, avec ses paramètres vérifiés.
+#[derive(Debug, Clone, Copy)]
+enum Genre {
+    DemarrageFlotte { nombre: usize, lignes: usize },
+    MemoireFlotte { nombre: usize, lignes: usize },
+    GetConfig { lignes: usize },
+    EditConfig { lignes: usize },
+}
+
+impl Genre {
+    fn unite(self) -> &'static str {
+        match self {
+            Genre::MemoireFlotte { .. } => "Kio",
+            _ => "ms",
+        }
+    }
+}
+
+/// Appels de traitement chronométrés ensemble : la valeur d'un échantillon est la moyenne.
+const LOT_TRAITEMENT: u32 = 20;
+
+/// Espace de noms de la configuration synthétique (`GenerateurConfig`).
+const NS_SYNTHETIQUE: &str = "urn:nosopensource:testkit:synthetique";
+
+fn echec(d: &DefinitionMesure, raison: impl Into<String>) -> ErreurBench {
+    ErreurBench::Execution {
+        mesure: d.id.clone(),
+        raison: raison.into(),
+    }
+}
+
+fn parametre(d: &DefinitionMesure, nom: &str) -> Result<usize, ErreurBench> {
+    let brut = d
+        .parametres
+        .get(nom)
+        .ok_or_else(|| echec(d, format!("paramètre « {nom} » absent")))?;
+    usize::try_from(*brut).map_err(|_| echec(d, format!("paramètre « {nom} » trop grand")))
+}
+
+fn preparer_mesure(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
+    let genre = match d.type_mesure.as_str() {
+        "demarrage_flotte" | "memoire_flotte" => {
+            let nombre = parametre(d, "nombre")?;
+            let lignes = parametre(d, "lignes")?;
+            if nombre == 0 {
+                return Err(echec(d, "« nombre » doit valoir au moins 1"));
+            }
+            if d.type_mesure == "demarrage_flotte" {
+                Genre::DemarrageFlotte { nombre, lignes }
+            } else {
+                Genre::MemoireFlotte { nombre, lignes }
+            }
+        }
+        "traitement_get_config" => Genre::GetConfig {
+            lignes: parametre(d, "lignes")?,
+        },
+        "traitement_edit_config" => Genre::EditConfig {
+            lignes: parametre(d, "lignes")?,
+        },
+        autre => return Err(echec(d, format!("type de mesure « {autre} » inconnu"))),
+    };
+    if d.repetitions == 0 {
+        return Err(echec(d, "« repetitions » doit valoir au moins 1"));
+    }
+    Ok(genre)
+}
+
+fn en_millisecondes(duree: Duration) -> f64 {
+    duree.as_secs_f64() * 1000.0
+}
+
+fn gabarit(lignes: usize) -> ConfigSimulateur {
+    let (config, schema) = GenerateurConfig {
+        lignes_cible: lignes,
+        graine: 1,
+    }
+    .generer();
+    // Aucun secret : une clé publique autorisée vide, le banc ne se connecte jamais en SSH.
+    let mut gabarit = ConfigSimulateur::nouvelle(
+        "banc",
+        Authentification::ClesPubliques {
+            utilisateur: "banc".to_string(),
+            cles_openssh: Vec::new(),
+        },
+    );
+    gabarit.config_initiale = Some(Arc::new(config));
+    gabarit.schema = schema;
+    gabarit.journaliser = false;
+    gabarit
+}
+
+fn config_flotte(nombre: usize, lignes: usize) -> ConfigFlotte {
+    ConfigFlotte {
+        prefixe_nom: "banc-".to_string(),
+        nombre,
+        gabarit: gabarit(lignes),
+        ip: IpAddr::from([127, 0, 0, 1]),
+        port_base: 0,
+        surcharges: BTreeMap::new(),
+    }
+}
+
+fn processeur(d: &DefinitionMesure, lignes: usize) -> Result<ProcesseurNetconf, ErreurBench> {
+    let config = gabarit(lignes);
+    let magasin = MagasinSimule::nouveau(
+        config.schema.clone(),
+        config.config_initiale.clone(),
+        config.avec_candidate,
+    )
+    .map_err(|e| echec(d, format!("magasin simulé : {e}")))?;
+    Ok(ProcesseurNetconf::nouveau(
+        Arc::new(std::sync::Mutex::new(magasin)),
+        &config,
+    ))
+}
+
+const RPC_GET_CONFIG: &str = "<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\">\
+<get-config><source><running/></source></get-config></rpc>";
+
+fn rpc_edit_config(mtu: u64) -> String {
+    format!(
+        "<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\">\
+<edit-config><target><running/></target><config>\
+<interfaces xmlns=\"{NS_SYNTHETIQUE}\"><interface><nom>if-000001</nom><mtu>{mtu}</mtu></interface></interfaces>\
+</config></edit-config></rpc>"
+    )
+}
+
+/// Envoie un `<rpc>` au processeur et vérifie que la réponse contient `attendu`, sans erreur.
+fn traiter(
+    d: &DefinitionMesure,
+    p: &ProcesseurNetconf,
+    message: &str,
+    attendu: &str,
+) -> Result<(), ErreurBench> {
+    let reponse = p.traiter(1, message);
+    let xml = reponse.xml.unwrap_or_default();
+    if xml.contains("rpc-error") || !xml.contains(attendu) {
+        return Err(echec(
+            d,
+            format!("réponse inattendue du processeur : {xml}"),
+        ));
+    }
+    Ok(())
+}
+
+async fn mesurer_une_fois(d: &DefinitionMesure, genre: Genre) -> Result<f64, ErreurBench> {
+    match genre {
+        Genre::DemarrageFlotte { nombre, lignes } => {
+            let debut = Instant::now();
+            let flotte = Flotte::demarrer(config_flotte(nombre, lignes))
+                .await
+                .map_err(|e| echec(d, format!("démarrage de la flotte : {e}")))?;
+            let duree = debut.elapsed();
+            flotte.arreter().await;
+            Ok(en_millisecondes(duree))
+        }
+        Genre::MemoireFlotte { nombre, lignes } => {
+            let avant = memoire_residente_octets()
+                .ok_or_else(|| echec(d, "mémoire résidente indisponible (Linux requis)"))?;
+            let flotte = Flotte::demarrer(config_flotte(nombre, lignes))
+                .await
+                .map_err(|e| echec(d, format!("démarrage de la flotte : {e}")))?;
+            let apres = memoire_residente_octets().unwrap_or(avant);
+            flotte.arreter().await;
+            Ok(apres.saturating_sub(avant) as f64 / 1024.0)
+        }
+        Genre::GetConfig { lignes } => {
+            let p = processeur(d, lignes)?;
+            let debut = Instant::now();
+            for _ in 0..LOT_TRAITEMENT {
+                traiter(d, &p, RPC_GET_CONFIG, "<data")?;
+            }
+            Ok(en_millisecondes(debut.elapsed()) / f64::from(LOT_TRAITEMENT))
+        }
+        Genre::EditConfig { lignes } => {
+            let p = processeur(d, lignes)?;
+            let messages: Vec<String> = (0..u64::from(LOT_TRAITEMENT))
+                .map(|i| rpc_edit_config(576 + i))
+                .collect();
+            let debut = Instant::now();
+            for message in &messages {
+                traiter(d, &p, message, "<ok")?;
+            }
+            Ok(en_millisecondes(debut.elapsed()) / f64::from(LOT_TRAITEMENT))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ligne de commande de `nos-bench`
+// ---------------------------------------------------------------------------------------------
+
+/// Rappel d'usage de `nos-bench`.
+pub const USAGE: &str = "usage : nos-bench (--petit | --gros) [--scenarios <fichier>] [--sortie <fichier>] \
+[--reference <fichier>] [--machine <nom>] [--commit <sha>]";
+
+/// Options de `nos-bench`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Options {
+    /// Profil demandé (`--petit` ou `--gros`).
+    pub profil: Profil,
+    /// Fichier de scénario (`--scenarios`).
+    pub scenarios: Option<PathBuf>,
+    /// Fichier de sortie (`--sortie`).
+    pub sortie: Option<PathBuf>,
+    /// Fichier de référence (`--reference`).
+    pub reference: Option<PathBuf>,
+    /// Machine (`--machine`).
+    pub machine: Option<String>,
+    /// Commit (`--commit`).
+    pub commit: Option<String>,
+}
+
+/// Analyse les arguments de `nos-bench` (sans le nom du programme).
+///
+/// # Erreurs
+///
+/// Un message d'usage si le profil manque ou est donné deux fois, si une option est inconnue
+/// ou n'a pas de valeur.
+///
+/// ```no_run
+/// use nos_testkit::bench::analyser_arguments;
+/// let options = analyser_arguments(&["--petit".to_string()]);
+/// assert!(options.is_ok());
+/// ```
+pub fn analyser_arguments(args: &[String]) -> Result<Options, String> {
+    let mut profil: Option<Profil> = None;
+    let mut options = Options {
+        profil: Profil::Petit,
+        scenarios: None,
+        sortie: None,
+        reference: None,
+        machine: None,
+        commit: None,
+    };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--petit" | "--gros" => {
+                if profil.is_some() {
+                    return Err(
+                        "--petit et --gros s'excluent (un seul profil par exécution)".into(),
+                    );
+                }
+                profil = Some(if arg == "--petit" {
+                    Profil::Petit
+                } else {
+                    Profil::Gros
+                });
+            }
+            "--scenarios" | "--sortie" | "--reference" | "--machine" | "--commit" => {
+                let valeur = it
+                    .next()
+                    .ok_or_else(|| format!("l'option {arg} demande une valeur"))?;
+                match arg.as_str() {
+                    "--scenarios" => options.scenarios = Some(PathBuf::from(valeur)),
+                    "--sortie" => options.sortie = Some(PathBuf::from(valeur)),
+                    "--reference" => options.reference = Some(PathBuf::from(valeur)),
+                    "--machine" => options.machine = Some(valeur.clone()),
+                    _ => options.commit = Some(valeur.clone()),
+                }
+            }
+            autre => return Err(format!("option inconnue : {autre}")),
+        }
+    }
+    options.profil = profil.ok_or("un profil est requis : --petit ou --gros")?;
+    Ok(options)
+}
+
+fn non_vide(valeur: Option<&str>) -> Option<&str> {
+    valeur.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Identifiant de la machine : l'option `--machine`, sinon la variable `NOS_BENCH_MACHINE`,
+/// sinon le nom d'hôte, sinon `inconnue`. Les valeurs vides sont ignorées.
+///
+/// ```no_run
+/// use nos_testkit::bench::choisir_machine;
+/// assert_eq!(choisir_machine(Some("banc"), Some("env"), Some("hote")), "banc");
+/// assert_eq!(choisir_machine(None, None, None), "inconnue");
+/// ```
+pub fn choisir_machine(
+    option: Option<&str>,
+    variable: Option<&str>,
+    nom_hote: Option<&str>,
+) -> String {
+    non_vide(option)
+        .or(non_vide(variable))
+        .or(non_vide(nom_hote))
+        .unwrap_or("inconnue")
+        .to_string()
+}
+
+/// Commit courant (`git rev-parse HEAD` dans `dossier`), ou `inconnu`.
+///
+/// ```no_run
+/// use std::path::Path;
+/// use nos_testkit::bench::commit_courant;
+/// let _sha = commit_courant(Path::new("."));
+/// ```
+pub fn commit_courant(dossier: &Path) -> String {
+    std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dossier)
+        .output()
+        .ok()
+        .filter(|sortie| sortie.status.success())
+        .and_then(|sortie| String::from_utf8(sortie.stdout).ok())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "inconnu".to_string())
+}
+
+/// Référence par défaut : `bench/resultats/j<N>/<profil>.yaml` sous `racine`, avec le plus grand
+/// `N` (comparé comme un nombre : `j10` après `j9`) dont le fichier existe.
+///
+/// ```no_run
+/// use std::path::Path;
+/// use nos_testkit::bench::{reference_par_defaut, Profil};
+/// let _r = reference_par_defaut(Path::new("."), Profil::Petit);
+/// ```
+pub fn reference_par_defaut(racine: &Path, profil: Profil) -> Option<PathBuf> {
+    let dossier = racine.join("bench").join("resultats");
+    let fichier = format!("{}.yaml", nom_profil(profil));
+    std::fs::read_dir(dossier)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entree| {
+            let nom = entree.file_name().into_string().ok()?;
+            let numero: u64 = nom.strip_prefix('j')?.parse().ok()?;
+            let chemin = entree.path().join(&fichier);
+            chemin.is_file().then_some((numero, chemin))
+        })
+        .max_by_key(|(numero, _)| *numero)
+        .map(|(_, chemin)| chemin)
+}
+
+/// Résultat d'une exécution de `nos-bench`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortieCommande {
+    /// Code de sortie : 0 aucun recul, 1 recul, 2 usage ou erreur, 3 référence incompatible.
+    pub code: u8,
+    /// Texte pour la sortie standard.
+    pub standard: String,
+    /// Texte pour la sortie d'erreur.
+    pub erreur: String,
+}
+
+impl SortieCommande {
+    fn erreur(code: u8, message: String) -> SortieCommande {
+        SortieCommande {
+            code,
+            standard: String::new(),
+            erreur: format!("nos-bench : {message}\n"),
+        }
+    }
+}
+
+/// Exécute `nos-bench` : mesure, écrit les résultats, compare à la référence.
+///
+/// Les chemins relatifs sont pris sous `racine` (le dossier courant du binaire). Valeurs par
+/// défaut : scénario `bench/scenarios/<profil>.yaml`, sortie
+/// `bench/resultats/local/<profil>.yaml`, référence [`reference_par_defaut`], machine
+/// [`choisir_machine`] (variable `NOS_BENCH_MACHINE` fournie par `variable_machine`, puis
+/// `/etc/hostname`).
+///
+/// ```no_run
+/// use std::path::Path;
+/// use nos_testkit::bench::lancer_commande;
+/// # async fn f() {
+/// let sortie = lancer_commande(&["--petit".to_string()], Path::new("."), None).await;
+/// assert_eq!(sortie.code, 0);
+/// # }
+/// ```
+pub async fn lancer_commande(
+    args: &[String],
+    racine: &Path,
+    variable_machine: Option<String>,
+) -> SortieCommande {
+    let options = match analyser_arguments(args) {
+        Ok(options) => options,
+        Err(message) => return SortieCommande::erreur(2, format!("{message}\n{USAGE}")),
+    };
+    let nom_hote = std::fs::read_to_string("/etc/hostname").ok();
+    let machine = choisir_machine(
+        options.machine.as_deref(),
+        variable_machine.as_deref(),
+        nom_hote.as_deref(),
+    );
+    let commit = options
+        .commit
+        .clone()
+        .unwrap_or_else(|| commit_courant(racine));
+    let nom = nom_profil(options.profil);
+    let chemin_scenario = racine.join(
+        options
+            .scenarios
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(format!("bench/scenarios/{nom}.yaml"))),
+    );
+    let chemin_sortie = racine.join(
+        options
+            .sortie
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(format!("bench/resultats/local/{nom}.yaml"))),
+    );
+
+    let scenario = match ScenarioMesures::charger(&chemin_scenario) {
+        Ok(s) => s,
+        Err(e) => return SortieCommande::erreur(2, e.to_string()),
+    };
+    let reference = match &options.reference {
+        Some(chemin) => Some(racine.join(chemin)),
+        None => reference_par_defaut(racine, options.profil),
+    };
+    let reference = match reference {
+        Some(chemin) => match ResultatsMesures::charger(&chemin) {
+            Ok(r) => Some(r),
+            Err(e) => return SortieCommande::erreur(2, e.to_string()),
+        },
+        None => None,
+    };
+    // Une référence d'un autre profil, d'une autre machine ou avec des unités incompatibles
+    // est refusée avant de mesurer (rien n'est écrit).
+    if let Some(r) = &reference {
+        if let Err(e) = verifier_compatibilite(r, options.profil, &machine) {
+            return SortieCommande::erreur(3, e.to_string());
+        }
+        for d in &scenario.mesures {
+            let Ok(genre) = preparer_mesure(d) else {
+                continue;
+            };
+            if let Some(ancienne) = r.mesures.iter().find(|m| m.id == d.id)
+                && ancienne.unite != genre.unite()
+            {
+                let e = ErreurBench::ReferenceIncompatible {
+                    raison: format!(
+                        "mesure « {} » : unités incompatibles (« {} » dans la référence, « {} » dans la campagne)",
+                        d.id,
+                        ancienne.unite,
+                        genre.unite()
+                    ),
+                };
+                return SortieCommande::erreur(3, e.to_string());
+            }
+        }
+    }
+
+    let mut resultats = match executer_mesures(&scenario, options.profil).await {
+        Ok(r) => r,
+        Err(e) => return SortieCommande::erreur(2, e.to_string()),
+    };
+    resultats.machine = machine;
+    resultats.commit = commit;
+    if let Some(parent) = chemin_sortie.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return SortieCommande::erreur(
+            2,
+            format!("création de {} impossible : {e}", parent.display()),
+        );
+    }
+    if let Err(e) = resultats.ecrire(&chemin_sortie) {
+        return SortieCommande::erreur(2, e.to_string());
+    }
+
+    let mut standard = format!(
+        "nos-bench : profil {nom}, machine {}, commit {}\n",
+        resultats.machine, resultats.commit
+    );
+    for m in &resultats.mesures {
+        let mediane = m.mediane().unwrap_or(f64::NAN);
+        standard.push_str(&format!(
+            "  {} : médiane {mediane:.3} {} ({} échantillons)\n",
+            m.id,
+            m.unite,
+            m.echantillons.len()
+        ));
+    }
+    standard.push_str(&format!(
+        "résultats écrits dans {}\n",
+        chemin_sortie.display()
+    ));
+
+    let Some(reference) = reference else {
+        standard.push_str("aucune référence : pas de comparaison\n");
+        return SortieCommande {
+            code: 0,
+            standard,
+            erreur: String::new(),
+        };
+    };
+    match detecter_reculs(&reference, &resultats, SEUIL_RECUL) {
+        Err(e) => SortieCommande {
+            code: 3,
+            standard,
+            erreur: format!("nos-bench : {e}\n"),
+        },
+        Ok(reculs) if reculs.is_empty() => {
+            standard.push_str("aucun recul de plus de 5 % par rapport à la référence\n");
+            SortieCommande {
+                code: 0,
+                standard,
+                erreur: String::new(),
+            }
+        }
+        Ok(reculs) => {
+            let mut erreur = String::new();
+            for r in &reculs {
+                erreur.push_str(&decrire_recul(r));
+            }
+            SortieCommande {
+                code: 1,
+                standard,
+                erreur,
+            }
+        }
+    }
+}
+
+fn decrire_recul(r: &Recul) -> String {
+    match (r.nouvelle, r.ecart_relatif) {
+        (Some(nouvelle), Some(ecart)) => format!(
+            "RECUL {} : référence {:.3}, nouvelle {nouvelle:.3} ({:+.2} %)\n",
+            r.mesure,
+            r.reference,
+            ecart * 100.0
+        ),
+        _ => format!(
+            "RECUL {} : mesure absente de la campagne (référence {:.3})\n",
+            r.mesure, r.reference
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Res = Result<(), Box<dyn std::error::Error>>;
+
+    fn dossier(nom: &str) -> Result<PathBuf, std::io::Error> {
+        let d = std::env::temp_dir().join(format!("nos-bench-unit-{}-{nom}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d)?;
+        Ok(d)
+    }
+
+    fn args(liste: &[&str]) -> Vec<String> {
+        liste.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[test]
+    fn reference_par_defaut_compare_les_numeros_comme_des_nombres() -> Res {
+        let racine = dossier("ref_defaut")?;
+        let resultats = racine.join("bench").join("resultats");
+        for nom in ["j2", "j9", "j10", "jx", "local"] {
+            std::fs::create_dir_all(resultats.join(nom))?;
+            std::fs::write(resultats.join(nom).join("petit.yaml"), "")?;
+        }
+        std::fs::create_dir_all(resultats.join("j11"))?;
+        std::fs::write(resultats.join("j11").join("petit.yaml"), "")?;
+        std::fs::write(resultats.join("j10").join("gros.yaml"), "")?;
+        std::fs::write(resultats.join("j9").join("gros.yaml"), "")?;
+        assert_eq!(
+            reference_par_defaut(&racine, Profil::Petit),
+            Some(resultats.join("j11").join("petit.yaml"))
+        );
+        assert_eq!(
+            reference_par_defaut(&racine, Profil::Gros),
+            Some(resultats.join("j10").join("gros.yaml"))
+        );
+        assert_eq!(reference_par_defaut(&dossier("vide")?, Profil::Petit), None);
+        Ok(())
+    }
+
+    // exigence: BRIEF-SIG-5
+    #[test]
+    fn mesure_sans_echantillons_erreur_claire() -> Res {
+        let d = dossier("sans_echantillons")?;
+        let f = d.join("r.yaml");
+        let entete = "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: lente\n    unite: ms\n    sens: plus_petit_meilleur\n";
+        std::fs::write(&f, entete)?;
+        match ResultatsMesures::charger(&f) {
+            Err(ErreurBench::Yaml { message, .. }) => {
+                assert!(message.contains("lente"), "{message}");
+                assert!(message.contains("echantillons"), "{message}");
+            }
+            autre => return Err(format!("erreur attendue, obtenu {autre:?}").into()),
+        }
+        std::fs::write(&f, format!("{entete}    echantillons: 3\n"))?;
+        assert!(matches!(
+            ResultatsMesures::charger(&f),
+            Err(ErreurBench::Yaml { .. })
+        ));
+        std::fs::write(&f, format!("{entete}    echantillons: [1, x]\n"))?;
+        assert!(matches!(
+            ResultatsMesures::charger(&f),
+            Err(ErreurBench::Yaml { .. })
+        ));
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn machine_par_defaut() {
+        assert_eq!(choisir_machine(Some("a"), Some("b"), Some("c")), "a");
+        assert_eq!(choisir_machine(None, Some("b"), Some("c")), "b");
+        assert_eq!(choisir_machine(None, None, Some("c\n")), "c");
+        assert_eq!(choisir_machine(Some(" "), Some(""), Some("c")), "c");
+        assert_eq!(choisir_machine(None, None, None), "inconnue");
+        assert_eq!(choisir_machine(None, None, Some("  \n")), "inconnue");
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn arguments() {
+        let o = analyser_arguments(&args(&[
+            "--gros",
+            "--scenarios",
+            "s.yaml",
+            "--sortie",
+            "o.yaml",
+            "--reference",
+            "r.yaml",
+            "--machine",
+            "m",
+            "--commit",
+            "c",
+        ]));
+        assert_eq!(
+            o,
+            Ok(Options {
+                profil: Profil::Gros,
+                scenarios: Some("s.yaml".into()),
+                sortie: Some("o.yaml".into()),
+                reference: Some("r.yaml".into()),
+                machine: Some("m".into()),
+                commit: Some("c".into()),
+            })
+        );
+        assert_eq!(
+            analyser_arguments(&args(&["--petit"])).map(|o| o.profil),
+            Ok(Profil::Petit)
+        );
+        assert!(analyser_arguments(&args(&["--petit", "--gros"])).is_err());
+        assert!(analyser_arguments(&args(&[])).is_err());
+        assert!(analyser_arguments(&args(&["--petit", "--commit"])).is_err());
+        assert!(analyser_arguments(&args(&["--petit", "x"])).is_err());
+    }
+
+    // exigence: BRIEF-SIG-5
+    #[test]
+    fn scalaires_et_flottants() -> Res {
+        assert_eq!(scalaire("banc-1"), "banc-1");
+        assert_eq!(flottant(5.0), "5.0");
+        assert_eq!(flottant(f64::NAN), ".nan");
+        assert_eq!(flottant(f64::INFINITY), ".inf");
+        assert_eq!(flottant(f64::NEG_INFINITY), "-.inf");
+        let d = dossier("scalaires")?;
+        let f = d.join("r.yaml");
+        let r = ResultatsMesures {
+            profil: Profil::Petit,
+            machine: "oui".into(),
+            commit: "a\nb: c".into(),
+            mesures: vec![Mesure {
+                id: "123".into(),
+                unite: "%".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![f64::INFINITY, 1e-9, 1e21, -0.5],
+            }],
+        };
+        r.ecrire(&f)?;
+        assert_eq!(ResultatsMesures::charger(&f)?, r);
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[tokio::test]
+    async fn parametres_invalides() {
+        let def = |type_mesure: &str, p: &[(&str, u64)], repetitions: u32| DefinitionMesure {
+            id: "m".into(),
+            type_mesure: type_mesure.into(),
+            parametres: p.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+            repetitions,
+        };
+        for d in [
+            def("traitement_get_config", &[], 1),
+            def("traitement_get_config", &[("lignes", 10)], 0),
+            def("demarrage_flotte", &[("lignes", 10)], 1),
+            def("demarrage_flotte", &[("nombre", 0), ("lignes", 10)], 1),
+            def("memoire_flotte", &[("nombre", 1)], 1),
+        ] {
+            let r = executer_mesures(&ScenarioMesures { mesures: vec![d] }, Profil::Petit).await;
+            assert!(
+                matches!(&r, Err(ErreurBench::Execution { mesure, .. }) if mesure == "m"),
+                "{r:?}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[tokio::test]
+    async fn commande_complete() -> Res {
+        let d = dossier("commande")?;
+        std::fs::write(
+            d.join("s.yaml"),
+            "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 20\n    repetitions: 2\n",
+        )?;
+        let base = args(&[
+            "--petit",
+            "--scenarios",
+            "s.yaml",
+            "--machine",
+            "m",
+            "--commit",
+            "c",
+        ]);
+        let sortie = lancer_commande(&base, &d, None).await;
+        assert_eq!(sortie.code, 0, "{sortie:?}");
+        assert!(sortie.standard.contains("aucune référence"));
+        let ecrit = d.join("bench/resultats/local/petit.yaml");
+        assert_eq!(ResultatsMesures::charger(&ecrit)?.commit, "c");
+
+        // Référence fabriquée 10 fois meilleure : recul nommé, code 1.
+        let mut r = ResultatsMesures::charger(&ecrit)?;
+        for m in &mut r.mesures {
+            for v in &mut m.echantillons {
+                *v *= 0.1;
+            }
+        }
+        r.ecrire(&d.join("ref.yaml"))?;
+        let mut avec_ref = base.clone();
+        avec_ref.extend(args(&["--reference", "ref.yaml"]));
+        let sortie = lancer_commande(&avec_ref, &d, None).await;
+        assert_eq!(sortie.code, 1, "{sortie:?}");
+        assert!(sortie.erreur.contains("RECUL g"), "{sortie:?}");
+
+        // Référence beaucoup moins bonne : aucun recul.
+        for m in &mut r.mesures {
+            for v in &mut m.echantillons {
+                *v *= 1.0e4;
+            }
+        }
+        r.ecrire(&d.join("ref.yaml"))?;
+        let sortie = lancer_commande(&avec_ref, &d, None).await;
+        assert_eq!(sortie.code, 0, "{sortie:?}");
+        assert!(sortie.standard.contains("aucun recul"));
+
+        // Autre machine (variable d'environnement) : code 3.
+        let autre = args(&[
+            "--petit",
+            "--scenarios",
+            "s.yaml",
+            "--reference",
+            "ref.yaml",
+        ]);
+        let sortie = lancer_commande(&autre, &d, Some("autre".into())).await;
+        assert_eq!(sortie.code, 3, "{sortie:?}");
+        assert_eq!(lancer_commande(&args(&[]), &d, None).await.code, 2);
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[test]
+    fn description_des_reculs() {
+        let absent = Recul {
+            mesure: "a".into(),
+            reference: 2.0,
+            nouvelle: None,
+            ecart_relatif: None,
+        };
+        assert!(decrire_recul(&absent).contains("absente"));
+        let present = Recul {
+            mesure: "b".into(),
+            reference: 2.0,
+            nouvelle: Some(3.0),
+            ecart_relatif: Some(0.5),
+        };
+        assert!(decrire_recul(&present).contains("+50.00 %"));
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn unites_et_durees() {
+        let flotte = Genre::MemoireFlotte {
+            nombre: 1,
+            lignes: 1,
+        };
+        assert_eq!(flotte.unite(), "Kio");
+        assert_eq!(Genre::GetConfig { lignes: 1 }.unite(), "ms");
+        assert_eq!(Genre::EditConfig { lignes: 1 }.unite(), "ms");
+        assert!((en_millisecondes(Duration::from_millis(1500)) - 1500.0).abs() < 1e-6);
+    }
+
+    // exigence: BRIEF-SIG-5
+    #[test]
+    fn scalaire_sur_une_seule_ligne() {
+        for texte in [
+            "a\nb",
+            "a\nb\n",
+            "ligne un\nligne deux\nligne trois",
+            "x: y\n- z",
+        ] {
+            let ecrit = scalaire(texte);
+            assert!(!ecrit.contains('\n'), "{ecrit:?}");
+            let valeur: Value = yaml_serde::from_str(&ecrit).unwrap_or(Value::Null);
+            assert_eq!(valeur.as_str(), Some(texte));
+        }
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn commit_courant_dans_et_hors_depot() -> Res {
+        let hors = dossier("hors_depot")?;
+        let sha = commit_courant(&hors);
+        // Hors dépôt : `inconnu`. Dans un dépôt : 40 caractères hexadécimaux.
+        assert!(
+            sha == "inconnu" || (sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit())),
+            "{sha}"
+        );
+        let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let sha = commit_courant(racine);
+        assert!(sha == "inconnu" || sha.len() == 40, "{sha}");
+        assert_ne!(commit_courant(&hors).len(), 0);
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn reponse_inattendue_refusee() -> Res {
+        let d = DefinitionMesure {
+            id: "m".into(),
+            type_mesure: "traitement_get_config".into(),
+            parametres: BTreeMap::new(),
+            repetitions: 1,
+        };
+        let p = processeur(&d, 10)?;
+        assert!(traiter(&d, &p, RPC_GET_CONFIG, "<data").is_ok());
+        assert!(traiter(&d, &p, RPC_GET_CONFIG, "<absent-de-la-reponse").is_err());
+        assert!(traiter(&d, &p, "<pas-un-rpc/>", "<data").is_err());
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[test]
+    fn mesure_de_reference_vide_ignoree() -> Res {
+        let vide = ResultatsMesures {
+            profil: Profil::Petit,
+            machine: "m".into(),
+            commit: "c".into(),
+            mesures: vec![Mesure {
+                id: "a".into(),
+                unite: "ms".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![],
+            }],
+        };
+        let nouveau = ResultatsMesures {
+            mesures: vec![],
+            ..vide.clone()
+        };
+        assert!(detecter_reculs(&vide, &nouveau, SEUIL_RECUL)?.is_empty());
+        Ok(())
+    }
+
+    fn resultats(profil: Profil, machine: &str, mesures: Vec<Mesure>) -> ResultatsMesures {
+        ResultatsMesures {
+            profil,
+            machine: machine.to_string(),
+            commit: "commit-test".to_string(),
+            mesures,
+        }
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[test]
+    fn unites_differentes_refusees_dans_detecter_reculs() {
+        let ref_mio = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Mio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![0.25],
+            }],
+        );
+        let nouv_kio = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Kio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![250.0],
+            }],
+        );
+        let err = detecter_reculs(&ref_mio, &nouv_kio, SEUIL_RECUL).unwrap_err();
+        match err {
+            ErreurBench::ReferenceIncompatible { raison } => {
+                assert!(raison.contains("memoire"), "nomme la mesure : {raison}");
+                assert!(raison.contains("Mio"), "nomme la première unité : {raison}");
+                assert!(raison.contains("Kio"), "nomme la seconde unité : {raison}");
+            }
+            autre => panic!("ReferenceIncompatible attendue, obtenu {autre:?}"),
+        }
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[test]
+    fn meme_unite_comparee_normalement() -> Res {
+        let ref_kio = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Kio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![250.0],
+            }],
+        );
+        // Sans recul (255.0 <= 250.0 * 1.05 = 262.5)
+        let nouv_ok = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Kio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![255.0],
+            }],
+        );
+        let reculs = detecter_reculs(&ref_kio, &nouv_ok, SEUIL_RECUL)?;
+        assert!(reculs.is_empty(), "pas de recul pour 255 vs 250 Kio");
+
+        // Avec recul (> 5%)
+        let nouv_recul = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Kio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![270.0],
+            }],
+        );
+        let reculs = detecter_reculs(&ref_kio, &nouv_recul, SEUIL_RECUL)?;
+        assert_eq!(reculs.len(), 1, "recul détecté");
+        assert_eq!(reculs[0].mesure, "memoire");
+        assert_eq!(reculs[0].reference, 250.0);
+        assert_eq!(reculs[0].nouvelle, Some(270.0));
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[tokio::test]
+    async fn unites_differentes_refusees_dans_lancer_commande_rien_ecrit() -> Res {
+        let d = dossier("unites_diff_cmd")?;
+        // Scénario qui produit "ms" pour traitement_get_config
+        std::fs::write(
+            d.join("s.yaml"),
+            "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
+        )?;
+        // Référence avec la même mesure "g" mais unité "s" au lieu de "ms"
+        let ref_fichier = d.join("ref.yaml");
+        std::fs::write(
+            &ref_fichier,
+            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: s\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n",
+        )?;
+        let sortie_fichier = d.join("sortie.yaml");
+        let commande = args(&[
+            "--petit",
+            "--scenarios",
+            "s.yaml",
+            "--reference",
+            "ref.yaml",
+            "--sortie",
+            "sortie.yaml",
+            "--machine",
+            "m",
+        ]);
+        let sortie = lancer_commande(&commande, &d, None).await;
+        assert_eq!(sortie.code, 3, "code de sortie 3 attendu : {sortie:?}");
+        assert!(
+            sortie.erreur.contains("mesure « g »"),
+            "nomme la mesure : {}",
+            sortie.erreur
+        );
+        assert!(
+            sortie.erreur.contains("« s »"),
+            "nomme l'unité s : {}",
+            sortie.erreur
+        );
+        assert!(
+            sortie.erreur.contains("ms"),
+            "nomme l'unité ms : {}",
+            sortie.erreur
+        );
+        assert!(
+            !sortie_fichier.exists(),
+            "aucun fichier de sortie ne doit être écrit lors d'un refus de compatibilité"
+        );
+        Ok(())
+    }
+
+    // exigence: BRIEF-SIG-5
+    #[test]
+    fn identifiant_en_double_resultats_refuse_a_la_lecture() -> Res {
+        let d = dossier("doublon_resultats")?;
+        let f = d.join("r.yaml");
+        std::fs::write(
+            &f,
+            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: m_dup\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: m_dup\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [2.0]\n",
+        )?;
+        let err = ResultatsMesures::charger(&f).unwrap_err();
+        let message = err.to_string();
+        match err {
+            ErreurBench::IdentifiantEnDouble { chemin, id } => {
+                assert_eq!(id, "m_dup");
+                assert_eq!(chemin, f);
+                assert!(message.contains("m_dup"), "{message}");
+                assert!(message.contains("double"), "{message}");
+            }
+            autre => panic!("IdentifiantEnDouble attendu, obtenu {autre:?}"),
+        }
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn identifiant_en_double_scenario_refuse_a_la_lecture() -> Res {
+        let d = dossier("doublon_scenario")?;
+        let f = d.join("s.yaml");
+        std::fs::write(
+            &f,
+            "mesures:\n  - id: m_sc_dup\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n  - id: m_sc_dup\n    type: traitement_edit_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
+        )?;
+        let err = ScenarioMesures::charger(&f).unwrap_err();
+        let message = err.to_string();
+        match err {
+            ErreurBench::IdentifiantEnDouble { chemin, id } => {
+                assert_eq!(id, "m_sc_dup");
+                assert_eq!(chemin, f);
+                assert!(message.contains("m_sc_dup"), "{message}");
+                assert!(message.contains("double"), "{message}");
+            }
+            autre => panic!("IdentifiantEnDouble attendu, obtenu {autre:?}"),
+        }
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[tokio::test]
+    async fn reference_avec_identifiant_en_double_code_2() -> Res {
+        let d = dossier("doublon_ref_cmd")?;
+        std::fs::write(
+            d.join("s.yaml"),
+            "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
+        )?;
+        let ref_fichier = d.join("ref.yaml");
+        std::fs::write(
+            &ref_fichier,
+            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: g\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [2.0]\n",
+        )?;
+        let commande = args(&[
+            "--petit",
+            "--scenarios",
+            "s.yaml",
+            "--reference",
+            "ref.yaml",
+            "--machine",
+            "m",
+        ]);
+        let sortie = lancer_commande(&commande, &d, None).await;
+        assert_eq!(
+            sortie.code, 2,
+            "même code que référence illisible (2) : {sortie:?}"
+        );
+        assert!(
+            sortie.erreur.contains("identifiant « g » en double"),
+            "nomme l'id : {}",
+            sortie.erreur
+        );
+        assert!(
+            sortie.erreur.contains("ref.yaml"),
+            "nomme le fichier : {}",
+            sortie.erreur
+        );
+        assert!(
+            !d.join("bench/resultats/local/petit.yaml").exists(),
+            "rien n'est écrit quand la référence est refusée"
+        );
+        Ok(())
+    }
 }

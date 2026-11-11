@@ -817,7 +817,7 @@ fn d20_appliquer_conflit() {
     texte(&mut b, &mtu_de("c"), "1600");
     let d = diff(&a, &b).attendu();
     let mut c = a.clone();
-    texte(&mut c, &mtu_de("c"), "5");
+    texte(&mut c, &mtu_de("c"), "1700");
     conflit(&mut c, &d, &i("c"));
     // Le nœud à supprimer manque.
     let a = arb(&[(mtu_de("a"), "1400"), (mtu_de("b"), "1500")]);
@@ -826,7 +826,7 @@ fn d20_appliquer_conflit() {
     let mut c = b.clone();
     conflit(&mut c, &d, &i("b"));
     // Le nœud à supprimer existe mais son contenu diffère.
-    let mut c = arb(&[(mtu_de("a"), "1400"), (mtu_de("b"), "1")]);
+    let mut c = arb(&[(mtu_de("a"), "1400"), (mtu_de("b"), "1450")]);
     conflit(&mut c, &d, &i("b"));
     assert_eq!(c.taille(), 7);
     assert!(c.obtenir(&p(&i("b"))).is_some());
