@@ -5,13 +5,15 @@
 # tests verrouillés (paquets T), le code `unsafe` ni la relecture. Gemini travaille dans un clone isolé, sans `docs/`
 # ni la documentation Cisco ; sa sortie passe le même portail et une relecture Claude indépendante.
 # L'orchestrateur lance `agy` lui-même (le lanceur agentwork n'est pas utilisé).
-# Aucun repli vers codex, claude-or, openrouter ou un modèle local.
+# Décision humaine du 2026-11-11 : Codex (OpenAI, GPT-6 Luna, réflexion haute) est autorisé aux mêmes conditions que
+# Gemini (même clone isolé, même bulle bwrap, même portail et même relecture Claude Sonnet).
+# Aucun repli vers claude-or, openrouter ou un modèle local.
 # Le lanceur agentwork « claude » ne choisit pas de modèle : le modèle léger du rung 0 est choisi par
 # l'orchestrateur au lancement (outil Agent de Claude Code, paramètre model).
 
 profiles:
   sensitive:
-    blocked_providers: ["claude-or", "pi-fw", "openrouter", "codex", "claude-local", "pi-code"]
+    blocked_providers: ["claude-or", "pi-fw", "openrouter", "claude-local", "pi-code"]
     rungs:
       0:
         purpose: "tâche mécanique (modèle Claude plus léger)"

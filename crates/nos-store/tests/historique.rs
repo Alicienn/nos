@@ -41,10 +41,12 @@ module t-histo {
 }
 "#;
 
-/// Même module avec une feuille de plus : une empreinte de schéma différente.
+/// Même module avec une feuille de plus et une révision : une empreinte de schéma différente
+/// (l'empreinte de nos-yang dépend du nom et de la révision des modules, pas de leur texte).
 const T_HISTO_AUTRE: &str = r#"
 module t-histo {
   yang-version 1.1; namespace "urn:nos:test:histo"; prefix th;
+  revision 2026-11-10;
   container systeme {
     leaf nom-hote { type string; }
     leaf extra { type string; }
