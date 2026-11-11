@@ -82,14 +82,31 @@
 
 use std::fmt;
 
-use nos_connect::netconf_transport::{CibleSsh, PORT_NETCONF_DEFAUT};
+use nos_connect::netconf_client::Capacites;
+use nos_connect::netconf_transport::{
+    Authentification, CibleSsh, PORT_NETCONF_DEFAUT, Secret, VerificationHote,
+};
 use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
-use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
+use nos_store::moteur::{ChangementEquipement, Horodatage, IdEquipement, Magasin, NumeroCommit};
 
 use crate::erreurs::ErreurEquipement;
 
 /// Port NETCONF par défaut (830, `NSO-DEVICE-ARBRE-04`).
 pub const PORT_PAR_DEFAUT: u16 = PORT_NETCONF_DEFAUT;
+
+const MAGIE_FICHE: &[u8; 5] = b"NOSEQ";
+const VERSION_FICHE: u8 = 1;
+const TAG_SOURCE_ENVIRONNEMENT: u8 = 1;
+
+/// Vérifie la validité d'un nom de variable d'environnement : `[A-Za-z_][A-Za-z0-9_]*`.
+fn est_nom_variable_valide(nom: &str) -> bool {
+    let mut chars = nom.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
 
 /// D'où viennent l'utilisateur et le mot de passe SSH d'un équipement.
 ///
@@ -205,13 +222,22 @@ impl Equipement {
     /// # Ok(()) }
     /// ```
     pub fn nouveau(
-        _nom: &str,
-        _hote: &str,
-        _profil: &str,
-        _identifiants: SourceIdentifiants,
-        _empreinte_hote: &str,
+        nom: &str,
+        hote: &str,
+        profil: &str,
+        identifiants: SourceIdentifiants,
+        empreinte_hote: &str,
     ) -> Result<Equipement, ErreurEquipement> {
-        unimplemented!("WP121")
+        let id = nom_equipement(nom)?;
+        Ok(Equipement {
+            id,
+            hote: hote.to_owned(),
+            port: PORT_PAR_DEFAUT,
+            profil: profil.to_owned(),
+            identifiants,
+            empreinte_hote: empreinte_hote.to_owned(),
+            capacites: Vec::new(),
+        })
     }
 
     /// Remplace le port.
@@ -252,7 +278,72 @@ impl Equipement {
     /// # Ok(()) }
     /// ```
     pub fn valider(&self) -> Result<(), ErreurEquipement> {
-        unimplemented!("WP121")
+        let octets_hote = self.hote.as_bytes();
+        if octets_hote.is_empty()
+            || octets_hote.len() > 255
+            || self
+                .hote
+                .chars()
+                .any(|c| c.is_control() || c == ' ' || c == '/')
+        {
+            return Err(ErreurEquipement::InventaireInvalide {
+                raison: format!("équipement {} : hôte invalide", self.id),
+            });
+        }
+
+        if self.port == 0 {
+            return Err(ErreurEquipement::InventaireInvalide {
+                raison: format!("équipement {} : port 0 interdit", self.id),
+            });
+        }
+
+        if self.profil.is_empty() {
+            return Err(ErreurEquipement::InventaireInvalide {
+                raison: format!("équipement {} : nom de profil vide", self.id),
+            });
+        }
+
+        match &self.identifiants {
+            SourceIdentifiants::Environnement {
+                utilisateur,
+                mot_de_passe,
+            } => {
+                if !est_nom_variable_valide(utilisateur) {
+                    return Err(ErreurEquipement::InventaireInvalide {
+                        raison: format!(
+                            "équipement {} : variable d'utilisateur « {utilisateur} » invalide",
+                            self.id
+                        ),
+                    });
+                }
+                if !est_nom_variable_valide(mot_de_passe) {
+                    return Err(ErreurEquipement::InventaireInvalide {
+                        raison: format!(
+                            "équipement {} : variable de mot de passe « {mot_de_passe} » invalide",
+                            self.id
+                        ),
+                    });
+                }
+            }
+        }
+
+        if self.empreinte_hote.is_empty() || self.empreinte_hote.chars().any(|c| c.is_control()) {
+            return Err(ErreurEquipement::InventaireInvalide {
+                raison: format!("équipement {} : empreinte d'hôte invalide", self.id),
+            });
+        }
+
+        if self
+            .capacites
+            .iter()
+            .any(|c| c.is_empty() || c.chars().any(|ch| ch.is_control()))
+        {
+            return Err(ErreurEquipement::InventaireInvalide {
+                raison: format!("équipement {} : capacité invalide", self.id),
+            });
+        }
+
+        Ok(())
     }
 
     /// Calcule les réglages effectifs **sans connexion**, d'après les capacités mémorisées du
@@ -277,9 +368,32 @@ impl Equipement {
     /// ```
     pub fn reglages_hors_ligne(
         &self,
-        _profil: &ProfilEquipement,
+        profil: &ProfilEquipement,
     ) -> Result<ReglagesEffectifs, ErreurEquipement> {
-        unimplemented!("WP121")
+        if profil.nom != self.profil {
+            return Err(ErreurEquipement::ProfilIncompatible {
+                equipement: self.id.clone(),
+                raison: format!(
+                    "profil « {} » différent de la fiche « {} »",
+                    profil.nom, self.profil
+                ),
+            });
+        }
+
+        if self.capacites.is_empty() {
+            return Err(ErreurEquipement::CapacitesInconnues {
+                equipement: self.id.clone(),
+            });
+        }
+
+        let caps = Capacites::depuis_uris(&self.capacites)
+            .map_err(|e| ErreurEquipement::depuis_connexion(self.id.clone(), e))?;
+
+        let reglages = profil
+            .reglages_effectifs(&caps)
+            .map_err(|e| ErreurEquipement::depuis_connexion(self.id.clone(), e))?;
+
+        Ok(reglages)
     }
 }
 
@@ -306,8 +420,18 @@ impl fmt::Display for Equipement {
 /// assert!(nom_equipement("routeur-1").is_ok());
 /// assert!(nom_equipement("a/b").is_err());
 /// ```
-pub fn nom_equipement(_nom: &str) -> Result<IdEquipement, ErreurEquipement> {
-    unimplemented!("WP121")
+pub fn nom_equipement(nom: &str) -> Result<IdEquipement, ErreurEquipement> {
+    IdEquipement::nouveau(nom).map_err(|e| ErreurEquipement::NomInvalide {
+        nom: nom.to_owned(),
+        raison: e.to_string(),
+    })
+}
+
+fn ecrire_texte(buf: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = bytes.len() as u32;
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(bytes);
 }
 
 /// Encode une fiche (format : documentation du module). Déterministe : mêmes champs, mêmes octets.
@@ -320,8 +444,90 @@ pub fn nom_equipement(_nom: &str) -> Result<IdEquipement, ErreurEquipement> {
 /// assert_eq!(&decoder_fiche(&r1.id, &octets)?, r1);
 /// # Ok(()) }
 /// ```
-pub fn encoder_fiche(_equipement: &Equipement) -> Vec<u8> {
-    unimplemented!("WP121")
+pub fn encoder_fiche(equipement: &Equipement) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(MAGIE_FICHE);
+    buf.push(VERSION_FICHE);
+    ecrire_texte(&mut buf, equipement.id.as_str());
+    ecrire_texte(&mut buf, &equipement.hote);
+    buf.extend_from_slice(&equipement.port.to_le_bytes());
+    ecrire_texte(&mut buf, &equipement.profil);
+    match &equipement.identifiants {
+        SourceIdentifiants::Environnement {
+            utilisateur,
+            mot_de_passe,
+        } => {
+            buf.push(TAG_SOURCE_ENVIRONNEMENT);
+            ecrire_texte(&mut buf, utilisateur);
+            ecrire_texte(&mut buf, mot_de_passe);
+        }
+    }
+    ecrire_texte(&mut buf, &equipement.empreinte_hote);
+    let n = equipement.capacites.len() as u32;
+    buf.extend_from_slice(&n.to_le_bytes());
+    for cap in &equipement.capacites {
+        ecrire_texte(&mut buf, cap);
+    }
+    buf
+}
+
+struct LecteurFiche<'a> {
+    id_attendu: &'a IdEquipement,
+    octets: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> LecteurFiche<'a> {
+    fn nouveau(id_attendu: &'a IdEquipement, octets: &'a [u8]) -> Self {
+        LecteurFiche {
+            id_attendu,
+            octets,
+            pos: 0,
+        }
+    }
+
+    fn erreur(&self, raison: impl Into<String>) -> ErreurEquipement {
+        ErreurEquipement::FicheCorrompue {
+            equipement: self.id_attendu.clone(),
+            raison: raison.into(),
+        }
+    }
+
+    fn lire_octets(&mut self, n: usize) -> Result<&'a [u8], ErreurEquipement> {
+        if self
+            .pos
+            .checked_add(n)
+            .is_none_or(|fin| fin > self.octets.len())
+        {
+            return Err(self.erreur("troncature inattendue"));
+        }
+        let debut = self.pos;
+        self.pos += n;
+        Ok(&self.octets[debut..self.pos])
+    }
+
+    fn lire_u8(&mut self) -> Result<u8, ErreurEquipement> {
+        let b = self.lire_octets(1)?;
+        Ok(b[0])
+    }
+
+    fn lire_u16(&mut self) -> Result<u16, ErreurEquipement> {
+        let b = self.lire_octets(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn lire_u32(&mut self) -> Result<u32, ErreurEquipement> {
+        let b = self.lire_octets(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn lire_texte(&mut self) -> Result<String, ErreurEquipement> {
+        let len = self.lire_u32()? as usize;
+        let b = self.lire_octets(len)?;
+        std::str::from_utf8(b)
+            .map(|s| s.to_owned())
+            .map_err(|e| self.erreur(format!("UTF-8 invalide : {e}")))
+    }
 }
 
 /// Décode une fiche lue sous la clé `id`.
@@ -341,8 +547,72 @@ pub fn encoder_fiche(_equipement: &Equipement) -> Vec<u8> {
 /// assert!(decoder_fiche(&id, b"pas une fiche").is_err());
 /// # Ok(()) }
 /// ```
-pub fn decoder_fiche(_id: &IdEquipement, _octets: &[u8]) -> Result<Equipement, ErreurEquipement> {
-    unimplemented!("WP121")
+pub fn decoder_fiche(id: &IdEquipement, octets: &[u8]) -> Result<Equipement, ErreurEquipement> {
+    let mut lecteur = LecteurFiche::nouveau(id, octets);
+
+    let magie = lecteur.lire_octets(5)?;
+    if magie != MAGIE_FICHE {
+        return Err(lecteur.erreur("magie invalide"));
+    }
+
+    let version = lecteur.lire_u8()?;
+    if version != VERSION_FICHE {
+        return Err(lecteur.erreur(format!("version de format inconnue : {version}")));
+    }
+
+    let nom_lu = lecteur.lire_texte()?;
+    if nom_lu != id.as_str() {
+        return Err(lecteur.erreur(format!(
+            "nom lu « {nom_lu} » différent de l'identifiant attendu « {id} »"
+        )));
+    }
+
+    let hote = lecteur.lire_texte()?;
+    let port = lecteur.lire_u16()?;
+    let profil = lecteur.lire_texte()?;
+
+    let tag_source = lecteur.lire_u8()?;
+    let identifiants = match tag_source {
+        TAG_SOURCE_ENVIRONNEMENT => {
+            let utilisateur = lecteur.lire_texte()?;
+            let mot_de_passe = lecteur.lire_texte()?;
+            SourceIdentifiants::Environnement {
+                utilisateur,
+                mot_de_passe,
+            }
+        }
+        autre => {
+            return Err(lecteur.erreur(format!("tag de source d'identifiants inconnu : {autre}")));
+        }
+    };
+
+    let empreinte_hote = lecteur.lire_texte()?;
+    let n = lecteur.lire_u32()? as usize;
+    let octets_restants = lecteur.octets.len() - lecteur.pos;
+    if n > octets_restants / 4 {
+        return Err(
+            lecteur.erreur("nombre de capacités disproportionné par rapport aux octets restants")
+        );
+    }
+
+    let mut capacites = Vec::with_capacity(n);
+    for _ in 0..n {
+        capacites.push(lecteur.lire_texte()?);
+    }
+
+    if lecteur.pos != lecteur.octets.len() {
+        return Err(lecteur.erreur("octets supplémentaires après la fin de la fiche"));
+    }
+
+    Ok(Equipement {
+        id: id.clone(),
+        hote,
+        port,
+        profil,
+        identifiants,
+        empreinte_hote,
+        capacites,
+    })
 }
 
 /// Vue sur le magasin qui tient l'inventaire. Se copie librement (une référence).
@@ -407,12 +677,62 @@ impl<'m> Inventaire<'m> {
     /// ```
     pub fn ajouter(
         &self,
-        _equipement: Equipement,
-        _profils_connus: &[String],
-        _auteur: &str,
-        _horodatage: Horodatage,
+        equipement: Equipement,
+        profils_connus: &[String],
+        auteur: &str,
+        horodatage: Horodatage,
     ) -> Result<NumeroCommit, ErreurEquipement> {
-        unimplemented!("WP121")
+        equipement.valider()?;
+
+        if !profils_connus.contains(&equipement.profil) {
+            return Err(ErreurEquipement::ProfilInconnu {
+                profil: equipement.profil.clone(),
+                connus: profils_connus.to_vec(),
+            });
+        }
+
+        let mut tx = self
+            .magasin
+            .ecriture()
+            .map_err(|e| ErreurEquipement::Stockage {
+                equipement: equipement.id.clone(),
+                source: e,
+            })?;
+
+        let deja_present = self
+            .magasin
+            .lire_fiche(&equipement.id)
+            .map_err(|e| ErreurEquipement::Stockage {
+                equipement: equipement.id.clone(),
+                source: e,
+            })?
+            .is_some();
+
+        if deja_present {
+            return Err(ErreurEquipement::Doublon {
+                id: equipement.id.clone(),
+            });
+        }
+
+        let octets = encoder_fiche(&equipement);
+        tx.ajouter(ChangementEquipement::Fiche {
+            equipement: equipement.id.clone(),
+            fiche: Some(octets),
+        })
+        .map_err(|e| ErreurEquipement::Stockage {
+            equipement: equipement.id.clone(),
+            source: e,
+        })?;
+
+        let message = format!("inventaire : ajout de {}", equipement.id);
+        let numero = tx
+            .valider(auteur.to_owned(), message, horodatage)
+            .map_err(|e| ErreurEquipement::Stockage {
+                equipement: equipement.id.clone(),
+                source: e,
+            })?;
+
+        Ok(numero)
     }
 
     /// Retire un équipement : **un commit**, message `inventaire : retrait de <id>`. La fiche est
@@ -433,11 +753,48 @@ impl<'m> Inventaire<'m> {
     /// ```
     pub fn retirer(
         &self,
-        _id: &IdEquipement,
-        _auteur: &str,
-        _horodatage: Horodatage,
+        id: &IdEquipement,
+        auteur: &str,
+        horodatage: Horodatage,
     ) -> Result<NumeroCommit, ErreurEquipement> {
-        unimplemented!("WP121")
+        let mut tx = self
+            .magasin
+            .ecriture()
+            .map_err(|e| ErreurEquipement::Stockage {
+                equipement: id.clone(),
+                source: e,
+            })?;
+
+        let fiche_existante =
+            self.magasin
+                .lire_fiche(id)
+                .map_err(|e| ErreurEquipement::Stockage {
+                    equipement: id.clone(),
+                    source: e,
+                })?;
+
+        if fiche_existante.is_none() {
+            return Err(ErreurEquipement::EquipementInconnu { id: id.clone() });
+        }
+
+        tx.ajouter(ChangementEquipement::Fiche {
+            equipement: id.clone(),
+            fiche: None,
+        })
+        .map_err(|e| ErreurEquipement::Stockage {
+            equipement: id.clone(),
+            source: e,
+        })?;
+
+        let message = format!("inventaire : retrait de {id}");
+        let numero = tx
+            .valider(auteur.to_owned(), message, horodatage)
+            .map_err(|e| ErreurEquipement::Stockage {
+                equipement: id.clone(),
+                source: e,
+            })?;
+
+        Ok(numero)
     }
 
     /// Lit un équipement, `None` s'il n'existe pas.
@@ -448,13 +805,25 @@ impl<'m> Inventaire<'m> {
     ///
     /// ```no_run
     /// # use nos_devices::inventaire::{nom_equipement, Inventaire};
+    /// # use nos_store::moteur::Horodatage;
     /// # fn exemple(inv: Inventaire<'_>) -> Result<(), nos_devices::erreurs::ErreurEquipement> {
     /// let r1 = inv.obtenir(&nom_equipement("r1")?)?;
     /// # let _ = r1;
     /// # Ok(()) }
     /// ```
-    pub fn obtenir(&self, _id: &IdEquipement) -> Result<Option<Equipement>, ErreurEquipement> {
-        unimplemented!("WP121")
+    pub fn obtenir(&self, id: &IdEquipement) -> Result<Option<Equipement>, ErreurEquipement> {
+        let octets_opt = self
+            .magasin
+            .lire_fiche(id)
+            .map_err(|e| ErreurEquipement::Stockage {
+                equipement: id.clone(),
+                source: e,
+            })?;
+
+        match octets_opt {
+            Some(octets) => Ok(Some(decoder_fiche(id, &octets)?)),
+            None => Ok(None),
+        }
     }
 
     /// Tous les équipements, **triés par identifiant** (ordre des octets du nom), lus dans un même
@@ -473,7 +842,18 @@ impl<'m> Inventaire<'m> {
     /// # Ok(()) }
     /// ```
     pub fn lister(&self) -> Result<Vec<Equipement>, ErreurEquipement> {
-        unimplemented!("WP121")
+        let fiches = self
+            .magasin
+            .fiches()
+            .map_err(|e| ErreurEquipement::StockageInventaire { source: e })?;
+
+        let mut res = Vec::with_capacity(fiches.len());
+        for (id, octets) in fiches {
+            let eq = decoder_fiche(&id, &octets)?;
+            res.push(eq);
+        }
+        res.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(res)
     }
 
     /// Mémorise les URI du dernier `<hello>` dans la fiche de l'équipement (pour
@@ -498,12 +878,57 @@ impl<'m> Inventaire<'m> {
     /// ```
     pub fn memoriser_capacites(
         &self,
-        _id: &IdEquipement,
-        _capacites: &[String],
-        _auteur: &str,
-        _horodatage: Horodatage,
+        id: &IdEquipement,
+        capacites: &[String],
+        auteur: &str,
+        horodatage: Horodatage,
     ) -> Result<Option<NumeroCommit>, ErreurEquipement> {
-        unimplemented!("WP121")
+        let mut tx = self
+            .magasin
+            .ecriture()
+            .map_err(|e| ErreurEquipement::Stockage {
+                equipement: id.clone(),
+                source: e,
+            })?;
+
+        let octets_fiche =
+            match self
+                .magasin
+                .lire_fiche(id)
+                .map_err(|e| ErreurEquipement::Stockage {
+                    equipement: id.clone(),
+                    source: e,
+                })? {
+                Some(f) => f,
+                None => return Err(ErreurEquipement::EquipementInconnu { id: id.clone() }),
+            };
+
+        let mut eq = decoder_fiche(id, &octets_fiche)?;
+        if eq.capacites.as_slice() == capacites {
+            return Ok(None);
+        }
+
+        eq.capacites = capacites.to_vec();
+        let nouvelle_fiche = encoder_fiche(&eq);
+
+        tx.ajouter(ChangementEquipement::Fiche {
+            equipement: id.clone(),
+            fiche: Some(nouvelle_fiche),
+        })
+        .map_err(|e| ErreurEquipement::Stockage {
+            equipement: id.clone(),
+            source: e,
+        })?;
+
+        let message = format!("inventaire : capacités de {id}");
+        let numero = tx
+            .valider(auteur.to_owned(), message, horodatage)
+            .map_err(|e| ErreurEquipement::Stockage {
+                equipement: id.clone(),
+                source: e,
+            })?;
+
+        Ok(Some(numero))
     }
 
     /// Cible SSH d'un équipement : lit l'utilisateur et le mot de passe dans l'environnement **au
@@ -526,7 +951,157 @@ impl<'m> Inventaire<'m> {
     /// println!("{}", cible.adresse());
     /// # Ok(()) }
     /// ```
-    pub fn cible_ssh(_equipement: &Equipement) -> Result<CibleSsh, ErreurEquipement> {
-        unimplemented!("WP121")
+    pub fn cible_ssh(equipement: &Equipement) -> Result<CibleSsh, ErreurEquipement> {
+        match &equipement.identifiants {
+            SourceIdentifiants::Environnement {
+                utilisateur,
+                mot_de_passe,
+            } => {
+                let user_val = match std::env::var(utilisateur) {
+                    Ok(val) if !val.is_empty() => val,
+                    _ => {
+                        return Err(ErreurEquipement::IdentifiantsAbsents {
+                            equipement: equipement.id.clone(),
+                            variable: utilisateur.clone(),
+                        });
+                    }
+                };
+                let mdp_val = match std::env::var(mot_de_passe) {
+                    Ok(val) if !val.is_empty() => val,
+                    _ => {
+                        return Err(ErreurEquipement::IdentifiantsAbsents {
+                            equipement: equipement.id.clone(),
+                            variable: mot_de_passe.clone(),
+                        });
+                    }
+                };
+
+                let mut cible = CibleSsh::nouvelle(
+                    &equipement.hote,
+                    &user_val,
+                    Authentification::MotDePasse(Secret::nouveau(mdp_val)),
+                    VerificationHote::Empreinte(equipement.empreinte_hote.clone()),
+                );
+                cible.port = equipement.port;
+                Ok(cible)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nom_equipement_bornes() {
+        // Noms valides
+        assert!(nom_equipement("a").is_ok());
+        assert!(nom_equipement("1").is_ok());
+        assert!(nom_equipement("_").is_ok());
+        assert!(nom_equipement("-").is_ok());
+        assert!(nom_equipement(".").is_ok());
+        assert!(nom_equipement(&"a".repeat(64)).is_ok());
+
+        // Noms invalides
+        assert!(nom_equipement("").is_err());
+        assert!(nom_equipement(&"a".repeat(65)).is_err());
+        assert!(nom_equipement("a b").is_err());
+        assert!(nom_equipement("a/b").is_err());
+        assert!(nom_equipement("a@b").is_err());
+        assert!(nom_equipement("a:b").is_err());
+        assert!(nom_equipement("é").is_err());
+    }
+
+    #[test]
+    fn validation_champs_equipement_bornes() {
+        let source = SourceIdentifiants::Environnement {
+            utilisateur: "USER_1".to_owned(),
+            mot_de_passe: "PASS_1".to_owned(),
+        };
+
+        // Hôte aux bornes (1 à 255 octets)
+        let eq_hote_255 =
+            Equipement::nouveau("r1", &"h".repeat(255), "prof", source.clone(), "fp").unwrap();
+        assert!(eq_hote_255.valider().is_ok());
+
+        let mut eq_hote_256 = eq_hote_255.clone();
+        eq_hote_256.hote = "h".repeat(256);
+        assert!(eq_hote_256.valider().is_err());
+
+        let mut eq_hote_vide = eq_hote_255.clone();
+        eq_hote_vide.hote = String::new();
+        assert!(eq_hote_vide.valider().is_err());
+
+        // Port aux bornes (différent de 0)
+        assert!(eq_hote_255.clone().avec_port(0).valider().is_err());
+        assert!(eq_hote_255.clone().avec_port(1).valider().is_ok());
+        assert!(eq_hote_255.clone().avec_port(65535).valider().is_ok());
+
+        // Profil non vide
+        let mut eq_sans_profil = eq_hote_255.clone();
+        eq_sans_profil.profil = String::new();
+        assert!(eq_sans_profil.valider().is_err());
+
+        // Empreinte hôte non vide et sans contrôle
+        let mut eq_sans_fp = eq_hote_255.clone();
+        eq_sans_fp.empreinte_hote = String::new();
+        assert!(eq_sans_fp.valider().is_err());
+
+        let mut eq_fp_ctrl = eq_hote_255.clone();
+        eq_fp_ctrl.empreinte_hote = "fp\n".to_owned();
+        assert!(eq_fp_ctrl.valider().is_err());
+
+        // Capacités non vides et sans contrôle
+        let mut eq_cap_vide = eq_hote_255.clone();
+        eq_cap_vide.capacites = vec!["".to_owned()];
+        assert!(eq_cap_vide.valider().is_err());
+
+        let mut eq_cap_ctrl = eq_hote_255.clone();
+        eq_cap_ctrl.capacites = vec!["urn:test\0".to_owned()];
+        assert!(eq_cap_ctrl.valider().is_err());
+
+        let mut eq_cap_ok = eq_hote_255.clone();
+        eq_cap_ok.capacites = vec!["urn:test:base".to_owned()];
+        assert!(eq_cap_ok.valider().is_ok());
+    }
+
+    #[test]
+    fn encodage_decodage_fiche_et_cas_corrompus() {
+        let source = SourceIdentifiants::Environnement {
+            utilisateur: "USER".to_owned(),
+            mot_de_passe: "PASS".to_owned(),
+        };
+        let eq = Equipement::nouveau("r1", "10.0.0.1", "profil", source, "fp")
+            .unwrap()
+            .avec_port(830)
+            .avec_capacites(vec!["cap1".to_owned(), "cap2".to_owned()]);
+
+        let octets = encoder_fiche(&eq);
+        let id = eq.id.clone();
+        let relue = decoder_fiche(&id, &octets).unwrap();
+        assert_eq!(relue, eq);
+
+        // Id différent de l'argument
+        let autre_id = nom_equipement("r2").unwrap();
+        assert!(decoder_fiche(&autre_id, &octets).is_err());
+
+        // Magie invalide
+        let mut mauvaise_magie = octets.clone();
+        mauvaise_magie[0] = b'X';
+        assert!(decoder_fiche(&id, &mauvaise_magie).is_err());
+
+        // Version invalide
+        let mut mauvaise_ver = octets.clone();
+        mauvaise_ver[5] = 99;
+        assert!(decoder_fiche(&id, &mauvaise_ver).is_err());
+
+        // Octets en trop
+        let mut trop_octets = octets.clone();
+        trop_octets.push(0);
+        assert!(decoder_fiche(&id, &trop_octets).is_err());
+
+        // Troncature
+        assert!(decoder_fiche(&id, &octets[..10]).is_err());
     }
 }
