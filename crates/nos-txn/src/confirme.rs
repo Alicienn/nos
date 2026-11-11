@@ -45,7 +45,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use nos_connect::netconf_client::Connecteur;
+use nos_connect::netconf_client::{Connecteur, SessionEquipement};
 use nos_data::diff::diff;
 use nos_store::historique::FiltreJournal;
 use nos_store::moteur::{
@@ -521,17 +521,31 @@ pub async fn confirmer<C: Connecteur>(
                     }
                     return Err(err);
                 }
-                let difference = diff(&copie.arbre, &relue).map_err(ErreurTxn::Donnees)?;
-                if !difference.est_vide() {
-                    changements.push(ChangementEquipement::Config {
-                        equipement: id_eq.clone(),
-                        base: Some(copie.version),
-                        difference,
-                    });
-                }
+                ajouter_changement_confirmation(
+                    &mut changements,
+                    id_eq,
+                    copie.version,
+                    &copie.arbre,
+                    &relue,
+                )?;
                 touched.push(id_eq.clone());
             }
             Err(e) => {
+                if let Some(relue) = relire_apres_confirmation::<C>(ctx, &equipement, &schema).await
+                    && h_cible.is_some_and(|attendue| {
+                        empreinte_configuration(&relue, reglages.mode_defauts) == attendue
+                    })
+                {
+                    ajouter_changement_confirmation(
+                        &mut changements,
+                        id_eq,
+                        copie.version,
+                        &copie.arbre,
+                        &relue,
+                    )?;
+                    touched.push(id_eq.clone());
+                    continue;
+                }
                 let echoues = rollback_confirmation(ctx, &attente, jeton, &journal).await;
                 if !echoues.is_empty() {
                     return Err(ErreurTxn::AbandonIncomplet {
@@ -567,6 +581,49 @@ pub async fn confirmer<C: Connecteur>(
         equipements: touched,
         clotures: Vec::new(),
     })
+}
+
+fn ajouter_changement_confirmation(
+    changements: &mut Vec<ChangementEquipement>,
+    equipement: &IdEquipement,
+    version: NumeroCommit,
+    copie: &nos_data::arbre::ArbreDonnees,
+    relue: &nos_data::arbre::ArbreDonnees,
+) -> Result<(), ErreurTxn> {
+    let difference = diff(copie, relue).map_err(ErreurTxn::Donnees)?;
+    if !difference.est_vide() {
+        changements.push(ChangementEquipement::Config {
+            equipement: equipement.clone(),
+            base: Some(version),
+            difference,
+        });
+    }
+    Ok(())
+}
+
+async fn relire_apres_confirmation<C: Connecteur>(
+    ctx: &ContexteTransaction<'_, C>,
+    equipement: &nos_devices::inventaire::Equipement,
+    schema: &std::sync::Arc<nos_yang::contexte::ContexteYang>,
+) -> Option<nos_data::arbre::ArbreDonnees> {
+    let cible = nos_devices::inventaire::Inventaire::cible_ssh(equipement).ok()?;
+    let mut session = ctx.connecteur.ouvrir(&cible, None).await.ok()?;
+    let octets = session
+        .lire_config(nos_data::arbre::IdDatastore::Running, None)
+        .await
+        .ok()?;
+    let arbre = if octets.is_empty() {
+        nos_data::arbre::ArbreDonnees::nouveau(std::sync::Arc::clone(schema))
+    } else {
+        nos_data::codec_xml::decoder_xml(
+            schema,
+            &octets,
+            &nos_data::codec_xml::OptionsDecodage::default(),
+        )
+        .ok()?
+    };
+    let _ = session.fermer().await;
+    Some(arbre)
 }
 
 /// Annule une transaction en attente : pour chaque équipement `cancel-commit` avec `persist-id`,

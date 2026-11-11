@@ -1361,6 +1361,7 @@ impl Transaction {
         use crate::application::{
             EquipementPret, ParametresEquipement, confirmer_equipement, preparer_equipement,
         };
+        use crate::confirme::{MarqueAttente, message_attente};
         use nos_data::diff::diff;
         use nos_store::moteur::{ChangementEquipement, NouveauCommit};
         use std::collections::BTreeSet;
@@ -1559,6 +1560,37 @@ impl Transaction {
             equipements: lignes.iter().map(|l| l.0.plan.equipement.clone()).collect(),
             active: true,
         };
+        let attente_confirmation = if let Some(delai) = plan.confirme {
+            let maintenant = ctx.horloge.maintenant();
+            let jusqu_a = Horodatage(
+                maintenant
+                    .0
+                    .saturating_add(delai.as_millis().min(u64::MAX as u128) as u64),
+            );
+            let mut equipements: Vec<_> = lignes
+                .iter()
+                .map(|ligne| ligne.0.plan.equipement.clone())
+                .collect();
+            equipements.sort();
+            let marque = MarqueAttente {
+                id: plan.id,
+                jusqu_a,
+                jeton: plan.jeton.clone(),
+                equipements,
+                message: options.message.clone(),
+            };
+            ctx.magasin
+                .valider_commit(NouveauCommit {
+                    auteur: options.auteur.clone(),
+                    message: message_attente(&marque),
+                    horodatage: maintenant,
+                    changements: Vec::new(),
+                })
+                .map_err(ErreurTxn::Stockage)?;
+            Some((jusqu_a, plan.jeton.clone()))
+        } else {
+            None
+        };
         let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
         let mut echecs_abandon = BTreeSet::new();
         let controle_synchro = Arc::new(
@@ -1664,7 +1696,7 @@ impl Transaction {
                 }
             }
         }
-        if cause.is_none() {
+        if cause.is_none() && attente_confirmation.is_none() {
             let decisions = joindre_tout(
                 prepares
                     .iter_mut()
@@ -1768,6 +1800,34 @@ impl Transaction {
             }
             garde_interruption.active = false;
             return Err(cause);
+        }
+        if let Some((jusqu_a, persist_id)) = attente_confirmation {
+            for (pe, _, _, _, _, _, mut pret) in prepares {
+                for step in &pe.sequence.fin {
+                    if let EtapeTransaction::Deverrouiller(ds) = step {
+                        let _ = pret.session.deverrouiller(*ds).await;
+                    }
+                }
+                let _ = pret.session.fermer().await;
+            }
+            span_racine.in_scope(|| drop(_garde));
+            garde_interruption.active = false;
+            return Ok(RapportTransaction {
+                id: plan.id,
+                resultat: ResultatTransaction::EnAttente {
+                    jusqu_a,
+                    persist_id,
+                },
+                equipements: plan
+                    .equipements
+                    .iter()
+                    .map(|e| e.sequence.equipement.clone())
+                    .collect(),
+                envoye: BTreeMap::new(),
+                chronologie: Chronologie(Vec::new()),
+                chronologies: BTreeMap::new(),
+                avertissements: Vec::new(),
+            });
         }
         let mut changements = Vec::new();
         let mut envoye = BTreeMap::new();
@@ -2318,9 +2378,18 @@ pub async fn reprendre_transactions<C: Connecteur>(
 ) -> Result<RapportReprise, ErreurTxn> {
     use crate::application::ParametresReprise;
     use nos_store::moteur::NouveauCommit;
+    let etats_confirmation =
+        crate::confirme::etat_confirmations(ctx.magasin, ctx.horloge.maintenant())?;
     let ouvertes = transactions_multiples_inachevees(ctx.magasin)?;
     if ouvertes.is_empty() {
-        return Ok(RapportReprise::default());
+        return Ok(RapportReprise {
+            en_attente: etats_confirmation
+                .into_iter()
+                .filter(|etat| etat.etat == crate::confirme::EtatConfirmation::EnAttente)
+                .map(|etat| etat.marque.id)
+                .collect(),
+            ..RapportReprise::default()
+        });
     }
     let journal = ctx
         .magasin
@@ -2332,9 +2401,21 @@ pub async fn reprendre_transactions<C: Connecteur>(
     }
     let mut rapport = RapportReprise::default();
     for (id, cibles) in groupes.into_iter().rev() {
+        if etats_confirmation.iter().any(|etat| {
+            etat.marque.id == id && etat.etat == crate::confirme::EtatConfirmation::EnAttente
+        }) {
+            rapport.en_attente.push(id);
+            continue;
+        }
         let mut resultats = Vec::new();
         let mut clotures = Vec::new();
-        let mut raison = "reprise : retour à la copie".to_owned();
+        let mut raison = if etats_confirmation.iter().any(|etat| {
+            etat.marque.id == id && etat.etat == crate::confirme::EtatConfirmation::Expiree
+        }) {
+            "expirée".to_owned()
+        } else {
+            "reprise : retour à la copie".to_owned()
+        };
         for t in cibles {
             let eq = match ctx
                 .inventaire
