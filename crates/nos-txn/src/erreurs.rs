@@ -552,6 +552,7 @@ mod tests {
     use nos_data::arbre::IdDatastore::{Candidate, Running};
     use std::time::Duration;
 
+    // exigence: NSO-TXN-ATOMIQUE-02, RFC6241-8.3.4.1-MUST-1
     #[test]
     fn pour_echec_table_complete() {
         let rpc = ErreurConnexion::Rpc {
@@ -643,6 +644,7 @@ mod tests {
         );
     }
 
+    // exigence: NSO-TXN-ATOMIQUE-02
     #[test]
     fn effet_sur_equipement_variantes() {
         let r1 = IdEquipement::nouveau("r1").unwrap();
@@ -670,6 +672,7 @@ mod tests {
         assert_eq!(e3.effet_sur_equipement(), EffetSurEquipement::Modifie);
     }
 
+    // exigence: NSO-TXN-ATOMIQUE-02
     #[test]
     fn copie_certainement_inchangee_variantes() {
         let r1 = IdEquipement::nouveau("r1").unwrap();
@@ -697,6 +700,7 @@ mod tests {
         assert!(e_autre.copie_certainement_inchangee());
     }
 
+    // exigence: BRIEF-SIG-4
     #[test]
     fn etiquette_rpc_extraction() {
         let r1 = IdEquipement::nouveau("r1").unwrap();

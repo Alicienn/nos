@@ -708,6 +708,7 @@ mod tests {
     use super::*;
     use nos_store::moteur::NouveauCommit;
 
+    // exigence: BRIEF-SIG-4
     #[test]
     fn unicite_dix_mille_tirages() {
         use std::collections::HashSet;
@@ -719,6 +720,7 @@ mod tests {
         assert_eq!(vus.len(), 10_000);
     }
 
+    // exigence: NSO-TXN-ATOMIQUE-02, NSO-TXN-PROGRESSION-03
     #[test]
     fn suivi_transactions_inachevees_etats_et_ordre() {
         let magasin = Magasin::en_memoire().unwrap();
@@ -850,6 +852,7 @@ mod tests {
         );
     }
 
+    // exigence: BRIEF-SIG-3, BRIEF-SIG-4
     #[test]
     fn test_id_transaction_methodes_et_messages() {
         use std::str::FromStr;
