@@ -1,0 +1,5 @@
+module t-res-py {
+  yang-version 1.1; namespace "urn:nos:test:reserve-yang"; prefix yang;
+  import t-donnees { prefix td; }
+  identity special { base td:type-if; }
+}

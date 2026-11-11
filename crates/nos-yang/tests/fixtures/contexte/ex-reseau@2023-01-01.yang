@@ -1,0 +1,17 @@
+module ex-reseau {
+  yang-version 1.1;
+  namespace "urn:exemple:reseau";
+  prefix res;
+
+  description "Révision ancienne du modèle réseau de test (contenu inventé).";
+
+  revision 2023-01-01 {
+    description "Première révision.";
+  }
+
+  container reseau {
+    leaf ancien {
+      type string;
+    }
+  }
+}

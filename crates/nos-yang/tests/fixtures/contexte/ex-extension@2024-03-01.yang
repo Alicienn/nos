@@ -1,0 +1,23 @@
+module ex-extension {
+  yang-version 1.1;
+  namespace "urn:exemple:extension";
+  prefix ext;
+
+  description "Module de test avec une extension (contenu inventé).";
+
+  revision 2024-03-01 {
+    description "Révision de test.";
+  }
+
+  extension immuable {
+    argument raison;
+    description "Marque informative sans effet sur le schéma.";
+  }
+
+  container zone {
+    leaf marque {
+      type string;
+      ext:immuable "valeur fixée en usine";
+    }
+  }
+}

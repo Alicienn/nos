@@ -1,0 +1,241 @@
+module ex-reseau {
+  yang-version 1.1;
+  namespace "urn:exemple:reseau";
+  prefix res;
+
+  import ex-types {
+    prefix et;
+    revision-date 2024-01-10;
+  }
+  include ex-reseau-sous {
+    revision-date 2024-02-01;
+  }
+
+  organization "Modules d'exemple inventés pour les tests de nos-yang";
+  description "Petit modèle réseau de test (contenu inventé).";
+
+  revision 2024-02-01 {
+    description "Révision de test.";
+  }
+
+  container reseau {
+    list interface {
+      key "nom";
+
+      leaf nom {
+        type et:nom-court;
+      }
+      leaf description {
+        type string {
+          length "0..80";
+        }
+      }
+      leaf etat {
+        type et:etat-admin;
+      }
+      leaf mtu {
+        type uint16 {
+          range "68..9216";
+        }
+        default 1500;
+      }
+      leaf genre {
+        type identityref {
+          base et:type-interface;
+        }
+      }
+      leaf vitesse {
+        type union {
+          type uint32;
+          type enumeration {
+            enum auto;
+          }
+        }
+      }
+      leaf drapeaux {
+        type bits {
+          bit a {
+            position 0;
+          }
+          bit b {
+            position 1;
+          }
+          bit c {
+            position 5;
+          }
+        }
+      }
+      leaf boucle-locale {
+        type empty;
+      }
+      leaf poids {
+        type et:debit;
+      }
+      leaf principale {
+        type leafref {
+          path "../../interface/nom";
+        }
+      }
+      leaf id-local {
+        type instance-identifier;
+      }
+      leaf cle-publique {
+        type binary;
+      }
+      leaf role {
+        when "../etat = 'active'";
+        type string;
+      }
+
+      choice mode {
+        default acces;
+        case acces {
+          leaf vlan {
+            type uint16;
+            default 1;
+          }
+        }
+        case tronc {
+          leaf-list vlans {
+            type uint16;
+          }
+        }
+      }
+
+      action reinitialiser {
+        input {
+          leaf force {
+            type boolean;
+          }
+        }
+      }
+    }
+
+    leaf-list groupes {
+      type string;
+      ordered-by user;
+      max-elements 8;
+    }
+
+    leaf-list serveurs {
+      type string;
+      default "198.51.100.9";
+      default "198.51.100.1";
+      ordered-by user;
+    }
+
+    container surveillance {
+      presence "Active la surveillance";
+      leaf seuil {
+        type uint8;
+        mandatory true;
+      }
+      leaf etat-requis {
+        type et:etat-admin;
+        mandatory true;
+      }
+    }
+
+    choice media {
+      mandatory true;
+      case cuivre {
+        leaf paires {
+          type uint8;
+        }
+      }
+      case fibre {
+        leaf longueur-onde {
+          type uint16;
+        }
+      }
+    }
+
+    list regle {
+      key "seq";
+      ordered-by user;
+      leaf seq {
+        type uint32;
+      }
+      leaf action {
+        type enumeration {
+          enum permettre;
+          enum refuser;
+          enum journaliser;
+        }
+        mandatory true;
+      }
+    }
+
+    list voisin {
+      key "adresse vrf";
+      min-elements 1;
+      leaf vrf {
+        type string;
+      }
+      leaf adresse {
+        type string;
+      }
+    }
+
+    leaf options {
+      type bits {
+        bit zeta {
+          position 0;
+        }
+        bit alpha {
+          position 3;
+        }
+        bit mu {
+          position 2;
+        }
+      }
+    }
+
+    leaf repere {
+      type union {
+        type uint8 {
+          range "0..9";
+        }
+        type string {
+          length "1..5";
+        }
+      }
+    }
+
+    leaf actif {
+      type boolean;
+    }
+
+    leaf decalage {
+      type int8;
+    }
+
+    container etat {
+      config false;
+      leaf compteur {
+        type uint64;
+      }
+    }
+
+    anydata extra;
+  }
+
+  rpc redemarrer {
+    input {
+      leaf delai {
+        type uint16;
+      }
+    }
+    output {
+      leaf statut {
+        type string;
+      }
+    }
+  }
+
+  notification alerte {
+    leaf message {
+      type string;
+    }
+  }
+}

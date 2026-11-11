@@ -1,0 +1,14 @@
+submodule ex-biblio-sous {
+  yang-version 1.1;
+  belongs-to ex-biblio {
+    prefix eb;
+  }
+
+  revision 2024-04-01;
+
+  container racine-sous {
+    leaf valeur-sous {
+      type string;
+    }
+  }
+}

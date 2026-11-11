@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module name="ex-yin" xmlns="urn:ietf:params:xml:ns:yang:yin:1">
+  <yang-version value="1.1"/>
+  <namespace uri="urn:exemple:yin"/>
+  <prefix value="y"/>
+  <revision date="2024-03-01"/>
+  <container name="boite">
+    <leaf name="compte">
+      <type name="uint8">
+        <range value="1..10"/>
+      </type>
+    </leaf>
+    <leaf-list name="etiquettes">
+      <type name="string"/>
+    </leaf-list>
+  </container>
+</module>

@@ -1,0 +1,9 @@
+module ex-inclusion-fausse {
+  yang-version 1;
+  namespace "urn:exemple:inclusion-fausse";
+  prefix inf;
+
+  include ex-orphelin;
+
+  revision 2024-01-01;
+}
