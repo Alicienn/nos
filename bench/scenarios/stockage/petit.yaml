@@ -17,7 +17,7 @@ mesures:
     repetitions: 10
   - id: S4_recherche_temps_et_chemin
     type: recherche_historique
-    parametres: { versions: 10000, recherche_version_a: true, historique_chemin: true }
+    parametres: { versions: 10000, horodatage_unix_ms: true, recherche_version_a: true, historique_chemin: true, feuilles_par_equipement: 6 }
     repetitions: 10
   - id: S5_ouverture_inventaire
     type: demarrage_magasin
@@ -25,9 +25,9 @@ mesures:
     repetitions: 10
   - id: S6_espace_disque
     type: taille_stockage
-    parametres: { grosses_versions: 100, petites_versions: 10000 }
+    parametres: { grosses_versions: 100, petites_versions: 10000, octets: 64, valeurs: pseudo_aleatoires, graine: 218 }
     repetitions: 10
   - id: S7_memoire_maximale
     type: memoire_maximale
-    parametres: { caches_mio: [64, 256], mesures: [S2, S5], source: /proc/self/status }
+    parametres: { budget_mio: [64, 256], redb_cache: budget_total, rocksdb_write_buffer_et_block_cache: [50_percent, 50_percent], mesures: [S2, S5], source: /proc/self/status }
     repetitions: 10
