@@ -1,2 +1,3 @@
-# Configuration de cargo-mutants pour tout le dépôt (2026-11-11) : profil optimisé (voir Cargo.toml).
-profile = "mutants"
+# Configuration de cargo-mutants pour tout le dépôt (2026-11-11) : copier aussi .git dans les copies de travail,
+# pour que les tests qui repèrent le dépôt se comportent comme dans le dépôt lui-même.
+copy_vcs = true
