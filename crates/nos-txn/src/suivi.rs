@@ -523,6 +523,8 @@ pub fn transactions_inachevees(
         .journal(&nos_store::historique::FiltreJournal::default())
         .map_err(ErreurTxn::Stockage)?;
 
+    // L'état est commun à la transaction, mais son marqueur de début est écrit une fois
+    // par équipement. Ne consommer l'état qu'au premier début perdrait les autres cibles.
     let mut etats: std::collections::HashMap<IdTransaction, Option<EtatTransaction>> =
         std::collections::HashMap::new();
     let mut inachevees = Vec::new();
@@ -553,9 +555,7 @@ pub fn transactions_inachevees(
                 equipement: ref eq_nom,
                 empreinte: ref emp_str,
             } => {
-                let statut = etats.entry(id).or_insert(Some(EtatTransaction::Ouverte));
-                let etat_opt = *statut;
-                *statut = None;
+                let etat_opt = *etats.entry(id).or_insert(Some(EtatTransaction::Ouverte));
 
                 if let Some(etat) = etat_opt {
                     let Ok(eq_id) = IdEquipement::nouveau(eq_nom) else {
@@ -850,6 +850,36 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn suivi_transaction_inachevee_couvre_tous_les_equipements() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let r2 = IdEquipement::nouveau("r2").unwrap();
+        let id = IdTransaction::nouveau();
+        let empreinte = EmpreintePlan::depuis_octets([7; 32]);
+        for (index, equipement) in [(&r1, 1), (&r2, 2)] {
+            magasin
+                .valider_commit(NouveauCommit {
+                    auteur: "alice".to_owned(),
+                    message: message_debut(id, index, &empreinte),
+                    horodatage: Horodatage(equipement),
+                    changements: Vec::new(),
+                })
+                .unwrap();
+        }
+
+        let inachevees = transactions_inachevees(&magasin, None).unwrap();
+        assert_eq!(inachevees.len(), 2);
+        assert!(
+            inachevees
+                .iter()
+                .all(|t| t.id == id && t.etat == EtatTransaction::Ouverte)
+        );
+        assert!(inachevees.iter().any(|t| t.equipement == r1));
+        assert!(inachevees.iter().any(|t| t.equipement == r2));
     }
 
     // exigence: BRIEF-SIG-3, BRIEF-SIG-4
