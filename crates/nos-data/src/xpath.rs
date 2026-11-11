@@ -111,7 +111,7 @@
 //! | `current()` | le nœud de contexte donné à `ContexteXPath::nouveau`, même dans un prédicat |
 //! | variable `$x` non définie | `VariableAbsente` |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -1209,7 +1209,7 @@ impl Expression {
         }
         {
             let focus = Focus {
-                node: _contexte.noeud.clone(),
+                node: &_contexte.noeud,
                 position: _contexte.position,
                 last: _contexte.taille_contexte,
             };
@@ -1585,8 +1585,7 @@ fn evaluer_expr(
                         return Err(xpath_type("union exige des ensembles de nœuds"));
                     };
                     l.extend(r);
-                    l.sort_by_key(|q| (st.rank(c, q), q.clone()));
-                    l.dedup();
+                    trier_ensemble(&mut l, c, st);
                     check_size(c, l.len())?;
                     Ok(ValeurXPath::Noeuds(l))
                 }
@@ -1629,7 +1628,7 @@ fn evaluer_expr(
                 let mut kept = Vec::new();
                 for (i, node) in nodes.into_iter().enumerate() {
                     let local_focus = Focus {
-                        node: node.clone(),
+                        node: &node,
                         position: i + 1,
                         last: size,
                     };
@@ -1673,13 +1672,13 @@ fn evaluer_expr(
 }
 
 #[derive(Clone)]
-struct Focus {
-    node: CheminDonnees,
+struct Focus<'a> {
+    node: &'a CheminDonnees,
     position: usize,
     last: usize,
 }
 struct EtatEval {
-    rang: std::sync::OnceLock<BTreeMap<CheminDonnees, usize>>,
+    rang: std::sync::OnceLock<HashMap<CheminDonnees, usize>>,
     steps: u64,
     profondeur: usize,
 }
@@ -1741,15 +1740,9 @@ fn descendants(
         if (include || path != *from) && accessible(c, &path) {
             out.push(path.clone());
         }
-        if !c
-            .factices
-            .iter()
-            .any(|f| path.etapes().starts_with(f.etapes()))
-        {
-            let mut kids = enfants_accessibles(&path, c);
-            kids.reverse();
-            stack.extend(kids);
-        }
+        let mut kids = enfants_testes(&path, &TestXPath::Node, c, &Prefixes::nouveau(), &path, st)?;
+        kids.reverse();
+        stack.extend(kids);
     }
     Ok(out)
 }
@@ -1765,21 +1758,26 @@ fn evaluer_pas(
     focus: &Focus,
 ) -> Result<ValeurXPath, ErreurXPath> {
     for step in pas {
+        let seul = nodes.len() <= 1;
+        let axe_inverse = matches!(
+            step.axe,
+            AxeXPath::Ancestor
+                | AxeXPath::AncestorOrSelf
+                | AxeXPath::Preceding
+                | AxeXPath::PrecedingSibling
+        );
         let mut next = Vec::new();
         for n in nodes {
             st.step(c)?;
-            let candidates = axe(&n, &step.axe, c, st)?;
-            let mut axis_nodes: Vec<_> = candidates
-                .into_iter()
-                .filter(|q| test_noeud(q, &step.test, c, prefixes, &focus.node))
-                .collect();
-            if matches!(
-                step.axe,
-                AxeXPath::Ancestor
-                    | AxeXPath::AncestorOrSelf
-                    | AxeXPath::Preceding
-                    | AxeXPath::PrecedingSibling
-            ) {
+            let mut axis_nodes: Vec<CheminDonnees> = if matches!(step.axe, AxeXPath::Child) {
+                enfants_testes(&n, &step.test, c, prefixes, focus.node, st)?
+            } else {
+                axe(&n, &step.axe, c, st)?
+                    .into_iter()
+                    .filter(|q| test_noeud(q, &step.test, c, prefixes, focus.node))
+                    .collect()
+            };
+            if matches!(step.axe, AxeXPath::Preceding | AxeXPath::PrecedingSibling) {
                 axis_nodes.reverse();
             }
             for pred in &step.predicats {
@@ -1787,7 +1785,7 @@ fn evaluer_pas(
                 let mut kept = Vec::new();
                 for (i, q) in axis_nodes.into_iter().enumerate() {
                     let f = Focus {
-                        node: q.clone(),
+                        node: &q,
                         position: i + 1,
                         last: size,
                     };
@@ -1812,8 +1810,11 @@ fn evaluer_pas(
             }
             next.extend(axis_nodes);
         }
-        next.sort_by_key(|q| (st.rank(c, q), q.clone()));
-        next.dedup();
+        if seul && !axe_inverse {
+            // Un seul point de départ et un axe vers l'avant : déjà en ordre du document, sans doublon.
+        } else {
+            trier_ensemble(&mut next, c, st);
+        }
         check_size(c, next.len())?;
         nodes = next;
     }
@@ -1827,7 +1828,7 @@ fn axe(
 ) -> Result<Vec<CheminDonnees>, ErreurXPath> {
     let one = |q: Option<CheminDonnees>| q.into_iter().collect();
     Ok(match a {
-        AxeXPath::Child => enfants_accessibles(n, c),
+        AxeXPath::Child => enfants_testes(n, &TestXPath::Node, c, &Prefixes::nouveau(), n, st)?,
         AxeXPath::Parent => one(n.parent()),
         AxeXPath::SelfAxis => one(Some(n.clone())),
         AxeXPath::Descendant => descendants(c, n, false, st)?,
@@ -1862,23 +1863,21 @@ fn axe(
         }
         AxeXPath::Following | AxeXPath::Preceding => {
             let rank = st.rank(c, n);
-            c.arbre
-                .parcourir()
-                .filter_map(|(q, _)| {
-                    let r = st.rank(c, &q);
-                    if accessible(c, &q)
-                        && if matches!(a, AxeXPath::Following) {
-                            r > rank && !q.etapes().starts_with(n.etapes())
-                        } else {
-                            r < rank && !n.etapes().starts_with(q.etapes())
-                        }
-                    {
-                        Some(q)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+            let suivant = matches!(a, AxeXPath::Following);
+            let mut o = Vec::new();
+            for (q, _) in c.arbre.parcourir() {
+                st.step(c)?;
+                let r = st.rank(c, &q);
+                let ok = if suivant {
+                    r > rank && !q.etapes().starts_with(n.etapes())
+                } else {
+                    r < rank && !n.etapes().starts_with(q.etapes())
+                };
+                if ok && accessible(c, &q) {
+                    o.push(q);
+                }
+            }
+            o
         }
         AxeXPath::Attribute | AxeXPath::Namespace => Vec::new(),
     })
@@ -1938,33 +1937,52 @@ fn test_noeud(
     }
 }
 
-fn enfants_accessibles(n: &CheminDonnees, c: &ContexteXPath<'_>) -> Vec<CheminDonnees> {
+/// Enfants accessibles de `n` qui passent le test `t`, dans l'ordre de l'arbre (puis les conteneurs
+/// sans présence absents de l'arbre). Aucun chemin n'est construit pour un enfant écarté.
+fn enfants_testes(
+    n: &CheminDonnees,
+    t: &TestXPath,
+    c: &ContexteXPath<'_>,
+    p: &Prefixes,
+    context: &CheminDonnees,
+    st: &mut EtatEval,
+) -> Result<Vec<CheminDonnees>, ErreurXPath> {
+    let mut out = Vec::new();
     if c.factices
         .iter()
         .any(|f| n.etapes().starts_with(f.etapes()))
     {
-        return Vec::new();
+        return Ok(out);
     }
-    let mut out: Vec<_> = if n.est_racine() {
-        c.arbre.racines().into_iter().map(|v| v.chemin()).collect()
+    let racine = n.est_racine();
+    let parent = if racine { None } else { c.arbre.obtenir(n) };
+    let vues = if racine {
+        c.arbre.racines()
     } else {
-        c.arbre.obtenir(n).map_or_else(Vec::new, |v| {
-            v.enfants().into_iter().map(|v| v.chemin()).collect()
-        })
+        parent.map_or_else(Vec::new, |v| v.enfants())
     };
-    let schema_parent = if n.est_racine() {
-        None
-    } else {
-        let mut texte = String::new();
-        for step in n.etapes() {
-            texte.push('/');
-            texte.push_str(step.module.as_deref().unwrap_or(""));
-            texte.push(':');
-            texte.push_str(&step.nom);
+    let module_contexte = context.etapes().last().and_then(|e| e.module.as_deref());
+    for v in vues {
+        st.step(c)?;
+        if !nom_correspond(t, v.nom(), v.module(), p, module_contexte) {
+            continue;
         }
-        c.arbre.schema().noeud(&texte).ok()
+        let chemin = if racine {
+            v.chemin()
+        } else {
+            n.joindre(v.etape())
+        };
+        if accessible(c, &chemin) {
+            out.push(chemin);
+        }
+    }
+    let schemas = if racine {
+        c.arbre.schema().racines()
+    } else if let Some(v) = parent {
+        v.schema().enfants_donnees()
+    } else {
+        schema_du_noeud(c, n).map_or_else(Vec::new, |s| s.enfants_donnees())
     };
-    let schemas = schema_parent.map_or_else(|| c.arbre.schema().racines(), |s| s.enfants_donnees());
     for schema in schemas {
         if matches!(schema.genre(), GenreNoeud::Conteneur { presence: false }) {
             let mut etapes = n.etapes().to_vec();
@@ -1973,14 +1991,51 @@ fn enfants_accessibles(n: &CheminDonnees, c: &ContexteXPath<'_>) -> Vec<CheminDo
                 schema.nom(),
                 Predicat::Aucun,
             ));
-            let path = CheminDonnees::depuis_etapes(etapes);
-            if c.arbre.obtenir(&path).is_none() && accessible(c, &path) {
-                out.push(path);
+            let chemin = CheminDonnees::depuis_etapes(etapes);
+            if c.arbre.obtenir(&chemin).is_none()
+                && accessible(c, &chemin)
+                && test_noeud(&chemin, t, c, p, context)
+            {
+                out.push(chemin);
             }
         }
     }
-    out.retain(|x| accessible(c, x));
-    out
+    Ok(out)
+}
+
+/// Le test de nom `t` accepte-t-il un nœud de nom local `nom` et de module `module` ?
+fn nom_correspond(
+    t: &TestXPath,
+    nom: &str,
+    module: &str,
+    p: &Prefixes,
+    module_contexte: Option<&str>,
+) -> bool {
+    match t {
+        TestXPath::Tout | TestXPath::Node => true,
+        TestXPath::Text => false,
+        TestXPath::Nom(pre, n) => {
+            n == nom
+                && match pre {
+                    Some(prefix) => p.module(prefix) == Some(module),
+                    None => module_contexte.is_none_or(|m| m == module),
+                }
+        }
+    }
+}
+
+/// Trie un ensemble en ordre du document et retire les doublons.
+fn trier_ensemble(l: &mut Vec<CheminDonnees>, c: &ContexteXPath<'_>, st: &mut EtatEval) {
+    if l.len() < 2 {
+        return;
+    }
+    let mut cles: Vec<(usize, CheminDonnees)> = std::mem::take(l)
+        .into_iter()
+        .map(|q| (st.rank(c, &q), q))
+        .collect();
+    cles.sort();
+    cles.dedup();
+    l.extend(cles.into_iter().map(|(_, q)| q));
 }
 fn compare_xpath(
     a: &ValeurXPath,
@@ -2170,7 +2225,7 @@ fn appel(
             arity(0, 1)?;
             let s = match args.first() {
                 Some(v) => v.en_chaine(c)?,
-                None => valeur_noeud(c, &f.node)?,
+                None => valeur_noeud(c, f.node)?,
             };
             Ok(ValeurXPath::Nombre(s.chars().count() as f64))
         }
@@ -2178,7 +2233,7 @@ fn appel(
             arity(0, 1)?;
             let s = match args.first() {
                 Some(v) => v.en_chaine(c)?,
-                None => valeur_noeud(c, &f.node)?,
+                None => valeur_noeud(c, f.node)?,
             };
             Ok(ValeurXPath::Chaine(
                 s.split(blanc)
