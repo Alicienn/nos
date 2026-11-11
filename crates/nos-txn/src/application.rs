@@ -24,7 +24,7 @@
 //! 7. `Inventaire::cible_ssh(eq)` (variable d'identifiants absente → `Equipement`) : local, sans
 //!    étendue propre, dans `controle_plan` ;
 //! 8. **marqueur de début** : commit du magasin **sans changement**, message
-//!    [`message_debut`](crate::suivi::message_debut), auteur et horodatage des options. Échec →
+//!    [`message_debut`], auteur et horodatage des options. Échec →
 //!    `Stockage` (effet `Inchange`, rien n'a été envoyé) ;
 //!
 //! puis, avec connexion :
@@ -41,7 +41,7 @@
 //!       `ErreurConnexion::Donnees(source)` ; autre → `Equipement` ; toujours `Inchange` ;
 //!     - `Editer` envoie `plan.charge` tel quel avec `OptionsEdition { operation_defaut:
 //!       Some(plan.operation_defaut), test: None, erreur: None }` ;
-//! 11. **relecture** juste après l'étape du point d'effet ([`indice_point_effet`](crate::plan::indice_point_effet)) et **avant** tout
+//! 11. **relecture** juste après l'étape du point d'effet ([`indice_point_effet`]) et **avant** tout
 //!     `Deverrouiller` du plan : `lire_config_equipement` (mêmes arguments), puis
 //!     `comparer(&plan.voulue, &lue, plan.mode_defauts)`. Les étapes restantes (`Deverrouiller`)
 //!     suivent. Une erreur de la relecture, **y compris `ErreurDonnees`**, devient
@@ -57,7 +57,7 @@
 //!     ensemble par le magasin (M1). Succès → `Applique(numero)` ; ce commit clôt aussi le marqueur.
 //!     Échec → `CopieNonEnregistree`.
 //!
-//! Sur **chaque** échec après l'étape 8, un commit de clôture ([`message_echec`](crate::suivi::message_echec),
+//! Sur **chaque** échec après l'étape 8, un commit de clôture ([`message_echec`],
 //! sans changement) est écrit **au mieux** (une erreur d'écriture est un `WARN`, elle ne remplace
 //! pas l'erreur d'origine). Un échec rendu à l'appelant est donc toujours enregistré avec son effet ;
 //! une transaction dont le début n'a aucune fin est inachevée (arrêt brutal ou futur abandonné). Une
@@ -87,7 +87,7 @@
 //! # Point d'effet et nettoyage
 //!
 //! Le **point d'effet** est l'envoi de `commit` (cible `candidate`) ou de `edit-config` (cible
-//! `running`) : [`indice_point_effet`](crate::plan::indice_point_effet). Avant lui, un échec laisse `running` intact ; après lui,
+//! `running`) : [`indice_point_effet`]. Avant lui, un échec laisse `running` intact ; après lui,
 //! plus rien n'est annulé.
 //!
 //! - échec **avant** le point d'effet : [`nettoyage_apres_echec`] (`discard-changes` si `candidate`
@@ -166,6 +166,7 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
 
 use nos_connect::erreurs::ErreurConnexion;
@@ -1450,6 +1451,1021 @@ async fn appliquer_plan_interne<C: Connecteur>(
             Err(err_txn)
         }
     }
+}
+
+// ================================================================================================
+// Extensions J2 (contrat WP203, corps de WP216 et WP217) : une opération par équipement, appelées
+// par `transaction.rs` et `confirme.rs`. `appliquer_plan` de J1 ne change pas.
+// ================================================================================================
+
+/// Jusqu'où un équipement est allé dans la transaction : décide de ce qu'il faut défaire.
+///
+/// ```
+/// use nos_txn::application::EtatEquipement;
+///
+/// assert_ne!(EtatEquipement::Intact, EtatEquipement::CommitProvisoire);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EtatEquipement {
+    /// Rien d'envoyé qui modifie quoi que ce soit (connexion, verrou, lecture de contrôle).
+    Intact,
+    /// `candidate` modifiée (`edit-config` envoyé), `running` intact : `discard-changes` suffit.
+    CandidateEditee,
+    /// Commit confirmé provisoire fait : `running` a la nouvelle config, retour par `cancel-commit`
+    /// (ou par le minuteur de l'équipement).
+    CommitProvisoire,
+    /// `commit` simple ou `edit-config` sur `running` fait : retour par `restaurer_copie` seulement.
+    Applique,
+    /// Confirmé : retour par `restaurer_copie` seulement.
+    Confirme,
+}
+
+/// Ce dont une opération d'équipement a besoin. Toutes les références vivent le temps de la
+/// transaction.
+pub struct ParametresEquipement<'a> {
+    /// Fiche de l'équipement.
+    pub equipement: &'a nos_devices::inventaire::Equipement,
+    /// Cible SSH déjà construite (`cible_ssh` ou `cible_ssh_avec`, avant tout marqueur).
+    pub cible: &'a nos_connect::netconf_transport::CibleSsh,
+    /// Plan de J1 de cet équipement (charge, voulue, mode des défauts).
+    pub plan: &'a Plan,
+    /// Séquence J2 de cet équipement.
+    pub sequence: &'a crate::transaction::SequenceEquipement,
+    /// Copie A lue sous verrou (version = `plan.version_base`). Pour la **restauration** après un refus
+    /// `BaseObsolete` du commit final, l'appelant fournit la copie **courante** du magasin (relue : elle contient
+    /// l'écriture concurrente), pas la copie A.
+    pub copie: &'a nos_store::moteur::ConfigStockee,
+    /// Modèles de l'équipement.
+    pub schema: &'a Arc<ContexteYang>,
+    /// Réglages effectifs (filtres de lecture, `rollback-on-error`…).
+    pub reglages: &'a ReglagesEffectifs,
+    /// Jeton `persist` / `persist-id`.
+    pub jeton: &'a str,
+    /// Délai maximal de la préparation de cet équipement (connexion jusqu'à « prêt »).
+    pub delai_preparation: std::time::Duration,
+    /// Synchronise la fin des contrôles de synchro entre les équipements de la transaction.
+    pub controle_synchro: Option<Arc<ControleSynchroTransaction>>,
+}
+
+/// Barrière qui empêche toute édition tant que chaque équipement n'a pas passé son contrôle de synchro.
+pub struct ControleSynchroTransaction {
+    attendus: usize,
+    arrives: std::sync::atomic::AtomicUsize,
+    annule: std::sync::atomic::AtomicBool,
+    ouvert: std::sync::atomic::AtomicBool,
+    notification: tokio::sync::Notify,
+}
+
+impl ControleSynchroTransaction {
+    /// Crée une barrière pour le nombre d'équipements préparés.
+    pub fn nouvelle(attendus: usize) -> Self {
+        Self {
+            attendus,
+            arrives: std::sync::atomic::AtomicUsize::new(0),
+            annule: std::sync::atomic::AtomicBool::new(false),
+            ouvert: std::sync::atomic::AtomicBool::new(false),
+            notification: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Réveille tous les équipements si un contrôle préalable échoue.
+    pub fn echouer(&self) {
+        self.annule.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.notification.notify_waiters();
+    }
+
+    async fn attendre(&self) -> bool {
+        let arrives = self
+            .arrives
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        if arrives >= self.attendus {
+            self.ouvert.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.notification.notify_waiters();
+        }
+        loop {
+            if self.annule.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            if self.ouvert.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            self.notification.notified().await;
+        }
+    }
+}
+
+/// Un équipement préparé : la session reste **ouverte** jusqu'à la décision (verrou NETCONF tenu).
+pub struct EquipementPret<S> {
+    /// Équipement.
+    pub equipement: IdEquipement,
+    /// Session ouverte (utilisable tant que `est_utilisable()`).
+    pub session: S,
+    /// Où en est l'équipement.
+    pub etat: EtatEquipement,
+    /// Config relue (quand la séquence l'a déjà relue), pour le commit final du magasin.
+    pub relue: Option<ArbreDonnees>,
+    /// Messages envoyés (`<hello>` compris).
+    pub envoye: Vec<MessageEnvoye>,
+    /// Étapes exécutées.
+    pub chronologie: Vec<EvenementSuivi>,
+}
+
+/// Échec d'une opération d'équipement, avec la session si elle existe encore (pour l'abandon).
+pub struct EchecOperationEquipement<S> {
+    /// Erreur (typée, avec l'effet).
+    pub erreur: ErreurTxn,
+    /// Où en était l'équipement.
+    pub etat: EtatEquipement,
+    /// La session, si elle est encore utilisable (sinon `None` : l'abandon reconnecte).
+    pub session: Option<S>,
+    /// Messages envoyés avant l'échec.
+    pub envoye: Vec<MessageEnvoye>,
+    /// Vrai si l'équipement a été arrêté à la barrière après le contrôle d'un autre équipement.
+    pub annulee_par_controle: bool,
+}
+
+/// **Préparation** d'un équipement (temps 5 du déroulé) : ouvre la session (un seul span `connexion`),
+/// exécute `sequence.preparation` dans l'ordre (verrou NETCONF, contrôle de synchro → `HorsSynchro`,
+/// `edit-config` avec **exactement** `plan.charge`, `validate`, commit confirmé provisoire, relecture),
+/// le tout sous `delai_preparation`. Aucun marqueur n'est écrit ici (c'est `transaction.rs`).
+///
+/// # Erreurs
+///
+/// `EchecEquipement` (étape et effet), `HorsSynchro`, `VerificationEchouee` (relecture ≠ voulue),
+/// `ApplicationNonVerifiee`. L'échec rend la session pour que l'appelant abandonne.
+///
+/// ```no_run
+/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresEquipement<'_>) {
+/// match nos_txn::application::preparer_equipement(c, p).await {
+///     Ok(pret) => println!("{} prêt ({:?})", pret.equipement, pret.etat),
+///     Err(echec) => eprintln!("{}", echec.erreur),
+/// }
+/// # }
+/// ```
+pub async fn preparer_equipement<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresEquipement<'_>,
+) -> Result<EquipementPret<C::Session>, Box<EchecOperationEquipement<C::Session>>> {
+    use crate::transaction::{EtapeTransaction as ET, ModeProtection};
+    use nos_connect::netconf_client::{
+        ObservateurEchanges, OptionErreur, OptionTest, OptionsEdition,
+    };
+    use nos_devices::synchro::lire_config_equipement;
+    let observer = Arc::new(ObservateurTxn::new());
+    let obs: Arc<dyn ObservateurEchanges> = observer.clone();
+    let mut session = match tokio::time::timeout(
+        parametres.delai_preparation,
+        connecteur.ouvrir(parametres.cible, Some(obs)),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
+            return Err(Box::new(EchecOperationEquipement {
+                erreur: ErreurTxn::EchecEquipement {
+                    equipement: parametres.plan.equipement.clone(),
+                    etape: "connexion".into(),
+                    source: Box::new(extraire_cause_connexion(e)),
+                    effet: EffetSurEquipement::Inchange,
+                },
+                etat: EtatEquipement::Intact,
+                session: None,
+                envoye: observer.recuperer_messages(),
+                annulee_par_controle: false,
+            }));
+        }
+        Err(_) => {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
+            return Err(Box::new(EchecOperationEquipement {
+                erreur: ErreurTxn::EchecEquipement {
+                    equipement: parametres.plan.equipement.clone(),
+                    etape: "connexion".into(),
+                    effet: EffetSurEquipement::Inchange,
+                    source: Box::new(ErreurConnexion::DelaiDepasse {
+                        operation: "connexion".into(),
+                        duree: parametres.delai_preparation,
+                    }),
+                },
+                etat: EtatEquipement::Intact,
+                session: None,
+                envoye: Vec::new(),
+                annulee_par_controle: false,
+            }));
+        }
+    };
+    let mut etat = EtatEquipement::Intact;
+    let mut relue = None;
+    let steps = &parametres.sequence.preparation;
+    for step in steps {
+        let operation = match *step {
+            ET::Verrouiller(_) => "verrou",
+            ET::Abandonner => "abandon",
+            ET::ControlerSynchro => "get-config",
+            ET::Editer(_) => "edit-config",
+            ET::Valider(_) => "validate",
+            ET::CommitConfirme { .. } => "commit",
+            ET::Relire => "get-config",
+            _ => "préparation",
+        };
+        let action = match tokio::time::timeout(parametres.delai_preparation, async {
+            match *step {
+                ET::Verrouiller(ds) => {
+                    session
+                        .verrouiller(ds)
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "verrou".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
+                }
+                ET::Abandonner => {
+                    session
+                        .abandonner()
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "abandon".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
+                }
+                ET::ControlerSynchro => match lire_config_equipement(
+                    &parametres.plan.equipement,
+                    &mut session,
+                    parametres.reglages,
+                    parametres.schema,
+                )
+                .await
+                {
+                    Ok(a) => match nos_devices::ecarts::comparer(
+                        &parametres.copie.arbre,
+                        &a,
+                        parametres.plan.mode_defauts,
+                    ) {
+                        Ok(d) if d.est_vide() => Ok(()),
+                        Ok(d) => Err(ErreurTxn::HorsSynchro {
+                            equipement: parametres.plan.equipement.clone(),
+                            difference: d,
+                        }),
+                        Err(e) => Err(ErreurTxn::Donnees(e)),
+                    },
+                    Err(e) => Err(ErreurTxn::Equipement(Box::new(e))),
+                },
+                ET::Editer(ds) => {
+                    if ds == nos_data::arbre::IdDatastore::Candidate {
+                        etat = EtatEquipement::CandidateEditee;
+                    } else {
+                        etat = EtatEquipement::Applique;
+                    }
+                    let options = OptionsEdition {
+                        operation_defaut: Some(parametres.plan.operation_defaut),
+                        test: if session.capacites().validate {
+                            Some(OptionTest::TestThenSet)
+                        } else {
+                            None
+                        },
+                        erreur: if session.capacites().rollback_on_error {
+                            Some(OptionErreur::RollbackOnError)
+                        } else {
+                            None
+                        },
+                    };
+                    match session.editer(ds, &parametres.plan.charge, &options).await {
+                        Ok(()) => Ok(()),
+                        Err(e) => Err(ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "envoi".into(),
+                            effet: if ds == nos_data::arbre::IdDatastore::Running {
+                                ET::Editer(ds)
+                                    .effet_apres_echec(&e, session.capacites().rollback_on_error)
+                            } else {
+                                EffetSurEquipement::Inchange
+                            },
+                            source: Box::new(e),
+                        }),
+                    }
+                }
+                ET::Valider(ds) => {
+                    session
+                        .valider(ds)
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "validation".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
+                }
+                ET::CommitConfirme {
+                    delai,
+                    avec_persist,
+                } => {
+                    let jeton = if avec_persist {
+                        Some(parametres.jeton)
+                    } else {
+                        None
+                    };
+                    match session
+                        .commit_confirme(delai.max(Duration::from_secs(1)), jeton)
+                        .await
+                    {
+                        Ok(()) => {
+                            etat = EtatEquipement::CommitProvisoire;
+                            Ok(())
+                        }
+                        Err(e) => Err(ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "commit".into(),
+                            effet: ET::CommitConfirme {
+                                delai,
+                                avec_persist,
+                            }
+                            .effet_apres_echec(&e, false),
+                            source: Box::new(e),
+                        }),
+                    }
+                }
+                ET::Relire => match relire_equipement(&mut session, parametres).await {
+                    Ok(a) => match nos_devices::ecarts::comparer(
+                        &parametres.plan.voulue,
+                        &a,
+                        parametres.plan.mode_defauts,
+                    ) {
+                        Ok(d) if d.est_vide() => {
+                            relue = Some(a);
+                            Ok(())
+                        }
+                        Ok(d) => Err(ErreurTxn::VerificationEchouee {
+                            equipement: parametres.plan.equipement.clone(),
+                            difference: d,
+                        }),
+                        Err(e) => Err(ErreurTxn::Donnees(e)),
+                    },
+                    Err(e) => Err(e),
+                },
+                _ => Ok(()),
+            }
+        })
+        .await
+        {
+            Ok(action) => action,
+            Err(_) => Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.plan.equipement.clone(),
+                etape: match *step {
+                    ET::Verrouiller(_) => "verrou",
+                    ET::Editer(_) => "envoi",
+                    ET::Valider(_) => "validation",
+                    ET::CommitConfirme { .. } => "commit",
+                    ET::Relire | ET::ControlerSynchro => "controle_synchro",
+                    _ => "abandon",
+                }
+                .into(),
+                effet: match *step {
+                    ET::Editer(ds) => ET::Editer(ds).effet_apres_echec(
+                        &ErreurConnexion::DelaiDepasse {
+                            operation: operation.into(),
+                            duree: parametres.delai_preparation,
+                        },
+                        session.capacites().rollback_on_error,
+                    ),
+                    ET::CommitConfirme {
+                        delai,
+                        avec_persist,
+                    } => ET::CommitConfirme {
+                        delai,
+                        avec_persist,
+                    }
+                    .effet_apres_echec(
+                        &ErreurConnexion::DelaiDepasse {
+                            operation: operation.into(),
+                            duree: parametres.delai_preparation,
+                        },
+                        false,
+                    ),
+                    _ => EffetSurEquipement::Inchange,
+                },
+                source: Box::new(ErreurConnexion::DelaiDepasse {
+                    operation: operation.into(),
+                    duree: parametres.delai_preparation,
+                }),
+            }),
+        };
+        if let Err(erreur) = action {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
+            return Err(Box::new(EchecOperationEquipement {
+                erreur,
+                etat,
+                session: Some(session),
+                envoye: observer.recuperer_messages(),
+                annulee_par_controle: false,
+            }));
+        }
+        if *step == ET::ControlerSynchro
+            && let Some(barriere) = &parametres.controle_synchro
+            && !barriere.attendre().await
+        {
+            return Err(Box::new(EchecOperationEquipement {
+                erreur: ErreurTxn::EchecEquipement {
+                    equipement: parametres.plan.equipement.clone(),
+                    etape: "controle_synchro".into(),
+                    effet: EffetSurEquipement::Inchange,
+                    source: Box::new(ErreurConnexion::SessionFermee),
+                },
+                etat,
+                session: Some(session),
+                envoye: observer.recuperer_messages(),
+                annulee_par_controle: true,
+            }));
+        }
+    }
+    if matches!(parametres.sequence.mode, ModeProtection::RunningSeul) {
+        etat = EtatEquipement::Applique;
+    }
+    Ok(EquipementPret {
+        equipement: parametres.plan.equipement.clone(),
+        session,
+        etat,
+        relue,
+        envoye: observer.recuperer_messages(),
+        chronologie: Vec::new(),
+    })
+}
+
+/// **Décision** d'un équipement prêt (temps 7) : exécute `sequence.decision` (`CommitSimple` puis
+/// relecture, ou confirmation avec `persist-id`), met `etat` à `Applique` ou `Confirme`, renseigne
+/// `relue`. Pas de déverrouillage (c'est `sequence.fin`, exécutée par `transaction.rs` après le commit
+/// final).
+///
+/// # Erreurs
+///
+/// `EchecEquipement` (avec effet), `VerificationEchouee`, `ApplicationNonVerifiee`.
+///
+/// ```no_run
+/// # async fn exemple<S: nos_connect::netconf_client::SessionEquipement>(pret: &mut nos_txn::application::EquipementPret<S>, p: &nos_txn::application::ParametresEquipement<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// nos_txn::application::confirmer_equipement(pret, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn confirmer_equipement<S: SessionEquipement>(
+    pret: &mut EquipementPret<S>,
+    parametres: &ParametresEquipement<'_>,
+) -> Result<(), ErreurTxn> {
+    use crate::transaction::EtapeTransaction as ET;
+    for step in &parametres.sequence.decision {
+        match *step {
+            ET::CommitSimple => {
+                pret.session
+                    .valider_candidat()
+                    .await
+                    .map_err(|e| ErreurTxn::EchecEquipement {
+                        equipement: pret.equipement.clone(),
+                        etape: "commit".to_owned(),
+                        effet: ET::CommitSimple.effet_apres_echec(&e, false),
+                        source: Box::new(e),
+                    })?;
+                pret.etat = EtatEquipement::Applique;
+            }
+            ET::Confirmer { avec_persist } => {
+                pret.session
+                    .confirmer_commit(if avec_persist {
+                        Some(parametres.jeton)
+                    } else {
+                        None
+                    })
+                    .await
+                    .map_err(|e| ErreurTxn::EchecEquipement {
+                        equipement: pret.equipement.clone(),
+                        etape: "commit".to_owned(),
+                        effet: ET::Confirmer { avec_persist }.effet_apres_echec(&e, false),
+                        source: Box::new(e),
+                    })?;
+                pret.etat = EtatEquipement::Confirme;
+            }
+            ET::Relire => {
+                let a = relire_equipement(&mut pret.session, parametres).await?;
+                let d = nos_devices::ecarts::comparer(
+                    &parametres.plan.voulue,
+                    &a,
+                    parametres.plan.mode_defauts,
+                )
+                .map_err(ErreurTxn::Donnees)?;
+                if !d.est_vide() {
+                    return Err(ErreurTxn::VerificationEchouee {
+                        equipement: pret.equipement.clone(),
+                        difference: d,
+                    });
+                }
+                pret.relue = Some(a);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// **Annulation** d'un équipement selon `etat` (fonction par table, proposition §2.6) : `Intact` : rien ;
+/// `CandidateEditee` : `discard-changes` ; `CommitProvisoire` : **1.1** : `cancel-commit` avec `persist-id`,
+/// puis relecture de vérification ; **1.0 (repli)** : **fermeture de la session** (retour immédiat de
+/// l'équipement, `RFC6241-8.4.1-MUST-4`), réouverture, relecture, [`restaurer_copie`] si `running` ≠ copie
+/// (**jamais** de `cancel-commit` vers un équipement sans `1.1` : M6 le refuse par `CapaciteAbsente`) ;
+/// `Applique` ou `Confirme` : relecture puis [`restaurer_copie`]. Termine par `unlock` (`running` puis
+/// `candidate`) si les verrous sont tenus. Met `etat` à `Intact` si le retour est vérifié.
+///
+/// # Erreurs
+///
+/// `EchecEquipement` (l'équipement n'a pas pu être ramené : l'appelant le déclare `AbandonIncomplet`).
+///
+/// ```no_run
+/// # async fn exemple<S: nos_connect::netconf_client::SessionEquipement>(pret: &mut nos_txn::application::EquipementPret<S>, p: &nos_txn::application::ParametresEquipement<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// nos_txn::application::annuler_equipement(pret, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn annuler_equipement<S: SessionEquipement>(
+    pret: &mut EquipementPret<S>,
+    parametres: &ParametresEquipement<'_>,
+) -> Result<(), ErreurTxn> {
+    use crate::transaction::EtapeTransaction as ET;
+    match pret.etat {
+        EtatEquipement::Intact => {}
+        EtatEquipement::CandidateEditee => {
+            pret.session
+                .abandonner()
+                .await
+                .map_err(|e| ErreurTxn::EchecEquipement {
+                    equipement: pret.equipement.clone(),
+                    etape: "abandon".into(),
+                    effet: EffetSurEquipement::Inchange,
+                    source: Box::new(e),
+                })?;
+        }
+        EtatEquipement::CommitProvisoire
+            if matches!(
+                parametres.sequence.mode,
+                crate::transaction::ModeProtection::CandidateConfirme { avec_persist: true }
+            ) =>
+        {
+            pret.session
+                .annuler_commit(Some(parametres.jeton))
+                .await
+                .map_err(|e| ErreurTxn::EchecEquipement {
+                    equipement: pret.equipement.clone(),
+                    etape: "abandon".into(),
+                    effet: EffetSurEquipement::Incertain,
+                    source: Box::new(e),
+                })?;
+            let lue = relire_equipement(&mut pret.session, parametres).await?;
+            let difference = nos_devices::ecarts::comparer(
+                &parametres.copie.arbre,
+                &lue,
+                parametres.plan.mode_defauts,
+            )
+            .map_err(ErreurTxn::Donnees)?;
+            if !difference.est_vide() {
+                return Err(ErreurTxn::VerificationEchouee {
+                    equipement: pret.equipement.clone(),
+                    difference,
+                });
+            }
+        }
+        _ => {
+            restaurer_copie(&mut pret.session, parametres).await?;
+        }
+    }
+    for step in &parametres.sequence.fin {
+        if let ET::Deverrouiller(ds) = step {
+            let _ = pret.session.deverrouiller(*ds).await;
+        }
+    }
+    pret.etat = EtatEquipement::Intact;
+    Ok(())
+}
+
+/// **Restauration de la copie** (`NSO-TXN-CONFIRME-04`) : lit `running` (`relire_equipement`), calcule
+/// `diff(relue, copie)` (la copie A de `parametres`), l'envoie par `edit-config` (cible du profil,
+/// avec commit si `candidate`) puis relit et compare à la copie. Rend `Ok(())` seulement si, après,
+/// `comparer(copie, relue, plan.mode_defauts)` est vide. Aucune différence au départ : aucun envoi.
+///
+/// # Erreurs
+///
+/// `EchecEquipement`, `VerificationEchouee` (la restauration n'a pas suffi), `ApplicationNonVerifiee`.
+///
+/// ```no_run
+/// # async fn exemple<S: nos_connect::netconf_client::SessionEquipement>(s: &mut S, p: &nos_txn::application::ParametresEquipement<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// nos_txn::application::restaurer_copie(s, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn restaurer_copie<S: SessionEquipement>(
+    session: &mut S,
+    parametres: &ParametresEquipement<'_>,
+) -> Result<(), ErreurTxn> {
+    let courante = relire_equipement(session, parametres).await?;
+    let d = nos_devices::ecarts::comparer(
+        &parametres.copie.arbre,
+        &courante,
+        parametres.plan.mode_defauts,
+    )
+    .map_err(ErreurTxn::Donnees)?;
+    if d.est_vide() {
+        return Ok(());
+    }
+    let inverse =
+        nos_data::diff::diff(&courante, &parametres.copie.arbre).map_err(ErreurTxn::Donnees)?;
+    let edition = inverse.en_edition(nos_data::fusion::Suppression::Delete);
+    let xml = nos_data::codec_xml::encoder_edition_xml(
+        &edition,
+        &nos_data::codec_xml::OptionsEncodage::default(),
+    )
+    .map_err(ErreurTxn::Donnees)?;
+    session
+        .editer(
+            parametres.plan.cible,
+            xml.as_bytes(),
+            &nos_connect::netconf_client::OptionsEdition {
+                operation_defaut: Some(parametres.plan.operation_defaut),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| ErreurTxn::EchecEquipement {
+            equipement: parametres.plan.equipement.clone(),
+            etape: "abandon".into(),
+            effet: EffetSurEquipement::Incertain,
+            source: Box::new(e),
+        })?;
+    if parametres.plan.cible == nos_data::arbre::IdDatastore::Candidate {
+        session
+            .valider_candidat()
+            .await
+            .map_err(|e| ErreurTxn::EchecEquipement {
+                equipement: parametres.plan.equipement.clone(),
+                etape: "commit".into(),
+                effet: EffetSurEquipement::Incertain,
+                source: Box::new(e),
+            })?;
+    }
+    let verif = relire_equipement(session, parametres).await?;
+    let d = nos_devices::ecarts::comparer(
+        &parametres.copie.arbre,
+        &verif,
+        parametres.plan.mode_defauts,
+    )
+    .map_err(ErreurTxn::Donnees)?;
+    if !d.est_vide() {
+        return Err(ErreurTxn::VerificationEchouee {
+            equipement: parametres.plan.equipement.clone(),
+            difference: d,
+        });
+    }
+    Ok(())
+}
+
+/// **Relecture** : `lire_config_equipement` (racines du profil) décodée avec `schema`. Une erreur,
+/// `ErreurDonnees` comprise, devient `ApplicationNonVerifiee` (effet `Modifie` : jamais une variante
+/// « avant contact »).
+///
+/// ```no_run
+/// # async fn exemple<S: nos_connect::netconf_client::SessionEquipement>(s: &mut S, p: &nos_txn::application::ParametresEquipement<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// let _relue = nos_txn::application::relire_equipement(s, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn relire_equipement<S: SessionEquipement>(
+    session: &mut S,
+    parametres: &ParametresEquipement<'_>,
+) -> Result<ArbreDonnees, ErreurTxn> {
+    nos_devices::synchro::lire_config_equipement(
+        &parametres.plan.equipement,
+        session,
+        parametres.reglages,
+        parametres.schema,
+    )
+    .await
+    .map_err(|e| ErreurTxn::ApplicationNonVerifiee {
+        equipement: parametres.plan.equipement.clone(),
+        source: Box::new(e),
+    })
+}
+
+/// Ce dont les opérations « hors transaction » (reprise, confirmation, annulation, prolongation
+/// dans un nouveau processus) ont besoin : pas de plan, la copie suffit.
+pub struct ParametresReprise<'a> {
+    /// Fiche de l'équipement.
+    pub equipement: &'a nos_devices::inventaire::Equipement,
+    /// Cible SSH.
+    pub cible: &'a nos_connect::netconf_transport::CibleSsh,
+    /// Copie gardée **actuelle** (la copie A de la transaction : elle n'a pas changé).
+    pub copie: &'a nos_store::moteur::ConfigStockee,
+    /// Modèles.
+    pub schema: &'a Arc<ContexteYang>,
+    /// Réglages effectifs.
+    pub reglages: &'a ReglagesEffectifs,
+    /// Jeton `persist-id` de la transaction (`nos-<id>` ou celui de l'utilisateur).
+    pub jeton: &'a str,
+    /// Mode de protection de l'équipement (`transaction::mode_protection`) : décide si `cancel-commit` est
+    /// permis (**seulement** avec `avec_persist`, jamais vers un équipement sans `1.1`).
+    pub mode: crate::transaction::ModeProtection,
+    /// Hachage `cible` du marqueur de début (`transaction::cible_du_message`) ; `None` pour un début de J1 :
+    /// aucune détection de changement manuel possible, seule la comparaison à la copie compte.
+    pub cible_hachage: Option<EmpreintePlan>,
+    /// `--ecraser` : revenir à la copie même si la config relue diffère de la copie **et** de la cible.
+    pub ecraser: bool,
+    /// Délai maximal de l'opération entière (connexion comprise).
+    pub delai: std::time::Duration,
+}
+
+/// Résultat d'une opération hors transaction sur un équipement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueEquipement {
+    /// `running` était déjà égal à la copie.
+    DejaALaCopie,
+    /// `cancel-commit` avec `persist-id` a ramené l'équipement à la copie.
+    Annulee,
+    /// Plan inverse envoyé et vérifié.
+    Restauree,
+    /// Confirmation envoyée (`commit` avec `persist-id`) et vérifiée par relecture.
+    Confirmee,
+    /// Nouveau commit confirmé envoyé (prolongation).
+    Prolongee,
+}
+
+/// **Retour à la copie** par un nouveau processus : connexion, `lock candidate` puis `lock running` (échec :
+/// `EchecEquipement`), `cancel-commit` avec `persist-id` (erreur « aucune opération en attente » ignorée)
+/// **seulement si `mode.garde_apres_session()`** (équipement `1.0` ou sans commit confirmé : rien à
+/// annuler, une session fermée l'a déjà fait), `discard-changes` si `candidate`, relecture, puis :
+/// égale à la copie → `DejaALaCopie` ou `Annulee` ; égale à la cible (hachage `cible`) →
+/// [`restaurer_copie`] ; **ni l'une ni l'autre** (changement manuel) → `ChangementManuelDetecte` avec la
+/// différence, **sauf** `ecraser` (alors restauration) ; puis `unlock`, fermeture. Idempotente. Sert à
+/// `annuler`, à `reprendre` et à l'abandon après reconnexion.
+///
+/// # Erreurs
+///
+/// `EchecEquipement`, `ApplicationNonVerifiee`, `VerificationEchouee`, `ChangementManuelDetecte`.
+///
+///
+/// ```no_run
+/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresReprise<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// let issue = nos_txn::application::retour_a_la_copie(c, p).await?;
+/// println!("{issue:?}");
+/// # Ok(()) }
+/// ```
+pub async fn retour_a_la_copie<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+) -> Result<IssueEquipement, ErreurTxn> {
+    use crate::transaction::{ModeProtection, SequenceEquipement};
+    let cible = nos_devices::inventaire::Inventaire::cible_ssh(parametres.equipement)
+        .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+    let mut session =
+        connecteur
+            .ouvrir(&cible, None)
+            .await
+            .map_err(|e| ErreurTxn::EchecEquipement {
+                equipement: parametres.equipement.id.clone(),
+                etape: "connexion".into(),
+                effet: EffetSurEquipement::Inchange,
+                source: Box::new(extraire_cause_connexion(e)),
+            })?;
+    let datastores = if matches!(parametres.mode, ModeProtection::RunningSeul) {
+        vec![nos_data::arbre::IdDatastore::Running]
+    } else {
+        vec![
+            nos_data::arbre::IdDatastore::Candidate,
+            nos_data::arbre::IdDatastore::Running,
+        ]
+    };
+    let mut verrouilles = Vec::new();
+    for ds in &datastores {
+        if let Err(e) = session.verrouiller(*ds).await {
+            for d in verrouilles.iter().rev() {
+                let _ = session.deverrouiller(*d).await;
+            }
+            let _ = session.fermer().await;
+            return Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.equipement.id.clone(),
+                etape: "verrou".into(),
+                effet: EffetSurEquipement::Inchange,
+                source: Box::new(e),
+            });
+        }
+        verrouilles.push(*ds);
+    }
+    let annulee = if parametres.mode.garde_apres_session() {
+        session.annuler_commit(Some(parametres.jeton)).await.is_ok()
+    } else {
+        false
+    };
+    if !matches!(parametres.mode, ModeProtection::RunningSeul) {
+        let _ = session.abandonner().await;
+    }
+    let mut plan = Plan {
+        id: crate::suivi::IdTransaction::nouveau(),
+        equipement: parametres.equipement.id.clone(),
+        version_base: parametres.copie.version,
+        cible: parametres.reglages.cible,
+        difference: nos_data::diff::Difference::vide(Arc::clone(parametres.schema)),
+        voulue: parametres.copie.arbre.clone(),
+        edition_envoyee: nos_data::fusion::Edition::nouvelle(Arc::clone(parametres.schema)),
+        charge: Vec::new(),
+        etapes: Vec::new(),
+        empreinte: EmpreintePlan::depuis_octets([0; 32]),
+        operation_defaut: parametres.reglages.operation_par_defaut,
+        empreinte_schema: parametres.copie.empreinte_schema,
+        mode_defauts: parametres.reglages.mode_defauts,
+    };
+    // The plan is only a carrier for the shared re-read/restore routine.
+    plan.etapes.clear();
+    let sequence = SequenceEquipement {
+        equipement: parametres.equipement.id.clone(),
+        mode: parametres.mode,
+        preparation: Vec::new(),
+        decision: Vec::new(),
+        fin: Vec::new(),
+    };
+    let copie = parametres.copie;
+    let params = ParametresEquipement {
+        equipement: parametres.equipement,
+        cible: &cible,
+        plan: &plan,
+        sequence: &sequence,
+        copie,
+        schema: parametres.schema,
+        reglages: parametres.reglages,
+        jeton: parametres.jeton,
+        delai_preparation: parametres.delai,
+        controle_synchro: None,
+    };
+    let relue = match relire_equipement(&mut session, &params).await {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = session.fermer().await;
+            return Err(e);
+        }
+    };
+    let diff = nos_devices::ecarts::comparer(
+        &parametres.copie.arbre,
+        &relue,
+        parametres.reglages.mode_defauts,
+    )
+    .map_err(ErreurTxn::Donnees)?;
+    let issue = if diff.est_vide() {
+        if annulee {
+            IssueEquipement::Annulee
+        } else {
+            IssueEquipement::DejaALaCopie
+        }
+    } else {
+        let est_cible = parametres.cible_hachage.is_some_and(|h| {
+            empreinte_configuration_locale(&relue, parametres.reglages.mode_defauts) == h
+        });
+        if !est_cible && !parametres.ecraser {
+            for ds in verrouilles.iter().rev() {
+                let _ = session.deverrouiller(*ds).await;
+            }
+            let _ = session.fermer().await;
+            return Err(ErreurTxn::ChangementManuelDetecte {
+                equipement: parametres.equipement.id.clone(),
+                difference: diff,
+            });
+        }
+        restaurer_copie(&mut session, &params).await?;
+        let _ = est_cible;
+        IssueEquipement::Restauree
+    };
+    for ds in verrouilles.iter().rev() {
+        let _ = session.deverrouiller(*ds).await;
+    }
+    let _ = session.fermer().await;
+    Ok(issue)
+}
+
+/// **Confirmation** par un nouveau processus : connexion, `lock candidate` puis `lock running`, `commit`
+/// avec `persist-id` (équipement déjà confirmé : « aucune opération en attente » accepté **si** la
+/// relecture a le hachage `cible`), relecture (rendue pour le commit final, qui vérifie le hachage),
+/// `unlock`, fermeture. Équipement qui a oublié le commit (redémarré,
+/// expiré) : l'erreur `<rpc-error>` du `commit` ou la relecture ≠ voulue (`VerificationEchouee`) le
+/// disent.
+///
+/// # Erreurs
+///
+/// `EchecEquipement`, `ApplicationNonVerifiee`.
+///
+/// ```no_run
+/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresReprise<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// let _relue = nos_txn::application::confirmer_par_jeton(c, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn confirmer_par_jeton<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+) -> Result<ArbreDonnees, ErreurTxn> {
+    let cible = nos_devices::inventaire::Inventaire::cible_ssh(parametres.equipement)
+        .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+    let mut s = connecteur
+        .ouvrir(&cible, None)
+        .await
+        .map_err(|e| ErreurTxn::EchecEquipement {
+            equipement: parametres.equipement.id.clone(),
+            etape: "connexion".into(),
+            effet: EffetSurEquipement::Inchange,
+            source: Box::new(extraire_cause_connexion(e)),
+        })?;
+    s.confirmer_commit(Some(parametres.jeton))
+        .await
+        .map_err(|e| ErreurTxn::EchecEquipement {
+            equipement: parametres.equipement.id.clone(),
+            etape: "commit".into(),
+            effet: EffetSurEquipement::Incertain,
+            source: Box::new(e),
+        })?;
+    let octets = s
+        .lire_config(nos_data::arbre::IdDatastore::Running, None)
+        .await
+        .map_err(|e| ErreurTxn::EchecEquipement {
+            equipement: parametres.equipement.id.clone(),
+            etape: "relecture".into(),
+            effet: EffetSurEquipement::Modifie,
+            source: Box::new(e),
+        })?;
+    let arbre = if octets.is_empty() {
+        ArbreDonnees::nouveau(Arc::clone(parametres.schema))
+    } else {
+        nos_data::codec_xml::decoder_xml(
+            parametres.schema,
+            &octets,
+            &nos_data::codec_xml::OptionsDecodage::default(),
+        )
+        .map_err(ErreurTxn::Donnees)?
+    };
+    let _ = s.fermer().await;
+    Ok(arbre)
+}
+
+/// **Prolongation** par un nouveau processus : connexion, `lock`, nouveau commit confirmé avec
+/// `persist-id` et le délai (demande à M6), `unlock`, fermeture.
+///
+/// # Erreurs
+///
+/// `EchecEquipement`.
+///
+/// ```no_run
+/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresReprise<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// nos_txn::application::prolonger_par_jeton(c, p, std::time::Duration::from_secs(120)).await?;
+/// # Ok(()) }
+/// ```
+pub async fn prolonger_par_jeton<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+    delai: std::time::Duration,
+) -> Result<(), ErreurTxn> {
+    let cible = nos_devices::inventaire::Inventaire::cible_ssh(parametres.equipement)
+        .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+    let mut s = connecteur
+        .ouvrir(&cible, None)
+        .await
+        .map_err(|e| ErreurTxn::EchecEquipement {
+            equipement: parametres.equipement.id.clone(),
+            etape: "connexion".into(),
+            effet: EffetSurEquipement::Inchange,
+            source: Box::new(extraire_cause_connexion(e)),
+        })?;
+    s.commit_confirme_prolonge(delai, parametres.jeton, None)
+        .await
+        .map_err(|e| ErreurTxn::EchecEquipement {
+            equipement: parametres.equipement.id.clone(),
+            etape: "commit".into(),
+            effet: EffetSurEquipement::Incertain,
+            source: Box::new(e),
+        })?;
+    let _ = s.fermer().await;
+    Ok(())
+}
+
+fn empreinte_configuration_locale(
+    arbre: &ArbreDonnees,
+    mode: nos_data::defauts::ModeDefauts,
+) -> EmpreintePlan {
+    use sha2::Digest;
+    let normalise = if mode == nos_data::defauts::ModeDefauts::Explicite {
+        nos_data::defauts::forme_explicite(arbre)
+    } else {
+        nos_data::defauts::forme_reduite(arbre)
+    };
+    let xml = nos_data::codec_xml::encoder_xml(
+        &normalise,
+        &nos_data::codec_xml::OptionsEncodage::default(),
+    );
+    let mut h = sha2::Sha256::new();
+    h.update(b"nos-txn-cible-v1");
+    h.update(xml.as_bytes());
+    EmpreintePlan::depuis_octets(h.finalize().into())
 }
 
 #[cfg(test)]

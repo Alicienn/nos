@@ -987,6 +987,26 @@ pub enum SourceCopie {
     Config(NoeudXml),
 }
 
+/// Commit confirmé en attente dans un [`MagasinSimule`] (J2, WP203, `RFC6241-8.4.1`).
+///
+/// ```
+/// use std::time::Duration;
+/// use nos_testkit::sim_store::ConfirmationSimulee;
+///
+/// let c = ConfirmationSimulee { session: 1, persist: None, echeance: Duration::from_secs(600) };
+/// assert!(c.persist.is_none());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmationSimulee {
+    /// Session qui a lancé le commit confirmé.
+    pub session: u32,
+    /// Jeton `persist` (`None` : la confirmation doit venir de la même session, et la fin de cette
+    /// session fait revenir l'état d'avant, `RFC6241-8.4.1-MUST-4`).
+    pub persist: Option<String>,
+    /// Échéance sur l'horloge du simulateur (durée écoulée depuis son démarrage).
+    pub echeance: std::time::Duration,
+}
+
 /// Magasin de configuration du simulateur : `running`, `candidate` facultatif, verrous.
 ///
 /// Toutes les méthodes agissent au nom d'une session (identifiant `session`), pour les
@@ -1003,6 +1023,8 @@ pub struct MagasinSimule {
     candidate: Option<Arc<NoeudXml>>,
     verrou_running: Option<u32>,
     verrou_candidate: Option<u32>,
+    confirmation: Option<ConfirmationSimulee>,
+    avant_confirmation: Option<Arc<NoeudXml>>,
 }
 
 impl MagasinSimule {
@@ -1046,6 +1068,8 @@ impl MagasinSimule {
             running,
             verrou_running: None,
             verrou_candidate: None,
+            confirmation: None,
+            avant_confirmation: None,
         })
     }
 
@@ -1267,6 +1291,7 @@ impl MagasinSimule {
         };
         self.verifier_ecriture(Datastore::Running, session)?;
         self.verifier_ecriture(Datastore::Candidate, session)?;
+        self.valider_donnees(&candidate)?;
         self.running = candidate;
         Ok(())
     }
@@ -1486,6 +1511,49 @@ impl MagasinSimule {
             )),
             _ => Ok(()),
         }
+    }
+
+    fn valider_donnees(&self, donnees: &NoeudXml) -> Result<(), ErreurRpc> {
+        if donnees.nom != "data" {
+            return Err(erreur_protocole(
+                TagErreur::BadElement,
+                "la racine de configuration doit être <data>",
+            ));
+        }
+        fn parcourir(
+            schema: &SchemaLeger,
+            noeud: &NoeudXml,
+            chemin: &mut Vec<(Option<String>, String)>,
+        ) -> Result<(), ErreurRpc> {
+            chemin.push((noeud.espace_noms.clone(), noeud.nom.clone()));
+            let chemin_leger = CheminLeger {
+                segments: chemin.clone(),
+            };
+            if let Some(cles) = schema.cles_de(&chemin_leger) {
+                for cle in cles {
+                    if !noeud
+                        .enfants
+                        .iter()
+                        .any(|e| e.nom == *cle && e.texte.is_some())
+                    {
+                        return Err(erreur_protocole(
+                            TagErreur::MissingElement,
+                            &format!("clé « {cle} » absente de l'entrée <{}>", noeud.nom),
+                        ));
+                    }
+                }
+            }
+            for enfant in &noeud.enfants {
+                parcourir(schema, enfant, chemin)?;
+            }
+            chemin.pop();
+            Ok(())
+        }
+        let mut chemin = Vec::new();
+        for enfant in &donnees.enfants {
+            parcourir(&self.schema, enfant, &mut chemin)?;
+        }
+        Ok(())
     }
 }
 
@@ -2475,6 +2543,289 @@ impl Ecrivain {
     }
 }
 
+// ================================================================================================
+// Extensions J2 du magasin simulé (contrat WP203, corps de WP223) : `candidate` complet, commit
+// confirmé 1.1 (`persist`, `persist-id`, `cancel-commit`), `validate`, redémarrage. Les méthodes de
+// J1 ne changent pas (`valider_candidate` reste le `commit` simple de J0 ; WP223 lui ajoute le
+// contrôle de validité du schéma léger demandé par `commit_refuse_candidate_invalide_running_intact`
+// sans changer son résultat pour une `candidate` valide).
+// ================================================================================================
+impl MagasinSimule {
+    /// `<validate><source><candidate/></source></validate>` : contrôle `candidate` contre le schéma
+    /// léger (clés de liste présentes, racine `<data>`…) sans rien modifier.
+    ///
+    /// # Erreurs
+    ///
+    /// `operation-failed` ou `missing-element` (type `application`) si `candidate` est invalide ;
+    /// `operation-not-supported` sans `candidate`.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.valider_contenu_candidate().is_ok());
+    /// ```
+    pub fn valider_contenu_candidate(&self) -> Result<(), ErreurRpc> {
+        let candidate = self.candidate.as_ref().ok_or_else(ds_absent)?;
+        self.valider_donnees(candidate)
+    }
+
+    /// `<commit><confirmed/>[<confirm-timeout>][<persist>]</commit>` : comme `valider_candidate`, et
+    /// garde l'état d'**avant** pour le retour. `maintenant` : horloge du simulateur. Un commit confirmé
+    /// déjà en attente est **prolongé** (le délai repart, l'état de retour reste le plus ancien :
+    /// `RFC6241-8.4.1`, tous les changements des deux commits sont défaits à l'expiration). `delai` :
+    /// 600 s par défaut à l'appelant.
+    ///
+    /// # Erreurs
+    ///
+    /// Celles de `valider_candidate` (`in-use`, validité) ; `invalid-value` si un `persist` est donné
+    /// alors qu'une confirmation sans `persist` est en attente d'une autre session.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.commit_confirme(1, Duration::from_secs(60), Some("jeton"), None, Duration::ZERO).is_ok());
+    /// ```
+    pub fn commit_confirme(
+        &mut self,
+        session: u32,
+        delai: std::time::Duration,
+        persist: Option<&str>,
+        persist_id: Option<&str>,
+        maintenant: std::time::Duration,
+    ) -> Result<(), ErreurRpc> {
+        let premiere_confirmation = self.confirmation.is_none();
+        if let Some(attente) = &self.confirmation {
+            match (&attente.persist, persist_id) {
+                (Some(ancien), Some(recu)) if ancien == recu => {}
+                (Some(_), _) => {
+                    return Err(erreur_protocole(
+                        TagErreur::InvalidValue,
+                        "persist-id absent ou incorrect pour prolonger la confirmation",
+                    ));
+                }
+                (None, None) if attente.session == session => {}
+                (None, None) => {
+                    return Err(erreur_protocole(
+                        TagErreur::OperationFailed,
+                        "une confirmation sans persist doit rester sur la session d'origine",
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(erreur_protocole(
+                        TagErreur::InvalidValue,
+                        "persist-id fourni sans persist en attente",
+                    ));
+                }
+            }
+        } else if persist_id.is_some() {
+            return Err(erreur_protocole(
+                TagErreur::InvalidValue,
+                "persist-id fourni sans confirmation en attente",
+            ));
+        }
+        let avant = self
+            .avant_confirmation
+            .clone()
+            .or_else(|| premiere_confirmation.then(|| Arc::clone(&self.running)));
+        if let Err(erreur) = self.valider_candidate(session) {
+            if premiere_confirmation {
+                self.avant_confirmation = None;
+            }
+            return Err(erreur);
+        }
+        self.avant_confirmation = avant;
+        let jeton = persist
+            .map(str::to_string)
+            .or_else(|| self.confirmation.as_ref().and_then(|c| c.persist.clone()));
+        self.confirmation = Some(ConfirmationSimulee {
+            session,
+            persist: jeton,
+            echeance: maintenant.saturating_add(delai),
+        });
+        Ok(())
+    }
+
+    /// `<commit/>` (`persist_id` `None`) ou `<commit><persist-id>…</persist-id></commit>` : **confirme**
+    /// le commit confirmé en attente. Sans `persist` au lancement : même session exigée
+    /// (`RFC6241-8.4.1-MUST-2`). Sans commit en attente : un `commit` simple (compatibilité J0).
+    ///
+    /// # Erreurs
+    ///
+    /// `invalid-value` (mauvais `persist-id`, la confirmation en attente reste) ; `operation-failed` (autre
+    /// session sans `persist`).
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.confirmer(1, Some("jeton"), Duration::ZERO).is_err());
+    /// ```
+    pub fn confirmer(
+        &mut self,
+        session: u32,
+        persist_id: Option<&str>,
+        _maintenant: std::time::Duration,
+    ) -> Result<(), ErreurRpc> {
+        if let Some(attente) = self.confirmation.clone() {
+            self.verifier_identite_confirmation(&attente, session, persist_id)?;
+            self.confirmation = None;
+            self.avant_confirmation = None;
+            Ok(())
+        } else {
+            if persist_id.is_some() {
+                return Err(erreur_protocole(
+                    TagErreur::InvalidValue,
+                    "persist-id fourni sans confirmation en attente",
+                ));
+            }
+            self.valider_candidate(session)
+        }
+    }
+
+    /// `<cancel-commit/>` ou `<cancel-commit><persist-id>…</persist-id></cancel-commit>` : retour
+    /// **immédiat** à l'état d'avant le commit confirmé (`RFC6241-8.4.4.1`).
+    ///
+    /// # Erreurs
+    ///
+    /// `invalid-value` (mauvais `persist-id`, ou aucun commit confirmé en attente) ; sans `persist-id`
+    /// depuis une autre session que celle du lancement : `operation-failed`.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.annuler_commit(1, None).is_err());
+    /// ```
+    pub fn annuler_commit(
+        &mut self,
+        session: u32,
+        persist_id: Option<&str>,
+    ) -> Result<(), ErreurRpc> {
+        let attente = self.confirmation.clone().ok_or_else(|| {
+            erreur_protocole(
+                TagErreur::InvalidValue,
+                "aucun commit confirmé n'est en attente",
+            )
+        })?;
+        self.verifier_identite_confirmation(&attente, session, persist_id)?;
+        self.restaurer_confirmation();
+        Ok(())
+    }
+
+    /// À appeler quand l'horloge avance : si l'échéance du commit confirmé est atteinte
+    /// (`echeance <= maintenant`) et que le minuteur n'est pas ignoré, restaure l'état d'avant et rend
+    /// `true`.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(!m.verifier_expiration(Duration::from_secs(1), false));
+    /// ```
+    pub fn verifier_expiration(
+        &mut self,
+        maintenant: std::time::Duration,
+        ignorer_minuteur: bool,
+    ) -> bool {
+        if !ignorer_minuteur
+            && self
+                .confirmation
+                .as_ref()
+                .is_some_and(|c| c.echeance <= maintenant)
+        {
+            self.restaurer_confirmation();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Le commit confirmé en attente, s'il y en a un.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.confirmation_en_attente().is_none());
+    /// ```
+    pub fn confirmation_en_attente(&self) -> Option<&ConfirmationSimulee> {
+        self.confirmation.as_ref()
+    }
+
+    /// Fin d'une session **avec** retour : `liberer_session` de J1 (verrous, `candidate`) **plus** le
+    /// retour à l'état d'avant si la session avait lancé un commit confirmé **sans** `persist`
+    /// (`RFC6241-8.4.1-MUST-4`, `kill-session` compris, `RFC6241-7.9-MUST-1`). Avec `persist` : rien.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// m.terminer_session(1);
+    /// ```
+    pub fn terminer_session(&mut self, session: u32) {
+        if self
+            .confirmation
+            .as_ref()
+            .is_some_and(|c| c.session == session && c.persist.is_none())
+        {
+            self.restaurer_confirmation();
+        }
+        self.liberer_session(session);
+    }
+
+    /// Redémarrage de l'équipement (`RFC6241-8.4.1-MUST-5`) : oublie **tous** les verrous, rend
+    /// `candidate` égale à `running` et restaure `running` à l'état d'avant le commit confirmé en
+    /// attente (avec ou sans `persist`), puis oublie la confirmation.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// m.redemarrer();
+    /// ```
+    pub fn redemarrer(&mut self) {
+        if self.confirmation.is_some() {
+            self.restaurer_confirmation();
+        }
+        self.verrou_running = None;
+        self.verrou_candidate = None;
+        if let Some(candidate) = &mut self.candidate {
+            *candidate = Arc::clone(&self.running);
+        }
+    }
+
+    fn verifier_identite_confirmation(
+        &self,
+        attente: &ConfirmationSimulee,
+        session: u32,
+        jeton: Option<&str>,
+    ) -> Result<(), ErreurRpc> {
+        match (&attente.persist, jeton) {
+            (Some(attendu), Some(recu)) if attendu == recu => Ok(()),
+            (Some(_), _) => Err(erreur_protocole(
+                TagErreur::InvalidValue,
+                "persist-id absent ou incorrect",
+            )),
+            (None, None) if attente.session == session => Ok(()),
+            (None, None) => Err(erreur_protocole(
+                TagErreur::OperationFailed,
+                "la confirmation doit venir de la session d'origine",
+            )),
+            (None, Some(_)) => Err(erreur_protocole(
+                TagErreur::InvalidValue,
+                "persist-id fourni sans persist",
+            )),
+        }
+    }
+
+    fn restaurer_confirmation(&mut self) {
+        if let Some(avant) = self.avant_confirmation.take() {
+            self.running = avant;
+        }
+        self.confirmation = None;
+        if let Some(candidate) = &mut self.candidate {
+            *candidate = Arc::clone(&self.running);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3203,5 +3554,47 @@ mod tests {
         appliquer(&mut m, "<x/>", OptionErreur::StopOnError).unwrap();
         assert!(!Arc::ptr_eq(&m.running, &partagee));
         assert!(!Arc::ptr_eq(m.candidate.as_ref().unwrap(), &m.running));
+    }
+
+    // exigence: RFC6241-8.4.1-MUST-1
+    #[test]
+    fn confirmation_conserve_ancienne_config_et_expire() {
+        let schema = SchemaLeger::depuis_yaml(&format!(
+            "listes:\n  - chemin: /{{{NS}}}top/{{{NS}}}item\n    cles: [name]\n"
+        ))
+        .unwrap();
+        let mut m = MagasinSimule::nouveau(
+            schema,
+            Some(Arc::new(donnees(&format!(
+                "<top xmlns=\"{NS}\"><item><name>a</name></item></top>"
+            )))),
+            true,
+        )
+        .unwrap();
+        let candidate = donnees(&format!(
+            "<top xmlns=\"{NS}\"><item><name>b</name></item></top>"
+        ));
+        assert!(m.remplacer_donnees(Datastore::Candidate, candidate));
+        assert!(
+            m.commit_confirme(
+                9,
+                std::time::Duration::from_secs(5),
+                Some("jeton"),
+                None,
+                std::time::Duration::ZERO
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            m.confirmation_en_attente().map(|c| c.echeance),
+            Some(std::time::Duration::from_secs(5))
+        );
+        assert!(m.verifier_expiration(std::time::Duration::from_secs(5), false));
+        assert_eq!(
+            m.instantane(Datastore::Running),
+            donnees(&format!(
+                "<top xmlns=\"{NS}\"><item><name>a</name></item></top>"
+            ))
+        );
     }
 }

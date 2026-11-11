@@ -36,7 +36,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::sim_comportements::{Alea, Comportements, Effet, EtatPannes, Latence, Particularites};
+use crate::sim_comportements::{
+    Alea, Comportements, Effet, EtapeOperation, EtatPannes, Latence, Particularites,
+};
 use crate::sim_store::{
     AttributXml, Datastore, ErreurRpc, FiltreSousArbre, MagasinSimule, NS_NETCONF_BASE, NoeudXml,
     OperationDefaut, OptionErreur, SchemaLeger, Severite, SourceCopie, TagErreur, TypeErreur,
@@ -500,6 +502,32 @@ pub enum CleHote {
     Partagee(Arc<CleHotePartagee>),
 }
 
+/// Version du commit confirmé annoncée et gérée par le simulateur (J2, WP203).
+///
+/// | Valeur | Capacité annoncée | `<confirmed/>`, `<confirm-timeout>` | `<persist>`, `<persist-id>`, `<cancel-commit>` |
+/// |---|---|---|---|
+/// | `Aucune` | aucune (J0) | refusés (`operation-not-supported`) | refusés |
+/// | `V1_0` | `urn:ietf:params:netconf:capability:confirmed-commit:1.0` | acceptés (confirmation sur la **même** session, retour à la fin de session) | **refusés** (`operation-not-supported`) |
+/// | `V1_1` | `urn:ietf:params:netconf:capability:confirmed-commit:1.1` | acceptés | acceptés |
+///
+/// Sert à tester le repli `1.0` de M4 (`ModeProtection::CandidateConfirme { avec_persist: false }`).
+///
+/// ```
+/// use nos_testkit::sim_netconf::VersionCommitConfirme;
+///
+/// assert_ne!(VersionCommitConfirme::V1_0, VersionCommitConfirme::V1_1);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VersionCommitConfirme {
+    /// Pas de commit confirmé (comportement de J0, défaut de `ConfigSimulateur::nouvelle`).
+    #[default]
+    Aucune,
+    /// `:confirmed-commit:1.0` seul.
+    V1_0,
+    /// `:confirmed-commit:1.1` (défaut de `ConfigSimulateur::nouvelle_j2`).
+    V1_1,
+}
+
 /// Configuration d'un simulateur NETCONF.
 ///
 /// Pas de `PartialEq` : la clé d'hôte partagée est opaque.
@@ -536,6 +564,21 @@ pub struct ConfigSimulateur {
     pub taille_max_message: usize,
     /// Modules YANG servis par `<get-schema>` et la YANG library.
     pub modules: Vec<ModuleYang>,
+    /// **J2 (WP203)** : annonce et gère `:confirmed-commit:1.1` (`<confirmed/>`, `<confirm-timeout>`,
+    /// `<persist>`, `<persist-id>`, `<cancel-commit>`). Défaut `false` (J0/J1 inchangés) ;
+    /// `ConfigSimulateur::nouvelle_j2` le met à `true`.
+    pub avec_confirmed_commit: bool,
+    /// **J2 (WP203)** : version du commit confirmé (`avec_commit_confirme`). Reste cohérente avec
+    /// `avec_confirmed_commit` : `Aucune` ⇔ `false`. Défaut `Aucune` ; `nouvelle_j2` : `V1_1`.
+    pub version_commit_confirme: VersionCommitConfirme,
+    /// **J2 (WP203)** : annonce et gère `:validate:1.1`. Défaut `false`.
+    pub avec_validate: bool,
+    /// **J2 (WP203)** : horloge **manuelle** : les minuteurs de commit confirmé ne bougent que par
+    /// `PoigneeSimulateur::avancer`. Défaut `false` (temps réel).
+    pub horloge_manuelle: bool,
+    /// **J2 (WP203)** : le minuteur d'un commit confirmé ne revient jamais (équipement qui ne se
+    /// remet pas en arrière seul). Défaut `false`.
+    pub ignorer_minuteur: bool,
 }
 
 impl ConfigSimulateur {
@@ -572,7 +615,53 @@ impl ConfigSimulateur {
             delai_hello: Duration::from_secs(30),
             taille_max_message: 64 * 1024 * 1024,
             modules: Vec::new(),
+            avec_confirmed_commit: false,
+            version_commit_confirme: VersionCommitConfirme::Aucune,
+            avec_validate: false,
+            horloge_manuelle: false,
+            ignorer_minuteur: false,
         }
+    }
+
+    /// Configuration **J2** : comme [`ConfigSimulateur::nouvelle`] avec `:confirmed-commit:1.1` et
+    /// `:validate:1.1` annoncés et gérés (`candidate_annoncee` de WP223T). Le `<hello>` contient alors
+    /// `urn:ietf:params:netconf:capability:confirmed-commit:1.1` et
+    /// `urn:ietf:params:netconf:capability:validate:1.1`.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur};
+    /// let c = ConfigSimulateur::nouvelle_j2(
+    ///     "sim-00001",
+    ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
+    /// );
+    /// assert!(c.avec_confirmed_commit && c.avec_validate);
+    /// ```
+    pub fn nouvelle_j2(nom: &str, authentification: Authentification) -> ConfigSimulateur {
+        let mut config = ConfigSimulateur::nouvelle(nom, authentification);
+        config.avec_confirmed_commit = true;
+        config.version_commit_confirme = VersionCommitConfirme::V1_1;
+        config.avec_validate = true;
+        config
+    }
+
+    /// **J2 (WP203)** : règle la version du commit confirmé (voir [`VersionCommitConfirme`]) ; met aussi
+    /// `avec_confirmed_commit` (`version != Aucune`). `V1_0` : le `<hello>` annonce
+    /// `:confirmed-commit:1.0` **seulement**, et `<persist>`, `<persist-id>` et `<cancel-commit>` sont
+    /// refusés. Ne change ni `nouvelle` ni `nouvelle_j2`.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, VersionCommitConfirme};
+    /// let c = ConfigSimulateur::nouvelle_j2(
+    ///     "sim-00001",
+    ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
+    /// )
+    /// .avec_commit_confirme(VersionCommitConfirme::V1_0);
+    /// assert_eq!(c.version_commit_confirme, VersionCommitConfirme::V1_0);
+    /// ```
+    pub fn avec_commit_confirme(mut self, version: VersionCommitConfirme) -> ConfigSimulateur {
+        self.version_commit_confirme = version;
+        self.avec_confirmed_commit = version != VersionCommitConfirme::Aucune;
+        self
     }
 }
 
@@ -613,6 +702,12 @@ pub struct ProcesseurNetconf {
     modules: Vec<ModuleYang>,
     prefixe_reponse: Option<String>,
     attributs_reponse: Vec<(String, String)>,
+    version_commit_confirme: VersionCommitConfirme,
+    avec_validate: bool,
+    ignorer_minuteur: bool,
+    horloge_manuelle: bool,
+    horloge: Mutex<Duration>,
+    debut: Instant,
     /// Version de base négociée de chaque session (RFC 6242 §4.1) : elle décide de la
     /// réponse à un message illisible (RFC 6241 annexe A, `malformed-message`).
     versions_sessions: Mutex<HashMap<u32, VersionBase>>,
@@ -666,6 +761,12 @@ impl ProcesseurNetconf {
                 .clone()
                 .filter(|p| !p.is_empty()),
             attributs_reponse: particularites.attributs_reponse.clone(),
+            version_commit_confirme: config.version_commit_confirme,
+            avec_validate: config.avec_validate,
+            ignorer_minuteur: config.ignorer_minuteur,
+            horloge_manuelle: config.horloge_manuelle,
+            horloge: Mutex::new(Duration::ZERO),
+            debut: Instant::now(),
             versions_sessions: Mutex::new(HashMap::new()),
         }
     }
@@ -756,6 +857,9 @@ impl ProcesseurNetconf {
     /// # }
     /// ```
     pub fn traiter(&self, session_id: u32, message: &str) -> ReponseProcesseur {
+        if !self.horloge_manuelle {
+            verrou(&self.magasin).verifier_expiration(self.maintenant(), self.ignorer_minuteur);
+        }
         let racine = match NoeudXml::analyser(message) {
             Ok(racine) if est_rpc(&racine) => racine,
             _ => return self.message_illisible(session_id),
@@ -794,7 +898,7 @@ impl ProcesseurNetconf {
     /// Oublie une session terminée.
     pub(crate) fn oublier_session(&self, session_id: u32) {
         verrou(&self.versions_sessions).remove(&session_id);
-        verrou(&self.magasin).liberer_session(session_id);
+        verrou(&self.magasin).terminer_session(session_id);
     }
 
     /// Capacités annoncées dans le `<hello>` du serveur, dans l'ordre du contrat.
@@ -806,6 +910,14 @@ impl ProcesseurNetconf {
             .collect();
         if verrou(&self.magasin).possede_candidate() {
             capacites.push(CAP_CANDIDATE.to_string());
+        }
+        match self.version_commit_confirme {
+            VersionCommitConfirme::Aucune => {}
+            VersionCommitConfirme::V1_0 => capacites.push(CAP_CONFIRMED_10.to_string()),
+            VersionCommitConfirme::V1_1 => capacites.push(CAP_CONFIRMED_11.to_string()),
+        }
+        if self.avec_validate {
+            capacites.push(CAP_VALIDATE_11.to_string());
         }
         if self.running_modifiable {
             capacites.push(CAP_WRITABLE_RUNNING.to_string());
@@ -887,7 +999,7 @@ impl ProcesseurNetconf {
                 Err(e) => Sortie::erreur(e),
             },
             "close-session" => {
-                verrou(&self.magasin).liberer_session(session);
+                verrou(&self.magasin).terminer_session(session);
                 Sortie {
                     fermer: true,
                     ..Sortie::ok()
@@ -895,6 +1007,8 @@ impl ProcesseurNetconf {
             }
             "kill-session" => self.kill_session(session, operation),
             "commit" => self.commit(session, operation),
+            "cancel-commit" => self.cancel_commit(session, operation),
+            "validate" => self.validate(operation),
             "discard-changes" => self.discard_changes(session),
             "get-schema" => self.get_schema(operation),
             autre => Sortie::erreur(erreur_protocole(
@@ -1030,7 +1144,7 @@ impl ProcesseurNetconf {
                 "une session ne se tue pas elle-même (utiliser <close-session>)",
             ));
         }
-        verrou(&self.magasin).liberer_session(cible);
+        verrou(&self.magasin).terminer_session(cible);
         Sortie {
             tuer: Some(cible),
             ..Sortie::ok()
@@ -1038,16 +1152,111 @@ impl ProcesseurNetconf {
     }
 
     fn commit(&self, session: u32, operation: &NoeudXml) -> Sortie {
-        if ["confirmed", "persist", "persist-id", "confirm-timeout"]
-            .iter()
-            .any(|n| enfant_nomme(operation, n).is_some())
-        {
+        let confirmed = enfant_nomme(operation, "confirmed").is_some();
+        let persist = texte_enfant(operation, "persist");
+        let persist_id = texte_enfant(operation, "persist-id");
+        let timeout = match texte_enfant(operation, "confirm-timeout") {
+            None => Duration::from_secs(600),
+            Some(v) => match v.parse::<u64>() {
+                Ok(n) if n > 0 => Duration::from_secs(n),
+                _ => return Sortie::erreur(valeur_invalide("confirm-timeout", v)),
+            },
+        };
+        let extended = confirmed
+            || persist.is_some()
+            || persist_id.is_some()
+            || enfant_nomme(operation, "confirm-timeout").is_some();
+        if extended && self.version_commit_confirme == VersionCommitConfirme::Aucune {
             return Sortie::erreur(erreur_protocole(
                 TagErreur::OperationNotSupported,
                 ":confirmed-commit n'est pas annoncé",
             ));
         }
-        Sortie::depuis(verrou(&self.magasin).valider_candidate(session))
+        if !confirmed && (persist.is_some() || enfant_nomme(operation, "confirm-timeout").is_some())
+        {
+            return Sortie::erreur(valeur_invalide(
+                "commit",
+                "persist et confirm-timeout exigent <confirmed/>",
+            ));
+        }
+        if self.version_commit_confirme != VersionCommitConfirme::V1_1
+            && (persist.is_some() || persist_id.is_some())
+        {
+            return Sortie::erreur(erreur_protocole(
+                TagErreur::OperationNotSupported,
+                "persist nécessite :confirmed-commit:1.1",
+            ));
+        }
+        let mut magasin = verrou(&self.magasin);
+        if confirmed {
+            Sortie::depuis(magasin.commit_confirme(
+                session,
+                timeout,
+                persist,
+                persist_id,
+                self.maintenant(),
+            ))
+        } else {
+            Sortie::depuis(magasin.confirmer(session, persist_id, self.maintenant()))
+        }
+    }
+
+    fn cancel_commit(&self, session: u32, operation: &NoeudXml) -> Sortie {
+        if self.version_commit_confirme != VersionCommitConfirme::V1_1 {
+            return Sortie::erreur(erreur_protocole(
+                TagErreur::OperationNotSupported,
+                "<cancel-commit> exige :confirmed-commit:1.1",
+            ));
+        }
+        Sortie::depuis(
+            verrou(&self.magasin).annuler_commit(session, texte_enfant(operation, "persist-id")),
+        )
+    }
+
+    fn validate(&self, operation: &NoeudXml) -> Sortie {
+        if !self.avec_validate {
+            return Sortie::erreur(erreur_protocole(
+                TagErreur::OperationNotSupported,
+                ":validate n'est pas annoncé",
+            ));
+        }
+        if enfant_nomme(operation, "source")
+            .and_then(|s| s.enfants.first())
+            .is_none_or(|d| d.nom != "candidate")
+        {
+            return Sortie::erreur(erreur_protocole(
+                TagErreur::BadElement,
+                "<validate> exige <source><candidate/></source>",
+            ));
+        }
+        Sortie::depuis(verrou(&self.magasin).valider_contenu_candidate())
+    }
+
+    fn maintenant(&self) -> Duration {
+        if self.horloge_manuelle {
+            *verrou(&self.horloge)
+        } else {
+            self.debut.elapsed()
+        }
+    }
+
+    fn avancer(&self, duree: Duration) {
+        if self.horloge_manuelle {
+            let mut horloge = verrou(&self.horloge);
+            *horloge = horloge.saturating_add(duree);
+            verrou(&self.magasin).verifier_expiration(*horloge, self.ignorer_minuteur);
+        }
+    }
+
+    fn redemarrer(&self) {
+        verrou(&self.magasin).redemarrer();
+        verrou(&self.versions_sessions).clear();
+    }
+
+    fn verifier_minuteur(&self) {
+        if !self.horloge_manuelle {
+            verrou(&self.magasin).verifier_expiration(self.maintenant(), self.ignorer_minuteur);
+        }
     }
 
     fn discard_changes(&self, session: u32) -> Sortie {
@@ -1196,6 +1405,9 @@ impl ProcesseurNetconf {
 const NS_MONITORING: &str = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
 const NS_YANG_LIBRARY: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-library";
 const CAP_CANDIDATE: &str = "urn:ietf:params:netconf:capability:candidate:1.0";
+const CAP_CONFIRMED_10: &str = "urn:ietf:params:netconf:capability:confirmed-commit:1.0";
+const CAP_CONFIRMED_11: &str = "urn:ietf:params:netconf:capability:confirmed-commit:1.1";
+const CAP_VALIDATE_11: &str = "urn:ietf:params:netconf:capability:validate:1.1";
 const CAP_WRITABLE_RUNNING: &str = "urn:ietf:params:netconf:capability:writable-running:1.0";
 const CAP_ROLLBACK_ON_ERROR: &str = "urn:ietf:params:netconf:capability:rollback-on-error:1.0";
 
@@ -1529,6 +1741,49 @@ impl PoigneeSimulateur {
         verrou(&self.ctx.journal).clone()
     }
 
+    /// **J2 (WP203)** : fait avancer l'horloge **manuelle** (`horloge_manuelle`) de `duree` : les commits
+    /// confirmés dont l'échéance est atteinte reviennent à l'état d'avant. Ne fait avancer rien d'autre
+    /// (ni latences, ni délais des pannes). Sans effet en temps réel.
+    ///
+    /// ```no_run
+    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
+    /// sim.avancer(std::time::Duration::from_secs(601));
+    /// # }
+    /// ```
+    pub fn avancer(&self, duree: Duration) {
+        self.ctx.processeur.avancer(duree);
+    }
+
+    /// **J2 (WP203)** : redémarre l'équipement simulé (`MagasinSimule::redemarrer`) : oublie verrous et
+    /// commit en attente, restaure l'état d'avant un commit confirmé (`RFC6241-8.4.1-MUST-5`) et ferme les
+    /// sessions ouvertes.
+    ///
+    /// ```no_run
+    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
+    /// sim.redemarrer();
+    /// # }
+    /// ```
+    pub fn redemarrer(&self) {
+        self.ctx.processeur.redemarrer();
+        let sessions = verrou(&self.ctx.sessions);
+        for signal in sessions.values() {
+            signal.notify_one();
+        }
+    }
+
+    /// **J2 (WP203)** : le commit confirmé en attente, s'il y en a un.
+    ///
+    /// ```no_run
+    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
+    /// assert!(sim.confirmation_en_attente().is_none());
+    /// # }
+    /// ```
+    pub fn confirmation_en_attente(&self) -> Option<crate::sim_store::ConfirmationSimulee> {
+        verrou(&self.ctx.processeur.magasin)
+            .confirmation_en_attente()
+            .cloned()
+    }
+
     /// Efface le journal.
     ///
     /// ```no_run
@@ -1847,9 +2102,11 @@ async fn boucle_acceptation(
     mut arret: watch::Receiver<bool>,
 ) {
     let mut connexions: JoinSet<()> = JoinSet::new();
+    let mut minuterie = tokio::time::interval(Duration::from_millis(10));
     loop {
         tokio::select! {
             _ = arret.changed() => break,
+            _ = minuterie.tick() => ctx.processeur.verifier_minuteur(),
             accepte = ecouteur.accept() => {
                 let Ok((socket, _)) = accepte else {
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2277,16 +2534,73 @@ async fn traiter_rpc(
         }
         Some(Effet::RefuserConnexion) | None => {}
     }
-    let reponse = match imposee {
+    let operation = nom_operation(&xml);
+    let effet_recu = ctx
+        .pannes
+        .as_ref()
+        .and_then(|p| verrou(p).sur_etape(&operation, EtapeOperation::Recu));
+    match effet_recu {
+        Some(Effet::Muet) => return Suite::Continuer,
+        Some(Effet::CouperConnexion) => return Suite::Couper,
+        Some(Effet::Delai(duree)) => {
+            if !liaison.attendre(duree).await {
+                return Suite::Terminer;
+            }
+        }
+        Some(Effet::ErreurRpc { tag, message }) => imposee = Some(erreur_protocole(tag, &message)),
+        Some(Effet::FermerApresReponse) => fermer_apres = true,
+        Some(Effet::RefuserConnexion) | None => {}
+    }
+    let mut reponse = match imposee {
         Some(erreur) => ctx.processeur.reponse_erreur(&xml, erreur),
         None => ctx.processeur.traiter(id, &xml),
     };
+    let etape = ctx
+        .pannes
+        .as_ref()
+        .and_then(|p| verrou(p).sur_etape(&operation, EtapeOperation::Applique));
+    match etape {
+        Some(Effet::Muet) => return Suite::Continuer,
+        Some(Effet::CouperConnexion) => return Suite::Couper,
+        Some(Effet::Delai(duree)) => {
+            if !liaison.attendre(duree).await {
+                return Suite::Terminer;
+            }
+        }
+        Some(Effet::ErreurRpc { tag, message }) => {
+            reponse = ctx
+                .processeur
+                .reponse_erreur(&xml, erreur_protocole(tag, &message))
+        }
+        Some(Effet::FermerApresReponse) => fermer_apres = true,
+        Some(Effet::RefuserConnexion) | None => {}
+    }
     if let (Some(latence), Some(alea)) = (&ctx.latence, &ctx.alea) {
         let taille = reponse.xml.as_ref().map_or(0, String::len);
         let duree = latence.calculer(taille, &mut verrou(alea));
         if !duree.is_zero() && !liaison.attendre(duree).await {
             return Suite::Terminer;
         }
+    }
+    let etape = ctx
+        .pannes
+        .as_ref()
+        .and_then(|p| verrou(p).sur_etape(&operation, EtapeOperation::AvantReponse));
+    match etape {
+        Some(Effet::Muet) => return Suite::Continuer,
+        Some(Effet::CouperConnexion) => return Suite::Couper,
+        Some(Effet::Delai(duree)) => {
+            if !liaison.attendre(duree).await {
+                return Suite::Terminer;
+            }
+        }
+        Some(Effet::ErreurRpc { tag, message }) => {
+            reponse = ctx
+                .processeur
+                .reponse_erreur(&xml, erreur_protocole(tag, &message))
+        }
+        Some(Effet::FermerApresReponse) => fermer_apres = true,
+        Some(Effet::RefuserConnexion) | None => {}
     }
     if let Some(texte) = &reponse.xml
         && !ctx.envoyer(liaison.canal, id, version, texte).await
@@ -3565,5 +3879,20 @@ mod tests {
         );
         assert!(attendre_sessions(&sim, 0, Duration::from_secs(5)).await);
         sim.arreter().await;
+    }
+
+    // exigence: RFC6241-8.4.1-MUST-1
+    #[test]
+    fn configuration_j2_annonce_confirmed_commit_11_et_validate() {
+        let c = ConfigSimulateur::nouvelle_j2(
+            "t",
+            Authentification::MotDePasse {
+                utilisateur: "u".into(),
+                mot_de_passe: "m".into(),
+            },
+        );
+        let capacites = processeur(&c).capacites_annoncees();
+        assert!(capacites.contains(&CAP_CONFIRMED_11.to_string()));
+        assert!(capacites.contains(&CAP_VALIDATE_11.to_string()));
     }
 }
