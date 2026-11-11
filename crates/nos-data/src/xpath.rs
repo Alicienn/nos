@@ -1787,6 +1787,12 @@ fn compare_xpath(
     op: &str,
     c: &ContexteXPath<'_>,
 ) -> Result<bool, ErreurXPath> {
+    if (op == "=" || op == "!=")
+        && (matches!(a, ValeurXPath::Booleen(_)) || matches!(b, ValeurXPath::Booleen(_)))
+    {
+        let equal = a.en_booleen() == b.en_booleen();
+        return Ok(if op == "=" { equal } else { !equal });
+    }
     let cmp = |x: f64, y: f64| match op {
         "=" => x == y,
         "!=" => x != y,
