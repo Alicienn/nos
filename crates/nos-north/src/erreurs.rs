@@ -26,7 +26,7 @@
 //! `Connexion`, `ProfilIncompatible`, `Donnees` → 3 ; `Modeles` → 8 ; `Stockage`,
 //! `StockageInventaire`, `FicheCorrompue` → 6.
 //!
-//! `ErreurTxn` (17 variantes de J1, WP106 §6, plus 13 de J2, WP203 §9) : voir [`code_sortie_transaction`].
+//! `ErreurTxn` (17 variantes de J1, WP106 §6, plus 14 de J2, WP203 §9) : voir [`code_sortie_transaction`].
 //!
 //! # Aucun secret
 //!
@@ -150,11 +150,11 @@ impl ErreurNord {
 }
 
 /// Code de sortie d'une [`ErreurTxn`] : la table complète des 30 variantes (17 de J1, §6 de la
-/// proposition WP106, et 13 de J2, §9 de WP203). `match` exhaustif.
+/// proposition WP106, et 14 de J2, §9 de WP203). `match` exhaustif.
 ///
 /// | Variante | Code | Sens |
 /// |---|---|---|
-/// | `ValidationRefusee`, `Donnees` | 7 | validation refusée, rien d'envoyé |
+/// | `ValidationRefusee`, `Donnees`, **J2** `ValidationRefuseeEquipement` | 7 | validation refusée, rien d'envoyé |
 /// | `EmpreinteDifferente`, `PlanPerime`, `TransactionInachevee` | 5 | recalculer le plan (après `sync-from` pour la dernière) |
 /// | `VerificationEchouee`, `ApplicationNonVerifiee` | 4 | l'équipement a été modifié |
 /// | `HorsSynchro` | 1 | écart détecté, rien envoyé |
@@ -189,7 +189,9 @@ impl ErreurNord {
 /// ```
 pub fn code_sortie_transaction(erreur: &ErreurTxn) -> CodeSortie {
     match erreur {
-        ErreurTxn::ValidationRefusee(_) | ErreurTxn::Donnees(_) => CodeSortie::ValidationRefusee,
+        ErreurTxn::ValidationRefusee(_)
+        | ErreurTxn::ValidationRefuseeEquipement { .. }
+        | ErreurTxn::Donnees(_) => CodeSortie::ValidationRefusee,
         ErreurTxn::EmpreinteDifferente { .. }
         | ErreurTxn::PlanPerime { .. }
         | ErreurTxn::TransactionInachevee { .. } => CodeSortie::PlanPerime,
