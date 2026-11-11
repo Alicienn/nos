@@ -1359,8 +1359,7 @@ impl Transaction {
         options: &OptionsTransaction,
     ) -> Result<RapportTransaction, ErreurTxn> {
         use crate::application::{
-            EquipementPret, ParametresEquipement, annuler_equipement, confirmer_equipement,
-            preparer_equipement,
+            EquipementPret, ParametresEquipement, confirmer_equipement, preparer_equipement,
         };
         use nos_data::diff::diff;
         use nos_store::moteur::{ChangementEquipement, NouveauCommit};
@@ -1815,11 +1814,30 @@ impl Transaction {
                     for (_, _, _, _, _, _, pret) in prepares {
                         let _ = pret.session.fermer().await;
                     }
+                    for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
+                        let _ = ctx.magasin.valider_commit(NouveauCommit {
+                            auteur: options.auteur.clone(),
+                            message: message_echec_equipement(
+                                plan.id,
+                                &pe.plan.equipement,
+                                EffetSurEquipement::Modifie,
+                            ),
+                            horodatage: ctx.horloge.maintenant(),
+                            changements: Vec::new(),
+                        });
+                    }
                     garde_interruption.active = false;
                     return Err(cause);
                 }
-                let mut echoues = Vec::new();
-                for (pe, eq, cible, copie, schema, reglages, mut pret) in prepares {
+                let mut echoues = BTreeSet::new();
+                for (pe, eq, cible, mut copie, schema, reglages, mut pret) in prepares {
+                    if let Some(courante) = ctx
+                        .magasin
+                        .lire_config(&pe.plan.equipement, &schema)
+                        .map_err(ErreurTxn::Stockage)?
+                    {
+                        copie = courante;
+                    }
                     let params = ParametresEquipement {
                         equipement: &eq,
                         cible: &cible,
@@ -1831,16 +1849,32 @@ impl Transaction {
                         jeton: &plan.jeton,
                         delai_preparation: ctx.reglages.delai_preparation,
                     };
-                    if annuler_equipement(&mut pret, &params).await.is_err() {
-                        echoues.push(pe.plan.equipement.clone());
+                    if annuler_ou_reprendre(ctx, &mut pret, &params, ctx.reglages.delai_preparation)
+                        .await
+                        .is_err()
+                    {
+                        echoues.insert(pe.plan.equipement.clone());
                     }
                     let _ = pret.session.fermer().await;
+                }
+                for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
+                    let effet = if echoues.contains(&pe.plan.equipement) {
+                        cause.effet_sur_equipement()
+                    } else {
+                        EffetSurEquipement::Inchange
+                    };
+                    let _ = ctx.magasin.valider_commit(NouveauCommit {
+                        auteur: options.auteur.clone(),
+                        message: message_echec_equipement(plan.id, &pe.plan.equipement, effet),
+                        horodatage: ctx.horloge.maintenant(),
+                        changements: Vec::new(),
+                    });
                 }
                 if !echoues.is_empty() {
                     garde_interruption.active = false;
                     return Err(ErreurTxn::AbandonIncomplet {
                         transaction: plan.id,
-                        equipements: echoues,
+                        equipements: echoues.into_iter().collect(),
                         cause: Box::new(cause),
                     });
                 }
