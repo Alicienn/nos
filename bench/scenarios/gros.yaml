@@ -1,0 +1,24 @@
+# Profil gros (chaque nuit) : mêmes types à plus grande échelle, moins de 30 minutes.
+mesures:
+  - id: sim_demarrage_flotte_5000
+    type: demarrage_flotte
+    parametres:
+      nombre: 5000
+      lignes: 200
+    repetitions: 5
+  - id: sim_memoire_flotte_5000
+    type: memoire_flotte
+    parametres:
+      nombre: 5000
+      lignes: 200
+    repetitions: 5
+  - id: sim_traitement_get_config_50000_lignes
+    type: traitement_get_config
+    parametres:
+      lignes: 50000
+    repetitions: 5
+  - id: sim_traitement_edit_config
+    type: traitement_edit_config
+    parametres:
+      lignes: 50000
+    repetitions: 5
