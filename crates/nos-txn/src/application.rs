@@ -185,6 +185,7 @@ use nos_store::moteur::{
     ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
 };
 use nos_yang::contexte::ContexteYang;
+use tracing::Instrument;
 
 use crate::erreurs::{EffetSurEquipement, ErreurTxn};
 use crate::plan::{EmpreintePlan, EtapePlan, Plan, indice_point_effet};
@@ -566,6 +567,7 @@ impl Drop for GardeDrop {
 /// Exécute les nettoyages prescrits si la session est utilisable.
 async fn executer_nettoyage<S: SessionEquipement>(
     session: &mut S,
+    observateur: &ObservateurTxn,
     span_parent: &tracing::Span,
     nettoyages: &[Nettoyage],
     t_start: Instant,
@@ -574,31 +576,35 @@ async fn executer_nettoyage<S: SessionEquipement>(
     if !session.est_utilisable() {
         return;
     }
+    observateur.definir_etape(None);
     for op in nettoyages {
         let etape_nom = match op {
             Nettoyage::Abandonner => ETENDUE_ABANDON,
             Nettoyage::Deverrouiller(_) => ETENDUE_DEVERROUILLAGE,
         };
         let span = creer_span_etape(span_parent, etape_nom);
-        let _enter = span.enter();
         let t0 = Instant::now();
         let debut = t0.duration_since(t_start);
 
-        let res = match op {
-            Nettoyage::Abandonner => session.abandonner().await,
-            Nettoyage::Deverrouiller(ds) => session.deverrouiller(*ds).await,
-        };
+        let res = async {
+            match op {
+                Nettoyage::Abandonner => session.abandonner().await,
+                Nettoyage::Deverrouiller(ds) => session.deverrouiller(*ds).await,
+            }
+        }
+        .instrument(span.clone())
+        .await;
 
         let duree = t0.elapsed();
         let res_suivi = match res {
             Ok(()) => Ok(()),
             Err(e) => {
-                tracing::warn!("échec de l'étape de nettoyage {etape_nom} : {e}");
+                span.in_scope(|| {
+                    tracing::warn!("échec de l'étape de nettoyage {etape_nom} : {e}");
+                });
                 Err(e.to_string())
             }
         };
-        drop(_enter);
-        drop(span);
 
         chronologie.push(EvenementSuivi {
             etape: etape_nom,
@@ -656,7 +662,6 @@ pub async fn appliquer_plan<C: Connecteur>(
     magasin: &Magasin,
     options: &OptionsApplication,
 ) -> Result<RapportApplication, ErreurTxn> {
-    let t_debut = Instant::now();
     let span_racine = tracing::info_span!(
         "transaction",
         transaction_id = %plan.id,
@@ -664,8 +669,20 @@ pub async fn appliquer_plan<C: Connecteur>(
         empreinte_plan = %plan.empreinte,
         resultat = tracing::field::Empty
     );
-    let _garde_racine = span_racine.enter();
+    appliquer_plan_interne(plan, connecteur, eq, magasin, options, span_racine.clone())
+        .instrument(span_racine)
+        .await
+}
 
+async fn appliquer_plan_interne<C: Connecteur>(
+    plan: &Plan,
+    connecteur: &C,
+    eq: &Equipement,
+    magasin: &Magasin,
+    options: &OptionsApplication,
+    span_racine: tracing::Span,
+) -> Result<RapportApplication, ErreurTxn> {
+    let t_debut = Instant::now();
     let mut chronologie = Vec::new();
     let mut avertissements = Vec::new();
 
@@ -945,16 +962,18 @@ pub async fn appliquer_plan<C: Connecteur>(
     let observateur = Arc::new(ObservateurTxn::new());
     let mut session = {
         let span_conn = creer_span_etape(&span_racine, ETENDUE_CONNEXION);
-        let _enter_conn = span_conn.enter();
         let t0_conn = Instant::now();
         let debut_conn = t0_conn.duration_since(t_debut);
 
         let obs_trait: Arc<dyn ObservateurEchanges> =
             Arc::clone(&observateur) as Arc<dyn ObservateurEchanges>;
-        match connecteur.ouvrir(&cible, Some(obs_trait)).await {
+        let res_conn = async { connecteur.ouvrir(&cible, Some(obs_trait)).await }
+            .instrument(span_conn.clone())
+            .await;
+
+        match res_conn {
             Ok(s) => {
                 let duree_conn = t0_conn.elapsed();
-                drop(_enter_conn);
                 drop(span_conn);
                 chronologie.push(EvenementSuivi {
                     etape: ETENDUE_CONNEXION,
@@ -972,15 +991,15 @@ pub async fn appliquer_plan<C: Connecteur>(
                     source: Box::new(cause),
                     effet: EffetSurEquipement::Inchange,
                 };
-                emettre_erreur_suivi(
-                    &plan.equipement,
-                    ETENDUE_CONNEXION,
-                    EffetSurEquipement::Inchange,
-                    err_txn.etiquette_rpc(),
-                );
+                span_conn.in_scope(|| {
+                    emettre_erreur_suivi(
+                        &plan.equipement,
+                        ETENDUE_CONNEXION,
+                        EffetSurEquipement::Inchange,
+                        err_txn.etiquette_rpc(),
+                    );
+                });
                 let duree_conn = t0_conn.elapsed();
-                drop(_enter_conn);
-                drop(span_conn);
                 chronologie.push(EvenementSuivi {
                     etape: ETENDUE_CONNEXION,
                     debut: debut_conn,
@@ -1007,17 +1026,18 @@ pub async fn appliquer_plan<C: Connecteur>(
             observateur.definir_etape(Some(*etape));
             let etape_nom = etape.etendue();
             let span = creer_span_etape(&span_racine, etape_nom);
-            let _enter = span.enter();
             let t0 = Instant::now();
             let debut = t0.duration_since(t_debut);
 
-            let res = match etape {
-                EtapePlan::Deverrouiller(ds) => session.deverrouiller(*ds).await,
-                _ => Ok(()),
-            };
+            let res = async {
+                match etape {
+                    EtapePlan::Deverrouiller(ds) => session.deverrouiller(*ds).await,
+                    _ => Ok(()),
+                }
+            }
+            .instrument(span.clone())
+            .await;
             let duree = t0.elapsed();
-            drop(_enter);
-            drop(span);
 
             match res {
                 Ok(()) => {
@@ -1029,7 +1049,9 @@ pub async fn appliquer_plan<C: Connecteur>(
                     });
                 }
                 Err(e) => {
-                    tracing::warn!("échec du déverrouillage après relecture : {e}");
+                    span.in_scope(|| {
+                        tracing::warn!("échec du déverrouillage après relecture : {e}");
+                    });
                     avertissements.push(format!("déverrouillage impossible : {e}"));
                     chronologie.push(EvenementSuivi {
                         etape: etape_nom,
@@ -1039,6 +1061,7 @@ pub async fn appliquer_plan<C: Connecteur>(
                     });
                 }
             }
+            drop(span);
             continue;
         }
 
@@ -1051,80 +1074,12 @@ pub async fn appliquer_plan<C: Connecteur>(
 
         let etape_nom = etape.etendue();
         let span = creer_span_etape(&span_racine, etape_nom);
-        let _enter = span.enter();
         let t0 = Instant::now();
         let debut = t0.duration_since(t_debut);
 
-        let res_etape: Result<(), ErreurTxn> = match etape {
-            EtapePlan::Verrouiller(ds) => session.verrouiller(*ds).await.map_err(|e| {
-                let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
-                let cause = extraire_cause_connexion(e);
-                ErreurTxn::EchecEquipement {
-                    equipement: plan.equipement.clone(),
-                    etape: etape_nom.to_string(),
-                    source: Box::new(cause),
-                    effet,
-                }
-            }),
-            EtapePlan::ControlerSynchro => {
-                match lire_config_equipement(
-                    &plan.equipement,
-                    &mut session,
-                    &options.reglages,
-                    &options.schema,
-                )
-                .await
-                {
-                    Ok(lue) => match comparer(&copie_a.arbre, &lue, plan.mode_defauts) {
-                        Ok(diff) => {
-                            if diff.est_vide() {
-                                Ok(())
-                            } else {
-                                Err(ErreurTxn::HorsSynchro {
-                                    equipement: plan.equipement.clone(),
-                                    difference: diff,
-                                })
-                            }
-                        }
-                        Err(e) => Err(ErreurTxn::EchecEquipement {
-                            equipement: plan.equipement.clone(),
-                            etape: etape_nom.to_string(),
-                            source: Box::new(ErreurConnexion::Donnees(e)),
-                            effet: EffetSurEquipement::Inchange,
-                        }),
-                    },
-                    Err(ErreurEquipement::Connexion { source, .. }) => {
-                        let cause = extraire_cause_connexion(source);
-                        Err(ErreurTxn::EchecEquipement {
-                            equipement: plan.equipement.clone(),
-                            etape: etape_nom.to_string(),
-                            source: Box::new(cause),
-                            effet: EffetSurEquipement::Inchange,
-                        })
-                    }
-                    Err(ErreurEquipement::Donnees { source, .. }) => {
-                        Err(ErreurTxn::EchecEquipement {
-                            equipement: plan.equipement.clone(),
-                            etape: etape_nom.to_string(),
-                            source: Box::new(ErreurConnexion::Donnees(source)),
-                            effet: EffetSurEquipement::Inchange,
-                        })
-                    }
-                    Err(other) => Err(ErreurTxn::Equipement(Box::new(other))),
-                }
-            }
-            EtapePlan::Editer(ds) => session
-                .editer(
-                    *ds,
-                    &plan.charge,
-                    &OptionsEdition {
-                        operation_defaut: Some(plan.operation_defaut),
-                        test: None,
-                        erreur: None,
-                    },
-                )
-                .await
-                .map_err(|e| {
+        let res_etape: Result<(), ErreurTxn> = async {
+            match etape {
+                EtapePlan::Verrouiller(ds) => session.verrouiller(*ds).await.map_err(|e| {
                     let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
                     let cause = extraire_cause_connexion(e);
                     ErreurTxn::EchecEquipement {
@@ -1134,45 +1089,116 @@ pub async fn appliquer_plan<C: Connecteur>(
                         effet,
                     }
                 }),
-            EtapePlan::Valider(ds) => session.valider(*ds).await.map_err(|e| {
-                let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
-                let cause = extraire_cause_connexion(e);
-                ErreurTxn::EchecEquipement {
-                    equipement: plan.equipement.clone(),
-                    etape: etape_nom.to_string(),
-                    source: Box::new(cause),
-                    effet,
+                EtapePlan::ControlerSynchro => {
+                    match lire_config_equipement(
+                        &plan.equipement,
+                        &mut session,
+                        &options.reglages,
+                        &options.schema,
+                    )
+                    .await
+                    {
+                        Ok(lue) => match comparer(&copie_a.arbre, &lue, plan.mode_defauts) {
+                            Ok(diff) => {
+                                if diff.est_vide() {
+                                    Ok(())
+                                } else {
+                                    Err(ErreurTxn::HorsSynchro {
+                                        equipement: plan.equipement.clone(),
+                                        difference: diff,
+                                    })
+                                }
+                            }
+                            Err(e) => Err(ErreurTxn::EchecEquipement {
+                                equipement: plan.equipement.clone(),
+                                etape: etape_nom.to_string(),
+                                source: Box::new(ErreurConnexion::Donnees(e)),
+                                effet: EffetSurEquipement::Inchange,
+                            }),
+                        },
+                        Err(ErreurEquipement::Connexion { source, .. }) => {
+                            let cause = extraire_cause_connexion(source);
+                            Err(ErreurTxn::EchecEquipement {
+                                equipement: plan.equipement.clone(),
+                                etape: etape_nom.to_string(),
+                                source: Box::new(cause),
+                                effet: EffetSurEquipement::Inchange,
+                            })
+                        }
+                        Err(ErreurEquipement::Donnees { source, .. }) => {
+                            Err(ErreurTxn::EchecEquipement {
+                                equipement: plan.equipement.clone(),
+                                etape: etape_nom.to_string(),
+                                source: Box::new(ErreurConnexion::Donnees(source)),
+                                effet: EffetSurEquipement::Inchange,
+                            })
+                        }
+                        Err(other) => Err(ErreurTxn::Equipement(Box::new(other))),
+                    }
                 }
-            }),
-            EtapePlan::ValiderCandidat => session.valider_candidat().await.map_err(|e| {
-                let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
-                let cause = extraire_cause_connexion(e);
-                ErreurTxn::EchecEquipement {
-                    equipement: plan.equipement.clone(),
-                    etape: etape_nom.to_string(),
-                    source: Box::new(cause),
-                    effet,
-                }
-            }),
-            EtapePlan::Deverrouiller(ds) => session.deverrouiller(*ds).await.map_err(|e| {
-                let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
-                let cause = extraire_cause_connexion(e);
-                ErreurTxn::EchecEquipement {
-                    equipement: plan.equipement.clone(),
-                    etape: etape_nom.to_string(),
-                    source: Box::new(cause),
-                    effet,
-                }
-            }),
-        };
+                EtapePlan::Editer(ds) => session
+                    .editer(
+                        *ds,
+                        &plan.charge,
+                        &OptionsEdition {
+                            operation_defaut: Some(plan.operation_defaut),
+                            test: None,
+                            erreur: None,
+                        },
+                    )
+                    .await
+                    .map_err(|e| {
+                        let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                        let cause = extraire_cause_connexion(e);
+                        ErreurTxn::EchecEquipement {
+                            equipement: plan.equipement.clone(),
+                            etape: etape_nom.to_string(),
+                            source: Box::new(cause),
+                            effet,
+                        }
+                    }),
+                EtapePlan::Valider(ds) => session.valider(*ds).await.map_err(|e| {
+                    let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                    let cause = extraire_cause_connexion(e);
+                    ErreurTxn::EchecEquipement {
+                        equipement: plan.equipement.clone(),
+                        etape: etape_nom.to_string(),
+                        source: Box::new(cause),
+                        effet,
+                    }
+                }),
+                EtapePlan::ValiderCandidat => session.valider_candidat().await.map_err(|e| {
+                    let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                    let cause = extraire_cause_connexion(e);
+                    ErreurTxn::EchecEquipement {
+                        equipement: plan.equipement.clone(),
+                        etape: etape_nom.to_string(),
+                        source: Box::new(cause),
+                        effet,
+                    }
+                }),
+                EtapePlan::Deverrouiller(ds) => session.deverrouiller(*ds).await.map_err(|e| {
+                    let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                    let cause = extraire_cause_connexion(e);
+                    ErreurTxn::EchecEquipement {
+                        equipement: plan.equipement.clone(),
+                        etape: etape_nom.to_string(),
+                        source: Box::new(cause),
+                        effet,
+                    }
+                }),
+            }
+        }
+        .instrument(span.clone())
+        .await;
 
         let duree = t0.elapsed();
 
         if let Err(err_txn) = res_etape {
             let effet = err_txn.effet_sur_equipement();
-            emettre_erreur_suivi(&plan.equipement, etape_nom, effet, err_txn.etiquette_rpc());
-            drop(_enter);
-            drop(span);
+            span.in_scope(|| {
+                emettre_erreur_suivi(&plan.equipement, etape_nom, effet, err_txn.etiquette_rpc());
+            });
             chronologie.push(EvenementSuivi {
                 etape: etape_nom,
                 debut,
@@ -1184,6 +1210,7 @@ pub async fn appliquer_plan<C: Connecteur>(
             let nettoyages = nettoyage_apres_echec(&plan.etapes, i);
             executer_nettoyage(
                 &mut session,
+                &observateur,
                 &span_racine,
                 &nettoyages,
                 t_debut,
@@ -1199,7 +1226,6 @@ pub async fn appliquer_plan<C: Connecteur>(
         }
 
         // Étape réussie
-        drop(_enter);
         drop(span);
         chronologie.push(EvenementSuivi {
             etape: etape_nom,
@@ -1213,23 +1239,25 @@ pub async fn appliquer_plan<C: Connecteur>(
             garde.armer(ETENDUE_RELECTURE);
             observateur.definir_etape(None);
             let span_rel = creer_span_etape(&span_racine, ETENDUE_RELECTURE);
-            let _enter_rel = span_rel.enter();
             let t0_rel = Instant::now();
             let debut_rel = t0_rel.duration_since(t_debut);
 
-            let res_relecture = lire_config_equipement(
-                &plan.equipement,
-                &mut session,
-                &options.reglages,
-                &options.schema,
-            )
+            let res_relecture = async {
+                lire_config_equipement(
+                    &plan.equipement,
+                    &mut session,
+                    &options.reglages,
+                    &options.schema,
+                )
+                .await
+            }
+            .instrument(span_rel.clone())
             .await;
 
             let duree_rel = t0_rel.elapsed();
 
             match res_relecture {
                 Ok(lue) => {
-                    drop(_enter_rel);
                     drop(span_rel);
                     chronologie.push(EvenementSuivi {
                         etape: ETENDUE_RELECTURE,
@@ -1245,14 +1273,14 @@ pub async fn appliquer_plan<C: Connecteur>(
                         equipement: plan.equipement.clone(),
                         source: Box::new(err_eq),
                     };
-                    emettre_erreur_suivi(
-                        &plan.equipement,
-                        ETENDUE_RELECTURE,
-                        EffetSurEquipement::Modifie,
-                        err_txn.etiquette_rpc(),
-                    );
-                    drop(_enter_rel);
-                    drop(span_rel);
+                    span_rel.in_scope(|| {
+                        emettre_erreur_suivi(
+                            &plan.equipement,
+                            ETENDUE_RELECTURE,
+                            EffetSurEquipement::Modifie,
+                            err_txn.etiquette_rpc(),
+                        );
+                    });
                     chronologie.push(EvenementSuivi {
                         etape: ETENDUE_RELECTURE,
                         debut: debut_rel,
@@ -1334,17 +1362,33 @@ pub async fn appliquer_plan<C: Connecteur>(
 
     // 14. Commit final dans le magasin
     let span_enr = creer_span_etape(&span_racine, ETENDUE_ENREGISTREMENT);
-    let _enter_enr = span_enr.enter();
     let t0_enr = Instant::now();
     let debut_enr = t0_enr.duration_since(t_debut);
 
     let diff_a_lue = match diff(&copie_a.arbre, &lue) {
         Ok(d) => d,
         Err(e) => {
-            drop(_enter_enr);
-            drop(span_enr);
-            let err_txn = ErreurTxn::Donnees(e);
+            let duree_enr = t0_enr.elapsed();
+            let err_txn = ErreurTxn::CopieNonEnregistree {
+                equipement: plan.equipement.clone(),
+                base: plan.version_base,
+                source: Box::new(ErreurStockage::Donnees(e)),
+            };
+            span_enr.in_scope(|| {
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_ENREGISTREMENT,
+                    EffetSurEquipement::Modifie,
+                    err_txn.etiquette_rpc(),
+                );
+            });
             ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
+            chronologie.push(EvenementSuivi {
+                etape: ETENDUE_ENREGISTREMENT,
+                debut: debut_enr,
+                duree: duree_enr,
+                resultat: Err(err_txn.to_string()),
+            });
             span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
             return Err(err_txn);
         }
@@ -1366,8 +1410,6 @@ pub async fn appliquer_plan<C: Connecteur>(
 
     match res_commit {
         Ok(num) => {
-            drop(_enter_enr);
-            drop(span_enr);
             chronologie.push(EvenementSuivi {
                 etape: ETENDUE_ENREGISTREMENT,
                 debut: debut_enr,
@@ -1389,14 +1431,14 @@ pub async fn appliquer_plan<C: Connecteur>(
                 base: plan.version_base,
                 source: Box::new(e),
             };
-            emettre_erreur_suivi(
-                &plan.equipement,
-                ETENDUE_ENREGISTREMENT,
-                EffetSurEquipement::Modifie,
-                err_txn.etiquette_rpc(),
-            );
-            drop(_enter_enr);
-            drop(span_enr);
+            span_enr.in_scope(|| {
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_ENREGISTREMENT,
+                    EffetSurEquipement::Modifie,
+                    err_txn.etiquette_rpc(),
+                );
+            });
             chronologie.push(EvenementSuivi {
                 etape: ETENDUE_ENREGISTREMENT,
                 debut: debut_enr,
@@ -1416,7 +1458,70 @@ mod tests {
     use crate::plan::EtapePlan::*;
     use crate::suivi::cloturer_transactions_inachevees;
     use nos_data::arbre::IdDatastore::{Candidate, Running};
+    use nos_devices::inventaire::SourceIdentifiants;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
 
+    use nos_connect::netconf_client::ConnecteurNetconf;
+    use nos_connect::profil::ProfilEquipement;
+
+    fn connecteur_test() -> ConnecteurNetconf {
+        let yaml = "nom: test\nmarque: test\nmodele: test\nfamille: test\nniveau_support: simulateur\n\
+                    reconnaissance:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
+                    modules:\n  source: get-schema\n  depart: [\"m\"]\n\
+                    datastore_cible: running\nverrouiller: false\nvalider_avant_commit: false\n\
+                    filtres_lecture:\n  - '<conf xmlns=\"urn:test\"/>'\ndelais:\n  connexion_s: 1\n  reponse_s: 1\n";
+        let profil = ProfilEquipement::depuis_yaml(yaml).unwrap();
+        ConnecteurNetconf::pour_profil(profil)
+    }
+
+    fn reglages_test() -> ReglagesEffectifs {
+        ReglagesEffectifs {
+            cible: IdDatastore::Running,
+            verrouiller: false,
+            valider: false,
+            suppression: nos_data::fusion::Suppression::Delete,
+            operation_par_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+            mode_defauts: nos_data::defauts::ModeDefauts::Explicite,
+            filtres_lecture: vec![],
+        }
+    }
+
+    fn gabarit_plan(schema: Arc<ContexteYang>) -> Plan {
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let diff = nos_data::diff::Difference::depuis_changements(schema.clone(), vec![]).unwrap();
+        let edition = diff.en_edition(nos_data::fusion::Suppression::Delete);
+        Plan {
+            id: IdTransaction::nouveau(),
+            equipement: r1,
+            version_base: NumeroCommit(1),
+            cible: IdDatastore::Running,
+            difference: diff,
+            voulue: ArbreDonnees::nouveau(schema.clone()),
+            edition_envoyee: edition,
+            charge: vec![1, 2, 3],
+            etapes: vec![EtapePlan::Editer(IdDatastore::Running)],
+            empreinte: EmpreintePlan::depuis_octets([1u8; 32]),
+            operation_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+            empreinte_schema: schema.empreinte(),
+            mode_defauts: nos_data::defauts::ModeDefauts::Explicite,
+        }
+    }
+
+    fn gabarit_equipement() -> Equipement {
+        Equipement::nouveau(
+            "r1",
+            "127.0.0.1",
+            "profil",
+            SourceIdentifiants::Environnement {
+                utilisateur: "U".into(),
+                mot_de_passe: "P".into(),
+            },
+            "SHA256:abc",
+        )
+        .unwrap()
+    }
+
+    // exigence: RFC6241-7.5-MUST-1, RFC6241-7.6-MUST-1
     #[test]
     fn nettoyage_apres_echec_table_combinaisons() {
         use Nettoyage::{Abandonner, Deverrouiller as Rendre};
@@ -1498,6 +1603,7 @@ mod tests {
         }
     }
 
+    // exigence: NSO-TXN-ATOMIQUE-02, NSO-TXN-PROGRESSION-03
     #[test]
     fn cloturer_transactions_inachevees_comportement() {
         let magasin = Magasin::en_memoire().unwrap();
@@ -1533,26 +1639,63 @@ mod tests {
         assert!(clos2.is_empty());
     }
 
+    // exigence: BRIEF-SIG-1
     #[test]
     fn octets_plan_verbatim_espaces_et_retours_ligne() {
         let charge = b"  <conf xmlns=\"urn:test\">\n    <nom>foo</nom>\r\n  </conf>\n";
+        let obs = ObservateurTxn::new();
+        let etape_edit = EtapePlan::Editer(nos_data::arbre::IdDatastore::Candidate);
+        obs.definir_etape(Some(etape_edit));
+
+        // Enveloppe NETCONF telle que construite lors d'un edit-config
         let mut msg_vec = Vec::new();
         msg_vec.extend_from_slice(b"<rpc message-id=\"101\" xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><edit-config><target><candidate/></target><config>");
         msg_vec.extend_from_slice(charge);
         msg_vec.extend_from_slice(b"</config></edit-config></rpc>");
 
-        assert!(msg_vec.windows(charge.len()).any(|w| w == charge));
+        // L'observateur de production capture le message envoyé
+        obs.envoye(&msg_vec);
+
+        let captures = obs.recuperer_messages();
+        assert_eq!(captures.len(), 1);
+        let m = &captures[0];
+        assert_eq!(m.etape, Some(etape_edit));
+
+        // Extraction et vérification de la charge verbatim avec espaces et retours à la ligne exacts
+        let debut_balise = b"<config>";
+        let fin_balise = b"</config>";
+        let pos_debut = m
+            .octets
+            .windows(debut_balise.len())
+            .position(|w| w == debut_balise)
+            .unwrap()
+            + debut_balise.len();
+        let pos_fin = m
+            .octets
+            .windows(fin_balise.len())
+            .position(|w| w == fin_balise)
+            .unwrap();
+        assert_eq!(&m.octets[pos_debut..pos_fin], charge);
+        assert_eq!(&m.octets[pos_debut..pos_debut + 2], b"  ");
+        assert!(m.octets[pos_debut..pos_fin].contains(&b'\r'));
+        assert!(m.octets[pos_debut..pos_fin].contains(&b'\n'));
     }
 
+    // exigence: BRIEF-SEC-1
     #[test]
     fn formatteurs_debug() {
+        let secret = "SECRET_PASSWORD_12345";
         let msg = MessageEnvoye {
             etape: Some(EtapePlan::Editer(nos_data::arbre::IdDatastore::Candidate)),
-            octets: b"<rpc/>".to_vec(),
+            octets: format!("<rpc><config>{secret}</config></rpc>").into_bytes(),
         };
         let debug_msg = format!("{msg:?}");
         assert!(debug_msg.contains("MessageEnvoye"));
         assert!(debug_msg.contains("Candidate"));
+        assert!(
+            !debug_msg.contains(secret),
+            "le contenu de la config ne doit pas être affiché dans Debug"
+        );
 
         let rap = RapportApplication {
             id: IdTransaction::depuis_valeur(1),
@@ -1564,5 +1707,266 @@ mod tests {
         let debug_rap = format!("{rap:?}");
         assert!(debug_rap.contains("RapportApplication"));
         assert!(debug_rap.contains("RienAFaire"));
+        assert!(
+            !debug_rap.contains(secret),
+            "le contenu de la config ne doit pas être affiché dans Debug du rapport"
+        );
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn application_futur_est_send() {
+        fn exige_send<T: Send>(_: &T) {}
+        #[allow(unreachable_code, unused_variables, dead_code)]
+        fn assert_send<C: Connecteur>(
+            plan: &Plan,
+            connecteur: &C,
+            eq: &Equipement,
+            magasin: &Magasin,
+            options: &OptionsApplication,
+        ) {
+            let fut = appliquer_plan(plan, connecteur, eq, magasin, options);
+            exige_send(&fut);
+        }
+    }
+
+    // exigence: BRIEF-SIG-1, NSO-TXN-ATOMIQUE-02
+    #[tokio::test]
+    async fn application_erreur_auteur_vide() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let plan = gabarit_plan(schema.clone());
+        let eq = gabarit_equipement();
+        let magasin = Magasin::en_memoire().unwrap();
+        let options = OptionsApplication::nouvelles(
+            "", // auteur vide
+            "msg",
+            Horodatage(1),
+            schema,
+            reglages_test(),
+        );
+        let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
+        assert!(matches!(
+            res,
+            Err(ErreurTxn::Stockage(
+                ErreurStockage::IdentifiantInvalide { .. }
+            ))
+        ));
+    }
+
+    // exigence: BRIEF-SIG-1, NSO-TXN-ATOMIQUE-02
+    #[tokio::test]
+    async fn application_erreur_schema_different() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let mut plan = gabarit_plan(schema.clone());
+        plan.empreinte_schema = nos_yang::contexte::EmpreinteSchema::depuis_octets([9u8; 32]);
+        let eq = gabarit_equipement();
+        let magasin = Magasin::en_memoire().unwrap();
+        let options =
+            OptionsApplication::nouvelles("alice", "msg", Horodatage(1), schema, reglages_test());
+        let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
+        assert!(matches!(
+            res,
+            Err(ErreurTxn::Donnees(ErreurDonnees::SchemaDifferent { .. }))
+        ));
+    }
+
+    // exigence: BRIEF-SIG-1, NSO-TXN-ATOMIQUE-02
+    #[tokio::test]
+    async fn application_erreur_empreinte_attendue_differente() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let plan = gabarit_plan(schema.clone());
+        let eq = gabarit_equipement();
+        let magasin = Magasin::en_memoire().unwrap();
+        let mut options =
+            OptionsApplication::nouvelles("alice", "msg", Horodatage(1), schema, reglages_test());
+        options.empreinte_attendue = Some(EmpreintePlan::depuis_octets([99u8; 32]));
+        let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
+        assert!(matches!(res, Err(ErreurTxn::EmpreinteDifferente { .. })));
+    }
+
+    // exigence: BRIEF-SIG-1, NSO-TXN-ATOMIQUE-02
+    #[tokio::test]
+    async fn application_erreur_equipement_different() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let plan = gabarit_plan(schema.clone());
+        let mut eq = gabarit_equipement();
+        eq.id = IdEquipement::nouveau("r2").unwrap();
+        let magasin = Magasin::en_memoire().unwrap();
+        let options =
+            OptionsApplication::nouvelles("alice", "msg", Horodatage(1), schema, reglages_test());
+        let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
+        assert!(matches!(res, Err(ErreurTxn::EquipementDifferent { .. })));
+    }
+
+    // exigence: BRIEF-SIG-1, NSO-TXN-ATOMIQUE-02
+    #[tokio::test]
+    async fn application_erreur_plan_perime_base_absente() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let plan = gabarit_plan(schema.clone());
+        let eq = gabarit_equipement();
+        let magasin = Magasin::en_memoire().unwrap();
+        let options =
+            OptionsApplication::nouvelles("alice", "msg", Horodatage(1), schema, reglages_test());
+        let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
+        assert!(matches!(
+            res,
+            Err(ErreurTxn::PlanPerime { actuelle: None, .. })
+        ));
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-02
+    #[test]
+    fn application_garde_drop_test() {
+        let mut garde = GardeDrop::nouvelle("r1".to_string());
+        assert!(!garde.armee);
+        garde.armer("relecture");
+        assert!(garde.armee);
+        assert_eq!(garde.etape, "relecture");
+        garde.desactiver();
+        assert!(!garde.armee);
+
+        let mut garde2 = GardeDrop::nouvelle("r2".to_string());
+        garde2.armer("commit");
+        drop(garde2);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-SIG-3
+    #[test]
+    fn application_erreur_diff_produit_copie_non_enregistree() {
+        let schema1 = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let a = ArbreDonnees::nouveau(schema1);
+
+        let yang_source = "module test-mod { yang-version 1.1; namespace \"urn:test\"; prefix t; leaf l { type string; } }";
+        let schema2 = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang_source, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let b = ArbreDonnees::nouveau(schema2);
+
+        let err_diff = diff(&a, &b).unwrap_err();
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let err_stockage = ErreurStockage::Donnees(err_diff);
+        let err_txn = ErreurTxn::CopieNonEnregistree {
+            equipement: r1.clone(),
+            base: NumeroCommit(1),
+            source: Box::new(err_stockage),
+        };
+
+        assert_eq!(err_txn.effet_sur_equipement(), EffetSurEquipement::Modifie);
+        assert!(err_txn.copie_certainement_inchangee());
+        assert_eq!(err_txn.etiquette_rpc(), None);
+    }
+
+    // exigence: BRIEF-SEC-1
+    #[test]
+    fn message_envoye_debug_plusieurs() {
+        let m1 = MessageEnvoye {
+            etape: None,
+            octets: vec![1, 2, 3],
+        };
+        let m2 = MessageEnvoye {
+            etape: Some(EtapePlan::ControlerSynchro),
+            octets: vec![4, 5],
+        };
+        let rap = RapportApplication {
+            id: IdTransaction::depuis_valeur(100),
+            resultat: ResultatApplication::Applique(NumeroCommit(42)),
+            envoye: vec![m1, m2],
+            chronologie: Chronologie(vec![]),
+            avertissements: vec![],
+        };
+        let d = format!("{rap:?}");
+        assert!(d.contains("messages: 2"));
+        assert!(d.contains("octets_envoyes: 5"));
+    }
+
+    fn initialiser_magasin_equipement(
+        magasin: &Magasin,
+        eq: &IdEquipement,
+        schema: Arc<ContexteYang>,
+    ) {
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "init".into(),
+                message: "creation équipement".into(),
+                horodatage: Horodatage(1),
+                changements: vec![
+                    ChangementEquipement::Fiche {
+                        equipement: eq.clone(),
+                        fiche: Some(b"fiche".to_vec()),
+                    },
+                    ChangementEquipement::Config {
+                        equipement: eq.clone(),
+                        base: None,
+                        difference: nos_data::diff::Difference::depuis_changements(schema, vec![])
+                            .unwrap(),
+                    },
+                ],
+            })
+            .unwrap();
+    }
+
+    // exigence: NSO-TXN-DRYRUN-01
+    #[tokio::test]
+    async fn application_plan_vide_direct() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let mut plan = gabarit_plan(schema.clone());
+        plan.charge = Vec::new();
+        plan.etapes = Vec::new();
+        let eq = gabarit_equipement();
+        let magasin = Magasin::en_memoire().unwrap();
+        initialiser_magasin_equipement(&magasin, &plan.equipement, schema.clone());
+        let options =
+            OptionsApplication::nouvelles("alice", "msg", Horodatage(2), schema, reglages_test());
+        let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options)
+            .await
+            .unwrap();
+        assert_eq!(res.resultat, ResultatApplication::RienAFaire);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-02
+    #[tokio::test]
+    async fn application_erreur_transaction_inachevee_deja_presente() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let plan = gabarit_plan(schema.clone());
+        let eq = gabarit_equipement();
+        let magasin = Magasin::en_memoire().unwrap();
+        initialiser_magasin_equipement(&magasin, &plan.equipement, schema.clone());
+        let id_inacheve = IdTransaction::nouveau();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "bob".into(),
+                message: message_debut(id_inacheve, &plan.equipement, &plan.empreinte),
+                horodatage: Horodatage(2),
+                changements: vec![],
+            })
+            .unwrap();
+
+        let options =
+            OptionsApplication::nouvelles("alice", "msg", Horodatage(3), schema, reglages_test());
+        let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
+        assert!(matches!(res, Err(ErreurTxn::TransactionInachevee { .. })));
+    }
+
+    // exigence: BRIEF-SIG-1
+    #[tokio::test]
+    async fn application_erreur_cible_ssh_sans_variables_env() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let plan = gabarit_plan(schema.clone());
+        let mut eq = gabarit_equipement();
+        eq.identifiants = SourceIdentifiants::Environnement {
+            utilisateur: "VAR_INEXISTANTE_UTILISATEUR_12345".into(),
+            mot_de_passe: "VAR_INEXISTANTE_MDP_12345".into(),
+        };
+        let magasin = Magasin::en_memoire().unwrap();
+        initialiser_magasin_equipement(&magasin, &plan.equipement, schema.clone());
+
+        let options =
+            OptionsApplication::nouvelles("alice", "msg", Horodatage(2), schema, reglages_test());
+        let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
+        assert!(matches!(res, Err(ErreurTxn::Equipement(_))));
     }
 }
