@@ -3170,6 +3170,7 @@ dependencies = [
  "nos-devices",
  "nos-store",
  "nos-yang",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3179,6 +3180,8 @@ dependencies = [
 name = "nos-yang"
 version = "0.0.0"
 dependencies = [
+ "quick-xml",
+ "sha2",
  "thiserror 2.0.21",
  "tracing",
  "yang3",

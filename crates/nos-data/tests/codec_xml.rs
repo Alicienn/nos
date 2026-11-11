@@ -859,9 +859,12 @@ mod tests {
     #[test]
     fn x21_non_utf8() {
         // exigence: RFC6241-3-MUST-1, RFC6241-3-SHOULD-1
-        let err = erreur(dec("err-non-utf8.bin"), "malformed-message");
+        // Un seul octet 0xFF, jamais valide en UTF-8. Écrit ici plutôt que dans un fichier
+        // `.bin` : la règle juridique du dépôt interdit tout fichier `.bin` (BRIEF-JUR-1).
+        let non_utf8: &[u8] = &[0xFF];
+        let err = erreur(dec_octets(non_utf8), "malformed-message");
         assert!(matches!(err, ErreurDonnees::XmlMalForme { .. }));
-        let ed = decoder_edition_xml(&ctx(), &octets("err-non-utf8.bin"), &opts());
+        let ed = decoder_edition_xml(&ctx(), non_utf8, &opts());
         assert!(matches!(
             erreur_ed(ed, "malformed-message"),
             ErreurDonnees::XmlMalForme { .. }

@@ -773,7 +773,7 @@ mod tests {
 
     #[test]
     fn test_revalider_portee_tout_verifie_obligatoire_non_config() {
-        // exigence: WP115-MUTANT-PORTÉE-TOUT
+        // mutant visé (WP115) : WP115-MUTANT-PORTÉE-TOUT
         const YANG: &str = r#"
         module test-etat-obligatoire {
           yang-version 1.1; namespace "urn:nos:test:etat:obl"; prefix teo;
@@ -797,7 +797,7 @@ mod tests {
 
     #[test]
     fn test_schema_cible_respecte_nom_et_module_du_racine() {
-        // exigence: WP115-MUTANT-RESOLUTION-RACINE
+        // mutant visé (WP115) : WP115-MUTANT-RESOLUTION-RACINE
         const YANG: &str = r#"
         module test-cible { yang-version 1.1; namespace "urn:nos:test:cible"; prefix tc;
           container racine { leaf valeur { type string; } }
@@ -817,7 +817,7 @@ mod tests {
 
     #[test]
     fn test_revalider_ne_signale_pas_les_descendants_d_un_ancetre_invalide() {
-        // exigence: WP115-MUTANT-REVALIDATION-ANCETRE
+        // mutant visé (WP115) : WP115-MUTANT-REVALIDATION-ANCETRE
         const SOURCE: &str = r#"
         module test-ancetre { yang-version 1.1; namespace "urn:nos:test:ancetre"; prefix ta;
           container racine {
@@ -873,7 +873,7 @@ mod tests {
 
     #[test]
     fn test_revalider_reconstruit_listes_conteneurs_presence_et_sans_presence() {
-        // exigence: WP115-MUTANT-RECONSTRUCTION-GENRES
+        // mutant visé (WP115) : WP115-MUTANT-RECONSTRUCTION-GENRES
         const SOURCE: &str = r#"
         module test-reconstr { yang-version 1.1; namespace "urn:nos:test:reconstr"; prefix tr;
           container racine {
