@@ -32,11 +32,13 @@
 //! ```
 
 use nos_data::arbre::ArbreDonnees;
-use nos_data::diff::Difference;
+use nos_data::chemin::CheminDonnees;
+use nos_data::diff::{Difference, appliquer, diff};
 
-use crate::empreintes::EmpreinteBranche;
+use crate::empreintes::{EmpreinteBranche, empreinte_arbre};
 use crate::erreurs::ErreurStockage;
 use crate::format::FournisseurSchemas;
+use crate::historique::FiltreJournal;
 use crate::moteur::{IdEquipement, Instantane, Magasin, NumeroCommit};
 
 /// Les équipements concernés par un retour.
@@ -167,7 +169,7 @@ impl PreparationRetour {
     /// # fn exemple(p: &PreparationRetour) { if p.est_vide() { println!("rien à faire"); } }
     /// ```
     pub fn est_vide(&self) -> bool {
-        unimplemented!("WP213")
+        self.equipements.iter().all(|e| e.difference.est_vide())
     }
 
     /// Vérifie que le retour est encore applicable, **sans rien écrire**, et rend, pour chaque
@@ -211,10 +213,59 @@ impl PreparationRetour {
     /// ```
     pub fn verifier_fraicheur(
         &self,
-        _magasin: &Magasin,
-        _schemas: &dyn FournisseurSchemas,
+        magasin: &Magasin,
+        schemas: &dyn FournisseurSchemas,
     ) -> Result<Vec<CibleRetour>, ErreurStockage> {
-        unimplemented!("WP213")
+        let vue = magasin.lecture()?;
+        let mut cibles = Vec::with_capacity(self.equipements.len());
+        for retour in &self.equipements {
+            let empreinte_schema = retour.cible.empreinte_schema();
+            let schema = schemas
+                .schema(empreinte_schema)
+                .ok_or(ErreurStockage::SchemaAbsent {
+                    empreinte: empreinte_schema,
+                })?;
+            let actuelle = vue.lire_config(&retour.equipement, &schema)?;
+            let Some(config) = actuelle else {
+                return Err(ErreurStockage::RetourImpossible {
+                    equipement: retour.equipement.clone(),
+                    raison: "la configuration a été retirée depuis la préparation".to_owned(),
+                });
+            };
+
+            let mut branches = Vec::new();
+            if config.version != retour.version_actuelle {
+                for chemin in retour.difference.chemins_touches() {
+                    let avant = vue.empreinte_branche(
+                        &retour.equipement,
+                        retour.version_actuelle,
+                        &chemin,
+                        &schema,
+                    )?;
+                    let apres = empreinte_arbre(&config.arbre, &chemin);
+                    if avant != apres {
+                        branches.push(chemin);
+                    }
+                }
+            }
+            if !branches.is_empty() {
+                return Err(ErreurStockage::ConflitDeVersion {
+                    equipement: retour.equipement.clone(),
+                    attendue: retour.version_actuelle,
+                    trouvee: config.version,
+                    branches,
+                });
+            }
+
+            let mut cible = config.arbre;
+            appliquer(&mut cible, &retour.difference).map_err(ErreurStockage::Donnees)?;
+            cibles.push(CibleRetour {
+                equipement: retour.equipement.clone(),
+                base: config.version,
+                cible,
+            });
+        }
+        Ok(cibles)
     }
 }
 
@@ -225,8 +276,8 @@ impl PreparationRetour {
 /// use nos_store::retour::message_retour;
 /// assert_eq!(message_retour(NumeroCommit(1)), "retour vers la version 1");
 /// ```
-pub fn message_retour(_cible: NumeroCommit) -> String {
-    unimplemented!("WP213")
+pub fn message_retour(cible: NumeroCommit) -> String {
+    format!("retour vers la version {cible}")
 }
 
 impl Instantane<'_> {
@@ -270,11 +321,122 @@ impl Instantane<'_> {
     /// ```
     pub fn preparer_retour(
         &self,
-        _cible: NumeroCommit,
-        _portee: &PorteeRetour,
-        _schemas: &dyn FournisseurSchemas,
+        cible: NumeroCommit,
+        portee: &PorteeRetour,
+        schemas: &dyn FournisseurSchemas,
     ) -> Result<PreparationRetour, ErreurStockage> {
-        unimplemented!("WP213")
+        let dernier = self
+            .dernier_commit()?
+            .ok_or(ErreurStockage::CommitInconnu { numero: cible })?;
+        if cible.0 == 0 || cible > dernier {
+            return Err(ErreurStockage::CommitInconnu { numero: cible });
+        }
+
+        let mut connues = std::collections::BTreeSet::new();
+        match portee {
+            PorteeRetour::Tout => {
+                connues.extend(self.fiches()?.into_iter().map(|(id, _)| id));
+                for resume in self.journal(&FiltreJournal::default())? {
+                    if resume.numero <= cible {
+                        connues.extend(resume.equipements);
+                    }
+                }
+            }
+            PorteeRetour::Equipements(equipements) => connues.extend(equipements.iter().cloned()),
+        }
+        if let PorteeRetour::Equipements(equipements) = portee {
+            connues.extend(equipements.iter().cloned());
+        }
+
+        let mut resultats = Vec::with_capacity(connues.len());
+        let mut ignores = Vec::new();
+        for equipement in connues {
+            let empreinte_cible = self.empreinte_schema_version(&equipement, cible)?;
+            let empreinte_actuelle = self.empreinte_schema_version(&equipement, dernier)?;
+            let Some(empreinte_cible) = empreinte_cible else {
+                if matches!(portee, PorteeRetour::Equipements(_)) {
+                    return Err(ErreurStockage::RetourImpossible {
+                        equipement,
+                        raison: format!("aucune configuration à la version {cible}"),
+                    });
+                }
+                if empreinte_actuelle.is_some() && self.lire_fiche(&equipement)?.is_some() {
+                    ignores.push(EquipementIgnore {
+                        equipement,
+                        raison: RaisonIgnore::SansConfigALaCible,
+                    });
+                }
+                continue;
+            };
+            let Some(empreinte_actuelle) = empreinte_actuelle else {
+                if matches!(portee, PorteeRetour::Equipements(_)) {
+                    return Err(ErreurStockage::RetourImpossible {
+                        equipement,
+                        raison: "la configuration a été retirée depuis la version cible".to_owned(),
+                    });
+                }
+                ignores.push(EquipementIgnore {
+                    equipement,
+                    raison: RaisonIgnore::RetireDepuis,
+                });
+                continue;
+            };
+            if empreinte_cible != empreinte_actuelle {
+                return Err(ErreurStockage::SchemaIncompatible {
+                    equipement,
+                    enregistree: empreinte_actuelle,
+                    demandee: empreinte_cible,
+                });
+            }
+            let schema =
+                schemas
+                    .schema(empreinte_actuelle)
+                    .ok_or(ErreurStockage::SchemaAbsent {
+                        empreinte: empreinte_actuelle,
+                    })?;
+            let Some(actuelle) = self.lire_config(&equipement, &schema)? else {
+                if matches!(portee, PorteeRetour::Equipements(_)) {
+                    return Err(ErreurStockage::RetourImpossible {
+                        equipement,
+                        raison: "la configuration a été retirée depuis la version cible".to_owned(),
+                    });
+                }
+                ignores.push(EquipementIgnore {
+                    equipement,
+                    raison: RaisonIgnore::RetireDepuis,
+                });
+                continue;
+            };
+            let cible_arbre = self
+                .lire_version(&equipement, cible, &schema)?
+                .ok_or_else(|| ErreurStockage::Corrompu {
+                    table: "versions".to_owned(),
+                    cle: format!("({}, {})", equipement, cible),
+                    raison: "empreinte de schéma présente mais configuration absente".to_owned(),
+                })?;
+            let difference =
+                diff(&actuelle.arbre, &cible_arbre).map_err(ErreurStockage::Donnees)?;
+            let empreinte_actuelle = empreinte_arbre(&actuelle.arbre, &CheminDonnees::racine())
+                .ok_or_else(|| ErreurStockage::Corrompu {
+                    table: "configs".to_owned(),
+                    cle: equipement.to_string(),
+                    raison: "l'empreinte de la racine de la configuration est absente".to_owned(),
+                })?;
+            resultats.push(RetourEquipement {
+                equipement,
+                version_actuelle: actuelle.version,
+                cible: cible_arbre,
+                difference,
+                empreinte_actuelle,
+            });
+        }
+        resultats.sort_by(|a, b| a.equipement.cmp(&b.equipement));
+        ignores.sort_by(|a, b| a.equipement.cmp(&b.equipement));
+        Ok(PreparationRetour {
+            commit_cible: cible,
+            equipements: resultats,
+            ignores,
+        })
     }
 }
 
@@ -293,11 +455,11 @@ impl Magasin {
     /// ```
     pub fn preparer_retour(
         &self,
-        _cible: NumeroCommit,
-        _portee: &PorteeRetour,
-        _schemas: &dyn FournisseurSchemas,
+        cible: NumeroCommit,
+        portee: &PorteeRetour,
+        schemas: &dyn FournisseurSchemas,
     ) -> Result<PreparationRetour, ErreurStockage> {
-        unimplemented!("WP213")
+        self.lecture()?.preparer_retour(cible, portee, schemas)
     }
 }
 
