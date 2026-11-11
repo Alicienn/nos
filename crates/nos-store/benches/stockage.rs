@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ const S3_VERSIONS: usize = 10_000;
 const S5_FICHES: usize = 10_000;
 const S6_PETITES: usize = 10_000;
 static ID: AtomicU64 = AtomicU64::new(0);
+static DIR_INFO_ONCE: Once = Once::new();
 type R<T> = Result<T, Box<dyn Error>>;
 
 struct Fixture<T> {
@@ -70,7 +72,7 @@ fn dir(label: &str) -> R<PathBuf> {
         std::process::id()
     ));
     fs::create_dir_all(&p)?;
-    eprintln!("STOCKAGE_DIR {} fs={mount_type}", p.display());
+    DIR_INFO_ONCE.call_once(|| eprintln!("STOCKAGE_DIR_ROOT {} fs={mount_type}", base.display()));
     Ok(p)
 }
 fn fs_type_for(path: &Path) -> R<String> {
@@ -540,7 +542,7 @@ fn mesurer(c: &mut Criterion) {
                 black_box(read_history(&db, 1, versions()).unwrap());
                 *ouvert.borrow_mut() = Some(db);
             },
-            BatchSize::SmallInput,
+            BatchSize::PerIteration,
         );
         drop(ouvert);
     });
@@ -602,7 +604,7 @@ fn mesurer(c: &mut Criterion) {
                     black_box(read_history(&db, 1, versions()).unwrap());
                     *ouvert.borrow_mut() = Some(db);
                 },
-                BatchSize::SmallInput,
+                BatchSize::PerIteration,
             );
             drop(ouvert);
         });
