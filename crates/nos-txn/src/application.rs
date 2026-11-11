@@ -1503,6 +1503,62 @@ pub struct ParametresEquipement<'a> {
     pub jeton: &'a str,
     /// Délai maximal de la préparation de cet équipement (connexion jusqu'à « prêt »).
     pub delai_preparation: std::time::Duration,
+    /// Synchronise la fin des contrôles de synchro entre les équipements de la transaction.
+    pub controle_synchro: Option<Arc<ControleSynchroTransaction>>,
+}
+
+/// Barrière qui empêche toute édition tant que chaque équipement n'a pas passé son contrôle de synchro.
+pub struct ControleSynchroTransaction {
+    attendus: usize,
+    semaphore: Arc<tokio::sync::Semaphore>,
+    arrives: std::sync::atomic::AtomicUsize,
+    annule: std::sync::atomic::AtomicBool,
+    ouvert: std::sync::atomic::AtomicBool,
+    notification: tokio::sync::Notify,
+}
+
+impl ControleSynchroTransaction {
+    /// Crée une barrière pour le nombre d'équipements préparés.
+    pub fn nouvelle(attendus: usize) -> Self {
+        Self::avec_parallelisme(attendus, attendus.max(1))
+    }
+
+    pub(crate) fn avec_parallelisme(attendus: usize, parallelisme: usize) -> Self {
+        Self {
+            attendus,
+            semaphore: Arc::new(tokio::sync::Semaphore::new(parallelisme)),
+            arrives: std::sync::atomic::AtomicUsize::new(0),
+            annule: std::sync::atomic::AtomicBool::new(false),
+            ouvert: std::sync::atomic::AtomicBool::new(false),
+            notification: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Réveille tous les équipements si un contrôle préalable échoue.
+    pub fn echouer(&self) {
+        self.annule.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.notification.notify_waiters();
+    }
+
+    async fn attendre(&self) -> bool {
+        let arrives = self
+            .arrives
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        if arrives >= self.attendus {
+            self.ouvert.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.notification.notify_waiters();
+        }
+        loop {
+            if self.annule.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            if self.ouvert.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            self.notification.notified().await;
+        }
+    }
 }
 
 /// Un équipement préparé : la session reste **ouverte** jusqu'à la décision (verrou NETCONF tenu).
@@ -1531,6 +1587,8 @@ pub struct EchecOperationEquipement<S> {
     pub session: Option<S>,
     /// Messages envoyés avant l'échec.
     pub envoye: Vec<MessageEnvoye>,
+    /// Vrai si l'équipement a été arrêté à la barrière après le contrôle d'un autre équipement.
+    pub annulee_par_controle: bool,
 }
 
 /// **Préparation** d'un équipement (temps 5 du déroulé) : ouvre la session (un seul span `connexion`),
@@ -1562,6 +1620,25 @@ pub async fn preparer_equipement<C: Connecteur>(
     use nos_devices::synchro::lire_config_equipement;
     let observer = Arc::new(ObservateurTxn::new());
     let obs: Arc<dyn ObservateurEchanges> = observer.clone();
+    let mut permis = if let Some(barriere) = &parametres.controle_synchro {
+        match barriere.semaphore.acquire().await {
+            Ok(permis) => Some(permis),
+            Err(_) => {
+                return Err(Box::new(EchecOperationEquipement {
+                    erreur: ErreurTxn::ReglagesInvalides {
+                        champ: "parallelisme".into(),
+                        raison: "sémaphore de préparation fermé".into(),
+                    },
+                    etat: EtatEquipement::Intact,
+                    session: None,
+                    envoye: Vec::new(),
+                    annulee_par_controle: false,
+                }));
+            }
+        }
+    } else {
+        None
+    };
     let mut session = match tokio::time::timeout(
         parametres.delai_preparation,
         connecteur.ouvrir(parametres.cible, Some(obs)),
@@ -1570,6 +1647,9 @@ pub async fn preparer_equipement<C: Connecteur>(
     {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
             return Err(Box::new(EchecOperationEquipement {
                 erreur: ErreurTxn::EchecEquipement {
                     equipement: parametres.plan.equipement.clone(),
@@ -1580,9 +1660,13 @@ pub async fn preparer_equipement<C: Connecteur>(
                 etat: EtatEquipement::Intact,
                 session: None,
                 envoye: observer.recuperer_messages(),
+                annulee_par_controle: false,
             }));
         }
         Err(_) => {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
             return Err(Box::new(EchecOperationEquipement {
                 erreur: ErreurTxn::EchecEquipement {
                     equipement: parametres.plan.equipement.clone(),
@@ -1596,6 +1680,7 @@ pub async fn preparer_equipement<C: Connecteur>(
                 etat: EtatEquipement::Intact,
                 session: None,
                 envoye: Vec::new(),
+                annulee_par_controle: false,
             }));
         }
     };
@@ -1799,12 +1884,50 @@ pub async fn preparer_equipement<C: Connecteur>(
             }),
         };
         if let Err(erreur) = action {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
             return Err(Box::new(EchecOperationEquipement {
                 erreur,
                 etat,
                 session: Some(session),
                 envoye: observer.recuperer_messages(),
+                annulee_par_controle: false,
             }));
+        }
+        if *step == ET::ControlerSynchro
+            && let Some(barriere) = &parametres.controle_synchro
+        {
+            drop(permis.take());
+            if !barriere.attendre().await {
+                return Err(Box::new(EchecOperationEquipement {
+                    erreur: ErreurTxn::EchecEquipement {
+                        equipement: parametres.plan.equipement.clone(),
+                        etape: "controle_synchro".into(),
+                        effet: EffetSurEquipement::Inchange,
+                        source: Box::new(ErreurConnexion::SessionFermee),
+                    },
+                    etat,
+                    session: Some(session),
+                    envoye: observer.recuperer_messages(),
+                    annulee_par_controle: true,
+                }));
+            }
+            permis = match barriere.semaphore.acquire().await {
+                Ok(permis) => Some(permis),
+                Err(_) => {
+                    return Err(Box::new(EchecOperationEquipement {
+                        erreur: ErreurTxn::ReglagesInvalides {
+                            champ: "parallelisme".into(),
+                            raison: "sémaphore de préparation fermé".into(),
+                        },
+                        etat,
+                        session: Some(session),
+                        envoye: observer.recuperer_messages(),
+                        annulee_par_controle: false,
+                    }));
+                }
+            };
         }
     }
     if matches!(parametres.sequence.mode, ModeProtection::RunningSeul) {
@@ -2219,6 +2342,7 @@ pub async fn retour_a_la_copie<C: Connecteur>(
         reglages: parametres.reglages,
         jeton: parametres.jeton,
         delai_preparation: parametres.delai,
+        controle_synchro: None,
     };
     let relue = match relire_equipement(&mut session, &params).await {
         Ok(a) => a,
