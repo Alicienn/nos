@@ -296,6 +296,41 @@ impl Banc {
         self.enregistrer(auteur, message, horodatage, changements, &[e])
     }
 
+    /// Commit qui change la config de `modifie` ET retire `retire`, en un seul commit.
+    fn modifier_et_retirer(
+        &self,
+        auteur: &str,
+        message: &str,
+        horodatage: u64,
+        modifie: (&str, ArbreDonnees),
+        retire: &str,
+    ) -> u64 {
+        let (e, cible) = modifie;
+        let mut changements = Vec::new();
+        {
+            let mut etat = self.etat.borrow_mut();
+            let numero = etat.resumes.len() as u64 + 1;
+            let vide = ArbreDonnees::nouveau(ctx());
+            let avant = etat.arbres.get(e).unwrap_or(&vide);
+            let difference = reussi(diff(avant, &cible), "différence");
+            changements.push(ChangementEquipement::Config {
+                equipement: id(e),
+                base: etat.versions.get(e).copied().map(NumeroCommit),
+                difference,
+            });
+            changements.push(ChangementEquipement::Fiche {
+                equipement: id(retire),
+                fiche: None,
+            });
+            etat.versions.insert(e.to_owned(), numero);
+            etat.arbres.insert(e.to_owned(), cible);
+            etat.fiches.remove(retire);
+            etat.versions.remove(retire);
+            etat.arbres.remove(retire);
+        }
+        self.enregistrer(auteur, message, horodatage, changements, &[e, retire])
+    }
+
     /// Commit sans changement (comme les marqueurs de M4).
     fn blanc(&self, auteur: &str, message: &str, horodatage: u64) -> u64 {
         self.enregistrer(auteur, message, horodatage, Vec::new(), &[])
@@ -1080,6 +1115,58 @@ fn temps_historique_chemin_equipement_inconnu() {
             "historique_chemin",
         );
         assert!(lz.is_empty());
+    });
+}
+
+// exigence: BRIEF-SIG-3
+#[test]
+fn temps_historique_chemin_retrait_equipement() {
+    let banc = Banc::en_memoire();
+    banc.ecrire("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
+    banc.retirer("bob", "deux", 200, "r1");
+    sur_les_deux(&banc, |s| {
+        // Après le retrait, l'empreinte de la branche vaut `None` : c'est une suppression.
+        let l = reussi(
+            s.historique_chemin("r1", &ch("/ex-st:conf/interface[name='eth0']"), &tout()),
+            "historique_chemin",
+        );
+        assert_eq!(
+            l,
+            vec![
+                banc.chg(2, NatureChangement::Suppression),
+                banc.chg(1, NatureChangement::Creation),
+            ]
+        );
+    });
+}
+
+// exigence: BRIEF-SIG-3
+#[test]
+fn temps_historique_chemin_autre_equipement() {
+    let banc = Banc::en_memoire();
+    banc.ecrire(
+        "alice",
+        "un",
+        100,
+        &[
+            ("r1", cfg(&[("eth0", "a", "")])),
+            ("r2", cfg(&[("eth0", "a", "")])),
+        ],
+    );
+    banc.modifier_et_retirer("bob", "deux", 200, ("r1", cfg(&[("eth0", "b", "")])), "r2");
+    sur_les_deux(&banc, |s| {
+        // Le retrait de `r2` dans le même commit n'entre pas dans l'historique de `r1`.
+        let l = reussi(
+            s.historique_chemin("r1", &ch("/ex-st:conf/interface[name='eth0']"), &tout()),
+            "historique_chemin",
+        );
+        assert_eq!(
+            l,
+            vec![
+                banc.chg(2, NatureChangement::Modification),
+                banc.chg(1, NatureChangement::Creation),
+            ]
+        );
     });
 }
 
