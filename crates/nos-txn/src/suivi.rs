@@ -528,8 +528,23 @@ pub fn transactions_inachevees(
     let mut etats: std::collections::HashMap<IdTransaction, Option<EtatTransaction>> =
         std::collections::HashMap::new();
     let mut inachevees = Vec::new();
+    let mut fins_par_equipement = std::collections::HashSet::new();
 
     for commit in journal {
+        if let Some(marque) = crate::transaction::analyser_message_equipement(&commit.message) {
+            let cle = (marque.id, marque.equipement.clone());
+            match marque.genre {
+                crate::transaction::GenreMarqueEquipement::Cloture { .. } => {
+                    fins_par_equipement.insert(cle);
+                }
+                crate::transaction::GenreMarqueEquipement::Echec { ref effet }
+                    if effet == "inchange" =>
+                {
+                    fins_par_equipement.insert(cle);
+                }
+                _ => {}
+            }
+        }
         let Some(marque) = analyser_message(&commit.message) else {
             continue;
         };
@@ -565,7 +580,9 @@ pub fn transactions_inachevees(
                         continue;
                     };
 
-                    if equipement.is_none() || equipement == Some(&eq_id) {
+                    if !fins_par_equipement.contains(&(id, eq_id.clone()))
+                        && (equipement.is_none() || equipement == Some(&eq_id))
+                    {
                         inachevees.push(TransactionInachevee {
                             id,
                             equipement: eq_id,
@@ -620,8 +637,19 @@ pub fn cloturer_transactions_inachevees(
     }
 
     let mut numeros = Vec::with_capacity(inachevees.len());
+    let journal = magasin
+        .journal(&nos_store::historique::FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
     for t in inachevees {
-        let msg = message_cloture(t.id, raison);
+        let est_j2 = journal.iter().any(|c| {
+            c.message.starts_with("cible ")
+                && analyser_message(&c.message).is_some_and(|m| m.id == t.id)
+        });
+        let msg = if est_j2 {
+            crate::transaction::message_cloture_equipement(t.id, equipement, raison)
+        } else {
+            message_cloture(t.id, raison)
+        };
         let commit = nos_store::moteur::NouveauCommit {
             auteur: auteur.to_owned(),
             message: msg,
