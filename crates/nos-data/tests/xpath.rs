@@ -2065,3 +2065,461 @@ fn xpath_non_regression_profondeur_a_plat() {
         })
     );
 }
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_axe_ancestor_ordre() {
+    // Axes inverses : la position compte depuis le nœud de contexte (XPath 1.0 §2.4), le résultat
+    // reste en ordre du document.
+    let a = arbre_standard();
+    let mtu = ctx(&a, &format!("{}/mtu", e("eth1")));
+    assert_eq!(noeuds(&mtu, "ancestor::*[1]"), vec![e("eth1")]);
+    assert_eq!(
+        noeuds(&mtu, "ancestor::*[2]"),
+        vec!["/ex-xp:interfaces".to_owned()]
+    );
+    assert_eq!(
+        noeuds(&mtu, "ancestor::*[last()]"),
+        vec!["/ex-xp:interfaces".to_owned()]
+    );
+    assert_eq!(nombre(&mtu, "count(ancestor::*)"), 2.0);
+    assert_eq!(
+        noeuds(&mtu, "ancestor-or-self::*[1]"),
+        vec![format!("{}/mtu", e("eth1"))]
+    );
+    assert_eq!(noeuds(&mtu, "ancestor-or-self::*[2]"), vec![e("eth1")]);
+    assert_eq!(
+        noeuds(&mtu, "ancestor-or-self::*[last()]"),
+        vec!["/ex-xp:interfaces".to_owned()]
+    );
+    assert_eq!(nombre(&mtu, "count(ancestor-or-self::*)"), 3.0);
+    // Frères précédents depuis la feuille kind : enabled (1), mtu (2), name (3).
+    let kind = ctx(&a, &format!("{}/kind", e("eth1")));
+    assert_eq!(
+        noeuds(&kind, "preceding-sibling::*[1]"),
+        vec![format!("{}/enabled", e("eth1"))]
+    );
+    assert_eq!(
+        noeuds(&kind, "preceding-sibling::*[2]"),
+        vec![format!("{}/mtu", e("eth1"))]
+    );
+    assert_eq!(
+        noeuds(&kind, "preceding-sibling::*[last()]"),
+        vec![format!("{}/name", e("eth1"))]
+    );
+    // Depuis une entrée de liste : l'entrée précédente.
+    let lo = ctx(&a, &e("lo"));
+    assert_eq!(
+        noeuds(&lo, "preceding-sibling::interface[1]"),
+        vec![e("eth1")]
+    );
+    assert_eq!(
+        noeuds(&lo, "preceding-sibling::interface[2]"),
+        vec![e("eth0")]
+    );
+}
+
+// Cas de la 2e relecture de WP210 (D1 à D13). Chaque résultat est vérifié contre XPath 1.0, RFC 7950
+// §6.4 et le contrat WP201 ; arbre standard sauf mention.
+
+/// Arbre de `n` entrées `n00000`… ayant `mtu` = 1 et `enabled` = true.
+fn grand_arbre_enabled(n: usize) -> ArbreDonnees {
+    let mut a = ArbreDonnees::nouveau(schema());
+    for i in 0..n {
+        let base = e(&format!("n{i:05}"));
+        txt(&mut a, &format!("{base}/mtu"), "1");
+        txt(&mut a, &format!("{base}/enabled"), "true");
+    }
+    a
+}
+
+/// Exécute `f` dans un thread de 2 Mo (un dépassement de pile ferait avorter le processus).
+fn petit_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    // Le schéma est compilé ici, hors du petit thread.
+    let _ = schema();
+    let h = reussi(
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(f),
+        "création du thread",
+    );
+    match h.join() {
+        Ok(v) => v,
+        Err(_) => panic!("panique dans le thread de 2 Mo"),
+    }
+}
+
+/// Analyse et évalue `texte` sur l'arbre standard, à la racine, dans un thread de 2 Mo.
+fn evaluer_en_petit_thread(texte: String) -> Result<ValeurXPath, ErreurXPath> {
+    petit_thread(move || {
+        let a = arbre_standard();
+        let c = ctx(&a, "");
+        evaluer(&c, &texte)
+    })
+}
+
+fn suite(debut: &str, motif: &str, fois: usize) -> String {
+    format!("{debut}{}", motif.repeat(fois))
+}
+
+// exigence: BRIEF-TEST-7
+#[test]
+fn xpath_relecture2_suites_a_plat_sans_depassement_de_pile() {
+    // Une suite à plat est au niveau 0 : ni `LimiteDepassee(Profondeur)`, ni dépassement de pile.
+    assert_eq!(
+        evaluer_en_petit_thread(suite("1", "+1", 30_000)),
+        Ok(ValeurXPath::Nombre(30_001.0))
+    );
+    assert_eq!(
+        evaluer_en_petit_thread(suite("true()", " or true()", 6_000)),
+        Ok(ValeurXPath::Booleen(true))
+    );
+    assert_eq!(
+        evaluer_en_petit_thread(suite("false()", " and true()", 5_000)),
+        Ok(ValeurXPath::Booleen(false))
+    );
+    assert_eq!(
+        evaluer_en_petit_thread(suite("1", " - 1", 15_000)),
+        Ok(ValeurXPath::Nombre(-14_999.0))
+    );
+    assert_eq!(
+        evaluer_en_petit_thread(suite("1", " * 1", 15_000)),
+        Ok(ValeurXPath::Nombre(1.0))
+    );
+    // `(1 = 1) = 1` : le booléen est comparé au booléen du nombre ; toute la suite reste vraie.
+    assert_eq!(
+        evaluer_en_petit_thread(suite("1", " = 1", 15_000)),
+        Ok(ValeurXPath::Booleen(true))
+    );
+    let union = evaluer_en_petit_thread(suite("/xp:interfaces", " | /xp:interfaces", 3_000));
+    let chemins = union.map(|v| match v {
+        ValeurXPath::Noeuds(n) => n.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        autre => vec![format!("{autre:?}")],
+    });
+    assert_eq!(chemins, Ok(vec!["/ex-xp:interfaces".to_owned()]));
+}
+
+// exigence: BRIEF-TEST-7
+#[test]
+fn xpath_relecture2_longueur_maximale_exacte() {
+    // 65 535 octets, puis exactement 65 536 (limite par défaut) : acceptés ; 65 537 : refusé.
+    let base = suite("1", "+1", 32_767);
+    assert_eq!(base.len(), 65_535);
+    let un_de_plus = format!("{base} ");
+    let exact = un_de_plus.clone();
+    assert_eq!(exact.len(), 65_536);
+    let trop = format!("{base}  ");
+    assert_eq!(trop.len(), 65_537);
+    assert_eq!(petit_thread(move || analyser(&base).map(|_| ())), Ok(()));
+    assert_eq!(petit_thread(move || analyser(&exact).map(|_| ())), Ok(()));
+    assert_eq!(
+        petit_thread(move || analyser(&trop).err()),
+        Some(ErreurXPath::LimiteDepassee {
+            limite: LimiteXPath::LongueurTexte
+        })
+    );
+    assert_eq!(
+        evaluer_en_petit_thread(un_de_plus),
+        Ok(ValeurXPath::Nombre(32_768.0))
+    );
+}
+
+// exigence: BRIEF-TEST-7
+#[test]
+fn xpath_relecture2_etapes_comptent_le_travail() {
+    let a = grand_arbre_enabled(1000);
+    let bas = ctx(&a, "").avec_limites(LimitesXPath {
+        etapes: 100,
+        ..LimitesXPath::default()
+    });
+    let etapes = ErreurXPath::LimiteDepassee {
+        limite: LimiteXPath::Etapes,
+    };
+    // Parcourir les 11 000 descendants d'`interfaces` est examiner 11 000 nœuds.
+    assert_eq!(erreur(&bas, "string(/xp:interfaces)"), etapes);
+    assert_eq!(erreur(&bas, "string-length(/xp:interfaces)"), etapes);
+    assert_eq!(
+        erreur(
+            &bas,
+            "/xp:interfaces/interface/mtu = /xp:interfaces/interface/enabled"
+        ),
+        etapes
+    );
+    assert_eq!(erreur(&bas, "sum(/xp:interfaces/interface/mtu)"), etapes);
+    // Avec la limite par défaut : `1` n'égale jamais `true`.
+    let c = ctx(&a, "");
+    assert!(!booleen(
+        &c,
+        "/xp:interfaces/interface/mtu = /xp:interfaces/interface/enabled"
+    ));
+    assert_eq!(
+        chaine(&c, "string(/xp:interfaces/interface[1])"),
+        "n000001true"
+    );
+}
+
+// exigence: BRIEF-TEST-7
+#[test]
+fn xpath_relecture2_valeur_chaine_entree_de_liste() {
+    let a = grand_arbre_enabled(1000);
+    let c = ctx(&a, "");
+    let debut = Instant::now();
+    assert_eq!(nombre(&c, "count(/xp:interfaces/interface[. = 'zz'])"), 0.0);
+    assert_eq!(
+        nombre(&c, "count(/xp:interfaces/interface[. = 'n000001true'])"),
+        1.0
+    );
+    assert!(
+        debut.elapsed().as_secs_f64() < 2.0,
+        "valeur-chaîne d'une entrée trop lente : {:?}",
+        debut.elapsed()
+    );
+    // Arbre standard : `lo` + `500` + `boucle`.
+    let s = arbre_standard();
+    let cs = ctx(&s, "");
+    assert_eq!(
+        chaine(&cs, "string(/xp:interfaces/interface[3])"),
+        "lo500boucle"
+    );
+    assert_eq!(
+        nombre(&cs, "string-length(/xp:interfaces/interface[3])"),
+        11.0
+    );
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_relecture2_axes_de_fratrie() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert_eq!(
+        nombre(
+            &c,
+            "count(/xp:interfaces/interface/following-sibling::interface)"
+        ),
+        2.0
+    );
+    assert_eq!(
+        nombre(
+            &c,
+            "count(/xp:interfaces/interface/preceding-sibling::interface)"
+        ),
+        2.0
+    );
+    assert_eq!(
+        noeuds(
+            &c,
+            "/xp:interfaces/interface[3]/preceding-sibling::interface[1]/name"
+        ),
+        vec![nom_de("eth1")]
+    );
+    assert_eq!(
+        noeuds(
+            &c,
+            "/xp:interfaces/interface/following-sibling::interface[1]"
+        ),
+        vec![e("eth1"), e("lo")]
+    );
+}
+
+// exigence: BRIEF-TEST-7
+#[test]
+fn xpath_relecture2_axes_de_fratrie_grand_arbre() {
+    let a = grand_arbre_enabled(4000);
+    let c = ctx(&a, "");
+    let debut = Instant::now();
+    assert_eq!(
+        nombre(
+            &c,
+            "count(/xp:interfaces/interface/following-sibling::interface)"
+        ),
+        3999.0
+    );
+    assert_eq!(
+        nombre(&c, "count(//interface[preceding-sibling::interface])"),
+        3999.0
+    );
+    assert!(
+        debut.elapsed().as_secs_f64() < 5.0,
+        "axes de fratrie trop lents : {:?}",
+        debut.elapsed()
+    );
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_relecture2_tests_de_noeud_premier_pas() {
+    let a = arbre_standard();
+    let eth0 = ctx(&a, &e("eth0"));
+    assert_eq!(nombre(&eth0, "count(node())"), 14.0);
+    assert_eq!(nombre(&eth0, "count(*)"), 14.0);
+    assert_eq!(nombre(&eth0, "count(text())"), 0.0);
+    assert_eq!(nombre(&eth0, "count(comment())"), 0.0);
+    assert_eq!(nombre(&eth0, "count(processing-instruction())"), 0.0);
+    assert_eq!(nombre(&eth0, "count(child::comment())"), 0.0);
+    assert_eq!(nombre(&eth0, "count(child::text())"), 0.0);
+    assert_eq!(nombre(&eth0, "count(tag/text())"), 0.0);
+    assert_eq!(nombre(&eth0, "count(self::node())"), 1.0);
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_relecture2_priorite_de_l_union() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    let m1 = "/xp:interfaces/interface[1]/mtu";
+    let m2 = "/xp:interfaces/interface[2]/mtu";
+    let m3 = "/xp:interfaces/interface[3]/mtu";
+    // `|` lie plus fort que `+`, `*` et le `-` unaire (XPath 1.0 §3.3 et §3.4).
+    assert_eq!(nombre(&c, &format!("{m1} | {m2} + 1")), 1501.0);
+    assert_eq!(nombre(&c, &format!("{m1} | {m2} * 2")), 3000.0);
+    assert_eq!(nombre(&c, &format!("-{m1} | {m3}")), -1500.0);
+    // La première valeur de l'union en ordre du document est `eth0/mtu`.
+    assert_eq!(nombre(&c, &format!("1 + {m2} | {m1}")), 1501.0);
+    assert!(booleen(
+        &c,
+        "/xp:interfaces/interface/mtu | /xp:interfaces/interface/name = 1500"
+    ));
+    assert_eq!(nombre(&c, &format!("count({m1} | {m2}) * 2")), 4.0);
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_relecture2_deref_respecte_les_masques() {
+    let a = arbre_standard();
+    let libre = ctx(&a, &e("eth0"));
+    assert_eq!(nombre(&libre, "count(deref(ref))"), 1.0);
+    let masque = ctx(&a, &e("eth0")).avec_noeuds_masques(vec![norm(&a, &e("eth1"))]);
+    assert_eq!(nombre(&masque, "count(deref(ref))"), 0.0);
+    assert_eq!(nombre(&masque, "count(../interface[name='eth1'])"), 0.0);
+    // Une limite d'étapes basse borne aussi `deref`.
+    let bas = ctx(&a, &e("eth0")).avec_limites(LimitesXPath {
+        etapes: 3,
+        ..LimitesXPath::default()
+    });
+    assert_eq!(
+        erreur(&bas, "deref(ref)"),
+        ErreurXPath::LimiteDepassee {
+            limite: LimiteXPath::Etapes
+        }
+    );
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_relecture2_filtres_sur_une_primaire() {
+    let a = arbre_standard();
+    let eth0 = ctx(&a, &e("eth0"));
+    assert_eq!(nombre(&eth0, "count(deref(ref)[1])"), 1.0);
+    assert_eq!(nombre(&eth0, "count(deref(ref)[2])"), 0.0);
+    assert_eq!(nombre(&eth0, "count(current()[1])"), 1.0);
+    assert_eq!(chaine(&eth0, "string(current()[name='eth0']/name)"), "eth0");
+    let avec_variable = ctx(&a, "").avec_variable(
+        "x",
+        ValeurXPath::Noeuds(vec![norm(&a, &e("eth0")), norm(&a, &e("eth1"))]),
+    );
+    assert_eq!(nombre(&avec_variable, "count($x[2])"), 1.0);
+    assert_eq!(chaine(&avec_variable, "string($x[2]/name)"), "eth1");
+    // Un filtre exige un ensemble de nœuds : erreur de type, pas de syntaxe.
+    assert!(matches!(
+        erreur(&ctx(&a, ""), "'a'[1]"),
+        ErreurXPath::Type { .. }
+    ));
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_relecture2_prefixe_etoile() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert_eq!(nombre(&c, "count(/xp:interfaces/xp:*)"), 3.0);
+    assert_eq!(nombre(&c, "count(/yp:*)"), 1.0);
+    // 14 + 11 + 3 enfants des trois entrées.
+    assert_eq!(nombre(&c, "count(/xp:interfaces/interface/xp:*)"), 28.0);
+    assert_eq!(nombre(&ctx(&a, &e("eth0")), "count(xp:*)"), 14.0);
+    assert_eq!(
+        erreur(&c, "count(/zz:*)"),
+        ErreurXPath::PrefixeInconnu {
+            prefixe: "zz".to_owned()
+        }
+    );
+    // `xp:` sans nom local est mal formé.
+    assert!(matches!(
+        analyser("xp:").err(),
+        Some(ErreurXPath::Syntaxe { .. })
+    ));
+}
+
+// exigence: RFC7950-6.4-MUST-3
+#[test]
+fn xpath_relecture2_barre_oblique_suivie_d_un_operateur() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert!(booleen(&c, "/ = /"));
+    assert_eq!(nombre(&c, "count(/ | /)"), 1.0);
+    assert_eq!(
+        noeuds(&c, "/ | /xp:interfaces"),
+        vec!["/".to_owned(), "/ex-xp:interfaces".to_owned()]
+    );
+    assert!(booleen(&c, "count(/) = 1"));
+    assert!(booleen(&c, "/ and true()"));
+    // La valeur-chaîne de la racine n'est pas un nombre.
+    assert!(!booleen(&c, "/ < 1"));
+}
+
+// exigence: BRIEF-TEST-7
+#[test]
+fn xpath_relecture2_profondeur_des_appels_a_l_evaluation() {
+    let a = arbre_standard();
+    let imbriques = "not(not(not(true())))";
+    let large = ctx(&a, "").avec_limites(LimitesXPath {
+        profondeur: 10,
+        ..LimitesXPath::default()
+    });
+    assert!(!booleen(&large, imbriques));
+    // Trois appels imbriqués dépassent une limite de 2, à l'évaluation aussi.
+    let serre = ctx(&a, "").avec_limites(LimitesXPath {
+        profondeur: 2,
+        ..LimitesXPath::default()
+    });
+    assert_eq!(
+        erreur(&serre, imbriques),
+        ErreurXPath::LimiteDepassee {
+            limite: LimiteXPath::Profondeur
+        }
+    );
+    // Sous la limite : l'erreur est celle de la fonction inconnue, jamais une limite.
+    match erreur(&large, "f(g((a[b])))") {
+        ErreurXPath::FonctionInconnue { nom } => assert!(nom == "f" || nom == "g", "{nom}"),
+        autre => panic!("FonctionInconnue attendue, reçu {autre:?}"),
+    }
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_relecture2_module_des_noms_sans_prefixe() {
+    let a = arbre_standard();
+    // Nœud courant dans `ex-xp` : `name` est `ex-xp:name`, absent d'une entrée de `ex-yp`.
+    let eth0 = ctx(&a, &e("eth0"));
+    assert_eq!(
+        nombre(&eth0, "count(/yp:interfaces/yp:interface[name='y1'])"),
+        0.0
+    );
+    assert_eq!(
+        nombre(&eth0, "count(/yp:interfaces/yp:interface[yp:name='y1'])"),
+        1.0
+    );
+    assert_eq!(nombre(&eth0, "count(/yp:interfaces/z)"), 0.0);
+    assert_eq!(nombre(&eth0, "count(/yp:interfaces/yp:z)"), 1.0);
+    assert_eq!(
+        nombre(&eth0, "count(/xp:interfaces/interface[name='eth0'])"),
+        1.0
+    );
+    // Nœud courant : la racine : n'importe quel module.
+    let racine = ctx(&a, "");
+    assert_eq!(
+        nombre(&racine, "count(/yp:interfaces/interface[name='y1'])"),
+        1.0
+    );
+    assert_eq!(nombre(&racine, "count(/interfaces/interface)"), 4.0);
+}
