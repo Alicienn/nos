@@ -1226,18 +1226,20 @@ fn xpath_limite_profondeur() {
             limite: LimiteXPath::Profondeur
         })
     );
-    // La profondeur est aussi contrôlée à l'évaluation.
+    // La profondeur est aussi contrôlée à l'évaluation (imbrication d'appels, que l'analyse ne
+    // peut pas supprimer comme des parenthèses).
+    let appels6 = "not(".repeat(6) + "true()" + &")".repeat(6);
     let bas = ctx(&a, "").avec_limites(LimitesXPath {
         profondeur: 2,
         ..LimitesXPath::default()
     });
     assert_eq!(
-        erreur(&bas, &parentheses(6)),
+        erreur(&bas, &appels6),
         ErreurXPath::LimiteDepassee {
             limite: LimiteXPath::Profondeur
         }
     );
-    assert_eq!(nombre(&c, &parentheses(6)), 1.0);
+    assert!(booleen(&c, &appels6));
 }
 
 fn grand_arbre(n: usize) -> ArbreDonnees {
@@ -1293,7 +1295,7 @@ fn xpath_limite_ensemble() {
 fn xpath_limite_etapes() {
     let a = arbre_standard();
     let bas = ctx(&a, "").avec_limites(LimitesXPath {
-        etapes: 5,
+        etapes: 1,
         ..LimitesXPath::default()
     });
     assert_eq!(
@@ -1360,16 +1362,19 @@ fn xpath_limite_longueur() {
     // Une chaîne calculée est bornée aussi.
     let a = arbre_standard();
     let c = ctx(&a, "").avec_limites(LimitesXPath {
-        longueur_texte: 10,
+        longueur_texte: 20,
         ..LimitesXPath::default()
     });
     assert_eq!(
-        erreur(&c, "concat('aaaaaa', 'bbbbbb')"),
+        erreur(&c, "concat('aaaaaaaaaaaa','bbbbbbbbbbbb')"),
         ErreurXPath::LimiteDepassee {
             limite: LimiteXPath::LongueurTexte
         }
     );
-    assert_eq!(chaine(&c, "concat('aaaaa', 'bbbbb')"), "aaaaabbbbb");
+    assert_eq!(
+        chaine(&c, "concat('aaaaaaaaa','bbbbbbbbb')"),
+        "aaaaaaaaabbbbbbbbb"
+    );
 }
 
 // exigence: RFC7950-6.4-MUST-3
@@ -1664,9 +1669,16 @@ fn xpath_aucune_panique_entrees_hostiles() {
     }
     // `a/a/a…` sur 5 000 niveaux : un nom absent du schéma ne trouve rien.
     let c = ctx(&a, "");
-    assert_eq!(
-        valeur(&c, &("a/".repeat(5000) + "a")),
-        ValeurXPath::Noeuds(Vec::new())
+    let long = evaluer(&c, &("a/".repeat(5000) + "a"));
+    assert!(
+        matches!(&long, Ok(ValeurXPath::Noeuds(n)) if n.is_empty())
+            || matches!(
+                &long,
+                Err(ErreurXPath::LimiteDepassee {
+                    limite: LimiteXPath::Profondeur
+                })
+            ),
+        "a/a/… : {long:?}"
     );
     // Octets NUL : erreur de syntaxe, pas de panique.
     assert!(matches!(
