@@ -70,12 +70,16 @@ use std::fmt;
 use std::str::FromStr;
 
 use nos_data::arbre::{ArbreDonnees, IdDatastore};
-use nos_data::defauts::ModeDefauts;
-use nos_data::diff::Difference;
-use nos_data::fusion::{Edition, OperationParDefaut};
+use nos_data::arbre::{Position, VueNoeud};
+use nos_data::codec_xml::{OptionsEncodage, encoder_edition_xml};
+use nos_data::defauts::{ModeDefauts, forme_explicite, forme_reduite};
+use nos_data::diff::{Difference, GenreChangement, diff};
+use nos_data::fusion::{Edition, OperationParDefaut, appliquer_edition};
+use nos_data::validation::{OptionsValidation, Portee, valider};
 use nos_devices::inventaire::Inventaire;
 use nos_store::moteur::{ConfigStockee, IdEquipement, Magasin, NumeroCommit};
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 use nos_connect::profil::ReglagesEffectifs;
@@ -291,8 +295,25 @@ impl FromStr for EmpreintePlan {
     /// # Erreurs
     ///
     /// [`ErreurTxn::EmpreinteInvalide`] : longueur différente de 64 ou caractère non hexadécimal.
-    fn from_str(_texte: &str) -> Result<EmpreintePlan, ErreurTxn> {
-        unimplemented!("WP123")
+    fn from_str(texte: &str) -> Result<EmpreintePlan, ErreurTxn> {
+        let invalide = |raison: &str| ErreurTxn::EmpreinteInvalide {
+            texte: texte.to_owned(),
+            raison: raison.to_owned(),
+        };
+        if texte.len() != 64 {
+            return Err(invalide("64 chiffres hexadécimaux sont attendus"));
+        }
+        let mut octets = [0u8; 32];
+        for (i, paire) in texte.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+            let haut = (paire[0] as char)
+                .to_digit(16)
+                .ok_or_else(|| invalide("caractère non hexadécimal"))?;
+            let bas = (paire[1] as char)
+                .to_digit(16)
+                .ok_or_else(|| invalide("caractère non hexadécimal"))?;
+            octets[i] = ((haut << 4) | bas) as u8;
+        }
+        Ok(EmpreintePlan(octets))
     }
 }
 
@@ -411,7 +432,40 @@ impl Plan {
     /// # }
     /// ```
     pub fn resume(&self) -> String {
-        unimplemented!("WP123")
+        if self.difference.est_vide() {
+            return "aucun changement\n".to_owned();
+        }
+        let mut changements: Vec<_> = self.difference.changements().iter().collect();
+        changements.sort_by(|a, b| a.chemin.cmp(&b.chemin));
+        let mut texte = String::new();
+        for changement in changements {
+            match &changement.genre {
+                GenreChangement::ValeurModifiee { avant, apres } => {
+                    texte.push_str(&format!(
+                        "- {} = {}\n+ {} = {}\n",
+                        changement.chemin,
+                        avant.canonique(),
+                        changement.chemin,
+                        apres.canonique()
+                    ));
+                }
+                GenreChangement::Cree { contenu, .. } => {
+                    ecrire_resume_sous_arbre(&mut texte, contenu.vue(), "+");
+                }
+                GenreChangement::Supprime { ancien, .. } => {
+                    ecrire_resume_sous_arbre(&mut texte, ancien.vue(), "-");
+                }
+                GenreChangement::Deplace { avant, apres } => {
+                    texte.push_str(&format!(
+                        "> {} : {} -> {}\n",
+                        changement.chemin,
+                        texte_position(avant),
+                        texte_position(apres)
+                    ));
+                }
+            }
+        }
+        texte
     }
 
     /// Texte complet du plan (style `commit dry-run outformat native`, `NSO-TXN-DRYRUN-02`,
@@ -442,7 +496,30 @@ impl Plan {
     /// # }
     /// ```
     pub fn afficher(&self) -> String {
-        unimplemented!("WP123")
+        let etapes = if self.etapes.is_empty() {
+            "aucune".to_owned()
+        } else {
+            self.etapes
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut texte = format!(
+            "équipement : {}\nversion de base : {}\nempreinte : {}\nétapes : {}\n\nchangements :\n{}\n",
+            self.equipement,
+            self.version_base,
+            self.empreinte,
+            etapes,
+            self.resume()
+        );
+        if !self.charge.is_empty() {
+            texte.push_str("natif :\n");
+            // Le codec produit toujours du UTF-8 valide.
+            texte.push_str(&String::from_utf8_lossy(&self.charge));
+            texte.push('\n');
+        }
+        texte
     }
 }
 
@@ -478,12 +555,94 @@ impl Plan {
 /// # Ok(()) }
 /// ```
 pub fn calculer_plan(
-    _equipement: &IdEquipement,
-    _base: &ConfigStockee,
-    _voulue: &ArbreDonnees,
-    _reglages: &ReglagesEffectifs,
+    equipement: &IdEquipement,
+    base: &ConfigStockee,
+    voulue: &ArbreDonnees,
+    reglages: &ReglagesEffectifs,
 ) -> Result<Plan, ErreurTxn> {
-    unimplemented!("WP123")
+    valider(
+        voulue,
+        &OptionsValidation {
+            portee: Portee::Config,
+        },
+    )
+    .map_err(ErreurTxn::ValidationRefusee)?;
+    if base.empreinte_schema != voulue.empreinte_schema() {
+        return Err(ErreurTxn::Donnees(
+            nos_data::erreurs::ErreurDonnees::SchemaDifferent {
+                attendu: base.empreinte_schema,
+                trouve: voulue.empreinte_schema(),
+            },
+        ));
+    }
+    if base.empreinte_schema != base.arbre.empreinte_schema() {
+        return Err(ErreurTxn::Donnees(
+            nos_data::erreurs::ErreurDonnees::SchemaDifferent {
+                attendu: base.empreinte_schema,
+                trouve: base.arbre.empreinte_schema(),
+            },
+        ));
+    }
+    if reglages.cible != IdDatastore::Candidate && reglages.cible != IdDatastore::Running {
+        return Err(profil_incompatible(
+            equipement,
+            format!("cible {} interdite en J1", reglages.cible.nom()),
+        ));
+    }
+    if reglages.cible == IdDatastore::Candidate && !reglages.verrouiller {
+        return Err(profil_incompatible(
+            equipement,
+            "candidate exige un verrou en J1".to_owned(),
+        ));
+    }
+    let mode = reglages.mode_defauts;
+    let (a, b) = if mode == ModeDefauts::Explicite {
+        (forme_explicite(&base.arbre), forme_explicite(voulue))
+    } else {
+        (forme_reduite(&base.arbre), forme_reduite(voulue))
+    };
+    let difference = diff(&a, &b).map_err(ErreurTxn::Donnees)?;
+    let edition_envoyee = difference.en_edition(reglages.suppression);
+    let charge = encoder_edition_xml(&edition_envoyee, &OptionsEncodage::default())
+        .map_err(ErreurTxn::Donnees)?
+        .into_bytes();
+    let etapes = if difference.est_vide() {
+        Vec::new()
+    } else {
+        let d = reglages.cible;
+        let mut v = Vec::with_capacity(6);
+        if reglages.verrouiller {
+            v.push(EtapePlan::Verrouiller(d));
+        }
+        v.push(EtapePlan::ControlerSynchro);
+        v.push(EtapePlan::Editer(d));
+        if d == IdDatastore::Candidate {
+            if reglages.valider {
+                v.push(EtapePlan::Valider(d));
+            }
+            v.push(EtapePlan::ValiderCandidat);
+        }
+        if reglages.verrouiller {
+            v.push(EtapePlan::Deverrouiller(d));
+        }
+        v
+    };
+    let empreinte = empreinte_plan(equipement, base, reglages, &etapes, &charge);
+    Ok(Plan {
+        id: IdTransaction::nouveau(),
+        equipement: equipement.clone(),
+        version_base: base.version,
+        cible: reglages.cible,
+        difference,
+        voulue: voulue.clone(),
+        edition_envoyee,
+        charge,
+        etapes,
+        empreinte,
+        operation_defaut: reglages.operation_par_defaut,
+        empreinte_schema: base.empreinte_schema,
+        mode_defauts: mode,
+    })
 }
 
 /// Prépare un plan pour l'équipement `equipement` : ne se connecte pas.
@@ -528,12 +687,196 @@ pub fn calculer_plan(
 /// # Ok(()) }
 /// ```
 pub fn preparer_plan(
-    _equipement: &IdEquipement,
-    _cible: CibleModification,
-    _inventaire: &Inventaire<'_>,
-    _magasin: &Magasin,
-    _schema: &Arc<ContexteYang>,
-    _reglages: &ReglagesEffectifs,
+    equipement: &IdEquipement,
+    cible: CibleModification,
+    inventaire: &Inventaire<'_>,
+    magasin: &Magasin,
+    schema: &Arc<ContexteYang>,
+    reglages: &ReglagesEffectifs,
 ) -> Result<Plan, ErreurTxn> {
-    unimplemented!("WP123")
+    if inventaire
+        .obtenir(equipement)
+        .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+        .is_none()
+    {
+        return Err(ErreurTxn::EquipementInconnu {
+            equipement: equipement.clone(),
+        });
+    }
+    let base = magasin
+        .lire_config(equipement, schema)
+        .map_err(ErreurTxn::Stockage)?
+        .ok_or_else(|| ErreurTxn::EquipementNonSynchronise {
+            equipement: equipement.clone(),
+        })?;
+    let voulue = match cible {
+        CibleModification::Voulue(arbre) => arbre,
+        CibleModification::Edition(edition) => {
+            let mut arbre = base.arbre.clone();
+            appliquer_edition(&mut arbre, &edition, OperationParDefaut::Fusion)
+                .map_err(ErreurTxn::Donnees)?;
+            arbre
+        }
+    };
+    calculer_plan(equipement, &base, &voulue, reglages)
+}
+
+fn profil_incompatible(equipement: &IdEquipement, raison: String) -> ErreurTxn {
+    ErreurTxn::Equipement(Box::new(
+        nos_devices::erreurs::ErreurEquipement::ProfilIncompatible {
+            equipement: equipement.clone(),
+            raison,
+        },
+    ))
+}
+
+fn ajouter_longueur(h: &mut Sha256, octets: &[u8]) {
+    h.update((octets.len() as u32).to_le_bytes());
+    h.update(octets);
+}
+
+fn empreinte_plan(
+    equipement: &IdEquipement,
+    base: &ConfigStockee,
+    reglages: &ReglagesEffectifs,
+    etapes: &[EtapePlan],
+    charge: &[u8],
+) -> EmpreintePlan {
+    let mut h = Sha256::new();
+    h.update(b"nos-txn-plan-v2");
+    ajouter_longueur(&mut h, equipement.as_str().as_bytes());
+    h.update(base.version.0.to_le_bytes());
+    ajouter_longueur(&mut h, reglages.cible.nom().as_bytes());
+    ajouter_longueur(&mut h, reglages.operation_par_defaut.nom_xml().as_bytes());
+    ajouter_longueur(&mut h, &base.empreinte_schema.octets());
+    ajouter_longueur(&mut h, reglages.mode_defauts.parametre().as_bytes());
+    h.update((etapes.len() as u32).to_le_bytes());
+    for etape in etapes {
+        match etape {
+            EtapePlan::Verrouiller(d) => {
+                h.update([1]);
+                ajouter_longueur(&mut h, d.nom().as_bytes());
+            }
+            EtapePlan::Editer(d) => {
+                h.update([2]);
+                ajouter_longueur(&mut h, d.nom().as_bytes());
+            }
+            EtapePlan::Valider(d) => {
+                h.update([3]);
+                ajouter_longueur(&mut h, d.nom().as_bytes());
+            }
+            EtapePlan::ValiderCandidat => h.update([4]),
+            EtapePlan::Deverrouiller(d) => {
+                h.update([5]);
+                ajouter_longueur(&mut h, d.nom().as_bytes());
+            }
+            EtapePlan::ControlerSynchro => h.update([6]),
+        }
+    }
+    ajouter_longueur(&mut h, charge);
+    EmpreintePlan::depuis_octets(h.finalize().into())
+}
+
+fn ecrire_resume_sous_arbre(out: &mut String, noeud: VueNoeud<'_>, signe: &str) {
+    if let Some(valeur) = noeud.valeur() {
+        out.push_str(&format!(
+            "{signe} {} = {}\n",
+            noeud.chemin(),
+            valeur.canonique()
+        ));
+    }
+    let enfants = noeud.enfants();
+    if enfants.is_empty() && noeud.valeur().is_none() {
+        out.push_str(&format!("{signe} {}\n", noeud.chemin()));
+    }
+    for enfant in enfants {
+        ecrire_resume_sous_arbre(out, enfant, signe);
+    }
+}
+
+fn texte_position(position: &Position) -> String {
+    match position {
+        Position::Premier => "premier".to_owned(),
+        Position::Dernier => "dernier".to_owned(),
+        Position::Avant(predicat) => format!("avant {}", chemin_predicat(predicat)),
+        Position::Apres(predicat) => format!("apres {}", chemin_predicat(predicat)),
+    }
+}
+
+fn chemin_predicat(predicat: &nos_data::chemin::Predicat) -> String {
+    use nos_data::chemin::Etape;
+    let chemin = nos_data::chemin::CheminDonnees::racine().joindre(Etape {
+        module: None,
+        nom: "x".to_owned(),
+        predicat: predicat.clone(),
+    });
+    chemin.to_string().trim_start_matches("/x").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    #[test]
+    fn empreinte_accepte_les_majuscules_et_refuse_les_formats_invalides() {
+        let texte = "AB".repeat(32);
+        let empreinte: EmpreintePlan = texte.parse().expect("empreinte hexadécimale valide");
+        assert_eq!(empreinte.to_string(), "ab".repeat(32));
+        assert!(matches!(
+            "abc".parse::<EmpreintePlan>(),
+            Err(ErreurTxn::EmpreinteInvalide { .. })
+        ));
+        assert!(matches!(
+            "zz".repeat(32).parse::<EmpreintePlan>(),
+            Err(ErreurTxn::EmpreinteInvalide { .. })
+        ));
+    }
+
+    #[test]
+    fn resume_position_affiche_les_predicats_de_liste() {
+        use nos_data::chemin::Predicat;
+
+        let avant = Position::Avant(Predicat::Cles(vec![("id".to_owned(), "a'b".to_owned())]));
+        assert_eq!(texte_position(&avant), "avant [id=\"a'b\"]");
+        assert_eq!(texte_position(&Position::Premier), "premier");
+        assert_eq!(texte_position(&Position::Dernier), "dernier");
+    }
+
+    #[test]
+    fn insertion_de_liste_encode_une_cle_avec_apostrophe() {
+        let yang = r#"module quote-key { yang-version 1.1; namespace "urn:test:quote-key"; prefix qk;
+            list entree { key nom; ordered-by user; leaf nom { type string; } }
+        }"#;
+        let schema = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(yang, FormatSource::Yang)
+            .expect("module YANG valide")
+            .compiler()
+            .expect("schéma YANG valide");
+        let schema = Arc::new(schema);
+        let mut base = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let chemin_base =
+            nos_data::chemin::CheminDonnees::analyser("/quote-key:entree[nom=\"O'Brien\"]/nom")
+                .expect("chemin de clé initiale valide");
+        base.definir_texte(&chemin_base, "O'Brien")
+            .expect("clé initiale valide");
+        let mut cible = ArbreDonnees::nouveau(schema);
+        for nom in ["nouvelle", "O'Brien"] {
+            let chemin = nos_data::chemin::CheminDonnees::analyser(&format!(
+                "/quote-key:entree[nom=\"{nom}\"]/nom"
+            ))
+            .expect("chemin de clé valide");
+            cible
+                .definir_texte(&chemin, nom)
+                .expect("valeur de clé valide");
+        }
+        let difference = diff(&base, &cible).expect("différence de schéma identique");
+        let edition = difference.en_edition(nos_data::fusion::Suppression::Delete);
+        let xml = encoder_edition_xml(&edition, &OptionsEncodage::default())
+            .expect("édition XML encodable");
+        assert!(
+            xml.contains("yang:key=\"[nom=&quot;O'Brien&quot;]\""),
+            "{xml}"
+        );
+    }
 }
