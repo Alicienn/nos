@@ -1695,9 +1695,14 @@ impl Transaction {
                             let mut resultat = confirmer_equipement(pret, &params).await;
                             if resultat.is_err() {
                                 if let Ok(mut session) = ctx.connecteur.ouvrir(cible, None).await {
-                                    if let Ok(relue) =
-                                        crate::application::relire_equipement(&mut session, &params)
-                                            .await
+                                    let encore_en_attente =
+                                        session.annuler_commit(Some(params.jeton)).await.is_ok();
+                                    if !encore_en_attente
+                                        && let Ok(relue) = crate::application::relire_equipement(
+                                            &mut session,
+                                            &params,
+                                        )
+                                        .await
                                     {
                                         let correspond = nos_devices::ecarts::comparer(
                                             &pe.plan.voulue,
@@ -1751,7 +1756,10 @@ impl Transaction {
             }
             for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
                 let effet = if echecs_abandon.contains(&pe.plan.equipement) {
-                    cause.effet_sur_equipement()
+                    match cause.effet_sur_equipement() {
+                        EffetSurEquipement::Inchange => EffetSurEquipement::Incertain,
+                        effet => effet,
+                    }
                 } else {
                     EffetSurEquipement::Inchange
                 };
@@ -1870,7 +1878,10 @@ impl Transaction {
                 }
                 for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
                     let effet = if echoues.contains(&pe.plan.equipement) {
-                        cause.effet_sur_equipement()
+                        match cause.effet_sur_equipement() {
+                            EffetSurEquipement::Inchange => EffetSurEquipement::Incertain,
+                            effet => effet,
+                        }
                     } else {
                         EffetSurEquipement::Inchange
                     };
