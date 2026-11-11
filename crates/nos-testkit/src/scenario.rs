@@ -1694,6 +1694,16 @@ impl Scenario {
                 message,
             });
         };
+        for (nom, valeur) in &self.variables {
+            if nom_secret(nom) && !est_reference(valeur) {
+                pb(
+                    None,
+                    format!(
+                        "variables : « {nom} » est un secret, sa valeur doit être une référence ${{NOM}} (jamais un littéral)"
+                    ),
+                );
+            }
+        }
         for id in &self.exigences {
             if !exigence_valide(id) {
                 pb(None, format!("exigences : identifiant « {id} » mal formé"));
@@ -1991,6 +2001,33 @@ impl Scenario {
     }
 }
 
+/// Environnement transmis à un programme lancé par `programme` : `PATH`, `HOME` et `LANG` (pris
+/// dans `options`, puis dans le processus ; `PATH` et `HOME` ont une valeur par défaut), plus les
+/// variables que le scénario nomme explicitement. Rien d'autre : les secrets de l'environnement
+/// du processus n'atteignent pas l'enfant.
+fn environnement_programme(
+    options: &BTreeMap<String, String>,
+    nommees: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut environnement = BTreeMap::new();
+    for (cle, defaut) in [
+        ("PATH", Some("/usr/bin:/bin")),
+        ("HOME", Some("/tmp")),
+        ("LANG", None),
+    ] {
+        let valeur = options
+            .get(cle)
+            .cloned()
+            .or_else(|| std::env::var(cle).ok())
+            .or_else(|| defaut.map(str::to_string));
+        if let Some(valeur) = valeur {
+            environnement.insert(cle.to_string(), valeur);
+        }
+    }
+    environnement.extend(nommees.clone());
+    environnement
+}
+
 /// Un programme est autorisé s'il s'appelle `nos-...` et ne contient aucun séparateur.
 fn programme_autorise(nom: &str) -> bool {
     nom.starts_with("nos-")
@@ -2066,6 +2103,27 @@ fn masquer_secrets(texte: &str, secrets: &[String]) -> String {
     secrets.iter().fold(texte.to_string(), |t, secret| {
         t.replace(secret.as_str(), "***")
     })
+}
+
+/// Remplace chaque occurrence exacte (en octets) d'un secret par `***`, sans toucher au reste.
+fn masquer_secrets_octets(contenu: &[u8], secrets: &[String]) -> Vec<u8> {
+    let mut sortie = contenu.to_vec();
+    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+        let motif = secret.as_bytes();
+        let mut suite = Vec::with_capacity(sortie.len());
+        let mut i = 0;
+        while i < sortie.len() {
+            if sortie[i..].starts_with(motif) {
+                suite.extend_from_slice(b"***");
+                i += motif.len();
+            } else {
+                suite.push(sortie[i]);
+                i += 1;
+            }
+        }
+        sortie = suite;
+    }
+    sortie
 }
 
 /// Le nom d'une variable désigne-t-il un secret ?
@@ -2277,6 +2335,15 @@ impl<'a> Moteur<'a> {
             .filter(|(nom, valeur)| nom_secret(nom) && !valeur.is_empty())
             .map(|(_, valeur)| valeur.clone())
             .collect();
+        // une variable de scénario au nom secret citant `${NOM}` : sa valeur résolue est masquée
+        for (nom, valeur) in &scenario.variables {
+            if nom_secret(nom)
+                && let Ok(resolue) = substituer(valeur, &|n| variables.get(n).cloned())
+                && !resolue.is_empty()
+            {
+                secrets.push(resolue);
+            }
+        }
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         secrets.dedup();
         Moteur {
@@ -2890,6 +2957,15 @@ impl<'a> Moteur<'a> {
     // --- captures -----------------------------------------------------------------------
 
     fn ecrire_capture(&self, etape: &Etape, vers: &str, contenu: &str) -> Result<(), Echec> {
+        self.ecrire_capture_octets(etape, vers, contenu.as_bytes())
+    }
+
+    fn ecrire_capture_octets(
+        &self,
+        etape: &Etape,
+        vers: &str,
+        contenu: &[u8],
+    ) -> Result<(), Echec> {
         let vers = self.resoudre(vers, etape)?;
         if !chemin_relatif_sur(&vers) {
             return Err(execution(
@@ -3084,21 +3160,24 @@ impl<'a> Moteur<'a> {
         for argument in arguments {
             arguments_resolus.push(self.resoudre(argument, etape)?);
         }
-        // environnement minimal : PATH et HOME, puis les variables des options et du scénario
-        let mut environnement: BTreeMap<String, String> = BTreeMap::new();
-        environnement.insert(
-            "PATH".to_string(),
-            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
-        );
-        environnement.insert(
-            "HOME".to_string(),
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()),
-        );
-        environnement.extend(self.options.environnement.clone());
-        environnement.extend(self.scenario.variables.clone());
+        // environnement minimal : PATH, HOME, LANG, puis les variables nommées par le scénario
+        let mut nommees = BTreeMap::new();
+        for (cle, valeur) in &self.scenario.variables {
+            nommees.insert(cle.clone(), self.resoudre(valeur, etape)?);
+        }
+        let environnement = environnement_programme(&self.options.environnement, &nommees);
+        // le dossier courant change : le binaire doit être désigné par un chemin absolu
+        let chemin = std::path::absolute(&chemin).unwrap_or(chemin);
+        // un scénario donné par un nom de fichier seul a un dossier vide : c'est le dossier courant
+        let dossier_courant = if self.scenario.dossier.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            self.scenario.dossier.clone()
+        };
         let mut commande = tokio::process::Command::new(&chemin);
         commande
             .args(&arguments_resolus)
+            .current_dir(&dossier_courant)
             .env_clear()
             .envs(&environnement)
             .stdin(std::process::Stdio::null())
@@ -3112,6 +3191,12 @@ impl<'a> Moteur<'a> {
                 )
             })?
             .map_err(|e| execution(etape, format!("lancement de « {nom} » impossible : {e}")))?;
+        // §17.2 : la sortie standard complète est capturée telle quelle, même en cas d'échec
+        if let Some(vers) = &etape.capturer_sous {
+            // §17.3 : un secret n'est jamais écrit dans une capture ; le reste est inchangé
+            let masque = masquer_secrets_octets(&sortie.stdout, &self.secrets);
+            self.ecrire_capture_octets(etape, vers, &masque)?;
+        }
         let mut texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
         texte.push_str(&String::from_utf8_lossy(&sortie.stderr));
         let code = sortie.status.code().unwrap_or(-1);
@@ -3950,6 +4035,246 @@ mod tests {
         assert!(o.environnement.contains_key("PATH"));
         assert!(!o.dossier_captures.as_os_str().is_empty());
         assert!(o.dossier_binaires.is_none());
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn programme_environnement_sans_secret() {
+        let mut options = BTreeMap::new();
+        options.insert("PATH".to_string(), "/chemin/test".to_string());
+        options.insert("SECRET_TOKEN".to_string(), "valeur-secrete".to_string());
+        options.insert("AWS_SECRET_ACCESS_KEY".to_string(), "autre".to_string());
+        let env = environnement_programme(&options, &BTreeMap::new());
+        assert!(!env.contains_key("SECRET_TOKEN"));
+        assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
+        assert!(env.values().all(|v| v != "valeur-secrete" && v != "autre"));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn programme_environnement_variable_nommee_et_path() {
+        let mut options = BTreeMap::new();
+        options.insert("PATH".to_string(), "/chemin/test".to_string());
+        let mut nommees = BTreeMap::new();
+        nommees.insert("NOS_SIM_MOT_DE_PASSE".to_string(), "x".to_string());
+        let env = environnement_programme(&options, &nommees);
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/chemin/test"));
+        assert_eq!(
+            env.get("NOS_SIM_MOT_DE_PASSE").map(String::as_str),
+            Some("x")
+        );
+        assert!(env.contains_key("HOME"));
+        assert!(env.keys().all(|k| matches!(
+            k.as_str(),
+            "PATH" | "HOME" | "LANG" | "NOS_SIM_MOT_DE_PASSE"
+        )));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_enfant_ne_voit_pas_les_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = std::env::temp_dir().join(aleatoire_hex("wp027-", 1));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let script = dossier.join("nos-env");
+        std::fs::write(
+            &script,
+            "#!/bin/sh
+test -z \"$SECRET_WP027\" || exit 3
+test \"$NOMMEE\" = ok || exit 4
+test -n \"$PATH\" || exit 5
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut environnement = BTreeMap::new();
+        environnement.insert("SECRET_WP027".to_string(), "s".to_string());
+        environnement.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+        let o = OptionsExecution {
+            dossier_captures: dossier.clone(),
+            environnement,
+            dossier_binaires: Some(dossier.clone()),
+        };
+        let texte = format!(
+            "{}variables: {{NOMMEE: ok}}
+",
+            avec(
+                "  - {nom: a, programme: {nom: nos-env}}
+"
+            )
+        );
+        let s = scenario(&texte).unwrap();
+        let r = s.executer(&o).await;
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(r.is_ok(), "{r:?}");
+    }
+
+    /// Dossier temporaire avec un script `nos-t` ; renvoie `(dossier, options)`.
+    #[cfg(unix)]
+    fn banc_programme(
+        script: &str,
+        environnement: BTreeMap<String, String>,
+    ) -> (PathBuf, OptionsExecution) {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = std::env::temp_dir().join(aleatoire_hex("wp029-", 1));
+        std::fs::create_dir_all(dossier.join("bin")).unwrap();
+        std::fs::create_dir_all(dossier.join("captures")).unwrap();
+        let chemin = dossier.join("bin").join("nos-t");
+        std::fs::write(&chemin, script).unwrap();
+        std::fs::set_permissions(&chemin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = OptionsExecution {
+            dossier_captures: dossier.join("captures"),
+            environnement,
+            dossier_binaires: Some(dossier.join("bin")),
+        };
+        (dossier, options)
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_dossier_courant_est_celui_du_scenario() {
+        let (dossier, options) = banc_programme("#!/bin/sh\ncat \"$1\"\n", BTreeMap::new());
+        let scen = dossier.join("scen");
+        std::fs::create_dir_all(&scen).unwrap();
+        std::fs::write(scen.join("donnee.txt"), "contenu-relatif").unwrap();
+        let texte = avec(
+            "  - {nom: a, programme: {nom: nos-t, arguments: [donnee.txt]}, attendu: {sortie_contient: [contenu-relatif]}}\n",
+        );
+        let s = Scenario::analyser(&texte, &scen).unwrap();
+        let r = s.executer(&options).await;
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_capture_la_sortie_standard_meme_en_echec() {
+        let (dossier, options) = banc_programme(
+            "#!/bin/sh\nprintf 'ligne1\\n\\000fin'\necho erreur >&2\nexit 3\n",
+            BTreeMap::new(),
+        );
+        let texte = avec(
+            "  - {nom: a, programme: {nom: nos-t}, capturer_sous: sous/p.txt, attendu: {code_sortie: 3}}\n",
+        );
+        let s = Scenario::analyser(&texte, &dossier).unwrap();
+        let r = s.executer(&options).await;
+        let capture = std::fs::read(options.dossier_captures.join("sous/p.txt"));
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+        assert_eq!(capture.unwrap(), b"ligne1\n\0fin".to_vec());
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_capture_hors_dossier_refusee() {
+        let (dossier, options) = banc_programme("#!/bin/sh\necho x\n", BTreeMap::new());
+        let mut refus = Vec::new();
+        for vers in ["../evade.txt", "/tmp/evade-wp029.txt"] {
+            let texte = avec(&format!(
+                "  - {{nom: a, programme: {{nom: nos-t}}, capturer_sous: '{vers}'}}\n"
+            ));
+            let s = Scenario::analyser(&texte, &dossier).unwrap();
+            refus.push((vers, s.executer(&options).await));
+        }
+        let evade =
+            dossier.join("evade.txt").exists() || Path::new("/tmp/evade-wp029.txt").exists();
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(!evade);
+        for (vers, r) in refus {
+            assert!(
+                matches!(r, Err(ErreurScenario::Execution { ref raison, .. }) if raison.contains("hors du dossier")),
+                "{vers} : {r:?}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_variable_citee_transmise_et_masquee() {
+        let mut env = BTreeMap::new();
+        env.insert("BANC_ZZ".to_string(), "valeur-wp029-secrete".to_string());
+        let (dossier, options) = banc_programme(
+            "#!/bin/sh\ntest \"$MOT_DE_PASSE\" = valeur-wp029-secrete || exit 4\necho \"recu:$MOT_DE_PASSE\" >&2\nexit 9\n",
+            env,
+        );
+        let texte = format!(
+            "{}variables: {{MOT_DE_PASSE: '${{BANC_ZZ}}'}}\n",
+            avec("  - {nom: a, programme: {nom: nos-t}, capturer_sous: p.txt}\n")
+        );
+        let s = Scenario::analyser(&texte, &dossier).unwrap();
+        let r = s.executer(&options).await;
+        let capture = std::fs::read_to_string(options.dossier_captures.join("p.txt"));
+        let _ = std::fs::remove_dir_all(&dossier);
+        let rapport = r.unwrap();
+        // le programme a bien reçu la valeur (code 9 et non 4), qui n'apparaît nulle part
+        let message = match &rapport.etapes[0].statut {
+            StatutEtape::Echouee(m) => m.clone(),
+            autre => format!("statut inattendu : {autre:?}"),
+        };
+        assert!(message.contains("code de sortie 9"), "{message}");
+        assert!(message.contains("recu:***"), "{message}");
+        assert!(!message.contains("valeur-wp029-secrete"));
+        assert!(!capture.unwrap().contains("valeur-wp029-secrete"));
+    }
+
+    // exigence: BRIEF-TEST-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_dossier_de_scenario_vide() {
+        let (dossier, options) = banc_programme(
+            "#!/bin/sh
+echo ok
+",
+            BTreeMap::new(),
+        );
+        let texte = avec(
+            "  - {nom: a, programme: {nom: nos-t}, attendu: {sortie_contient: [ok]}}
+",
+        );
+        let s = Scenario::analyser(&texte, Path::new("")).unwrap();
+        let r = s.executer(&options).await;
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn programme_secret_masque_dans_la_capture() {
+        let mut env = BTreeMap::new();
+        env.insert("BANC_ZZ".to_string(), "valeur-wp029-secrete".to_string());
+        let (dossier, options) =
+            banc_programme("#!/bin/sh\nprintf 'a:%s:b\\n' \"$MOT_DE_PASSE\"\n", env);
+        let texte = format!(
+            "{}variables: {{MOT_DE_PASSE: '${{BANC_ZZ}}'}}\n",
+            avec("  - {nom: a, programme: {nom: nos-t}, capturer_sous: p.txt}\n")
+        );
+        let s = Scenario::analyser(&texte, &dossier).unwrap();
+        let r = s.executer(&options).await;
+        let capture = std::fs::read(options.dossier_captures.join("p.txt"));
+        let _ = std::fs::remove_dir_all(&dossier);
+        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+        assert_eq!(capture.unwrap(), b"a:***:b\n".to_vec());
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn variable_secrete_litterale_refusee() {
+        let texte = format!(
+            "{}variables: {{MOT_DE_PASSE: en-clair, JETON: '${{OK}}'}}\n",
+            avec("  - {nom: a, attendre: {secondes: 0}}\n")
+        );
+        let p = messages(&problemes_de(&texte));
+        assert!(
+            p.contains("MOT_DE_PASSE") && p.contains("jamais un littéral"),
+            "{p}"
+        );
+        assert!(!p.contains("JETON"), "{p}");
     }
 
     #[tokio::test]
