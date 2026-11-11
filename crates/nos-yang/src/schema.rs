@@ -518,15 +518,16 @@ impl<'c> NoeudSchema<'c> {
             .map(|(choix, cas)| (self.voisin(choix), self.voisin(cas)))
     }
 
-    /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses` ou d'un
-    /// `augment` qui s'applique à lui. Le `when` d'un ancêtre ne compte pas. Le texte de la
-    /// condition n'est pas exposé (XPath : M2, J2).
+    /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses`, d'un
+    /// `augment`, d'un `choice` ou d'un `case` qui s'applique à lui. Le `when` d'un autre ancêtre
+    /// ne compte pas. Vrai si et seulement si [`conditions_when`](NoeudSchema::conditions_when)
+    /// n'est pas vide ; le texte des conditions y est exposé.
     ///
     /// ```no_run
     /// # fn exemple(role: nos_yang::schema::NoeudSchema<'_>) { assert!(role.a_condition_when()); }
     /// ```
     pub fn a_condition_when(&self) -> bool {
-        self.d().when
+        !self.d().whens.is_empty()
     }
 
     /// Type d'une `Feuille` ou d'une `ListeFeuilles` ; `None` pour tout autre genre. Temps
@@ -785,7 +786,7 @@ impl<'c> TypeFeuille<'c> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Expressions du modèle : `must`, `when`, `unique`, motifs (WP224T : squelette ; corps en WP224).
+// Expressions du modèle : `must`, `when`, `unique`, motifs (WP224T : squelette, WP224 : corps).
 // ---------------------------------------------------------------------------------------------
 
 /// Une expression XPath d'un modèle, avec ce qu'il faut pour l'évaluer.
@@ -850,7 +851,7 @@ impl<'c> NoeudSchema<'c> {
     /// # }
     /// ```
     pub fn contraintes_must(&self) -> Vec<ContrainteXPath> {
-        unimplemented!("WP224")
+        self.d().musts.clone()
     }
 
     /// Les `when` du nœud, de son `uses`, de son `augment`, de son `choice` et de son `case`
@@ -864,7 +865,20 @@ impl<'c> NoeudSchema<'c> {
     /// # }
     /// ```
     pub fn conditions_when(&self) -> Vec<ConditionWhen> {
-        unimplemented!("WP224")
+        let schema = self.schema();
+        self.d()
+            .whens
+            .iter()
+            .map(|w| ConditionWhen {
+                contrainte: w.contrainte.clone(),
+                contexte_parent: w.contexte_parent,
+                noeuds_ajoutes: w
+                    .ajoutes
+                    .iter()
+                    .map(|&i| schema.noeuds[i as usize].chemin.clone())
+                    .collect(),
+            })
+            .collect()
     }
 
     /// Pour une `List` : un élément par clause `unique`, dans l'ordre de déclaration ; chaque
@@ -877,7 +891,7 @@ impl<'c> NoeudSchema<'c> {
     /// # }
     /// ```
     pub fn clauses_unique(&self) -> Vec<Vec<String>> {
-        unimplemented!("WP224")
+        self.d().uniques.clone()
     }
 }
 
@@ -894,7 +908,7 @@ impl<'c> TypeFeuille<'c> {
     /// # }
     /// ```
     pub fn contexte_leafref(&self) -> Option<(String, Vec<(String, String)>)> {
-        unimplemented!("WP224")
+        self.d().contexte_leafref.clone()
     }
 }
 
@@ -917,8 +931,8 @@ impl ContexteYang {
         inverse: bool,
         texte: &str,
     ) -> Result<bool, ErreurYang> {
-        let _ = (expression, inverse, texte);
-        unimplemented!("WP224")
+        let correspond = self.liaison().motif_correspond(expression, texte)?;
+        Ok(correspond != inverse)
     }
 }
 
@@ -934,6 +948,18 @@ const LONGUEUR_MAX_CHEMIN: usize = 4096;
 
 /// Taille maximale d'un texte à canoniser (1 Mio).
 const TAILLE_MAX_VALEUR: usize = 1024 * 1024;
+
+/// Un `when` copié hors de libyang (réservé à l'implémentation de la crate).
+#[derive(Debug, Clone)]
+pub(crate) struct DonneesWhen {
+    /// Texte, préfixes et module de l'expression.
+    pub contrainte: ContrainteXPath,
+    /// Le contexte est le plus proche nœud de données ancêtre, pas le nœud lui-même.
+    pub contexte_parent: bool,
+    /// Rangs des nœuds de données de premier niveau ajoutés par l'énoncé (vide si le `when` est
+    /// écrit sur le nœud).
+    pub ajoutes: Vec<u32>,
+}
 
 /// Données d'un nœud de schéma (réservé à l'implémentation de la crate).
 #[derive(Debug, Clone)]
@@ -968,8 +994,13 @@ pub(crate) struct DonneesNoeud {
     pub defauts: Vec<String>,
     /// Cas par défaut d'un choix.
     pub cas_defaut: Option<u32>,
-    /// Le nœud porte un `when`.
-    pub when: bool,
+    /// Les `must` du nœud (déviations comprises), dans l'ordre de déclaration.
+    pub musts: Vec<ContrainteXPath>,
+    /// Les `when` qui s'appliquent au nœud (le sien, ceux d'un `uses`, d'un `augment`, d'un
+    /// `choice` ou d'un `case` englobant).
+    pub whens: Vec<DonneesWhen>,
+    /// Les clauses `unique` d'une liste.
+    pub uniques: Vec<Vec<String>>,
     /// Type (feuilles et listes de feuilles).
     pub type_: Option<u32>,
     /// Cible du `leafref` de premier niveau.
@@ -1001,6 +1032,8 @@ pub(crate) struct DonneesType {
     pub membres: Vec<u32>,
     /// Texte du `path` d'un `leafref`.
     pub chemin_leafref: Option<String>,
+    /// Module d'écriture et table de préfixes du `path` d'un `leafref`.
+    pub contexte_leafref: Option<(String, Vec<(String, String)>)>,
     /// Type réel d'un `leafref`.
     pub reel: Option<u32>,
     /// Bases d'une `identityref`.
@@ -1985,7 +2018,9 @@ mod tests {
             max: None,
             defauts: Vec::new(),
             cas_defaut: None,
-            when: false,
+            musts: Vec::new(),
+            whens: Vec::new(),
+            uniques: Vec::new(),
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
