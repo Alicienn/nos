@@ -2176,9 +2176,11 @@ pub async fn retour_a_la_copie<C: Connecteur>(
         }
         verrouilles.push(*ds);
     }
-    if parametres.mode.garde_apres_session() {
-        let _ = session.annuler_commit(Some(parametres.jeton)).await;
-    }
+    let annulee = if parametres.mode.garde_apres_session() {
+        session.annuler_commit(Some(parametres.jeton)).await.is_ok()
+    } else {
+        false
+    };
     if !matches!(parametres.mode, ModeProtection::RunningSeul) {
         let _ = session.abandonner().await;
     }
@@ -2232,7 +2234,11 @@ pub async fn retour_a_la_copie<C: Connecteur>(
     )
     .map_err(ErreurTxn::Donnees)?;
     let issue = if diff.est_vide() {
-        IssueEquipement::DejaALaCopie
+        if annulee {
+            IssueEquipement::Annulee
+        } else {
+            IssueEquipement::DejaALaCopie
+        }
     } else {
         let est_cible = parametres.cible_hachage.is_some_and(|h| {
             empreinte_configuration_locale(&relue, parametres.reglages.mode_defauts) == h

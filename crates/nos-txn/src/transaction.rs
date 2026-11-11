@@ -1460,11 +1460,13 @@ impl Transaction {
                 .map_err(ErreurTxn::Stockage)?;
         }
         let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(ctx.reglages.parallelisme));
         let taches = joindre_tout(
             lignes
                 .iter()
                 .map(|(pe, eq, cible, copie, schema, reglages)| {
                   let parent = span_racine.clone();
+                  let semaphore = Arc::clone(&semaphore);
                   async move {
                     let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.equipement);
                     let connexion = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.equipement);
@@ -1481,6 +1483,17 @@ impl Transaction {
                         jeton: &plan.jeton,
                         delai_preparation: ctx.reglages.delai_preparation,
                     };
+                    let Ok(_permis) = semaphore.acquire_owned().await else {
+                        return Err(Box::new(crate::application::EchecOperationEquipement {
+                            erreur: ErreurTxn::ReglagesInvalides {
+                                champ: "parallelisme".into(),
+                                raison: "sémaphore de préparation fermé".into(),
+                            },
+                            etat: crate::application::EtatEquipement::Intact,
+                            session: None,
+                            envoye: Vec::new(),
+                        }));
+                    };
                     let futur = preparer_equipement(ctx.connecteur, &params).instrument(envoi);
                     futur.instrument(connexion).instrument(span).await
                   }
@@ -1491,15 +1504,17 @@ impl Transaction {
         let mut cause: Option<ErreurTxn> = None;
         for ((pe, eq, cible, copie, schema, reglages), resultat) in lignes.iter().zip(taches) {
             match resultat {
-                Ok(pret) => prepares.push((
-                    pe.clone(),
-                    eq.clone(),
-                    cible.clone(),
-                    copie.clone(),
-                    schema.clone(),
-                    reglages.clone(),
-                    pret,
-                )),
+                Ok(pret) => {
+                    prepares.push((
+                        pe.clone(),
+                        eq.clone(),
+                        cible.clone(),
+                        copie.clone(),
+                        schema.clone(),
+                        reglages.clone(),
+                        pret,
+                    ));
+                }
                 Err(e) => {
                     let crate::application::EchecOperationEquipement {
                         erreur,
@@ -1543,23 +1558,32 @@ impl Transaction {
             }
         }
         if cause.is_none() {
-            for (pe, eq, cible, copie, schema, reglages, pret) in &mut prepares {
-                let params = ParametresEquipement {
-                    equipement: eq,
-                    cible,
-                    plan: &pe.plan,
-                    sequence: &pe.sequence,
-                    copie,
-                    schema,
-                    reglages,
-                    jeton: &plan.jeton,
-                    delai_preparation: ctx.reglages.delai_preparation,
-                };
-                if let Err(e) = confirmer_equipement(pret, &params).await {
-                    cause = Some(e);
-                    break;
-                }
-            }
+            let decisions = joindre_tout(
+                prepares
+                    .iter_mut()
+                    .map(
+                        |(pe, eq, cible, copie, schema, reglages, pret)| async move {
+                            let params = ParametresEquipement {
+                                equipement: eq,
+                                cible,
+                                plan: &pe.plan,
+                                sequence: &pe.sequence,
+                                copie,
+                                schema,
+                                reglages,
+                                jeton: &plan.jeton,
+                                delai_preparation: ctx.reglages.delai_etape_decision,
+                            };
+                            let resultat = confirmer_equipement(pret, &params).await;
+                            (pe.plan.equipement.clone(), resultat)
+                        },
+                    )
+                    .collect(),
+            )
+            .await;
+            cause = decisions
+                .into_iter()
+                .find_map(|(_, resultat)| resultat.err());
         }
         if let Some(cause) = cause {
             let mut echoues = Vec::new();
