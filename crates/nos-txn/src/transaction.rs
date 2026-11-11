@@ -1562,6 +1562,9 @@ impl Transaction {
         let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
         let mut echecs_abandon = BTreeSet::new();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(ctx.reglages.parallelisme));
+        let controle_synchro = Arc::new(crate::application::ControleSynchroTransaction::nouvelle(
+            lignes.len(),
+        ));
         let taches = joindre_tout(
             lignes
                 .iter()
@@ -1569,6 +1572,7 @@ impl Transaction {
                   let parent = span_racine.clone();
                   let semaphore = Arc::clone(&semaphore);
                   let jeton = plan.jeton.clone();
+                  let controle_synchro = Arc::clone(&controle_synchro);
                   async move {
                     let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.equipement);
                     let connexion = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.equipement);
@@ -1584,6 +1588,7 @@ impl Transaction {
                         reglages,
                         jeton: &jeton,
                         delai_preparation: ctx.reglages.delai_preparation,
+                        controle_synchro: Some(controle_synchro),
                     };
                     let Ok(_permis) = semaphore.acquire_owned().await else {
                         return Err(Box::new(crate::application::EchecOperationEquipement {
@@ -1594,6 +1599,7 @@ impl Transaction {
                             etat: crate::application::EtatEquipement::Intact,
                             session: None,
                             envoye: Vec::new(),
+                            annulee_par_controle: false,
                         }));
                     };
                     let futur = preparer_equipement(ctx.connecteur, &params).instrument(envoi);
@@ -1623,8 +1629,9 @@ impl Transaction {
                         etat,
                         session,
                         envoye: _,
+                        annulee_par_controle,
                     } = *e;
-                    if cause.is_none() {
+                    if !annulee_par_controle && cause.is_none() {
                         cause = Some(erreur);
                     }
                     if let Some(session) = session {
@@ -1646,6 +1653,7 @@ impl Transaction {
                             reglages,
                             jeton: &plan.jeton,
                             delai_preparation: ctx.reglages.delai_preparation,
+                            controle_synchro: None,
                         };
                         if annuler_ou_reprendre(
                             ctx,
@@ -1682,6 +1690,7 @@ impl Transaction {
                                 reglages,
                                 jeton: &jeton,
                                 delai_preparation: ctx.reglages.delai_etape_decision,
+                                controle_synchro: None,
                             };
                             let mut resultat = confirmer_equipement(pret, &params).await;
                             if resultat.is_err() {
@@ -1728,6 +1737,7 @@ impl Transaction {
                     reglages: &reglages,
                     jeton: &plan.jeton,
                     delai_preparation: ctx.reglages.delai_preparation,
+                    controle_synchro: None,
                 };
                 if annuler_ou_reprendre(ctx, &mut pret, &params, ctx.reglages.delai_preparation)
                     .await
@@ -1848,6 +1858,7 @@ impl Transaction {
                         reglages: &reglages,
                         jeton: &plan.jeton,
                         delai_preparation: ctx.reglages.delai_preparation,
+                        controle_synchro: None,
                     };
                     if annuler_ou_reprendre(ctx, &mut pret, &params, ctx.reglages.delai_preparation)
                         .await
