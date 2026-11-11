@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use criterion::{BatchSize, Criterion, criterion_group};
 use redb::{Database, ReadableDatabase, TableDefinition};
@@ -61,10 +62,24 @@ fn redb_new(p: &Path, cache_mio: usize) -> R<Database> {
     b.set_cache_size(cache_mio * 1024 * 1024);
     Ok(b.create(p.join("store.redb"))?)
 }
+fn reporter_s1(moteur: &str, durees: &mut [Duration], duree_totale: Duration) {
+    durees.sort_unstable();
+    let p50 = durees[durees.len() / 2].as_nanos();
+    let p99 = durees[(durees.len() * 99 / 100).min(durees.len() - 1)].as_nanos();
+    let debit = durees.len() as f64 / duree_totale.as_secs_f64();
+    eprintln!(
+        "MESURE S1 {moteur} scenario={} commits={} p50_ns={p50} p99_ns={p99} commits_par_seconde={debit:.2}",
+        if gros() { "gros" } else { "petit" },
+        durees.len()
+    );
+}
 fn s1_redb(cache: usize) -> R<()> {
     let p = dir("s1-redb")?;
     let db = redb_new(&p, cache)?;
+    let mut durees = Vec::with_capacity(s1_commits());
+    let debut = Instant::now();
     for c in 0..s1_commits() {
+        let debut_commit = Instant::now();
         let tx = db.begin_write()?;
         for leaf in 0..5 {
             let key = format!("equipement/00001/version/{c:010}/feuille/{leaf}");
@@ -74,7 +89,9 @@ fn s1_redb(cache: usize) -> R<()> {
             }
         }
         tx.commit()?;
+        durees.push(debut_commit.elapsed());
     }
+    reporter_s1("redb", &mut durees, debut.elapsed());
     drop(db);
     clean(&p)
 }
@@ -240,7 +257,10 @@ fn s1_rocks(cache: usize) -> R<()> {
     let db = DB::open(&rocks_options(cache), &p)?;
     let mut w = WriteOptions::default();
     w.set_sync(true);
+    let mut durees = Vec::with_capacity(s1_commits());
+    let debut = Instant::now();
     for c in 0..s1_commits() {
+        let debut_commit = Instant::now();
         let mut b = rocksdb::WriteBatch::default();
         for leaf in 0..5 {
             b.put(
@@ -249,7 +269,9 @@ fn s1_rocks(cache: usize) -> R<()> {
             );
         }
         db.write_opt(b, &w)?;
+        durees.push(debut_commit.elapsed());
     }
+    reporter_s1("rocksdb", &mut durees, debut.elapsed());
     drop(db);
     clean(&p)
 }
@@ -397,12 +419,15 @@ fn mesurer(c: &mut Criterion) {
         if gros() { "gros" } else { "petit" }
     ));
     g.sample_size(10);
-    g.bench_function("S1/redb_1000_commits_5_feuilles", |b| {
-        b.iter(|| {
-            s1_redb(64).expect("S1 redb");
-            black_box(())
-        })
-    });
+    g.bench_function(
+        format!("S1/redb_{}_commits_5_feuilles", s1_commits()),
+        |b| {
+            b.iter(|| {
+                s1_redb(64).expect("S1 redb");
+                black_box(())
+            })
+        },
+    );
     g.bench_function("S2/redb_50k_lignes_par_equipement", |b| {
         b.iter(|| {
             s2_redb(64).expect("S2 redb");
@@ -467,12 +492,15 @@ fn mesurer(c: &mut Criterion) {
     });
     #[cfg(feature = "rocksdb")]
     {
-        g.bench_function("S1/rocksdb_1000_commits_5_feuilles", |b| {
-            b.iter(|| {
-                s1_rocks(64).expect("S1 RocksDB");
-                black_box(())
-            })
-        });
+        g.bench_function(
+            format!("S1/rocksdb_{}_commits_5_feuilles", s1_commits()),
+            |b| {
+                b.iter(|| {
+                    s1_rocks(64).expect("S1 RocksDB");
+                    black_box(())
+                })
+            },
+        );
         g.bench_function("S2/rocksdb_50k_lignes_par_equipement", |b| {
             b.iter(|| {
                 s2_rocks(64).expect("S2 RocksDB");
@@ -587,28 +615,31 @@ fn main() {
         );
         return;
     }
-    for cache in [64, 256] {
-        for op in ["S2", "S5"] {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .env("NOS_WP218_HWM_CHILD", format!("{op}:{cache}"))
-                .output()
-                .unwrap();
-            if !output.status.success() {
+    let filtre_s1 = std::env::args().any(|arg| arg == "S1");
+    if !filtre_s1 {
+        for cache in [64, 256] {
+            for op in ["S2", "S5"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .env("NOS_WP218_HWM_CHILD", format!("{op}:{cache}"))
+                    .output()
+                    .unwrap();
+                if !output.status.success() {
+                    eprintln!(
+                        "S7 enfant en échec: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    std::process::exit(2);
+                }
+                let text = String::from_utf8_lossy(&output.stdout);
+                let mut words = text.split_whitespace();
+                let motor = words.next().unwrap_or("?");
+                let operation = words.next().unwrap_or(op);
+                let hwm = words.next().unwrap_or("0");
                 eprintln!(
-                    "S7 enfant en échec: {}",
-                    String::from_utf8_lossy(&output.stderr)
+                    "MESURE S7 {motor} scenario={} operation={operation} cache_mio={cache} vmhwm_kio={hwm}",
+                    if gros() { "gros" } else { "petit" }
                 );
-                std::process::exit(2);
             }
-            let text = String::from_utf8_lossy(&output.stdout);
-            let mut words = text.split_whitespace();
-            let motor = words.next().unwrap_or("?");
-            let operation = words.next().unwrap_or(op);
-            let hwm = words.next().unwrap_or("0");
-            eprintln!(
-                "MESURE S7 {motor} scenario={} operation={operation} cache_mio={cache} vmhwm_kio={hwm}",
-                if gros() { "gros" } else { "petit" }
-            );
         }
     }
     benches();
