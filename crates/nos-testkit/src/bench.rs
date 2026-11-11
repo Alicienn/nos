@@ -1789,12 +1789,12 @@ mod tests {
         let sortie = lancer_commande(&commande, &d, None).await;
         assert_eq!(sortie.code, 3, "code de sortie 3 attendu : {sortie:?}");
         assert!(
-            sortie.erreur.contains('g'),
+            sortie.erreur.contains("mesure « g »"),
             "nomme la mesure : {}",
             sortie.erreur
         );
         assert!(
-            sortie.erreur.contains('s'),
+            sortie.erreur.contains("« s »"),
             "nomme l'unité s : {}",
             sortie.erreur
         );
@@ -1884,7 +1884,7 @@ mod tests {
             "même code que référence illisible (2) : {sortie:?}"
         );
         assert!(
-            sortie.erreur.contains('g'),
+            sortie.erreur.contains("identifiant « g » en double"),
             "nomme l'id : {}",
             sortie.erreur
         );
@@ -1892,6 +1892,10 @@ mod tests {
             sortie.erreur.contains("ref.yaml"),
             "nomme le fichier : {}",
             sortie.erreur
+        );
+        assert!(
+            !d.join("bench/resultats/local/petit.yaml").exists(),
+            "rien n'est écrit quand la référence est refusée"
         );
         Ok(())
     }
