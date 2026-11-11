@@ -277,3 +277,14 @@ pub fn code_sortie_equipement(erreur: &ErreurEquipement) -> CodeSortie {
         | ErreurEquipement::ModificationInvalide { .. } => CodeSortie::Usage,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_transaction_j2_reste_stable() {
+        let erreur = ErreurTxn::TransactionVide;
+        assert_eq!(code_sortie_transaction(&erreur), CodeSortie::Usage);
+    }
+}
