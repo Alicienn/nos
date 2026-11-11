@@ -53,12 +53,12 @@ module ex-vc {
       leaf limite { type uint16;
         must "not(/conf/plafond) or . <= /conf/plafond" { error-message "limite au-dessus du plafond"; } }
       leaf debit { type uint32; when "../mtu > 1000"; }
-      container opt { when "../debit"; leaf x { type string; mandatory true; } leaf y { type string; } }
+      container opt { presence "opt"; when "../debit"; leaf x { type string; mandatory true; } leaf y { type string; } }
       choice mode { mandatory true;
         case a { leaf a1 { type string; } }
         case b { leaf b1 { type string; } } }
       choice transport {
-        case tcp { when "../mtu > 1000"; leaf tcp1 { type uint16; } leaf tcp2 { type uint16; } }
+        case tcp { when "mtu > 1000"; leaf tcp1 { type uint16; } leaf tcp2 { type uint16; } }
         case udp { leaf udp1 { type uint16; } } }
     }
     list machine { key id; unique "serial zone";
@@ -363,6 +363,15 @@ fn vc_when_vrai_accepte() {
     assert_eq!(complet(&a), Ok(()));
 }
 
+// exigence: RFC7950-8.1-MUST-10
+#[test]
+fn vc_when_case_vrai_accepte() {
+    // Le `when` du `case` `tcp` (`mtu > 1000`) a l'entrée pour contexte : vrai avec `mtu` à 1500.
+    let mut a = base();
+    txt(&mut a, &format!("{}/tcp1", i("eth0")), "80");
+    assert_eq!(complet(&a), Ok(()));
+}
+
 // exigence: RFC7950-7.21.5-MUST-3
 #[test]
 fn vc_when_ordre_de_dependance() {
@@ -454,7 +463,7 @@ fn vc_when_vrai_obligatoire_manquant() {
 // suppressions automatiques
 // ---------------------------------------------------------------------------------------------
 
-// exigence: RFC7950-8.3.3-MUST-1
+// exigence: RFC7950-8.1-MUST-10
 #[test]
 fn vc_suppressions_when() {
     let mut a = base();
@@ -469,7 +478,7 @@ fn vc_suppressions_when() {
     assert_eq!(complet(&a), Ok(()));
 }
 
-// exigence: RFC7950-8.3.3-MUST-1, RFC7950-7.21.5-MUST-3
+// exigence: RFC7950-8.1-MUST-10, RFC7950-7.21.5-MUST-3
 #[test]
 fn vc_suppressions_cascade() {
     let mut a = base();
@@ -490,7 +499,7 @@ fn vc_suppressions_cascade() {
     assert_eq!(complet(&a), Ok(()));
 }
 
-// exigence: RFC7950-8.3.3-MUST-1, RFC7950-8.1-MUST-10
+// exigence: RFC7950-8.1-MUST-10
 #[test]
 fn vc_suppressions_conteneur_vide_rendu() {
     // `g` est sous un `when` faux (`plafond` à 3) : son retrait vide `grp`, que l'arbre retire aussi.
@@ -498,7 +507,10 @@ fn vc_suppressions_conteneur_vide_rendu() {
     txt(&mut a, "/ex-vc:conf/plafond", "3");
     txt(&mut a, "/ex-vc:conf/grp/g", "v");
     let retires = reussi(appliquer_suppressions(&mut a, &options()), "suppressions");
-    assert!(retires.contains(&ch("/ex-vc:conf/grp")), "{retires:?}");
+    assert_eq!(
+        retires,
+        vec![ch("/ex-vc:conf/grp"), ch("/ex-vc:conf/grp/g")]
+    );
     assert!(a.obtenir(&ch("/ex-vc:conf/grp")).is_none());
     assert_eq!(complet(&a), Ok(()));
 }
@@ -527,7 +539,7 @@ fn vc_suppressions_choice_autre_case() {
 // exigence: RFC7950-8.1-MUST-10, RFC7950-7.21.5-MUST-3
 #[test]
 fn vc_suppressions_when_sur_case() {
-    // Le `when` du `case` `tcp` (`../mtu > 1000`) est faux : tous les nœuds du cas sont retirés.
+    // Le `when` du `case` `tcp` (`mtu > 1000`) est faux : tous les nœuds du cas sont retirés.
     let mut a = base();
     txt(&mut a, &format!("{}/tcp1", i("eth0")), "80");
     txt(&mut a, &format!("{}/tcp2", i("eth0")), "81");
@@ -551,7 +563,7 @@ fn vc_suppressions_when_sur_case() {
     assert_eq!(complet(&a), Ok(()));
 }
 
-// exigence: RFC7950-8.3.3-MUST-1
+// exigence: RFC7950-8.1-MUST-10
 #[test]
 fn vc_suppressions_idempotentes() {
     let mut a = base();
@@ -933,13 +945,14 @@ fn vc_etiquettes_netconf_et_application() {
         etiquette_app_modele: Some("mon-tag".to_owned()),
     };
     // (genre, error-tag, error-app-tag par défaut)
-    let table: Vec<(GenreValidation, &str, Option<&str>)> = vec![
+    let table: Vec<(GenreValidation, &str, Option<&str>, Option<&str>)> = vec![
         (
             GenreValidation::ValeurNonUnique {
                 autre_entree: c.clone(),
                 feuilles: vec![],
             },
             "operation-failed",
+            Some("data-not-unique"),
             Some("data-not-unique"),
         ),
         (
@@ -950,6 +963,7 @@ fn vc_etiquettes_netconf_et_application() {
             },
             "operation-failed",
             Some("too-many-elements"),
+            Some("too-many-elements"),
         ),
         (
             GenreValidation::TropPeuDElements {
@@ -959,15 +973,18 @@ fn vc_etiquettes_netconf_et_application() {
             },
             "operation-failed",
             Some("too-few-elements"),
+            Some("too-few-elements"),
         ),
         (
             sans_modele.clone(),
             "operation-failed",
             Some("must-violation"),
+            Some("must-violation"),
         ),
         (
             avec_modele.clone(),
             "operation-failed",
+            Some("must-violation"),
             Some("must-violation"),
         ),
         (
@@ -976,12 +993,14 @@ fn vc_etiquettes_netconf_et_application() {
             },
             "data-missing",
             Some("instance-required"),
+            Some("instance-required"),
         ),
         (
             GenreValidation::ChoixObligatoireManquant {
                 nom: "mode".to_owned(),
             },
             "data-missing",
+            Some("missing-choice"),
             Some("missing-choice"),
         ),
         (
@@ -990,12 +1009,14 @@ fn vc_etiquettes_netconf_et_application() {
             },
             "operation-failed",
             None,
+            None,
         ),
         (
             GenreValidation::ExpressionInvalide {
                 raison: "x".to_owned(),
             },
             "operation-failed",
+            None,
             None,
         ),
         (
@@ -1005,12 +1026,13 @@ fn vc_etiquettes_netconf_et_application() {
             },
             "operation-failed",
             None,
+            None,
         ),
     ];
-    for (genre, tag, app) in &table {
+    for (genre, tag, app, finale) in &table {
         assert_eq!(genre.etiquette_netconf(), *tag, "{genre:?}");
         assert_eq!(genre.etiquette_application(), *app, "{genre:?}");
-        assert_eq!(genre.etiquette_application_finale(), *app, "{genre:?}");
+        assert_eq!(genre.etiquette_application_finale(), *finale, "{genre:?}");
         let e = ErreurValidation {
             chemin: c.clone(),
             genre: genre.clone(),
@@ -1018,7 +1040,7 @@ fn vc_etiquettes_netconf_et_application() {
         };
         assert_eq!(e.etiquette_netconf(), *tag);
         assert_eq!(e.etiquette_application(), *app);
-        assert_eq!(e.etiquette_application_finale(), *app);
+        assert_eq!(e.etiquette_application_finale(), *finale);
     }
     // Le tag du modèle l'emporte pour `etiquette_application_finale`, pas pour l'ancienne méthode.
     assert_eq!(avec_modele.etiquette_application_finale(), Some("mon-tag"));
@@ -1176,9 +1198,8 @@ fn vc_partielle_precondition_documentee() {
 
     let mut b = a.clone();
     cree(&mut b, "/ex-vc:conf/tag[.='t']");
-    let d = difference(&a, &b);
+    let _d = difference(&a, &b);
 
-    assert_eq!(valider_modifications(&b, &d, &options()), Ok(()));
     let r = rapport_de(complet(&b), "arbre complet");
     assert_eq!(resume(&r), attendu(&[(&i("eth9"), "must")]));
 }

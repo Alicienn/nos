@@ -38,12 +38,12 @@ module ex-vc {
       leaf limite { type uint16;
         must "not(/conf/plafond) or . <= /conf/plafond" { error-message "limite au-dessus du plafond"; } }
       leaf debit { type uint32; when "../mtu > 1000"; }
-      container opt { when "../debit"; leaf x { type string; mandatory true; } leaf y { type string; } }
+      container opt { presence "opt"; when "../debit"; leaf x { type string; mandatory true; } leaf y { type string; } }
       choice mode { mandatory true;
         case a { leaf a1 { type string; } }
         case b { leaf b1 { type string; } } }
       choice transport {
-        case tcp { when "../mtu > 1000"; leaf tcp1 { type uint16; } leaf tcp2 { type uint16; } }
+        case tcp { when "mtu > 1000"; leaf tcp1 { type uint16; } leaf tcp2 { type uint16; } }
         case udp { leaf udp1 { type uint16; } } }
     }
     list machine { key id; unique "serial zone";
