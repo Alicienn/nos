@@ -240,3 +240,12 @@ Encadrement §4.2 ; corps : `version u64` (numéro du commit qui a écrit la con
 > vide** : `lire_config` rend ensuite `Some` (arbre vide) avec pour version le numéro du commit, et `equipements()`
 > contient l'identifiant. C'est le cas du premier `sync-from` d'un équipement dont la configuration est vide. Hors de
 > ce cas, M4 et M5 n'envoient pas de différence vide.
+
+> **Précisions de l'orchestrateur (2026-11-10, relectures de WP116 et WP117)** :
+> 1. L'intervalle d'instantanés est enregistré dans la table `meta` à la **création** du magasin (clé
+>    `intervalle_instantanes`, u64 petit-boutiste). À l'ouverture d'un magasin existant, la valeur enregistrée fait
+>    foi (écriture des balises et `reconstruire_depuis_journal`) ; celle des options ne sert qu'à la création.
+> 2. Dans une entrée du journal, le bloc de changements de **chaque équipement** est précédé de sa longueur en
+>    octets (u32 petit-boutiste), pour qu'un lecteur puisse sauter les équipements qui ne le concernent pas sans
+>    les décoder (lecture de l'historique d'un équipement quand un commit touche des équipements de schémas
+>    différents).
