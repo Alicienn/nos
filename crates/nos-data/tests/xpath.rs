@@ -1691,3 +1691,377 @@ fn xpath_aucune_panique_entrees_hostiles() {
     assert!(nombre(&c, "0 div 0").is_nan());
     assert!(nombre(&c, "1 mod 0").is_nan());
 }
+
+// Cas de non-régression : formes XPath 1.0 courantes dans les `must` et les `when`. Chaque résultat
+// est celui de XPath 1.0 (priorités §3.4, positions §2.4, `number()` §4.4, comparaisons §3.4),
+// de RFC 7950 §6.4 et du contrat WP201 ; arbre standard.
+
+fn nom_de(nom: &str) -> String {
+    format!("/ex-xp:interfaces/interface[name='{nom}']/name")
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_predicats_booleens() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert_eq!(
+        noeuds(
+            &c,
+            "/xp:interfaces/interface[mtu > 1000 and enabled = 'true']/name"
+        ),
+        vec![nom_de("eth0")]
+    );
+    assert_eq!(
+        noeuds(&c, "/xp:interfaces/interface[mtu > 1000 or name='lo']/name"),
+        vec![nom_de("eth0"), nom_de("eth1"), nom_de("lo")]
+    );
+    assert_eq!(
+        noeuds(&c, "/xp:interfaces/interface[mtu < 600 or mtu > 2000]/name"),
+        vec![nom_de("eth1"), nom_de("lo")]
+    );
+    let eth0 = ctx(&a, &e("eth0"));
+    assert_eq!(nombre(&eth0, "count(tag[. = 'a'])"), 1.0);
+    assert_eq!(nombre(&eth0, "count(tag[. != 'a'])"), 1.0);
+    assert_eq!(chaine(&eth0, "string(tag[. != 'a'])"), "b");
+    assert_eq!(nombre(&eth0, "count(tag[ 2 ])"), 1.0);
+    assert_eq!(chaine(&eth0, "string(tag[2 + 0])"), "b");
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_predicats_imbriques() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert_eq!(
+        nombre(
+            &c,
+            "count(/xp:interfaces/interface[mtu = /xp:interfaces/interface[2]/mtu])"
+        ),
+        1.0
+    );
+    assert_eq!(
+        nombre(
+            &c,
+            "count(/xp:interfaces/interface[mtu < ../interface[2]/mtu])"
+        ),
+        2.0
+    );
+    // Un `]` dans un littéral ne ferme pas le prédicat.
+    assert_eq!(
+        valeur(&c, "/xp:interfaces/interface[name='e]th0']/name"),
+        ValeurXPath::Noeuds(Vec::new())
+    );
+    assert_eq!(
+        noeuds(
+            &c,
+            "/xp:interfaces/interface[name=\"e]th0\" or name='lo']/name"
+        ),
+        vec![nom_de("lo")]
+    );
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_parent_au_milieu() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert_eq!(
+        noeuds(&c, "/xp:interfaces/interface/../interface/name"),
+        vec![nom_de("eth0"), nom_de("eth1"), nom_de("lo")]
+    );
+    assert_eq!(
+        noeuds(&c, "/xp:interfaces/interface[1]/../interface[2]/name"),
+        vec![nom_de("eth1")]
+    );
+    let eth0 = ctx(&a, &e("eth0"));
+    assert_eq!(
+        noeuds(&eth0, "tag/../mtu"),
+        vec![format!("{}/mtu", e("eth0"))]
+    );
+    assert_eq!(chaine(&eth0, "string(tag[2]/../mtu)"), "1500");
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_double_barre_au_milieu() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert_eq!(nombre(&c, "count(/xp:interfaces//name)"), 3.0);
+    assert_eq!(nombre(&ctx(&a, &e("eth0")), "count(.//tag)"), 2.0);
+    assert_eq!(
+        noeuds(&c, "/xp:interfaces//interface[name='lo']/mtu"),
+        vec![format!("{}/mtu", e("lo"))]
+    );
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_positions_etoile() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    let eth0 = "/xp:interfaces/interface[name='eth0']";
+    assert_eq!(noeuds(&c, &format!("{eth0}/*[1]")), vec![nom_de("eth0")]);
+    assert_eq!(nombre(&c, &format!("count({eth0}/*[1])")), 1.0);
+    assert_eq!(nombre(&c, "count(/xp:interfaces/interface/*[1])"), 3.0);
+    assert_eq!(
+        noeuds(&c, &format!("{eth0}/*[2]")),
+        vec![format!("{}/mtu", e("eth0"))]
+    );
+    // Dernier enfant d'`eth0` : la feuille vide `bouclee`.
+    assert_eq!(
+        noeuds(&c, &format!("{eth0}/*[last()]")),
+        vec![format!("{}/bouclee", e("eth0"))]
+    );
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_predicats_chaines() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert_eq!(
+        noeuds(&c, "/xp:interfaces/interface[mtu > 1000][1]/name"),
+        vec![nom_de("eth0")]
+    );
+    assert_eq!(
+        noeuds(&c, "/xp:interfaces/interface[mtu > 1000][2]/name"),
+        vec![nom_de("eth1")]
+    );
+    let eth0 = ctx(&a, &e("eth0"));
+    assert_eq!(chaine(&eth0, "string(tag[last() - 1])"), "a");
+    assert_eq!(nombre(&eth0, "count(tag[1.5])"), 0.0);
+    assert_eq!(nombre(&eth0, "count(tag[-1])"), 0.0);
+}
+
+// exigence: RFC7950-6.4-MUST-3
+#[test]
+fn xpath_non_regression_operateurs_sans_espaces() {
+    let a = arbre_standard();
+    let eth0 = ctx(&a, &e("eth0"));
+    assert_eq!(nombre(&eth0, "mtu*2"), 3000.0);
+    assert_eq!(nombre(&eth0, "2*mtu"), 3000.0);
+    assert_eq!(nombre(&ctx(&a, ""), "1-1"), 0.0);
+    assert_eq!(nombre(&eth0, "mtu -1"), 1499.0);
+    assert!(booleen(&eth0, "mtu='1500'and enabled"));
+    assert!(booleen(&eth0, "(mtu=1500)and(enabled)"));
+    assert!(booleen(&eth0, "mtu = 1500 and(enabled)"));
+}
+
+// exigence: RFC7950-6.4-MUST-3
+#[test]
+fn xpath_non_regression_blancs() {
+    let a = arbre_standard();
+    let eth0 = ctx(&a, &e("eth0"));
+    // Les blancs de XPath 1.0 sont l'espace, la tabulation, le retour chariot et le saut de ligne.
+    assert!(booleen(&eth0, "mtu = 1500\nand enabled"));
+    assert!(booleen(&eth0, "mtu = 1500\tand enabled"));
+    assert!(booleen(&eth0, "mtu = 1500\r\nand\n\tenabled"));
+    assert!(booleen(&eth0, "\n  mtu\n=\n1500\n"));
+}
+
+// exigence: RFC7950-6.4-MUST-3
+#[test]
+fn xpath_non_regression_noms_operateurs() {
+    // Un nom de nœud peut finir par `or`, `and`, `div` ou `mod`, ou s'écrire comme un opérateur.
+    for texte in [
+        "../vendor",
+        "color",
+        "band",
+        "mod",
+        "/xp:interfaces/mod",
+        "div",
+        "and",
+        "or",
+    ] {
+        assert!(analyser(texte).is_ok(), "{texte} doit s'analyser");
+    }
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert_eq!(nombre(&c, "count(//vendor)"), 0.0);
+    // `inf` et `nan` sont des noms de nœuds, pas des nombres.
+    assert_eq!(nombre(&c, "count(inf)"), 0.0);
+    assert_eq!(nombre(&c, "count(nan)"), 0.0);
+    assert!(matches!(erreur(&c, "count(1)"), ErreurXPath::Type { .. }));
+}
+
+// exigence: NSO-TEMPLATE-FONCTION-01
+#[test]
+fn xpath_non_regression_number_chaine() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    assert!(nombre(&c, "number('1e3')").is_nan());
+    assert!(nombre(&c, "number('+5')").is_nan());
+    assert!(nombre(&c, "number('inf')").is_nan());
+    assert!(nombre(&c, "number('Infinity')").is_nan());
+    assert!(nombre(&c, "number('NaN')").is_nan());
+    assert_eq!(nombre(&c, "number('  -5  ')"), -5.0);
+    assert_eq!(nombre(&c, "number('.5')"), 0.5);
+    assert_eq!(nombre(&c, "number('5.')"), 5.0);
+    assert!(nombre(&c, "number('0x10')").is_nan());
+    assert!(!booleen(&c, "'1e3' = 1000"));
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_priorite_union() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    // `|` lie plus fort que `=` : on compare à l'union.
+    assert!(booleen(
+        &c,
+        "/xp:interfaces/interface/name | /xp:interfaces/interface/mtu = 500"
+    ));
+    assert!(!booleen(
+        &c,
+        "/xp:interfaces/interface/name | /xp:interfaces/interface/mtu = 501"
+    ));
+    let e0 = "/xp:interfaces/interface[name='eth0']";
+    assert!(booleen(&c, &format!("count({e0}/mtu | {e0}/name) = 2")));
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_axes_au_milieu() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    let e0 = "/xp:interfaces/interface[name='eth0']";
+    assert_eq!(
+        nombre(&c, "count(/xp:interfaces/child::interface/name)"),
+        3.0
+    );
+    // `interfaces` (1), trois entrées, 14 enfants d'eth0, 11 d'eth1 et 3 de lo.
+    assert_eq!(
+        nombre(&c, "count(/xp:interfaces/descendant-or-self::node())"),
+        32.0
+    );
+    assert_eq!(nombre(&c, &format!("count({e0}/child::node())")), 14.0);
+    assert_eq!(nombre(&c, &format!("count({e0}/*)")), 14.0);
+    assert_eq!(
+        noeuds(
+            &c,
+            &format!("{e0}/following-sibling::interface[mtu > 1000]")
+        ),
+        vec![e("eth1")]
+    );
+    assert_eq!(
+        noeuds(&c, &format!("{e0}/following-sibling::interface[2]")),
+        vec![e("lo")]
+    );
+    assert_eq!(
+        noeuds(
+            &c,
+            "/xp:interfaces/interface[name='lo']/preceding-sibling::interface[1]"
+        ),
+        vec![e("eth1")]
+    );
+    // Aucun nœud de texte dans un arbre de données.
+    assert_eq!(nombre(&c, "count(//text())"), 0.0);
+}
+
+// exigence: NSO-TEMPLATE-FONCTION-03
+#[test]
+fn xpath_non_regression_deref_et_filtres() {
+    let a = arbre_standard();
+    let eth0 = ctx(&a, &e("eth0"));
+    assert_eq!(
+        noeuds(&eth0, "deref(current()/ref)/../mtu"),
+        vec![format!("{}/mtu", e("eth1"))]
+    );
+    assert!(booleen(&eth0, "deref(ref)/../mtu > 1000"));
+    assert!(!booleen(&eth0, "deref(ref)/../mtu > 9000"));
+    let c = ctx(&a, "");
+    assert_eq!(
+        noeuds(&c, "(/xp:interfaces/interface)[2]/name"),
+        vec![nom_de("eth1")]
+    );
+    assert_eq!(
+        noeuds(&c, "(/xp:interfaces/interface)[last()]/name"),
+        vec![nom_de("lo")]
+    );
+}
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_non_regression_relationnels_chaines() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    // `(1 < 2)` vaut `true`, converti en 1 : 1 < 3.
+    assert!(booleen(&c, "1 < 2 < 3"));
+    // `(3 > 2)` vaut 1 ; 1 > 1 est faux.
+    assert!(!booleen(&c, "3 > 2 > 1"));
+    // `>` lie plus fort que `=`.
+    assert!(booleen(&c, "2 > 1 = true()"));
+}
+
+// exigence: RFC7950-6.4-MUST-3
+#[test]
+fn xpath_non_regression_arite() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    let eth0 = ctx(&a, &e("eth0"));
+    assert!(matches!(erreur(&c, "not()"), ErreurXPath::Type { .. }));
+    assert!(matches!(erreur(&c, "not(1, 2)"), ErreurXPath::Type { .. }));
+    assert!(matches!(
+        erreur(&eth0, "string(1, 2)"),
+        ErreurXPath::Type { .. }
+    ));
+    assert!(matches!(
+        erreur(&eth0, "count(tag, tag)"),
+        ErreurXPath::Type { .. }
+    ));
+    assert!(matches!(erreur(&c, "true(1)"), ErreurXPath::Type { .. }));
+    assert!(matches!(
+        erreur(&c, "substring('a')"),
+        ErreurXPath::Type { .. }
+    ));
+    assert!(matches!(
+        erreur(&c, "position(1)"),
+        ErreurXPath::Type { .. }
+    ));
+}
+
+// exigence: BRIEF-TEST-7
+#[test]
+fn xpath_non_regression_profondeur_a_plat() {
+    let a = arbre_standard();
+    let c = ctx(&a, "");
+    // Une chaîne d'opérateurs à plat n'ouvre aucun niveau : seuls parenthèses, prédicats et
+    // listes d'arguments en ouvrent.
+    let somme = vec!["1"; 70].join("+");
+    assert_eq!(nombre(&c, &somme), 70.0);
+    let ou = vec!["true()"; 70].join(" or ");
+    assert!(booleen(&c, &ou));
+    let et = vec!["1"; 70].join(" and ");
+    assert!(booleen(&c, &et));
+    let chemin = vec!["interface"; 70].join("/");
+    assert_eq!(valeur(&c, &chemin), ValeurXPath::Noeuds(Vec::new()));
+    // 70 prédicats imbriqués : analysés avec une grande profondeur, refusés à l'évaluation par la
+    // limite par défaut (64), sans dépassement de pile.
+    let imbriques = format!("{}1{}", "a[".repeat(70), "]".repeat(70));
+    let grande = LimitesXPath {
+        profondeur: 100_000,
+        ..LimitesXPath::default()
+    };
+    let x = reussi(
+        Expression::analyser_avec_limites(&imbriques, &prefixes(), &grande),
+        "analyse profonde",
+    );
+    assert_eq!(
+        x.evaluer(&c),
+        Err(ErreurXPath::LimiteDepassee {
+            limite: LimiteXPath::Profondeur
+        })
+    );
+    // Appel, appel, parenthèse, prédicat : quatre niveaux pour une limite de 3.
+    let trois = LimitesXPath {
+        profondeur: 3,
+        ..LimitesXPath::default()
+    };
+    assert_eq!(
+        Expression::analyser_avec_limites("f(g((a[b])))", &prefixes(), &trois).err(),
+        Some(ErreurXPath::LimiteDepassee {
+            limite: LimiteXPath::Profondeur
+        })
+    );
+}
