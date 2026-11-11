@@ -1,6 +1,7 @@
 //! Mesures déterministes des opérations S1 à S7 du banc J2.
 //! NOS_STOCKAGE_SCENARIO=gros active les volumes nocturnes; défaut: petit.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -523,11 +524,12 @@ fn mesurer(c: &mut Criterion) {
     }
     g.bench_function("S3/redb_reouverture_froide", |b| {
         let p = dir("s3-cold-redb").unwrap();
-        let db = seed_history_redb(&p, versions(), 64).unwrap();
-        let mut fixture = Fixture::new(p, Some(db));
+        drop(seed_history_redb(&p, versions(), 64).unwrap());
+        let fixture = Fixture::new(p, ());
+        let ouvert = RefCell::new(None);
         b.iter_batched(
             || {
-                drop(fixture.db.take());
+                drop(ouvert.borrow_mut().take());
                 fixture.path.clone()
             },
             |path| {
@@ -536,10 +538,11 @@ fn mesurer(c: &mut Criterion) {
                     .open(path.join("store.redb"))
                     .unwrap();
                 black_box(read_history(&db, 1, versions()).unwrap());
-                db
+                *ouvert.borrow_mut() = Some(db);
             },
             BatchSize::SmallInput,
         );
+        drop(ouvert);
     });
     g.bench_function("S4/redb_recherche_instant_et_chemin", |b| {
         let p = dir("s4-redb").unwrap();
@@ -586,20 +589,22 @@ fn mesurer(c: &mut Criterion) {
         }
         g.bench_function("S3/rocksdb_reouverture_froide", |b| {
             let p = dir("s3-cold-rocks").unwrap();
-            let db = seed_history_rocks(&p, versions(), 64).unwrap();
-            let mut fixture = Fixture::new(p, Some(db));
+            drop(seed_history_rocks(&p, versions(), 64).unwrap());
+            let fixture = Fixture::new(p, ());
+            let ouvert = RefCell::new(None);
             b.iter_batched(
                 || {
-                    drop(fixture.db.take());
+                    drop(ouvert.borrow_mut().take());
                     fixture.path.clone()
                 },
                 |path| {
                     let db = rocksdb::DB::open(&rocks_options(64), path).unwrap();
                     black_box(read_history(&db, 1, versions()).unwrap());
-                    db
+                    *ouvert.borrow_mut() = Some(db);
                 },
                 BatchSize::SmallInput,
             );
+            drop(ouvert);
         });
         g.bench_function("S4/rocksdb_recherche_instant_et_chemin", |b| {
             let p = dir("s4-rocks").unwrap();
