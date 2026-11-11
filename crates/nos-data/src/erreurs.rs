@@ -53,6 +53,7 @@
 //! | `TropPeuDElements` | `operation-failed` | `too-few-elements` | §15.3 |
 //! | `TropDElements` | `operation-failed` | `too-many-elements` | §15.2 |
 //! | `ExpressionInvalide` | `operation-failed` | — | §6.4 |
+//! | `SchemaDifferent` | `operation-failed` | — | (RFC 6241 annexe A) |
 //!
 //! [`ErreurXPath`] (erreur de l'évaluateur de [`crate::xpath`]) n'a pas d'étiquette NETCONF : elle ne
 //! sort jamais telle quelle vers un client, la validation la convertit en `ExpressionInvalide`.
@@ -132,9 +133,18 @@ pub enum GenreValidation {
     },
     /// Deux entrées de liste ont les mêmes valeurs pour une clause `unique` (RFC 7950 §7.8.3,
     /// §15.1). `chemin` de l'erreur : l'entrée la plus tardive en ordre du document.
+    ///
+    /// Format du `message` de l'[`ErreurValidation`] (fixé, les tests peuvent le comparer) :
+    /// `unicité violée : les entrées {autre_entree} et {chemin} ont les mêmes valeurs pour {feuilles}`,
+    /// où `{feuilles}` est la liste des chemins des feuilles de la clause **relatifs à l'entrée**
+    /// (comme écrits dans le modèle, par exemple `serial` ou `a/b`), séparés par `, `. Le message
+    /// cite donc les deux entrées.
     ValeurNonUnique {
         /// Chemin de la première entrée du groupe, en ordre du document.
         autre_entree: CheminDonnees,
+        /// Chemins (absolus, normalisés) des feuilles de la clause pour l'entrée fautive, dans
+        /// l'ordre de la clause du modèle (`error-info` de RFC 7950 §15.1 : les feuilles en cause).
+        feuilles: Vec<CheminDonnees>,
     },
     /// Une liste ou liste de feuilles a moins d'entrées que `min-elements` (RFC 7950 §7.7.5,
     /// §15.3). `chemin` de l'erreur : celui du nœud sous lequel la liste devrait se trouver.
@@ -164,6 +174,14 @@ pub enum GenreValidation {
         /// Cause, jamais vide.
         raison: String,
     },
+    /// L'arbre et la différence ne viennent pas du même jeu de modèles (`valider_modifications`).
+    /// `chemin` de l'erreur : la racine.
+    SchemaDifferent {
+        /// Empreinte du schéma de l'arbre (premier argument).
+        attendu: EmpreinteSchema,
+        /// Empreinte du schéma de la différence.
+        trouve: EmpreinteSchema,
+    },
 }
 
 impl GenreValidation {
@@ -190,11 +208,16 @@ impl GenreValidation {
             | GenreValidation::ValeurNonUnique { .. }
             | GenreValidation::TropPeuDElements { .. }
             | GenreValidation::TropDElements { .. }
-            | GenreValidation::ExpressionInvalide { .. } => unimplemented!("WP211"),
+            | GenreValidation::ExpressionInvalide { .. }
+            | GenreValidation::SchemaDifferent { .. } => unimplemented!("WP211"),
         }
     }
 
     /// Valeur de `error-app-tag` (RFC 7950 §15), si le genre en a une.
+    ///
+    /// **Attention** : cette méthode rend l'étiquette par défaut du genre (`&'static str`) et
+    /// **ignore** l'`error-app-tag` du modèle d'un `must` : pour construire une réponse, utiliser
+    /// [`GenreValidation::etiquette_application_finale`] (`RFC7950-15.4-MUST-1`).
     ///
     /// ```
     /// use nos_data::erreurs::GenreValidation;
@@ -279,6 +302,9 @@ impl ErreurValidation {
 
     /// `error-app-tag` de cette erreur (celui de son genre).
     ///
+    /// **Attention** : ignore l'`error-app-tag` du modèle d'un `must` ; pour construire une réponse,
+    /// utiliser [`ErreurValidation::etiquette_application_finale`] (`RFC7950-15.4-MUST-1`).
+    ///
     /// ```
     /// use nos_data::chemin::CheminDonnees;
     /// use nos_data::erreurs::{ErreurValidation, GenreValidation};
@@ -292,6 +318,20 @@ impl ErreurValidation {
     /// ```
     pub fn etiquette_application(&self) -> Option<&'static str> {
         self.genre.etiquette_application()
+    }
+
+    /// `error-app-tag` final de cette erreur : celui du modèle s'il existe (`must` avec
+    /// `error-app-tag`), sinon celui de [`ErreurValidation::etiquette_application`]. C'est cette
+    /// méthode que M6 et M8 appellent pour construire un `<rpc-error>` (RFC 7950 §15.4,
+    /// `RFC7950-15.4-MUST-1`).
+    ///
+    /// ```no_run
+    /// # fn exemple(e: &nos_data::erreurs::ErreurValidation) {
+    /// let _tag: Option<&str> = e.etiquette_application_finale();
+    /// # }
+    /// ```
+    pub fn etiquette_application_finale(&self) -> Option<&str> {
+        unimplemented!("WP211")
     }
 }
 
@@ -362,16 +402,21 @@ impl std::error::Error for RapportValidation {}
 /// use nos_data::erreurs::LimiteXPath;
 ///
 /// assert_ne!(LimiteXPath::Profondeur, LimiteXPath::Etapes);
+/// assert_eq!(LimiteXPath::Etapes.to_string(), "nombre maximal d'étapes d'évaluation");
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Error)]
 pub enum LimiteXPath {
     /// `profondeur`.
+    #[error("profondeur d'imbrication maximale")]
     Profondeur,
     /// `etapes`.
+    #[error("nombre maximal d'étapes d'évaluation")]
     Etapes,
     /// `taille_ensemble`.
+    #[error("taille maximale d'un ensemble de nœuds")]
     TailleEnsemble,
     /// `longueur_texte`.
+    #[error("longueur maximale du texte")]
     LongueurTexte,
 }
 
@@ -383,6 +428,9 @@ pub enum LimiteXPath {
 ///
 /// let e = ErreurXPath::PrefixeInconnu { prefixe: "x".to_owned() };
 /// assert_eq!(e.to_string(), "préfixe XPath inconnu : « x »");
+///
+/// let l = ErreurXPath::LimiteDepassee { limite: nos_data::erreurs::LimiteXPath::Profondeur };
+/// assert_eq!(l.to_string(), "limite XPath dépassée : profondeur d'imbrication maximale");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ErreurXPath {
@@ -420,7 +468,7 @@ pub enum ErreurXPath {
         raison: String,
     },
     /// Une limite de [`crate::xpath::LimitesXPath`] est dépassée.
-    #[error("limite XPath dépassée : {limite:?}")]
+    #[error("limite XPath dépassée : {limite}")]
     LimiteDepassee {
         /// La limite dépassée.
         limite: LimiteXPath,
@@ -778,3 +826,12 @@ impl ErreurDonnees {
         }
     }
 }
+
+// Assertions de compilation : ces types passent d'un fil à l'autre.
+const _: fn() = || {
+    fn envoyable<T: Send + Sync>() {}
+    envoyable::<ErreurXPath>();
+    envoyable::<LimiteXPath>();
+    envoyable::<ErreurValidation>();
+    envoyable::<RapportValidation>();
+};

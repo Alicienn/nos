@@ -7,28 +7,49 @@
 //! Les corps sont à écrire par WP210 (`unimplemented!("WP210")`) ; seuls les constructeurs sans
 //! contrôle et les accesseurs sont écrits : [`Prefixes`] (tous ses éléments), [`LimitesXPath`]
 //! (`Default`), [`Expression::texte`], [`Expression::prefixes`], [`ContexteXPath::nouveau`] et les
-//! méthodes `avec_*` et d'accès de [`ContexteXPath`].
+//! méthodes `avec_*` et d'accès de [`ContexteXPath`] (masques compris).
 //!
 //! # Règles
 //!
 //! - **Arbre accessible** : l'arbre fourni à [`ContexteXPath::nouveau`], tel quel (RFC 7950 §6.4.1).
-//!   Les nœuds marqués « défaut » y sont des nœuds comme les autres ; aucun défaut n'est inventé.
+//!   Les nœuds marqués « défaut » y sont des nœuds comme les autres ; l'évaluateur n'invente aucun
+//!   défaut (la validation lui donne `forme_complete`, voir [`crate::validation`]). Exception du
+//!   RFC 7950 §6.4.1 : un conteneur sans `presence` dont le parent existe **existe** dans l'arbre
+//!   accessible, même vide : un pas qui le désigne le trouve (chemin normalisé), `string()` rend `""`.
+//!   Un **masque** retire des nœuds de l'arbre accessible ([`ContexteXPath::avec_noeuds_masques`] :
+//!   le nœud et ses descendants disparaissent) ou les remplace par un nœud factice
+//!   ([`ContexteXPath::avec_noeuds_factices`] : sans valeur ni enfant). Ils servent à l'évaluation
+//!   d'un `when` (RFC 7950 §7.21.5 : l'arbre accessible exclut les nœuds dont le `when` est faux,
+//!   et l'arbre est « tentativement » modifié pour le `when` lui-même).
 //! - **Ordre** : tout ensemble de nœuds est rendu sans doublon, dans l'**ordre du document**, c'est
 //!   l'ordre de l'arbre (I5 de WP102 : clés, puis nœuds dans l'ordre du schéma, entrées
 //!   `ordered-by system` triées par clés, entrées `ordered-by user` dans l'ordre de l'utilisateur).
 //!   Aucune règle ne doit en dépendre (RFC 7950 §6.4) ; le projet l'impose quand même.
 //! - **Noms** : `prefixe:nom` désigne le nœud de ce nom du module que la table [`Prefixes`] associe
-//!   au préfixe ; un nom sans préfixe désigne le nœud de ce nom du module courant de la table (ou
-//!   d'un module quelconque si la table n'en a pas). Les axes `attribute` et `namespace` rendent
-//!   toujours l'ensemble vide (un arbre de données n'a ni attribut ni espace de noms).
+//!   au préfixe. Un nom **sans préfixe** appartient à l'espace de noms du **nœud courant**
+//!   (`current()`, RFC 7950 §6.4.1) : c'est le module de ce nœud ; si le nœud courant est la
+//!   racine, il désigne un nœud de ce nom dans n'importe quel module. Les axes `attribute` et
+//!   `namespace` rendent toujours l'ensemble vide (un arbre de données n'a ni attribut ni espace
+//!   de noms).
+//! - **`name()`, `local-name()`, `namespace-uri()`** (premier nœud en ordre du document ; sans
+//!   argument : le nœud de contexte ; ensemble vide ou racine : `""`) : `local-name()` est le nom du
+//!   nœud ; `name()` est `module:nom` (nom du module YANG, pas son préfixe : même forme que les
+//!   chemins de WP102) ; `namespace-uri()` est l'espace de noms du module du nœud.
+//! - **Valeur-chaîne d'une feuille** (`string()`, comparaisons) : forme canonique du type effectif.
+//!   `identityref` : `prefixe:nom` avec le préfixe déclaré par le module qui définit l'identité
+//!   (`InfoModule::prefixe`) ; `instance-identifier` : la forme texte du chemin de M2 (noms de
+//!   modules comme préfixes) ; `union` : forme canonique du membre retenu (la `Valeur` porte déjà
+//!   le type effectif) ; `bits` : les noms des bits positionnés séparés par une espace, dans l'ordre
+//!   des positions ; `enumeration` : le nom ; `empty` : `""`.
 //! - **Fonctions** : les 27 fonctions de base de XPath 1.0 (`id()` rend toujours l'ensemble vide,
 //!   `lang()` toujours faux), puis celles de RFC 7950 §10 (`current()`, `re-match()`, `deref()`,
 //!   `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`). Les fonctions
 //!   propres à NSO (`sort-by`, `compare`, `max`, `min`) ne sont **pas** fournies : elles s'ajoutent
 //!   par [`ContexteXPath::avec_fonction`] (J3). Une fonction ajoutée ne remplace jamais une fonction
 //!   de base : la fonction de base gagne.
-//! - **Limites** : [`LimitesXPath`] ; tout dépassement rend [`ErreurXPath::LimiteDepassee`]. Aucune
-//!   expression ne provoque de `panic!` ni de boucle sans fin.
+//! - **Limites** : [`LimitesXPath`], appliquées **par expression** (le compteur d'étapes repart de
+//!   zéro à chaque appel d'`evaluer`) ; tout dépassement rend [`ErreurXPath::LimiteDepassee`].
+//!   Aucune expression ne provoque de `panic!` ni de boucle sans fin.
 //!
 //! # Tableau « fonction → erreurs possibles »
 //!
@@ -72,15 +93,21 @@
 //! | `number()` d'une chaîne qui n'est pas un nombre | `Nombre(NaN)` |
 //! | `boolean()` d'un ensemble vide, de `""`, de `0`, de `NaN` | `false` |
 //! | `1 div 0` | `Nombre(+infini)`, jamais une erreur |
-//! | `derived-from(n, 'x')` avec une identité non dérivée de `x` | `false` |
+//! | `derived-from(n, 'x')` : aucun nœud de `n` n'est une `identityref` dérivée de `x` (RFC 7950 §10.4.1 : « any node ») | `false` |
 //! | `derived-from(n, 'x')` avec `n` ensemble vide | `false` |
-//! | `derived-from` dont l'identité (`'prefixe:nom'`) est inconnue du schéma | `Type` |
+//! | `derived-from` dont l'identité (`'prefixe:nom'`, préfixe de la table, ou module où l'expression est écrite sans préfixe) est inconnue du schéma | `Type` |
 //! | `derived-from-or-self(n, 'x')` avec `n` = `x` | `true` |
-//! | `deref(n)` : `n` n'est pas une feuille `leafref` ou `instance-identifier` | `Type` |
-//! | `deref(n)` : la cible n'existe pas | ensemble vide |
+//! | `deref(n)` : le premier nœud de `n` n'est ni `leafref` ni `instance-identifier` (RFC 7950 §10.3.1) | ensemble vide (pas une erreur) |
+//! | `deref(n)` : `leafref` | les nœuds désignés par le `path` qui ont la même valeur que le premier nœud |
+//! | `deref(n)` : `instance-identifier` | le nœud désigné, s'il existe, sinon ensemble vide |
+//! | `deref(n)` : `n` ensemble vide | ensemble vide |
 //! | `re-match(s, motif)` | le motif doit couvrir toute la chaîne (ancré) ; motif invalide : `Type` |
-//! | `enum-value(n)` : `n` n'est pas une feuille `enumeration` | `Nombre(NaN)` |
-//! | `bit-is-set(n, 'b')` : `n` n'est pas une feuille `bits` | `false` |
+//! | `enum-value(n)` : le premier nœud de `n` n'est pas une feuille `enumeration`, ou `n` vide (RFC 7950 §10.5.1) | `Nombre(NaN)` |
+//! | `bit-is-set(n, 'b')` : le premier nœud de `n` n'est pas une feuille `bits`, ou `n` vide (§10.6.1) | `false` |
+//! | `name()` d'un ensemble vide, de la racine | `Chaine("")` |
+//! | nœud masqué ([`ContexteXPath::avec_noeuds_masques`]) | absent de tout ensemble, de `count()` et des axes |
+//! | nœud factice ([`ContexteXPath::avec_noeuds_factices`]) | présent, `string()` vaut `""`, aucun enfant |
+//! | conteneur sans `presence` vide dont le parent existe | présent dans l'arbre accessible (RFC 7950 §6.4.1) |
 //! | `current()` | le nœud de contexte donné à `ContexteXPath::nouveau`, même dans un prédicat |
 //! | variable `$x` non définie | `VariableAbsente` |
 
@@ -97,9 +124,10 @@ use crate::erreurs::ErreurXPath;
 /// Une expression de modèle YANG est écrite dans un module ; M1 donne la table de ce module (ses
 /// `import` plus son propre préfixe, voir la demande à M1 de la proposition de contrat). Un
 /// préfixe absent de la table est une erreur ([`ErreurXPath::PrefixeInconnu`], RFC 7950 §6.4,
-/// `RFC7950-6.4-MUST-2`). Le **module courant** est celui où l'expression est écrite : un nom sans
-/// préfixe lui appartient. Sans module courant, un nom sans préfixe désigne un nœud de ce nom dans
-/// n'importe quel module (usage des templates de J3).
+/// `RFC7950-6.4-MUST-2`). Le **module courant** est celui où l'expression est écrite : il ne sert
+/// qu'à résoudre une identité sans préfixe dans `derived-from()` et `derived-from-or-self()` (RFC
+/// 7950 §10.4.1). Il ne sert **pas** aux noms de nœuds : un nom de nœud sans préfixe appartient au
+/// module du nœud courant (RFC 7950 §6.4.1, voir la doc du module).
 ///
 /// ```
 /// use nos_data::xpath::Prefixes;
@@ -177,6 +205,10 @@ impl Prefixes {
 }
 
 /// Limites d'une analyse et d'une évaluation (aucune expression ne boucle ni ne mange la mémoire).
+///
+/// Les limites s'appliquent **par expression** : chaque appel d'`Expression::evaluer` (donc chaque
+/// `must`, chaque `when`, chaque `path` de la validation) a ses propres compteurs ; elles ne
+/// bornent pas le total d'une validation.
 ///
 /// Valeurs par défaut (provisoires, révisées après le fuzzing de WP220) : `profondeur` 64,
 /// `etapes` 10 000 000, `taille_ensemble` 1 000 000, `longueur_texte` 65 536. Un dépassement donne
@@ -476,6 +508,8 @@ pub struct ContexteXPath<'a> {
     variables: BTreeMap<String, ValeurXPath>,
     fonctions: BTreeMap<String, Arc<dyn FonctionXPath>>,
     limites: LimitesXPath,
+    masques: Vec<CheminDonnees>,
+    factices: Vec<CheminDonnees>,
 }
 
 impl<'a> ContexteXPath<'a> {
@@ -498,6 +532,8 @@ impl<'a> ContexteXPath<'a> {
             variables: BTreeMap::new(),
             fonctions: BTreeMap::new(),
             limites: LimitesXPath::default(),
+            masques: Vec::new(),
+            factices: Vec::new(),
         }
     }
 
@@ -550,6 +586,60 @@ impl<'a> ContexteXPath<'a> {
         self
     }
 
+    /// Retire de l'arbre accessible les nœuds de `chemins` **et leurs descendants** (ils ne sont plus
+    /// trouvés par aucun pas, aucun axe, aucune fonction). Un chemin absent de l'arbre est ignoré.
+    /// Règle de RFC 7950 §7.21.5 : l'arbre accessible exclut les nœuds dont le `when` est faux ; pour
+    /// un `when` d'un `uses`, `augment`, `choice` ou `case`, l'arbre est aussi modifié « tentativement »
+    /// en retirant les instances des nœuds ajoutés par cet énoncé. Appels répétés : les masques
+    /// s'additionnent.
+    ///
+    /// ```no_run
+    /// use nos_data::chemin::CheminDonnees;
+    /// # fn exemple(c: nos_data::xpath::ContexteXPath<'_>, faux: Vec<CheminDonnees>) {
+    /// let c = c.avec_noeuds_masques(faux);
+    /// assert!(c.noeuds_masques().len() <= 1_000_000);
+    /// # }
+    /// ```
+    pub fn avec_noeuds_masques(mut self, chemins: Vec<CheminDonnees>) -> ContexteXPath<'a> {
+        self.masques.extend(chemins);
+        self
+    }
+
+    /// Remplace dans l'arbre accessible chaque nœud de `chemins` par un **nœud factice** : même nom,
+    /// sans valeur ni enfant. Règle de RFC 7950 §7.21.5 pour le `when` d'un nœud de données :
+    /// le nœud de contexte est un nœud factice (créé si aucune instance n'existe, ce qui est
+    /// le cas de `WP211` pour un nœud absent). Un masque l'emporte sur un nœud factice.
+    ///
+    /// ```no_run
+    /// use nos_data::chemin::CheminDonnees;
+    /// # fn exemple(c: nos_data::xpath::ContexteXPath<'_>, noeud: CheminDonnees) {
+    /// let c = c.avec_noeuds_factices(vec![noeud]);
+    /// assert_eq!(c.noeuds_factices().len(), 1);
+    /// # }
+    /// ```
+    pub fn avec_noeuds_factices(mut self, chemins: Vec<CheminDonnees>) -> ContexteXPath<'a> {
+        self.factices.extend(chemins);
+        self
+    }
+
+    /// Les chemins masqués.
+    ///
+    /// ```no_run
+    /// # fn exemple(c: &nos_data::xpath::ContexteXPath<'_>) { let _m = c.noeuds_masques(); }
+    /// ```
+    pub fn noeuds_masques(&self) -> &[CheminDonnees] {
+        &self.masques
+    }
+
+    /// Les chemins remplacés par un nœud factice.
+    ///
+    /// ```no_run
+    /// # fn exemple(c: &nos_data::xpath::ContexteXPath<'_>) { let _f = c.noeuds_factices(); }
+    /// ```
+    pub fn noeuds_factices(&self) -> &[CheminDonnees] {
+        &self.factices
+    }
+
     /// L'arbre accessible.
     ///
     /// ```no_run
@@ -595,3 +685,14 @@ impl<'a> ContexteXPath<'a> {
         self.fonctions.get(nom)
     }
 }
+
+// Assertions de compilation : ces types passent d'un fil à l'autre (validation parallèle par
+// équipement, lecture concurrente).
+const _: fn() = || {
+    fn envoyable<T: Send + Sync>() {}
+    envoyable::<Expression>();
+    envoyable::<Prefixes>();
+    envoyable::<LimitesXPath>();
+    envoyable::<ValeurXPath>();
+    envoyable::<ContexteXPath<'static>>();
+};
