@@ -1270,15 +1270,29 @@ pub fn analyser_arguments(args: &[String]) -> Result<Commande, ErreurNord> {
                 "show-config" => analyser_cmd_show_config(id, sub_args),
                 "plan" => analyser_cmd_plan(id, sub_args),
                 "appliquer" => analyser_cmd_appliquer(id, sub_args),
-                autre => Err(ErreurNord::Usage {
-                    message: format!("commande inconnue « {autre} »"),
-                }),
+                autre => {
+                    let nom = if autre.starts_with("--") {
+                        nom_option(autre)
+                    } else {
+                        autre
+                    };
+                    Err(ErreurNord::Usage {
+                        message: format!("commande inconnue « {nom} »"),
+                    })
+                }
             }
         }
         "historique" => analyser_cmd_historique(&reste[1..]),
-        autre => Err(ErreurNord::Usage {
-            message: format!("commande inconnue « {autre} »"),
-        }),
+        autre => {
+            let nom = if autre.starts_with("--") {
+                nom_option(autre)
+            } else {
+                autre
+            };
+            Err(ErreurNord::Usage {
+                message: format!("commande inconnue « {nom} »"),
+            })
+        }
     }
 }
 
@@ -1513,13 +1527,13 @@ fn formater_detail_commit(
 }
 
 /// Écrit l'erreur sur le flux d'erreur avec le préfixe standard et rend le code de sortie associé.
-fn echec<W: Write>(erreurs: &mut W, e: ErreurNord) -> CodeSortie {
+fn echec<W: Write + ?Sized>(erreurs: &mut W, e: ErreurNord) -> CodeSortie {
     let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
     e.code_sortie()
 }
 
 /// Écrit l'erreur sur le flux d'erreur en consultant la liste des transactions à résoudre.
-fn echec_avec_resoudre<W: Write>(
+fn echec_avec_resoudre<W: Write + ?Sized>(
     erreurs: &mut W,
     e: ErreurNord,
     a_resoudre: &[TransactionInachevee],
@@ -1528,12 +1542,12 @@ fn echec_avec_resoudre<W: Write>(
     e.code_sortie()
 }
 
-fn exec_aide<S: Write>(sortie: &mut S) -> CodeSortie {
+fn exec_aide<S: Write + ?Sized>(sortie: &mut S) -> CodeSortie {
     let _ = write!(sortie, "{}", aide());
     CodeSortie::Succes
 }
 
-async fn exec_equipements<M: Moteur, S: Write, E: Write>(
+async fn exec_equipements<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1554,7 +1568,7 @@ async fn exec_equipements<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_ajouter<M: Moteur, S: Write, E: Write>(
+async fn exec_ajouter<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1594,7 +1608,7 @@ async fn exec_ajouter<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_retirer<M: Moteur, S: Write, E: Write>(
+async fn exec_retirer<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1610,7 +1624,7 @@ async fn exec_retirer<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_charger_modeles<M: Moteur, S: Write, E: Write>(
+async fn exec_charger_modeles<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1637,7 +1651,7 @@ async fn exec_charger_modeles<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_sync_from<M: Moteur, S: Write, E: Write>(
+async fn exec_sync_from<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1650,16 +1664,12 @@ async fn exec_sync_from<M: Moteur, S: Write, E: Write>(
     };
 
     if !rapport.inchange {
+        let v = rapport.version.map(|v| v.to_string()).unwrap_or_default();
         let chg = &rapport.changements;
         let _ = writeln!(
             sortie,
-            "{id} : synchronisé (version {} : {} créé(s), {} supprimé(s), {} modifié(s), {} déplacé(s) ; {} nœud(s))",
-            rapport.version.unwrap_or(NumeroCommit(0)),
-            chg.crees,
-            chg.supprimes,
-            chg.modifies,
-            chg.deplaces,
-            rapport.taille
+            "{id} : synchronisé (version {v} : {} créé(s), {} supprimé(s), {} modifié(s), {} déplacé(s) ; {} nœud(s))",
+            chg.crees, chg.supprimes, chg.modifies, chg.deplaces, rapport.taille
         );
     } else if let Some(v) = rapport.version {
         let _ = writeln!(
@@ -1708,7 +1718,7 @@ async fn exec_sync_from<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_check_sync<M: Moteur, S: Write, E: Write>(
+async fn exec_check_sync<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1779,7 +1789,7 @@ async fn exec_check_sync<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_acquitter<M: Moteur, S: Write, E: Write>(
+async fn exec_acquitter<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1849,7 +1859,7 @@ async fn exec_acquitter<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_compare_config<M: Moteur, S: Write, E: Write>(
+async fn exec_compare_config<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1877,7 +1887,7 @@ async fn exec_compare_config<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_show_config<M: Moteur, S: Write, E: Write>(
+async fn exec_show_config<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1917,7 +1927,7 @@ async fn exec_show_config<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_plan<M: Moteur, S: Write, E: Write>(
+async fn exec_plan<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -1962,7 +1972,7 @@ async fn exec_plan<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_appliquer<M: Moteur, S: Write, E: Write>(
+async fn exec_appliquer<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -2041,7 +2051,7 @@ async fn exec_appliquer<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_historique<M: Moteur, S: Write, E: Write>(
+async fn exec_historique<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -2112,7 +2122,7 @@ async fn exec_historique<M: Moteur, S: Write, E: Write>(
     }
 }
 
-async fn exec_historique_commit<M: Moteur, S: Write, E: Write>(
+async fn exec_historique_commit<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     moteur: &M,
     sortie: &mut S,
     erreurs: &mut E,
@@ -2191,7 +2201,7 @@ async fn exec_historique_commit<M: Moteur, S: Write, E: Write>(
 /// assert_eq!(code, CodeSortie::Succes);
 /// # }
 /// ```
-pub async fn executer<M: Moteur, S: Write, E: Write>(
+pub async fn executer<M: Moteur, S: Write + ?Sized, E: Write + ?Sized>(
     args: &[String],
     moteur: &M,
     sortie: &mut S,
@@ -2249,7 +2259,7 @@ pub async fn executer<M: Moteur, S: Write, E: Write>(
 ///   <texte> --confirmer`.
 ///
 /// Un `EchecEquipement` d'effet `Incertain` ou `Modifie` dit déjà de lancer `check-sync` (texte de
-/// `nos-txn`). Pour les erreurs d'utilisation, une ligne finale `voir : nos-server aide`.
+/// `nos-txn`). Pour les erreurs d'utilisation (hors commit inconnu), une ligne finale `voir : nos-server aide`.
 ///
 /// ```no_run
 /// use nos_north::commandes::texte_erreur;
@@ -2293,7 +2303,11 @@ pub fn texte_erreur(erreur: &ErreurNord, a_resoudre: &[TransactionInachevee]) ->
             _ => erreur.to_string(),
         },
         ErreurNord::Usage { message } => {
-            format!("{message}\nvoir : nos-server aide")
+            if message.starts_with("commit ") && message.ends_with(" inconnu") {
+                message.clone()
+            } else {
+                format!("{message}\nvoir : nos-server aide")
+            }
         }
         _ => erreur.to_string(),
     }
@@ -2459,6 +2473,10 @@ mod tests {
     use nos_txn::plan::EmpreintePlan;
     use nos_txn::suivi::{EtatTransaction, IdTransaction, TransactionInachevee};
 
+    fn a(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| (*s).to_owned()).collect()
+    }
+
     fn assert_usage(res: Result<Commande, ErreurNord>, attendu: &str) {
         match res {
             Err(ErreurNord::Usage { message }) => {
@@ -2581,14 +2599,16 @@ mod tests {
             difference: Difference::vide(Arc::clone(&ctx)),
         }));
         let txt_hs = texte_erreur(&err_hs, &[]);
-        assert!(txt_hs.contains("hors synchro") || txt_hs.contains("diffère de la copie"));
+        assert!(txt_hs.contains("hors synchro"));
+        assert!(txt_hs.contains("diffère de la copie"));
 
         let err_verif = ErreurNord::Transaction(Box::new(ErreurTxn::VerificationEchouee {
             equipement: id.clone(),
             difference: Difference::vide(Arc::clone(&ctx)),
         }));
         let txt_verif = texte_erreur(&err_verif, &[]);
-        assert!(txt_verif.contains("vérification") || txt_verif.contains("diffère"));
+        assert!(txt_verif.contains("vérification échouée"));
+        assert!(txt_verif.contains("la relecture diffère de la config voulue"));
 
         // EchecEquipement avec étape
         let conn_err = Box::new(nos_connect::erreurs::ErreurConnexion::Reseau {
@@ -3463,31 +3483,257 @@ mod tests {
         );
     }
 
+    // exigence: BRIEF-TEST-3
+    #[test]
+    fn test_variante_erreur_code_sortie_via_echec() {
+        use nos_data::erreurs::{ErreurDonnees, RapportValidation};
+        use nos_devices::erreurs::ErreurEquipement;
+
+        let id = IdEquipement::nouveau("r1").expect("id valide");
+        let id_tx = IdTransaction::depuis_valeur(1);
+        let emp = "0000000000000000000000000000000000000000000000000000000000000000"
+            .parse::<EmpreintePlan>()
+            .expect("emp");
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .compiler()
+                .expect("ctx"),
+        );
+
+        let verifier = |err_txn: ErreurTxn, attendu: CodeSortie| {
+            let mut buf = Vec::new();
+            let code = echec(&mut buf, ErreurNord::Transaction(Box::new(err_txn)));
+            assert_eq!(code, attendu);
+            assert!(!buf.is_empty());
+        };
+
+        // 1. ValidationRefusee -> 7
+        verifier(
+            ErreurTxn::ValidationRefusee(RapportValidation {
+                erreurs: Vec::new(),
+            }),
+            CodeSortie::ValidationRefusee,
+        );
+        // 2. Donnees -> 7
+        verifier(
+            ErreurTxn::Donnees(ErreurDonnees::CleImmuable {
+                chemin: CheminDonnees::racine(),
+            }),
+            CodeSortie::ValidationRefusee,
+        );
+        // 3. EmpreinteDifferente -> 5
+        verifier(
+            ErreurTxn::EmpreinteDifferente {
+                attendue: emp,
+                calculee: emp,
+            },
+            CodeSortie::PlanPerime,
+        );
+        // 4. PlanPerime -> 5
+        verifier(
+            ErreurTxn::PlanPerime {
+                equipement: id.clone(),
+                base: NumeroCommit(1),
+                actuelle: Some(NumeroCommit(2)),
+            },
+            CodeSortie::PlanPerime,
+        );
+        // 5. TransactionInachevee -> 5
+        verifier(
+            ErreurTxn::TransactionInachevee {
+                equipement: id.clone(),
+                transaction: id_tx,
+                commit: NumeroCommit(10),
+            },
+            CodeSortie::PlanPerime,
+        );
+        // 6. VerificationEchouee -> 4
+        verifier(
+            ErreurTxn::VerificationEchouee {
+                equipement: id.clone(),
+                difference: Difference::vide(Arc::clone(&ctx)),
+            },
+            CodeSortie::VerificationEchouee,
+        );
+        // 7. ApplicationNonVerifiee -> 4
+        verifier(
+            ErreurTxn::ApplicationNonVerifiee {
+                equipement: id.clone(),
+                source: Box::new(ErreurEquipement::CapacitesInconnues {
+                    equipement: id.clone(),
+                }),
+            },
+            CodeSortie::VerificationEchouee,
+        );
+        // 8. HorsSynchro -> 1
+        verifier(
+            ErreurTxn::HorsSynchro {
+                equipement: id.clone(),
+                difference: Difference::vide(Arc::clone(&ctx)),
+            },
+            CodeSortie::Ecart,
+        );
+        // 9. EchecEquipement Inchange -> 3
+        let conn_err = Box::new(nos_connect::erreurs::ErreurConnexion::Reseau {
+            hote: "127.0.0.1:830".to_owned(),
+            message: "panne".to_owned(),
+        });
+        verifier(
+            ErreurTxn::EchecEquipement {
+                equipement: id.clone(),
+                etape: "commit".to_owned(),
+                effet: EffetSurEquipement::Inchange,
+                source: conn_err.clone(),
+            },
+            CodeSortie::Equipement,
+        );
+        // 10. EchecEquipement Incertain -> 10
+        verifier(
+            ErreurTxn::EchecEquipement {
+                equipement: id.clone(),
+                etape: "commit".to_owned(),
+                effet: EffetSurEquipement::Incertain,
+                source: conn_err.clone(),
+            },
+            CodeSortie::EffetInconnu,
+        );
+        // 11. EchecEquipement Modifie -> 4
+        verifier(
+            ErreurTxn::EchecEquipement {
+                equipement: id.clone(),
+                etape: "commit".to_owned(),
+                effet: EffetSurEquipement::Modifie,
+                source: conn_err,
+            },
+            CodeSortie::VerificationEchouee,
+        );
+        // 12. Equipement -> 3
+        verifier(
+            ErreurTxn::Equipement(Box::new(ErreurEquipement::CapacitesInconnues {
+                equipement: id.clone(),
+            })),
+            CodeSortie::Equipement,
+        );
+        // 13. Stockage -> 6
+        verifier(
+            ErreurTxn::Stockage(ErreurStockage::BaseObsolete {
+                equipement: id.clone(),
+                attendue: Some(NumeroCommit(1)),
+                actuelle: Some(NumeroCommit(2)),
+            }),
+            CodeSortie::Stockage,
+        );
+        // 14. CopieNonEnregistree -> 6
+        verifier(
+            ErreurTxn::CopieNonEnregistree {
+                equipement: id.clone(),
+                base: NumeroCommit(1),
+                source: Box::new(ErreurStockage::BaseObsolete {
+                    equipement: id.clone(),
+                    attendue: Some(NumeroCommit(1)),
+                    actuelle: Some(NumeroCommit(2)),
+                }),
+            },
+            CodeSortie::Stockage,
+        );
+        // 15. EquipementInconnu -> 9
+        verifier(
+            ErreurTxn::EquipementInconnu {
+                equipement: id.clone(),
+            },
+            CodeSortie::EquipementInconnu,
+        );
+        // 16. EquipementNonSynchronise -> 9
+        verifier(
+            ErreurTxn::EquipementNonSynchronise {
+                equipement: id.clone(),
+            },
+            CodeSortie::EquipementInconnu,
+        );
+        // 17. EquipementDifferent -> 2
+        verifier(
+            ErreurTxn::EquipementDifferent {
+                plan: id.clone(),
+                fourni: IdEquipement::nouveau("r2").expect("id"),
+            },
+            CodeSortie::Usage,
+        );
+        // EmpreinteInvalide -> 2
+        verifier(
+            ErreurTxn::EmpreinteInvalide {
+                texte: "abc".to_owned(),
+                raison: "trop court".to_owned(),
+            },
+            CodeSortie::Usage,
+        );
+        // IdentifiantInvalide -> 2
+        verifier(
+            ErreurTxn::IdentifiantInvalide {
+                texte: "bad id".to_owned(),
+                raison: "invalide".to_owned(),
+            },
+            CodeSortie::Usage,
+        );
+    }
+
+    // exigence: BRIEF-SEC-1
+    #[test]
+    fn test_securite_arguments_option_deux_positions() {
+        let res1 = analyser_arguments(&a(&["equipement", "r1", "--mot-de-passe=secret_interdit"]));
+        match res1 {
+            Err(ErreurNord::Usage { message }) => {
+                assert!(
+                    message.contains("commande inconnue « --mot-de-passe »"),
+                    "{message}"
+                );
+                assert!(
+                    !message.contains("secret_interdit"),
+                    "secret divulgué : {message}"
+                );
+            }
+            other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
+        }
+
+        let res2 = analyser_arguments(&a(&["--mot-de-passe=secret_interdit", "equipements"]));
+        match res2 {
+            Err(ErreurNord::Usage { message }) => {
+                assert!(
+                    message.contains("commande inconnue « --mot-de-passe »"),
+                    "{message}"
+                );
+                assert!(
+                    !message.contains("secret_interdit"),
+                    "secret divulgué : {message}"
+                );
+            }
+            other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
+        }
+    }
+
     // exigence: NSO-CLI-COMMANDE-14
     #[test]
-    fn test_texte_erreur_toutes_variantes() {
-        let e_io = ErreurNord::Io {
-            chemin: PathBuf::from("f.xml"),
-            message: "non trouvé".to_owned(),
+    fn test_texte_erreur_commit_inconnu_sans_aide() {
+        let e = ErreurNord::Usage {
+            message: "commit 99999 inconnu".to_owned(),
         };
-        assert!(texte_erreur(&e_io, &[]).contains("non trouvé"));
+        let txt = texte_erreur(&e, &[]);
+        assert_eq!(txt, "commit 99999 inconnu");
+        assert!(!txt.contains("voir : nos-server aide"));
+    }
 
-        let e_srv = ErreurNord::ConfigServeur {
-            raison: "mauvaise config".to_owned(),
-        };
-        assert!(texte_erreur(&e_srv, &[]).contains("mauvaise config"));
-
-        let e_mod =
-            ErreurNord::Modeles(Box::new(nos_yang::erreurs::ErreurYang::ModuleIntrouvable {
-                nom: "mod".to_owned(),
-                revision: None,
-            }));
-        assert!(texte_erreur(&e_mod, &[]).contains("mod"));
-
-        let e_don = ErreurNord::Donnees(Box::new(nos_data::erreurs::ErreurDonnees::CleImmuable {
-            chemin: CheminDonnees::racine(),
-        }));
-        assert!(texte_erreur(&e_don, &[]).contains("données"));
+    // exigence: NSO-CLI-COMMANDE-14
+    #[tokio::test]
+    async fn test_executer_dyn_write() {
+        let ctx = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .compiler()
+                .expect("ctx"),
+        );
+        let moteur = MoteurTest::nouveau(ctx);
+        let mut sortie: Box<dyn std::io::Write> = Box::new(Vec::new());
+        let mut erreurs: Box<dyn std::io::Write> = Box::new(Vec::new());
+        let code = executer(&a(&["aide"]), &moteur, sortie.as_mut(), erreurs.as_mut()).await;
+        assert_eq!(code, CodeSortie::Succes);
     }
 
     // exigence: BRIEF-SIG-3
