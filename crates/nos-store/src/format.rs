@@ -2470,6 +2470,21 @@ mod tests {
         let arbre_relu = decoder_arbre(&octets_arbre, &ctx).unwrap();
         assert_eq!(arbre_relu, arbre);
 
+        // Boucle de troncature 0..n : toute troncature doit donner une erreur typée
+        // (jamais de panique, jamais de succès partiel).
+        for len in 0..octets_arbre.len() {
+            let tronque = &octets_arbre[..len];
+            let err = decoder_arbre(tronque, &ctx)
+                .expect_err(&format!("la troncature à {len} octets devait échouer"));
+            assert!(
+                matches!(
+                    err,
+                    ErreurStockage::Corrompu { .. } | ErreurStockage::Donnees(_)
+                ),
+                "erreur inattendue à la longueur {len} : {err:?}"
+            );
+        }
+
         // 2. Sous-arbre multi-modules (/mod-base:reseau/interface[nom='eth0']) et sous-arbre
         //    augmenté (/mod-base:reseau/interface[nom='eth0']/mod-aug:qos)
         let ch_if = CheminDonnees::analyser("/mod-base:reseau/interface[nom='eth0']").unwrap();
@@ -2480,6 +2495,22 @@ mod tests {
         let mut lecteur_if = Lecteur::nouveau(&octets_sa_if, "test", "if".to_owned());
         let sa_if_relu = lecteur_if.lire_sous_arbre(&ch_if, &ctx).unwrap();
         assert_eq!(sa_if_relu, sa_if);
+        for len in 0..octets_sa_if.len() {
+            let mut lecteur_tronque =
+                Lecteur::nouveau(&octets_sa_if[..len], "test", "if".to_owned());
+            let err = lecteur_tronque
+                .lire_sous_arbre(&ch_if, &ctx)
+                .expect_err(&format!(
+                    "la troncature de sous-arbre à {len} octets devait échouer"
+                ));
+            assert!(
+                matches!(
+                    err,
+                    ErreurStockage::Corrompu { .. } | ErreurStockage::Donnees(_)
+                ),
+                "erreur inattendue sur sous-arbre à la longueur {len} : {err:?}"
+            );
+        }
 
         let ch_qos =
             CheminDonnees::analyser("/mod-base:reseau/interface[nom='eth0']/mod-aug:qos").unwrap();
