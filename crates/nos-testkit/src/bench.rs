@@ -5,7 +5,7 @@
 //! module. Les mesures de J0 portent sur l'outillage (le simulateur) : elles ne disent rien
 //! des performances du produit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -185,11 +185,18 @@ impl ResultatsMesures {
         let machine = texte(t, "machine", "(racine)", chemin)?;
         let commit = texte(t, "commit", "(racine)", chemin)?;
         let liste = sous_liste(&racine, "mesures", chemin)?;
+        let mut vus = HashSet::new();
         let mut mesures = Vec::with_capacity(liste.len());
         for (rang, v) in liste.iter().enumerate() {
             let ou = format!("mesures[{rang}]");
             let m = table(v, &ou, chemin)?;
             let id = texte(m, "id", &ou, chemin)?;
+            if !vus.insert(id.clone()) {
+                return Err(ErreurBench::IdentifiantEnDouble {
+                    chemin: chemin.to_path_buf(),
+                    id,
+                });
+            }
             let ou = format!("mesure « {id} »");
             let unite = texte(m, "unite", &ou, chemin)?;
             let sens = sens(m, &ou, chemin)?;
@@ -342,6 +349,18 @@ pub fn detecter_reculs(
     seuil: f64,
 ) -> Result<Vec<Recul>, ErreurBench> {
     verifier_compatibilite(reference, nouveau.profil, &nouveau.machine)?;
+    for ancienne in &reference.mesures {
+        if let Some(nouvelle) = nouveau.mesures.iter().find(|m| m.id == ancienne.id)
+            && ancienne.unite != nouvelle.unite
+        {
+            return Err(ErreurBench::ReferenceIncompatible {
+                raison: format!(
+                    "mesure « {} » : unités incompatibles (« {} » dans la référence, « {} » dans la campagne)",
+                    ancienne.id, ancienne.unite, nouvelle.unite
+                ),
+            });
+        }
+    }
     let mut reculs = Vec::new();
     for ancienne in &reference.mesures {
         let Some(valeur_reference) = ancienne.mediane() else {
@@ -452,11 +471,18 @@ impl ScenarioMesures {
     pub fn charger(chemin: &Path) -> Result<ScenarioMesures, ErreurBench> {
         let racine = lire_yaml(chemin)?;
         let liste = sous_liste(&racine, "mesures", chemin)?;
+        let mut vus = HashSet::new();
         let mut mesures = Vec::with_capacity(liste.len());
         for (rang, v) in liste.iter().enumerate() {
             let ou = format!("mesures[{rang}]");
             let t = table(v, &ou, chemin)?;
             let id = texte(t, "id", &ou, chemin)?;
+            if !vus.insert(id.clone()) {
+                return Err(ErreurBench::IdentifiantEnDouble {
+                    chemin: chemin.to_path_buf(),
+                    id,
+                });
+            }
             let ou = format!("mesure « {id} »");
             let type_mesure = texte(t, "type", &ou, chemin)?;
             let mut parametres = BTreeMap::new();
@@ -629,7 +655,7 @@ pub enum ErreurBench {
         /// Message de l'analyseur YAML.
         message: String,
     },
-    /// La référence n'est pas comparable (profil ou machine différents).
+    /// La référence n'est pas comparable (profil, machine ou unités différents).
     #[error("référence incompatible : {raison}")]
     ReferenceIncompatible {
         /// Pourquoi.
@@ -642,6 +668,14 @@ pub enum ErreurBench {
         mesure: String,
         /// Cause.
         raison: String,
+    },
+    /// Un identifiant de mesure apparaît plusieurs fois dans le même fichier.
+    #[error("identifiant « {id} » en double dans {chemin:?}")]
+    IdentifiantEnDouble {
+        /// Le chemin du fichier concerné.
+        chemin: PathBuf,
+        /// L'identifiant de mesure en double.
+        id: String,
     },
 }
 
@@ -1191,11 +1225,30 @@ pub async fn lancer_commande(
         },
         None => None,
     };
-    // Une référence d'un autre profil ou d'une autre machine est refusée avant de mesurer.
-    if let Some(r) = &reference
-        && let Err(e) = verifier_compatibilite(r, options.profil, &machine)
-    {
-        return SortieCommande::erreur(3, e.to_string());
+    // Une référence d'un autre profil, d'une autre machine ou avec des unités incompatibles
+    // est refusée avant de mesurer (rien n'est écrit).
+    if let Some(r) = &reference {
+        if let Err(e) = verifier_compatibilite(r, options.profil, &machine) {
+            return SortieCommande::erreur(3, e.to_string());
+        }
+        for d in &scenario.mesures {
+            let Ok(genre) = preparer_mesure(d) else {
+                continue;
+            };
+            if let Some(ancienne) = r.mesures.iter().find(|m| m.id == d.id)
+                && ancienne.unite != genre.unite()
+            {
+                let e = ErreurBench::ReferenceIncompatible {
+                    raison: format!(
+                        "mesure « {} » : unités incompatibles (« {} » dans la référence, « {} » dans la campagne)",
+                        d.id,
+                        ancienne.unite,
+                        genre.unite()
+                    ),
+                };
+                return SortieCommande::erreur(3, e.to_string());
+            }
+        }
     }
 
     let mut resultats = match executer_mesures(&scenario, options.profil).await {
@@ -1614,6 +1667,232 @@ mod tests {
             ..vide.clone()
         };
         assert!(detecter_reculs(&vide, &nouveau, SEUIL_RECUL)?.is_empty());
+        Ok(())
+    }
+
+    fn resultats(profil: Profil, machine: &str, mesures: Vec<Mesure>) -> ResultatsMesures {
+        ResultatsMesures {
+            profil,
+            machine: machine.to_string(),
+            commit: "commit-test".to_string(),
+            mesures,
+        }
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[test]
+    fn unites_differentes_refusees_dans_detecter_reculs() {
+        let ref_mio = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Mio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![0.25],
+            }],
+        );
+        let nouv_kio = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Kio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![250.0],
+            }],
+        );
+        let err = detecter_reculs(&ref_mio, &nouv_kio, SEUIL_RECUL).unwrap_err();
+        match err {
+            ErreurBench::ReferenceIncompatible { raison } => {
+                assert!(raison.contains("memoire"), "nomme la mesure : {raison}");
+                assert!(raison.contains("Mio"), "nomme la première unité : {raison}");
+                assert!(raison.contains("Kio"), "nomme la seconde unité : {raison}");
+            }
+            autre => panic!("ReferenceIncompatible attendue, obtenu {autre:?}"),
+        }
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[test]
+    fn meme_unite_comparee_normalement() -> Res {
+        let ref_kio = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Kio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![250.0],
+            }],
+        );
+        // Sans recul (255.0 <= 250.0 * 1.05 = 262.5)
+        let nouv_ok = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Kio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![255.0],
+            }],
+        );
+        let reculs = detecter_reculs(&ref_kio, &nouv_ok, SEUIL_RECUL)?;
+        assert!(reculs.is_empty(), "pas de recul pour 255 vs 250 Kio");
+
+        // Avec recul (> 5%)
+        let nouv_recul = resultats(
+            Profil::Petit,
+            "m",
+            vec![Mesure {
+                id: "memoire".into(),
+                unite: "Kio".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![270.0],
+            }],
+        );
+        let reculs = detecter_reculs(&ref_kio, &nouv_recul, SEUIL_RECUL)?;
+        assert_eq!(reculs.len(), 1, "recul détecté");
+        assert_eq!(reculs[0].mesure, "memoire");
+        assert_eq!(reculs[0].reference, 250.0);
+        assert_eq!(reculs[0].nouvelle, Some(270.0));
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[tokio::test]
+    async fn unites_differentes_refusees_dans_lancer_commande_rien_ecrit() -> Res {
+        let d = dossier("unites_diff_cmd")?;
+        // Scénario qui produit "ms" pour traitement_get_config
+        std::fs::write(
+            d.join("s.yaml"),
+            "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
+        )?;
+        // Référence avec la même mesure "g" mais unité "s" au lieu de "ms"
+        let ref_fichier = d.join("ref.yaml");
+        std::fs::write(
+            &ref_fichier,
+            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: s\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n",
+        )?;
+        let sortie_fichier = d.join("sortie.yaml");
+        let commande = args(&[
+            "--petit",
+            "--scenarios",
+            "s.yaml",
+            "--reference",
+            "ref.yaml",
+            "--sortie",
+            "sortie.yaml",
+            "--machine",
+            "m",
+        ]);
+        let sortie = lancer_commande(&commande, &d, None).await;
+        assert_eq!(sortie.code, 3, "code de sortie 3 attendu : {sortie:?}");
+        assert!(
+            sortie.erreur.contains('g'),
+            "nomme la mesure : {}",
+            sortie.erreur
+        );
+        assert!(
+            sortie.erreur.contains('s'),
+            "nomme l'unité s : {}",
+            sortie.erreur
+        );
+        assert!(
+            sortie.erreur.contains("ms"),
+            "nomme l'unité ms : {}",
+            sortie.erreur
+        );
+        assert!(
+            !sortie_fichier.exists(),
+            "aucun fichier de sortie ne doit être écrit lors d'un refus de compatibilité"
+        );
+        Ok(())
+    }
+
+    // exigence: BRIEF-SIG-5
+    #[test]
+    fn identifiant_en_double_resultats_refuse_a_la_lecture() -> Res {
+        let d = dossier("doublon_resultats")?;
+        let f = d.join("r.yaml");
+        std::fs::write(
+            &f,
+            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: m_dup\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: m_dup\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [2.0]\n",
+        )?;
+        let err = ResultatsMesures::charger(&f).unwrap_err();
+        let message = err.to_string();
+        match err {
+            ErreurBench::IdentifiantEnDouble { chemin, id } => {
+                assert_eq!(id, "m_dup");
+                assert_eq!(chemin, f);
+                assert!(message.contains("m_dup"), "{message}");
+                assert!(message.contains("double"), "{message}");
+            }
+            autre => panic!("IdentifiantEnDouble attendu, obtenu {autre:?}"),
+        }
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-11
+    #[test]
+    fn identifiant_en_double_scenario_refuse_a_la_lecture() -> Res {
+        let d = dossier("doublon_scenario")?;
+        let f = d.join("s.yaml");
+        std::fs::write(
+            &f,
+            "mesures:\n  - id: m_sc_dup\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n  - id: m_sc_dup\n    type: traitement_edit_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
+        )?;
+        let err = ScenarioMesures::charger(&f).unwrap_err();
+        let message = err.to_string();
+        match err {
+            ErreurBench::IdentifiantEnDouble { chemin, id } => {
+                assert_eq!(id, "m_sc_dup");
+                assert_eq!(chemin, f);
+                assert!(message.contains("m_sc_dup"), "{message}");
+                assert!(message.contains("double"), "{message}");
+            }
+            autre => panic!("IdentifiantEnDouble attendu, obtenu {autre:?}"),
+        }
+        Ok(())
+    }
+
+    // exigence: BRIEF-PERF-10
+    #[tokio::test]
+    async fn reference_avec_identifiant_en_double_code_2() -> Res {
+        let d = dossier("doublon_ref_cmd")?;
+        std::fs::write(
+            d.join("s.yaml"),
+            "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
+        )?;
+        let ref_fichier = d.join("ref.yaml");
+        std::fs::write(
+            &ref_fichier,
+            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: g\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [2.0]\n",
+        )?;
+        let commande = args(&[
+            "--petit",
+            "--scenarios",
+            "s.yaml",
+            "--reference",
+            "ref.yaml",
+            "--machine",
+            "m",
+        ]);
+        let sortie = lancer_commande(&commande, &d, None).await;
+        assert_eq!(
+            sortie.code, 2,
+            "même code que référence illisible (2) : {sortie:?}"
+        );
+        assert!(
+            sortie.erreur.contains('g'),
+            "nomme l'id : {}",
+            sortie.erreur
+        );
+        assert!(
+            sortie.erreur.contains("ref.yaml"),
+            "nomme le fichier : {}",
+            sortie.erreur
+        );
         Ok(())
     }
 }
