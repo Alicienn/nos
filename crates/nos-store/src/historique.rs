@@ -974,6 +974,14 @@ impl Instantane<'_> {
     }
 }
 
+// Les types publics de J2 sont `Send + Sync` (contrôle à la compilation).
+const _: fn() = || {
+    fn envoyable<T: Send + Sync>() {}
+    envoyable::<FiltreTemps>();
+    envoyable::<NatureChangement>();
+    envoyable::<ChangementChemin>();
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

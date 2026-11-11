@@ -31,6 +31,10 @@
 //! - les enfants sont dans l'ordre I5 de `nos-data` (clés d'abord, puis l'ordre du schéma ; entrées
 //!   `ordered-by system` triées par clés, entrées `ordered-by user` dans l'ordre de l'utilisateur) :
 //!   l'ordre d'écriture ne compte donc pas, sauf pour une liste `ordered-by user` ;
+//! - `module` est le nom du module YANG qui **définit** le nœud (pas un préfixe) ; la forme canonique
+//!   est celle de `Valeur::canonique` de `nos-data` : elle fait partie du format (la changer impose
+//!   un nouveau nom `nos-branche-v2`) ; l'empreinte n'a de sens que pour une même empreinte de
+//!   schéma ;
 //! - la marque « valeur par défaut » n'est pas du contenu (I6 de `nos-data`) : elle n'entre pas dans
 //!   la suite ; le chemin du nœud n'y entre pas non plus (deux branches identiques à deux endroits
 //!   ont la même empreinte).
@@ -44,6 +48,8 @@
 //! | feuille `name` (`eth0`) | `a2ef2fa3fa2c680f794b0900c3dfbd8325cc33e584b7b11b2bbba2f529d892a2` |
 //! | entrée `interface[name='eth0']` | `023ee270084b53439f5b301c58ca2cc96d2d8124e67b6841f1a4d4d27d619d90` |
 //! | conteneur `conf` | `56994d2bfde283190603c87603514f8c73676c2e8fe559f819bb0e1afad30fdb` |
+//! | entrée de liste de feuilles (`tag` = `bonjour`, étiquette `0x04`) | `8ce8beebaa8545e574ad38f02d6c2037770101cbe68ac58828c27aa01a130424` |
+//! | feuille `empty` (`ex-st:flag`, fictive, valeur vide, étiquette `0x03`) | `644b2454a32728d60fc15076260006df2c52e6c0674088da752582631b6749a1` |
 //! | racine de cet arbre | `22bf58a52cafde14c67f0d738e8b5ce23bcb014d427c9952ca42e890b928b44e` |
 //! | racine d'un arbre vide | `1fbdfb5cbede99bf072ecf30603967c295d7ece41f91726ac7406dd15efca09a` |
 //!
@@ -265,3 +271,9 @@ impl Magasin {
         unimplemented!("WP212")
     }
 }
+
+// Les types publics de J2 sont `Send + Sync` (contrôle à la compilation).
+const _: fn() = || {
+    fn envoyable<T: Send + Sync>() {}
+    envoyable::<EmpreinteBranche>();
+};

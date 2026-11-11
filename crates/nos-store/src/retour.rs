@@ -8,6 +8,11 @@
 //! (`CibleModification::Voulue(cible)`), qui écrit un **nouveau** commit (message
 //! [`message_retour`]). L'historique n'est jamais réécrit.
 //!
+//! **Ne jamais envoyer `RetourEquipement::cible` tel quel** : elle n'est valable que si la config de
+//! l'équipement n'a pas changé depuis la préparation. Si une écriture a eu lieu ailleurs, l'envoyer
+//! effacerait cette écriture. M4 envoie la cible rendue par [`PreparationRetour::verifier_fraicheur`]
+//! ([`CibleRetour`]), calculée sur la config **trouvée** au moment du contrôle.
+//!
 //! Un équipement qui n'avait pas de config à la version visée, ou qui n'en a plus aujourd'hui, est
 //! **ignoré et listé** (jamais effacé). Voir la proposition `WP202-contrat-j2-store.md`, §4.
 //!
@@ -19,7 +24,10 @@
 //! for r in &preparation.equipements {
 //!     println!("{} : {} changements", r.equipement, r.difference.changements().len());
 //! }
-//! preparation.verifier_fraicheur(magasin, schemas)?;
+//! let cibles = preparation.verifier_fraicheur(magasin, schemas)?;
+//! for c in &cibles {
+//!     println!("{} : base {}", c.equipement, c.base);
+//! }
 //! # Ok(()) }
 //! ```
 
@@ -97,7 +105,10 @@ pub struct RetourEquipement {
     pub equipement: IdEquipement,
     /// Version de sa config au moment de la préparation (à donner comme `base` au commit).
     pub version_actuelle: NumeroCommit,
-    /// Config complète à la version visée (valeur de `CibleModification::Voulue` pour M4).
+    /// Config complète à la version visée. **Valable seulement si la version de la config de
+    /// l'équipement n'a pas changé depuis la préparation ; ne jamais l'envoyer telle quelle à M4.**
+    /// La cible à envoyer (`CibleModification::Voulue`) est celle de [`CibleRetour`], rendue par
+    /// [`PreparationRetour::verifier_fraicheur`].
     pub cible: ArbreDonnees,
     /// Différence **de l'actuelle vers la cible** : l'appliquer à la config actuelle donne `cible`.
     /// Vide si la config n'a pas changé depuis la version visée.
@@ -105,6 +116,28 @@ pub struct RetourEquipement {
     /// Empreinte de la racine de la config actuelle à la préparation (pour affichage et contrôle
     /// rapide).
     pub empreinte_actuelle: EmpreinteBranche,
+}
+
+/// Ce que M4 envoie à un équipement pour un retour : la config voulue et la version sur laquelle
+/// elle est calculée. Rendu par [`PreparationRetour::verifier_fraicheur`].
+///
+/// `base` est la version **trouvée** de la config de l'équipement au moment du contrôle (c'est la
+/// version attendue par la transaction). `cible` est la config trouvée sur laquelle la différence du
+/// retour a été appliquée : les écritures faites sur d'autres branches depuis la préparation y
+/// sont **conservées**. Si la version n'a pas bougé, `cible` est celle de la préparation.
+///
+/// ```no_run
+/// # use nos_store::retour::CibleRetour;
+/// # fn exemple(c: &CibleRetour) { println!("{} sur la base {} ({} nœuds)", c.equipement, c.base, c.cible.taille()); }
+/// ```
+#[derive(Debug, Clone)]
+pub struct CibleRetour {
+    /// Équipement concerné.
+    pub equipement: IdEquipement,
+    /// Version de la config sur laquelle `cible` est calculée.
+    pub base: NumeroCommit,
+    /// Config voulue : `appliquer(config trouvée à base, difference du retour)`.
+    pub cible: ArbreDonnees,
 }
 
 /// Résultat de [`Magasin::preparer_retour`] : rien n'a été écrit.
@@ -137,7 +170,12 @@ impl PreparationRetour {
         unimplemented!("WP213")
     }
 
-    /// Vérifie que le retour est encore applicable, **sans rien écrire**.
+    /// Vérifie que le retour est encore applicable, **sans rien écrire**, et rend, pour chaque
+    /// équipement de `equipements` (même ordre), la cible à envoyer ([`CibleRetour`]).
+    ///
+    /// M4 appelle cette fonction **sous les verrous de l'équipement, juste avant le commit** : un
+    /// contrôle fait plus tôt pourrait être périmé. `cible` = `appliquer(config trouvée,
+    /// difference)` ; si la version n'a pas bougé, c'est `RetourEquipement::cible`.
     ///
     /// Pour chaque équipement de `equipements` (ordre trié), le premier en conflit arrête le
     /// contrôle. Règle : si la version de la config n'a pas changé depuis `version_actuelle`, c'est
@@ -155,7 +193,8 @@ impl PreparationRetour {
     /// 2. [`ErreurStockage::ConflitDeVersion`] si une branche touchée a changé (`branches` : celles
     ///    qui ont changé, triées) ;
     /// 3. [`ErreurStockage::SchemaAbsent`], [`ErreurStockage::SchemaIncompatible`],
-    ///    [`ErreurStockage::Corrompu`], [`ErreurStockage::Donnees`], [`ErreurStockage::Moteur`].
+    ///    [`ErreurStockage::Corrompu`], [`ErreurStockage::Donnees`] (dont l'application de la
+    ///    différence sur la config trouvée), [`ErreurStockage::Moteur`].
     ///
     /// Limite : le contrôle garantit le contenu des branches touchées, pas la position dans une
     /// liste `ordered-by user` ; si ces positions ont changé, l'application échoue ensuite en
@@ -166,14 +205,15 @@ impl PreparationRetour {
     /// # use nos_store::moteur::Magasin;
     /// # use nos_store::retour::PreparationRetour;
     /// # fn exemple(p: &PreparationRetour, magasin: &Magasin, schemas: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
-    /// p.verifier_fraicheur(magasin, schemas)?;
+    /// let cibles = p.verifier_fraicheur(magasin, schemas)?;
+    /// # let _ = cibles;
     /// # Ok(()) }
     /// ```
     pub fn verifier_fraicheur(
         &self,
         _magasin: &Magasin,
         _schemas: &dyn FournisseurSchemas,
-    ) -> Result<(), ErreurStockage> {
+    ) -> Result<Vec<CibleRetour>, ErreurStockage> {
         unimplemented!("WP213")
     }
 }
@@ -260,3 +300,14 @@ impl Magasin {
         unimplemented!("WP213")
     }
 }
+
+// Les types publics de J2 sont `Send + Sync` (contrôle à la compilation).
+const _: fn() = || {
+    fn envoyable<T: Send + Sync>() {}
+    envoyable::<PorteeRetour>();
+    envoyable::<RaisonIgnore>();
+    envoyable::<EquipementIgnore>();
+    envoyable::<RetourEquipement>();
+    envoyable::<CibleRetour>();
+    envoyable::<PreparationRetour>();
+};
