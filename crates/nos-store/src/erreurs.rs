@@ -1,4 +1,4 @@
-//! Erreurs typées de `nos-store` (définitives pour J1).
+//! Erreurs typées de `nos-store` (J1, plus cinq variantes de J2 ajoutées par WP202).
 //!
 //! Toutes les fonctions faillibles du module M3 rendent une [`ErreurStockage`]. Les messages disent
 //! quel équipement, quel commit et pourquoi (brief, « Rust »). Une erreur de `redb` n'est jamais
@@ -24,11 +24,12 @@
 
 use std::path::PathBuf;
 
+use nos_data::chemin::CheminDonnees;
 use nos_data::erreurs::ErreurDonnees;
 use nos_yang::contexte::EmpreinteSchema;
 use thiserror::Error;
 
-use crate::moteur::{IdEquipement, NumeroCommit};
+use crate::moteur::{Horodatage, IdEquipement, NumeroCommit};
 
 /// Écrit `aucune` quand il n'y a pas de version, le numéro sinon (aide de formatage des messages).
 fn texte_version(version: &Option<NumeroCommit>) -> String {
@@ -36,6 +37,15 @@ fn texte_version(version: &Option<NumeroCommit>) -> String {
         Some(n) => format!("{n}"),
         None => "aucune".to_owned(),
     }
+}
+
+/// Écrit les chemins séparés par une virgule (aide de formatage des messages de conflit).
+fn texte_chemins(chemins: &[CheminDonnees]) -> String {
+    chemins
+        .iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Erreur du module M3 (`nos-store`).
@@ -58,6 +68,11 @@ fn texte_version(version: &Option<NumeroCommit>) -> String {
 /// | `IdentifiantInvalide` | un identifiant d'équipement, un auteur… ne respecte pas les règles |
 /// | `EspaceInsuffisant` | le disque est plein, ou une entrée dépasse la taille permise par le format |
 /// | `Donnees` | une opération de `nos-data` (application d'une différence, décodage) échoue |
+/// | `ConflitDeVersion` | (J2) un retour préparé n'est plus applicable : une branche qu'il touche a changé depuis |
+/// | `RetourImpossible` | (J2) un équipement demandé explicitement ne peut pas être ramené à la version visée |
+/// | `InstantInvalide` | (J2) un intervalle de temps est à l'envers (`depuis` après `jusqu_a`) |
+/// | `CheminInvalide` | (J2) un chemin de données ne respecte pas le schéma, ou n'est pas normalisé |
+/// | `FormatEmpreinteInconnu` | (J2) un texte n'est pas une empreinte de branche (64 chiffres hexadécimaux) |
 ///
 /// ```
 /// use nos_store::erreurs::ErreurStockage;
@@ -177,4 +192,63 @@ pub enum ErreurStockage {
     /// Une opération de `nos-data` (application d'une différence, décodage d'un arbre) a échoué.
     #[error("erreur sur les données : {0}")]
     Donnees(#[from] ErreurDonnees),
+    /// (J2) Un retour préparé n'est plus applicable : depuis la préparation, une branche que la
+    /// différence du retour touche a changé dans la config de l'équipement. Les écritures sur
+    /// d'autres branches ne provoquent **pas** ce conflit.
+    #[error(
+        "équipement {equipement} : conflit de version (le retour a été préparé sur la version {attendue}, la config est à la version {trouvee}) ; branches modifiées entre-temps : {}",
+        texte_chemins(.branches)
+    )]
+    ConflitDeVersion {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Version de la config au moment de la préparation du retour.
+        attendue: NumeroCommit,
+        /// Version courante de la config.
+        trouvee: NumeroCommit,
+        /// Branches touchées par le retour dont le contenu a changé, triées (ordre de
+        /// `CheminDonnees`), sans doublon, jamais vide.
+        branches: Vec<CheminDonnees>,
+    },
+
+    /// (J2) Un équipement nommé explicitement ne peut pas être ramené à la version visée (pas de
+    /// config à cette version, retiré depuis, ou plus de config aujourd'hui). Un équipement
+    /// choisi par la portée `Tout` n'est jamais une erreur : il est listé dans les ignorés.
+    #[error("équipement {equipement} : retour impossible ({raison})")]
+    RetourImpossible {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Pourquoi, en clair.
+        raison: String,
+    },
+
+    /// (J2) Intervalle de temps à l'envers : `depuis` est strictement après `jusqu_a`.
+    #[error("intervalle de temps invalide : depuis {depuis} est après jusqu'à {jusqu_a}")]
+    InstantInvalide {
+        /// Borne basse demandée.
+        depuis: Horodatage,
+        /// Borne haute demandée.
+        jusqu_a: Horodatage,
+    },
+
+    /// (J2) Un chemin de données ne se résout pas dans le schéma (nom inconnu, clés manquantes,
+    /// liste sans prédicat…), ou, pour l'historique d'un chemin, n'est pas normalisé (un pas sans
+    /// module).
+    #[error("chemin invalide {chemin} : {raison}")]
+    CheminInvalide {
+        /// Chemin refusé, tel que reçu.
+        chemin: CheminDonnees,
+        /// Règle non respectée.
+        raison: String,
+    },
+
+    /// (J2) Le texte donné n'est pas une empreinte de branche : il faut exactement 64 chiffres
+    /// hexadécimaux.
+    #[error("empreinte de branche {texte:?} invalide : {raison}")]
+    FormatEmpreinteInconnu {
+        /// Texte refusé, tel que reçu.
+        texte: String,
+        /// Ce qui ne va pas (longueur, caractère interdit).
+        raison: String,
+    },
 }
