@@ -2558,7 +2558,9 @@ async fn txn_relecture_differente_restaure() {
         ErreurTxn::VerificationEchouee { equipement, .. } => assert_eq!(equipement.as_str(), "r2"),
         autre => panic!("VerificationEchouee attendue, obtenu {autre:?}"),
     }
-    assert_eq!(e.effet_sur_equipement(), EffetSurEquipement::Inchange);
+    // `VerificationEchouee` est classée « modifié » depuis J1 (erreurs.rs, test application.rs) ;
+    // le retour à la copie se lit dans les marqueurs de fin et l'état des simulateurs ci-dessous.
+    assert_eq!(e.effet_sur_equipement(), EffetSurEquipement::Modifie);
     assert_tout_a_la_copie(banc, &["r1", "r2"]);
     assert_fins_inchange(banc, txn.id(), &["r1", "r2"]);
     assert!(banc.sim("r2").confirmation_en_attente().is_none());
