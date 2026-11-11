@@ -2065,3 +2065,56 @@ fn xpath_non_regression_profondeur_a_plat() {
         })
     );
 }
+
+// exigence: RFC7950-6.4-MUST-1
+#[test]
+fn xpath_axe_ancestor_ordre() {
+    // Axes inverses : la position compte depuis le nœud de contexte (XPath 1.0 §2.4), le résultat
+    // reste en ordre du document.
+    let a = arbre_standard();
+    let mtu = ctx(&a, &format!("{}/mtu", e("eth1")));
+    assert_eq!(noeuds(&mtu, "ancestor::*[1]"), vec![e("eth1")]);
+    assert_eq!(
+        noeuds(&mtu, "ancestor::*[2]"),
+        vec!["/ex-xp:interfaces".to_owned()]
+    );
+    assert_eq!(
+        noeuds(&mtu, "ancestor::*[last()]"),
+        vec!["/ex-xp:interfaces".to_owned()]
+    );
+    assert_eq!(nombre(&mtu, "count(ancestor::*)"), 2.0);
+    assert_eq!(
+        noeuds(&mtu, "ancestor-or-self::*[1]"),
+        vec![format!("{}/mtu", e("eth1"))]
+    );
+    assert_eq!(noeuds(&mtu, "ancestor-or-self::*[2]"), vec![e("eth1")]);
+    assert_eq!(
+        noeuds(&mtu, "ancestor-or-self::*[last()]"),
+        vec!["/ex-xp:interfaces".to_owned()]
+    );
+    assert_eq!(nombre(&mtu, "count(ancestor-or-self::*)"), 3.0);
+    // Frères précédents depuis la feuille kind : enabled (1), mtu (2), name (3).
+    let kind = ctx(&a, &format!("{}/kind", e("eth1")));
+    assert_eq!(
+        noeuds(&kind, "preceding-sibling::*[1]"),
+        vec![format!("{}/enabled", e("eth1"))]
+    );
+    assert_eq!(
+        noeuds(&kind, "preceding-sibling::*[2]"),
+        vec![format!("{}/mtu", e("eth1"))]
+    );
+    assert_eq!(
+        noeuds(&kind, "preceding-sibling::*[last()]"),
+        vec![format!("{}/name", e("eth1"))]
+    );
+    // Depuis une entrée de liste : l'entrée précédente.
+    let lo = ctx(&a, &e("lo"));
+    assert_eq!(
+        noeuds(&lo, "preceding-sibling::interface[1]"),
+        vec![e("eth1")]
+    );
+    assert_eq!(
+        noeuds(&lo, "preceding-sibling::interface[2]"),
+        vec![e("eth0")]
+    );
+}
