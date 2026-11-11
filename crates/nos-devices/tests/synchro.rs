@@ -967,11 +967,14 @@ async fn synchro_base_obsolete() {
 #[tokio::test(flavor = "multi_thread")]
 async fn synchro_schema_incompatible() {
     let banc = Banc::nouveau(config_a()).await;
-    // la copie est écrite avec un autre jeu de modèles (une feuille de plus)
-    let autre_texte = MODULE_YANG.replace(
-        "leaf nom { type string; }\n    list interface",
-        "leaf nom { type string; }\n    leaf extra { type string; }\n    list interface",
-    );
+    // la copie est écrite avec un autre jeu de modèles (une feuille de plus et une autre révision :
+    // l'empreinte de nos-yang dépend du nom et de la révision des modules, pas de leur texte)
+    let autre_texte = MODULE_YANG
+        .replace(
+            "leaf nom { type string; }\n    list interface",
+            "leaf nom { type string; }\n    leaf extra { type string; }\n    list interface",
+        )
+        .replace("revision 2024-01-10 {", "revision 2024-01-11 {");
     assert_ne!(autre_texte, MODULE_YANG);
     let autre = schema_de(&autre_texte);
     assert!(autre.empreinte() != banc.schema.empreinte());
