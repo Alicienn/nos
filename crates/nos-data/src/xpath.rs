@@ -870,6 +870,119 @@ fn xpath_syntaxe(_texte: &str, position: usize, raison: &str) -> ErreurXPath {
         raison: raison.to_owned(),
     }
 }
+fn chaine_xpath(texte: String, c: &ContexteXPath<'_>) -> Result<ValeurXPath, ErreurXPath> {
+    if texte.len() > c.limites.longueur_texte {
+        return Err(ErreurXPath::LimiteDepassee {
+            limite: LimiteXPath::LongueurTexte,
+        });
+    }
+    Ok(ValeurXPath::Chaine(texte))
+}
+
+fn predicat_egalite_chaine_directe(
+    predicat: &str,
+    contexte: &ContexteXPath<'_>,
+    prefixes: &Prefixes,
+    noeud: &CheminDonnees,
+) -> Result<Option<bool>, ErreurXPath> {
+    let Some((gauche, _, droite)) = operateur_exterieur(predicat, &["="]) else {
+        return Ok(None);
+    };
+    let gauche = gauche.trim();
+    let droite = droite.trim();
+    let (nom, texte) = if gauche.len() >= 2
+        && matches!(gauche.as_bytes().first(), Some(b'\'' | b'"'))
+        && gauche.as_bytes().first() == gauche.as_bytes().last()
+    {
+        (droite, &gauche[1..gauche.len() - 1])
+    } else if droite.len() >= 2
+        && matches!(droite.as_bytes().first(), Some(b'\'' | b'"'))
+        && droite.as_bytes().first() == droite.as_bytes().last()
+    {
+        (gauche, &droite[1..droite.len() - 1])
+    } else {
+        return Ok(None);
+    };
+    if nom.is_empty() || matches!(nom, "." | "..") || nom.contains(['/', '[', ']', '(', ')', ' ']) {
+        return Ok(None);
+    }
+    let (module, local) = if let Some((prefixe, local)) = nom.split_once(':') {
+        let module = prefixes
+            .module(prefixe)
+            .ok_or_else(|| ErreurXPath::PrefixeInconnu {
+                prefixe: prefixe.to_owned(),
+            })?;
+        (Some(module), local)
+    } else {
+        (noeud.etapes().last().and_then(|e| e.module.as_deref()), nom)
+    };
+    let Some(module) = module else {
+        return Ok(None);
+    };
+    let Some(parent) = contexte.arbre.obtenir(noeud) else {
+        return Ok(None);
+    };
+    let Some(enfant) = parent.enfant(&crate::chemin::Etape::simple(Some(module), local)) else {
+        return Ok(Some(false));
+    };
+    let chemin = enfant.chemin();
+    if contexte
+        .masques
+        .iter()
+        .any(|masque| chemin.etapes().starts_with(masque.etapes()))
+    {
+        return Ok(Some(false));
+    }
+    let valeur = if contexte
+        .factices
+        .iter()
+        .any(|factice| chemin.etapes().starts_with(factice.etapes()))
+    {
+        String::new()
+    } else {
+        match enfant.valeur() {
+            None | Some(Valeur::Vide) => String::new(),
+            Some(Valeur::Booleen(b)) => if *b { "true" } else { "false" }.to_owned(),
+            Some(Valeur::Enumeration(s)) => s.clone(),
+            Some(Valeur::Bits(bits)) => bits.join(" "),
+            Some(Valeur::Identityref(id)) => {
+                let prefixe = contexte
+                    .arbre
+                    .schema()
+                    .module(&id.module)
+                    .map_or_else(|| id.module.clone(), |m| m.prefixe);
+                format!("{prefixe}:{}", id.nom)
+            }
+            Some(v) => v.canonique(),
+        }
+    };
+    Ok(Some(valeur == texte))
+}
+
+fn predicat_chaine_direct_possible(predicat: &str) -> bool {
+    let Some((gauche, _, droite)) = operateur_exterieur(predicat, &["="]) else {
+        return false;
+    };
+    let gauche = gauche.trim();
+    let droite = droite.trim();
+    let (nom, texte) = if gauche.len() >= 2
+        && gauche.as_bytes().first() == gauche.as_bytes().last()
+        && matches!(gauche.as_bytes().first(), Some(b'\'' | b'"'))
+    {
+        (droite.trim(), &gauche[1..gauche.len() - 1])
+    } else if droite.len() >= 2
+        && droite.as_bytes().first() == droite.as_bytes().last()
+        && matches!(droite.as_bytes().first(), Some(b'\'' | b'"'))
+    {
+        (gauche.trim(), &droite[1..droite.len() - 1])
+    } else {
+        return false;
+    };
+    !nom.is_empty()
+        && !matches!(nom, "." | "..")
+        && !nom.contains(['/', '[', ']', '(', ')', ' '])
+        && !texte.contains(['\'', '"'])
+}
 fn prefixes_xpath(texte: &str) -> BTreeSet<String> {
     let mut r = BTreeSet::new();
     let b = texte.as_bytes();
@@ -955,6 +1068,23 @@ fn valeur_noeud(c: &ContexteXPath<'_>, path: &CheminDonnees) -> Result<String, E
     Ok(s)
 }
 
+fn ajouter_racines_sans_presence(contexte: &ContexteXPath<'_>, parcours: &mut Vec<CheminDonnees>) {
+    for schema_node in contexte.arbre.schema().racines() {
+        if matches!(
+            schema_node.genre(),
+            nos_yang::schema::GenreNoeud::Conteneur { presence: false }
+        ) {
+            let path = CheminDonnees::depuis_etapes(vec![crate::chemin::Etape::simple(
+                Some(schema_node.module()),
+                schema_node.nom(),
+            )]);
+            if !parcours.contains(&path) {
+                parcours.push(path);
+            }
+        }
+    }
+}
+
 fn evaluer_chemin_simple(
     texte: &str,
     contexte: &ContexteXPath<'_>,
@@ -973,6 +1103,65 @@ fn evaluer_chemin_simple(
         let mut local = contexte.clone();
         local.noeud = contexte.courant.clone();
         return evaluer_chemin_simple(reste, &local, prefixes, steps);
+    }
+    if !texte.is_empty()
+        && !texte.contains(['/', '[', ']'])
+        && !texte.contains("::")
+        && texte != "."
+        && texte != ".."
+        && !texte.chars().any(char::is_whitespace)
+    {
+        let module_courant = contexte
+            .noeud
+            .etapes()
+            .last()
+            .and_then(|e| e.module.as_deref());
+        let (module_attendu, nom_attendu) = if let Some((prefixe, nom)) = texte.split_once(':') {
+            let module = prefixes
+                .module(prefixe)
+                .ok_or_else(|| ErreurXPath::PrefixeInconnu {
+                    prefixe: prefixe.to_owned(),
+                })?;
+            if contexte.arbre.schema().module(module).is_none() {
+                return Err(ErreurXPath::PrefixeInconnu {
+                    prefixe: prefixe.to_owned(),
+                });
+            }
+            (Some(module), nom)
+        } else {
+            (None, texte)
+        };
+        let mut enfants: Vec<_> = if contexte.noeud.est_racine() {
+            contexte.arbre.racines()
+        } else if contexte
+            .factices
+            .iter()
+            .any(|f| contexte.noeud.etapes().starts_with(f.etapes()))
+        {
+            Vec::new()
+        } else if let Some(vue) = contexte.arbre.obtenir(&contexte.noeud) {
+            vue.enfants()
+        } else {
+            Vec::new()
+        };
+        enfants.retain(|enfant| {
+            (nom_attendu == "*" || enfant.nom() == nom_attendu)
+                && module_attendu.map_or_else(
+                    || module_courant.is_none_or(|m| enfant.module() == m),
+                    |m| enfant.module() == m,
+                )
+                && !contexte
+                    .masques
+                    .iter()
+                    .any(|masque| enfant.chemin().etapes().starts_with(masque.etapes()))
+        });
+        let chemins: Vec<_> = enfants.into_iter().map(|enfant| enfant.chemin()).collect();
+        if chemins.len() > contexte.limites.taille_ensemble {
+            return Err(ErreurXPath::LimiteDepassee {
+                limite: LimiteXPath::TailleEnsemble,
+            });
+        }
+        return Ok(ValeurXPath::Noeuds(chemins));
     }
     if let Some(axis_offset) = texte.find("::")
         && let Some(slash) = texte[..axis_offset].rfind('/')
@@ -1226,18 +1415,111 @@ fn evaluer_chemin_simple(
         attendus.push((module, local.to_owned(), predicates));
     }
     let depart = CheminDonnees::depuis_etapes(depart_etapes);
-    let mut parcourus: Vec<_> = contexte.arbre.parcourir().map(|(p, _)| p).collect();
-    for schema_node in contexte.arbre.schema().racines() {
-        if matches!(
-            schema_node.genre(),
-            nos_yang::schema::GenreNoeud::Conteneur { presence: false }
-        ) {
-            let path = CheminDonnees::depuis_etapes(vec![crate::chemin::Etape::simple(
-                Some(schema_node.module()),
-                schema_node.nom(),
-            )]);
-            if !parcourus.contains(&path) {
-                parcourus.push(path);
+    // Les chemins directs sont développés par les enfants de chaque nœud. Cela évite de reparcourir
+    // tout l'arbre pour chaque prédicat d'une grande liste (par exemple un leaf sibling par entrée).
+    // Les chemins descendants et les prédicats sur une étape intermédiaire gardent le parcours
+    // général, qui conserve leur sémantique d'ordre et de position.
+    let parcours_direct = !descendant
+        && !attendus.is_empty()
+        && attendus
+            .iter()
+            .flat_map(|(_, _, predicates)| predicates)
+            .all(|predicat| predicat_chaine_direct_possible(predicat));
+    let mut parcourus = if parcours_direct {
+        Vec::new()
+    } else {
+        contexte.arbre.parcourir().map(|(p, _)| p).collect()
+    };
+    if !parcours_direct {
+        ajouter_racines_sans_presence(contexte, &mut parcourus);
+    }
+    if parcours_direct {
+        let module_sans_prefixe = contexte
+            .noeud
+            .etapes()
+            .last()
+            .and_then(|e| e.module.as_deref());
+        let mut parents: Vec<CheminDonnees> = if absolu {
+            vec![CheminDonnees::racine()]
+        } else {
+            vec![depart.clone()]
+        };
+        let mut direct = true;
+        for (module, nom, _) in &attendus {
+            let mut enfants_suivants = Vec::new();
+            for parent in &parents {
+                if contexte
+                    .masques
+                    .iter()
+                    .any(|m| parent.etapes().starts_with(m.etapes()))
+                    || contexte
+                        .factices
+                        .iter()
+                        .any(|f| parent.etapes().starts_with(f.etapes()))
+                {
+                    continue;
+                }
+                let enfants = if parent.est_racine() {
+                    contexte.arbre.racines()
+                } else if let Some(vue) = contexte.arbre.obtenir(parent) {
+                    vue.enfants()
+                } else {
+                    direct = false;
+                    break;
+                };
+                enfants_suivants.extend(enfants.into_iter().filter_map(|enfant| {
+                    let correspond_module = module.as_deref().map_or_else(
+                        || module_sans_prefixe.is_none_or(|m| enfant.module() == m),
+                        |m| enfant.module() == m,
+                    );
+                    (correspond_module && (nom == "*" || enfant.nom() == nom))
+                        .then(|| enfant.chemin())
+                }));
+                if parent.est_racine()
+                    && contexte.arbre.schema().racines().iter().any(|schema_node| {
+                        matches!(
+                            schema_node.genre(),
+                            nos_yang::schema::GenreNoeud::Conteneur { presence: false }
+                        ) && (nom == "*" || schema_node.nom() == nom)
+                            && module.as_deref().is_none_or(|m| schema_node.module() == m)
+                    })
+                {
+                    direct = false;
+                    break;
+                }
+            }
+            if !direct {
+                break;
+            }
+            parents = enfants_suivants;
+            if parents.is_empty() {
+                break;
+            }
+        }
+        if direct {
+            parcourus = parents;
+        } else {
+            parcourus = contexte.arbre.parcourir().map(|(p, _)| p).collect();
+            ajouter_racines_sans_presence(contexte, &mut parcourus);
+        }
+    }
+    let mut freres_par_groupe =
+        BTreeMap::<(CheminDonnees, String, Option<String>), Vec<CheminDonnees>>::new();
+    if attendus
+        .iter()
+        .flat_map(|(_, _, predicates)| predicates)
+        .any(|predicat| !predicat_chaine_direct_possible(predicat))
+    {
+        for path in &parcourus {
+            if let Some(etape) = path.etapes().last() {
+                freres_par_groupe
+                    .entry((
+                        path.parent().unwrap_or_else(CheminDonnees::racine),
+                        etape.nom.clone(),
+                        etape.module.clone(),
+                    ))
+                    .or_default()
+                    .push(path.clone());
             }
         }
     }
@@ -1301,20 +1583,27 @@ fn evaluer_chemin_simple(
             for pred in preds {
                 let pas_path =
                     CheminDonnees::depuis_etapes(etapes[..=debut_candidat + offset].to_vec());
-                let parent = pas_path.parent();
-                let freres: Vec<_> = parcourus
-                    .iter()
-                    .filter(|p| {
-                        p.parent() == parent
-                            && p.etapes()
-                                .last()
-                                .zip(pas_path.etapes().last())
-                                .is_some_and(|(a, b)| a.nom == b.nom && a.module == b.module)
-                    })
-                    .collect();
+                if let Some(satisfait) =
+                    predicat_egalite_chaine_directe(pred, contexte, prefixes, &pas_path)?
+                {
+                    if !satisfait {
+                        ok = false;
+                        break;
+                    }
+                    continue;
+                }
+                let (frere_nom, frere_module) = pas_path
+                    .etapes()
+                    .last()
+                    .map(|e| (e.nom.clone(), e.module.clone()))
+                    .unwrap_or_default();
+                let freres = freres_par_groupe.get(&(
+                    pas_path.parent().unwrap_or_else(CheminDonnees::racine),
+                    frere_nom,
+                    frere_module,
+                ));
                 let position = freres
-                    .iter()
-                    .position(|p| **p == pas_path)
+                    .and_then(|groupe| groupe.iter().position(|p| *p == pas_path))
                     .map_or(1, |i| i + 1);
                 if let Ok(attendue) = pred.parse::<usize>() {
                     if position != attendue {
@@ -1324,7 +1613,7 @@ fn evaluer_chemin_simple(
                     continue;
                 }
                 if *pred == "last()" {
-                    if position != freres.len() {
+                    if position != freres.map_or(0, |groupe| groupe.len()) {
                         ok = false;
                         break;
                     }
@@ -1340,7 +1629,7 @@ fn evaluer_chemin_simple(
                         })
                         .ok_or_else(|| xpath_type("prédicat position() invalide"))?;
                     let rhs = if rhs == "last()" {
-                        freres.len() as f64
+                        freres.map_or(0, |groupe| groupe.len()) as f64
                     } else {
                         rhs.parse::<f64>()
                             .map_err(|_| xpath_type("position XPath invalide"))?
@@ -1363,7 +1652,7 @@ fn evaluer_chemin_simple(
                 let mut pred_context = contexte.clone();
                 pred_context.noeud = pas_path;
                 pred_context.position = position;
-                pred_context.taille_contexte = freres.len();
+                pred_context.taille_contexte = freres.map_or(0, |groupe| groupe.len());
                 if !evaluer_texte(pred, &pred_context, prefixes, 1, steps)?.en_booleen() {
                     ok = false;
                     break;
@@ -1746,11 +2035,14 @@ fn evaluer_texte(
             .map(|a| evaluer_texte(a, c, _p, depth + 1, steps))
             .collect::<Result<Vec<_>, _>>()?;
         return match name {
-            "string" => Ok(ValeurXPath::Chaine(if vals.is_empty() {
-                ValeurXPath::Noeuds(vec![c.noeud.clone()]).en_chaine(c)?
-            } else {
-                vals[0].en_chaine(c)?
-            })),
+            "string" => chaine_xpath(
+                if vals.is_empty() {
+                    ValeurXPath::Noeuds(vec![c.noeud.clone()]).en_chaine(c)?
+                } else {
+                    vals[0].en_chaine(c)?
+                },
+                c,
+            ),
             "number" => Ok(ValeurXPath::Nombre(if vals.is_empty() {
                 ValeurXPath::Noeuds(vec![c.noeud.clone()]).en_nombre(c)?
             } else {
@@ -1912,13 +2204,7 @@ fn evaluer_texte(
                 for v in &vals {
                     out.push_str(&v.en_chaine(c)?);
                 }
-                if out.len() > c.limites.longueur_texte {
-                    Err(ErreurXPath::LimiteDepassee {
-                        limite: LimiteXPath::LongueurTexte,
-                    })
-                } else {
-                    Ok(ValeurXPath::Chaine(out))
-                }
+                chaine_xpath(out, c)
             }
             "contains" | "starts-with" | "substring-before" | "substring-after" => {
                 if vals.len() != 2 {
@@ -1929,13 +2215,15 @@ fn evaluer_texte(
                 match name {
                     "contains" => Ok(ValeurXPath::Booleen(a.contains(&b))),
                     "starts-with" => Ok(ValeurXPath::Booleen(a.starts_with(&b))),
-                    "substring-before" => Ok(ValeurXPath::Chaine(
+                    "substring-before" => chaine_xpath(
                         a.find(&b).map_or_else(String::new, |i| a[..i].to_owned()),
-                    )),
-                    _ => Ok(ValeurXPath::Chaine(
+                        c,
+                    ),
+                    _ => chaine_xpath(
                         a.find(&b)
                             .map_or_else(String::new, |i| a[i + b.len()..].to_owned()),
-                    )),
+                        c,
+                    ),
                 }
             }
             "substring" => {
@@ -1957,7 +2245,7 @@ fn evaluer_texte(
                         (position >= start && position < end).then_some(ch)
                     })
                     .collect();
-                Ok(ValeurXPath::Chaine(selected))
+                chaine_xpath(selected, c)
             }
             "translate" => {
                 if vals.len() != 3 {
@@ -1973,7 +2261,7 @@ fn evaluer_texte(
                         None => Some(ch),
                     })
                     .collect();
-                Ok(ValeurXPath::Chaine(output))
+                chaine_xpath(output, c)
             }
             "normalize-space" => {
                 let value = if vals.is_empty() {
@@ -1981,9 +2269,10 @@ fn evaluer_texte(
                 } else {
                     vals[0].en_chaine(c)?
                 };
-                Ok(ValeurXPath::Chaine(
+                chaine_xpath(
                     value.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
-                ))
+                    c,
+                )
             }
             "string-length" => {
                 let value = if vals.is_empty() {
@@ -2027,17 +2316,25 @@ fn evaluer_texte(
                                 .module(e.module.as_deref().unwrap_or(""))
                                 .map_or_else(String::new, |m| m.espace_de_noms),
                         });
-                Ok(ValeurXPath::Chaine(out))
+                chaine_xpath(out, c)
             }
             "current" => Ok(ValeurXPath::Noeuds(vec![c.courant.clone()])),
             "position" => Ok(ValeurXPath::Nombre(c.position as f64)),
             "last" => Ok(ValeurXPath::Nombre(c.taille_contexte as f64)),
             "id" => Ok(ValeurXPath::Noeuds(Vec::new())),
             "lang" => Ok(ValeurXPath::Booleen(false)),
-            // WP224 fournira motif_correspond dans nos-yang ; aucun moteur regex n’est ajouté ici.
-            "re-match" => Err(ErreurXPath::FonctionInconnue {
-                nom: name.to_owned(),
-            }),
+            "re-match" => {
+                if vals.len() != 2 {
+                    return Err(xpath_type("re-match exige deux arguments"));
+                }
+                let texte = vals[0].en_chaine(c)?;
+                let motif = vals[1].en_chaine(c)?;
+                c.arbre
+                    .schema()
+                    .motif_correspond(&motif, false, &texte)
+                    .map(ValeurXPath::Booleen)
+                    .map_err(|_| xpath_type("motif XSD invalide"))
+            }
             _ => c
                 .fonction(name)
                 .ok_or_else(|| ErreurXPath::FonctionInconnue {
