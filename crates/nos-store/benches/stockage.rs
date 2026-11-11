@@ -1,250 +1,615 @@
-//! Banc local de primitives de stockage pour le jalon J2.
-//!
-//! Les charges et identifiants sont déterministes. En mode sans feature, seul redb est mesuré ;
-//! avec `--features rocksdb`, les deux moteurs reçoivent les mêmes clés et valeurs.
+//! Mesures déterministes des opérations S1 à S7 du banc J2.
+//! NOS_STOCKAGE_SCENARIO=gros active les volumes nocturnes; défaut: petit.
 
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group};
 use redb::{Database, ReadableDatabase, TableDefinition};
 use std::hint::black_box;
 
 const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("charge");
-const PETITES_VERSIONS: usize = 1_000;
-const GROS_EQUIPEMENTS: usize = 100;
-const LIGNES_PAR_CONFIG: usize = 50_000;
-static DOSSIER_ID: AtomicU64 = AtomicU64::new(0);
-
-type Resultat<T> = Result<T, Box<dyn Error>>;
-
-fn nouveau_dossier(nom: &str) -> Resultat<PathBuf> {
-    let id = DOSSIER_ID.fetch_add(1, Ordering::Relaxed);
-    let chemin =
-        std::env::temp_dir().join(format!("nos-store-banc-{}-{nom}-{id}", std::process::id()));
-    fs::create_dir_all(&chemin)?;
-    Ok(chemin)
+fn s1_commits() -> usize {
+    if gros() { 10_000 } else { 1_000 }
 }
+const S3_VERSIONS: usize = 10_000;
+const S5_FICHES: usize = 10_000;
+const S6_PETITES: usize = 10_000;
+static ID: AtomicU64 = AtomicU64::new(0);
+type R<T> = Result<T, Box<dyn Error>>;
 
-fn effacer_dossier(chemin: &PathBuf) -> Resultat<()> {
-    fs::remove_dir_all(chemin)?;
+fn gros() -> bool {
+    std::env::var("NOS_STOCKAGE_SCENARIO").as_deref() == Ok("gros")
+}
+fn equipements() -> usize {
+    if gros() { 1_000 } else { 100 }
+}
+fn versions() -> usize {
+    if gros() { 100_000 } else { S3_VERSIONS }
+}
+fn dir(label: &str) -> R<PathBuf> {
+    let n = ID.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!(
+        "nos-store-wp218-{}-{label}-{n}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&p)?;
+    Ok(p)
+}
+fn clean(p: &Path) -> R<()> {
+    fs::remove_dir_all(p)?;
     Ok(())
 }
-
-fn valeur_fixe(index: usize, taille: usize) -> Vec<u8> {
-    let mut valeur = vec![0; taille];
-    let graine = (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    for (position, octet) in valeur.iter_mut().enumerate() {
-        *octet = (graine.rotate_left((position % 64) as u32) as u8).wrapping_add(position as u8);
-    }
-    valeur
+fn value(i: usize, size: usize) -> Vec<u8> {
+    (0..size)
+        .map(|j| ((i.wrapping_mul(31).wrapping_add(j)) % 251) as u8)
+        .collect()
 }
-
-fn cle(index: usize) -> String {
-    format!("equipement/{index:05}/version/{:010}", index % 10_000)
-}
-
-fn redb_ecriture(nom: &str, entrees: &[(String, Vec<u8>)]) -> Resultat<u64> {
-    let dossier = nouveau_dossier(nom)?;
-    let base = Database::create(dossier.join("store.redb"))?;
-    for (cle, valeur) in entrees {
-        let transaction = base.begin_write()?;
-        {
-            let mut table = transaction.open_table(TABLE)?;
-            table.insert(cle.as_str(), valeur.as_slice())?;
-        }
-        transaction.commit()?;
-    }
-    let taille = fs::metadata(dossier.join("store.redb"))?.len();
-    drop(base);
-    effacer_dossier(&dossier)?;
-    Ok(taille)
-}
-
-fn redb_lecture(nom: &str, entrees: &[(String, Vec<u8>)]) -> Resultat<usize> {
-    let dossier = nouveau_dossier(nom)?;
-    let base = Database::create(dossier.join("store.redb"))?;
+fn put_redb(db: &Database, key: &str, val: &[u8]) -> R<()> {
+    let tx = db.begin_write()?;
     {
-        let transaction = base.begin_write()?;
+        let mut t = tx.open_table(TABLE)?;
+        t.insert(key, val)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+fn redb_new(p: &Path, cache_mio: usize) -> R<Database> {
+    let mut b = redb::Builder::new();
+    b.set_cache_size(cache_mio * 1024 * 1024);
+    Ok(b.create(p.join("store.redb"))?)
+}
+fn s1_redb(cache: usize) -> R<()> {
+    let p = dir("s1-redb")?;
+    let db = redb_new(&p, cache)?;
+    for c in 0..s1_commits() {
+        let tx = db.begin_write()?;
+        for leaf in 0..5 {
+            let key = format!("equipement/00001/version/{c:010}/feuille/{leaf}");
+            {
+                let mut t = tx.open_table(TABLE)?;
+                t.insert(key.as_str(), value(c + leaf, 64).as_slice())?;
+            }
+        }
+        tx.commit()?;
+    }
+    drop(db);
+    clean(&p)
+}
+fn s2_redb(cache: usize) -> R<()> {
+    let p = dir("s2-redb")?;
+    let db = redb_new(&p, cache)?;
+    let val = value(218, 64);
+    for e in 0..equipements() {
+        let tx = db.begin_write()?;
         {
-            let mut table = transaction.open_table(TABLE)?;
-            for (cle, valeur) in entrees {
-                table.insert(cle.as_str(), valeur.as_slice())?;
+            let mut t = tx.open_table(TABLE)?;
+            for row in 0..50_000 {
+                let key = format!("equipement/{e:05}/ligne/{row:05}");
+                t.insert(key.as_str(), val.as_slice())?;
             }
         }
-        transaction.commit()?;
+        tx.commit()?;
     }
-    let transaction = base.begin_read()?;
-    let table = transaction.open_table(TABLE)?;
-    let mut octets_lus = 0;
-    for (cle, _) in entrees {
-        if let Some(valeur) = table.get(cle.as_str())? {
-            octets_lus += valeur.value().len();
+    drop(db);
+    clean(&p)
+}
+fn seed_history_redb(p: &Path, count: usize, cache: usize) -> R<Database> {
+    let db = redb_new(p, cache)?;
+    for v in 0..count {
+        put_redb(
+            &db,
+            &format!(
+                "version/{v:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/description"
+            ),
+            &value(v, 128),
+        )?;
+    }
+    Ok(db)
+}
+fn read_redb(db: &Database, age: usize, count: usize) -> R<usize> {
+    let tx = db.begin_read()?;
+    let t = tx.open_table(TABLE)?;
+    let key = format!(
+        "version/{:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/description",
+        count.saturating_sub(age.max(1))
+    );
+    Ok(t.get(key.as_str())?.map(|v| v.value().len()).unwrap_or(0))
+}
+fn search_redb(db: &Database, count: usize) -> R<usize> {
+    let tx = db.begin_read()?;
+    let t = tx.open_table(TABLE)?;
+    let mut found = 0;
+    let target = format!("version/{:010}/", count / 2);
+    for entry in t.range(target.as_str()..)? {
+        let (k, v) = entry?;
+        if k.value().starts_with(&target) {
+            found += v.value().len();
+        } else {
+            break;
         }
     }
-    drop(table);
-    drop(transaction);
-    drop(base);
-    effacer_dossier(&dossier)?;
-    Ok(octets_lus)
-}
-
-#[cfg(feature = "rocksdb")]
-fn rocksdb_ecriture(nom: &str, entrees: &[(String, Vec<u8>)]) -> Resultat<u64> {
-    use rocksdb::{DB, Options, WriteOptions};
-
-    let dossier = nouveau_dossier(nom)?;
-    let mut options = Options::default();
-    options.create_if_missing(true);
-    options.set_write_buffer_size(64 * 1024 * 1024);
-    let base = DB::open(&options, &dossier)?;
-    let mut ecriture = WriteOptions::default();
-    ecriture.set_sync(true);
-    for (cle, valeur) in entrees {
-        base.put_opt(cle.as_bytes(), valeur, &ecriture)?;
-    }
-    let taille = base.latest_sequence_number();
-    drop(base);
-    let octets = fs::metadata(&dossier)?.len();
-    effacer_dossier(&dossier)?;
-    Ok(octets.max(taille))
-}
-
-#[cfg(feature = "rocksdb")]
-fn rocksdb_lecture(nom: &str, entrees: &[(String, Vec<u8>)]) -> Resultat<usize> {
-    use rocksdb::{DB, Options};
-
-    let dossier = nouveau_dossier(nom)?;
-    let mut options = Options::default();
-    options.create_if_missing(true);
-    let base = DB::open(&options, &dossier)?;
-    for (cle, valeur) in entrees {
-        base.put(cle.as_bytes(), valeur)?;
-    }
-    let instantane = base.snapshot();
-    let mut octets_lus = 0;
-    for (cle, _) in entrees {
-        if let Some(valeur) = instantane.get(cle.as_bytes())? {
-            octets_lus += valeur.len();
+    let prefix = format!(
+        "version/{:010}/equipement/00001/chemin/interfaces/",
+        count / 2
+    );
+    for entry in t.range(prefix.as_str()..)? {
+        let (k, v) = entry?;
+        if k.value().starts_with(&prefix) {
+            found += v.value().len();
+        } else {
+            break;
         }
     }
-    drop(instantane);
-    drop(base);
-    effacer_dossier(&dossier)?;
-    Ok(octets_lus)
+    Ok(found)
+}
+fn seed_inventory_redb(p: &Path, cache: usize) -> R<Database> {
+    let db = redb_new(p, cache)?;
+    let tx = db.begin_write()?;
+    {
+        let mut t = tx.open_table(TABLE)?;
+        for i in 0..S5_FICHES {
+            let key = format!("inventaire/{i:05}");
+            t.insert(key.as_str(), value(i, 256).as_slice())?;
+        }
+    }
+    tx.commit()?;
+    Ok(db)
+}
+fn open_inventory_redb(p: &Path, cache: usize) -> R<usize> {
+    let mut b = redb::Builder::new();
+    b.set_cache_size(cache * 1024 * 1024);
+    let db = b.open(p.join("store.redb"))?;
+    let tx = db.begin_read()?;
+    let t = tx.open_table(TABLE)?;
+    let mut n = 0;
+    for entry in t.range("inventaire/"..)? {
+        let (k, v) = entry?;
+        if k.value().starts_with("inventaire/") {
+            n += v.value().len();
+        } else {
+            break;
+        }
+    }
+    Ok(n)
+}
+fn s6_redb(cache: usize) -> R<u64> {
+    let p = dir("s6-redb")?;
+    let db = redb_new(&p, cache)?;
+    let val = value(7, 64);
+    for e in 0..equipements() {
+        let tx = db.begin_write()?;
+        {
+            let mut t = tx.open_table(TABLE)?;
+            for row in 0..50_000 {
+                let key = format!("grosse/{e:05}/{row:05}");
+                t.insert(key.as_str(), val.as_slice())?;
+            }
+        }
+        tx.commit()?;
+    }
+    {
+        let tx = db.begin_write()?;
+        {
+            let mut t = tx.open_table(TABLE)?;
+            for i in 0..S6_PETITES {
+                let key = format!("petite/{i:010}");
+                t.insert(key.as_str(), value(i, 256).as_slice())?;
+            }
+        }
+        tx.commit()?;
+    }
+    let bytes = fs::metadata(p.join("store.redb"))?.len();
+    eprintln!(
+        "MESURE S6 redb scenario={} grosses={} petites={} taille_octets={bytes}",
+        if gros() { "gros" } else { "petit" },
+        equipements(),
+        S6_PETITES
+    );
+    drop(db);
+    clean(&p)?;
+    Ok(bytes)
+}
+fn vmhwm_kib() -> R<u64> {
+    let s = fs::read_to_string("/proc/self/status")?;
+    let l = s
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))
+        .ok_or("VmHWM absent")?;
+    Ok(l.split_whitespace()
+        .nth(1)
+        .ok_or("VmHWM invalide")?
+        .parse()?)
+}
+#[cfg(feature = "rocksdb")]
+fn rocks_options(cache: usize) -> rocksdb::Options {
+    let mut options = rocksdb::Options::default();
+    options.create_if_missing(true);
+    options.set_write_buffer_size(cache * 1024 * 1024);
+    let mut block = rocksdb::BlockBasedOptions::default();
+    block.set_block_cache(&rocksdb::Cache::new_lru_cache(cache * 1024 * 1024));
+    options.set_block_based_table_factory(&block);
+    options
+}
+#[cfg(feature = "rocksdb")]
+fn s1_rocks(cache: usize) -> R<()> {
+    use rocksdb::{DB, WriteOptions};
+    let p = dir("s1-rocks")?;
+    let db = DB::open(&rocks_options(cache), &p)?;
+    let mut w = WriteOptions::default();
+    w.set_sync(true);
+    for c in 0..s1_commits() {
+        let mut b = rocksdb::WriteBatch::default();
+        for leaf in 0..5 {
+            b.put(
+                format!("equipement/00001/version/{c:010}/feuille/{leaf}"),
+                value(c + leaf, 64),
+            );
+        }
+        db.write_opt(b, &w)?;
+    }
+    drop(db);
+    clean(&p)
+}
+#[cfg(feature = "rocksdb")]
+fn s2_rocks(cache: usize) -> R<()> {
+    use rocksdb::{DB, WriteOptions};
+    let p = dir("s2-rocks")?;
+    let db = DB::open(&rocks_options(cache), &p)?;
+    let val = value(218, 64);
+    let mut w = WriteOptions::default();
+    w.set_sync(true);
+    for e in 0..equipements() {
+        let mut b = rocksdb::WriteBatch::default();
+        for row in 0..50_000 {
+            b.put(format!("equipement/{e:05}/ligne/{row:05}"), val.as_slice());
+        }
+        db.write_opt(b, &w)?;
+    }
+    drop(db);
+    clean(&p)
+}
+#[cfg(feature = "rocksdb")]
+fn s6_rocks(cache: usize) -> R<u64> {
+    use rocksdb::{DB, WriteOptions};
+    let p = dir("s6-rocks")?;
+    let db = DB::open(&rocks_options(cache), &p)?;
+    let val = value(7, 64);
+    let mut w = WriteOptions::default();
+    w.set_sync(true);
+    for e in 0..equipements() {
+        let mut b = rocksdb::WriteBatch::default();
+        for row in 0..50_000 {
+            b.put(format!("grosse/{e:05}/{row:05}"), val.as_slice());
+        }
+        db.write_opt(b, &w)?;
+    }
+    for i in 0..S6_PETITES {
+        db.put_opt(format!("petite/{i:010}"), value(i, 256), &w)?;
+    }
+    drop(db);
+    let bytes = dir_size(&p)?;
+    eprintln!(
+        "MESURE S6 rocksdb scenario={} grosses={} petites={} taille_octets={bytes}",
+        if gros() { "gros" } else { "petit" },
+        equipements(),
+        S6_PETITES
+    );
+    clean(&p)?;
+    Ok(bytes)
+}
+#[cfg(feature = "rocksdb")]
+fn dir_size(p: &Path) -> R<u64> {
+    let mut n = 0;
+    for e in fs::read_dir(p)? {
+        let e = e?;
+        if e.file_type()?.is_file() {
+            n += e.metadata()?.len();
+        }
+    }
+    Ok(n)
+}
+#[cfg(feature = "rocksdb")]
+fn rocks_put(db: &rocksdb::DB, key: &str, value: &[u8]) -> R<()> {
+    db.put(key, value)?;
+    Ok(())
+}
+#[cfg(feature = "rocksdb")]
+fn seed_history_rocks(p: &Path, count: usize, cache: usize) -> R<rocksdb::DB> {
+    let db = rocksdb::DB::open(&rocks_options(cache), p)?;
+    for v in 0..count {
+        rocks_put(
+            &db,
+            &format!(
+                "version/{v:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/description"
+            ),
+            &value(v, 128),
+        )?;
+    }
+    Ok(db)
+}
+#[cfg(feature = "rocksdb")]
+fn read_rocks(db: &rocksdb::DB, age: usize, count: usize) -> R<usize> {
+    let key = format!(
+        "version/{:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/description",
+        count.saturating_sub(age.max(1))
+    );
+    Ok(db.get(key)?.map(|v| v.len()).unwrap_or(0))
+}
+#[cfg(feature = "rocksdb")]
+fn search_rocks(db: &rocksdb::DB, count: usize) -> R<usize> {
+    let mut found = 0;
+    let target = format!("version/{:010}/", count / 2);
+    for item in db.iterator(rocksdb::IteratorMode::From(
+        target.as_bytes(),
+        rocksdb::Direction::Forward,
+    )) {
+        let (k, v) = item?;
+        if !k.starts_with(target.as_bytes()) {
+            break;
+        }
+        found += k.len() + v.len();
+    }
+    let prefix = b"version/0000005000/equipement/00001/chemin/interfaces/";
+    for item in db.iterator(rocksdb::IteratorMode::From(
+        prefix,
+        rocksdb::Direction::Forward,
+    )) {
+        let (k, v) = item?;
+        if !k.starts_with(prefix) {
+            break;
+        }
+        found += k.len() + v.len();
+    }
+    Ok(found)
+}
+#[cfg(feature = "rocksdb")]
+fn seed_inventory_rocks(p: &Path, cache: usize) -> R<rocksdb::DB> {
+    let db = rocksdb::DB::open(&rocks_options(cache), p)?;
+    for i in 0..S5_FICHES {
+        rocks_put(&db, &format!("inventaire/{i:05}"), &value(i, 256))?;
+    }
+    Ok(db)
+}
+#[cfg(feature = "rocksdb")]
+fn open_inventory_rocks(p: &Path, cache: usize) -> R<usize> {
+    let db = rocksdb::DB::open(&rocks_options(cache), p)?;
+    let mut n = 0;
+    for item in db.iterator(rocksdb::IteratorMode::From(
+        b"inventaire/",
+        rocksdb::Direction::Forward,
+    )) {
+        let (k, v) = item?;
+        if !k.starts_with(b"inventaire/") {
+            break;
+        }
+        n += k.len() + v.len();
+    }
+    Ok(n)
 }
 
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 fn mesurer(c: &mut Criterion) {
-    let petites: Vec<_> = (0..PETITES_VERSIONS)
-        .map(|i| (cle(i), valeur_fixe(i, 256)))
-        .collect();
-    let grosses: Vec<_> = (0..GROS_EQUIPEMENTS)
-        .map(|i| (cle(i), valeur_fixe(i, LIGNES_PAR_CONFIG * 64)))
-        .collect();
-    let mut groupe = c.benchmark_group("stockage");
-    groupe.sample_size(10);
-    groupe.bench_function("S1/redb_1000_versions_courtes", |b| {
-        b.iter(|| match redb_ecriture("s1-redb", black_box(&petites)) {
-            Ok(taille) => black_box(taille),
-            Err(erreur) => {
-                eprintln!("échec S1 redb : {erreur}");
-                0
-            }
-        });
+    let mut g = c.benchmark_group(format!(
+        "stockage/{}",
+        if gros() { "gros" } else { "petit" }
+    ));
+    g.sample_size(10);
+    g.bench_function("S1/redb_1000_commits_5_feuilles", |b| {
+        b.iter(|| {
+            s1_redb(64).expect("S1 redb");
+            black_box(())
+        })
     });
-    groupe.bench_function("S2/redb_100_configs_50000_lignes", |b| {
-        b.iter(|| match redb_ecriture("s2-redb", black_box(&grosses)) {
-            Ok(taille) => black_box(taille),
-            Err(erreur) => {
-                eprintln!("échec S2 redb : {erreur}");
-                0
-            }
-        });
+    g.bench_function("S2/redb_50k_lignes_par_equipement", |b| {
+        b.iter(|| {
+            s2_redb(64).expect("S2 redb");
+            black_box(())
+        })
     });
-    groupe.bench_function("S3/redb_lecture_historique_10000", |b| {
-        b.iter(|| match redb_lecture("s3-redb", black_box(&petites)) {
-            Ok(octets) => black_box(octets),
-            Err(erreur) => {
-                eprintln!("échec S3 redb : {erreur}");
-                0
-            }
+    let ages = if gros() {
+        [1, 1_000, 50_000, versions()]
+    } else {
+        [1, 100, 5_000, versions()]
+    };
+    for age in ages {
+        let name = format!("S3/redb_lecture_version_age_{age}");
+        g.bench_function(name, |b| {
+            b.iter_batched(
+                || {
+                    let p = dir("s3-redb").unwrap();
+                    let db = seed_history_redb(&p, versions(), 64).unwrap();
+                    (p, db)
+                },
+                |(p, db)| {
+                    black_box(read_redb(&db, age, versions()).unwrap());
+                    drop(db);
+                    clean(&p).unwrap()
+                },
+                BatchSize::LargeInput,
+            )
         });
+    }
+    g.bench_function("S4/redb_recherche_instant_et_chemin", |b| {
+        b.iter_batched(
+            || {
+                let p = dir("s4-redb").unwrap();
+                let db = seed_history_redb(&p, versions(), 64).unwrap();
+                (p, db)
+            },
+            |(p, db)| {
+                black_box(search_redb(&db, versions()).unwrap());
+                drop(db);
+                clean(&p).unwrap()
+            },
+            BatchSize::LargeInput,
+        )
     });
-    groupe.bench_function("S4/redb_recherche_et_parcours", |b| {
-        b.iter(|| match redb_lecture("s4-redb", black_box(&petites)) {
-            Ok(octets) => black_box(octets),
-            Err(erreur) => {
-                eprintln!("échec S4 redb : {erreur}");
-                0
-            }
-        });
+    g.bench_function("S5/redb_ouverture_inventaire_10000", |b| {
+        b.iter_batched(
+            || {
+                let p = dir("s5-redb").unwrap();
+                let db = seed_inventory_redb(&p, 64).unwrap();
+                drop(db);
+                p
+            },
+            |p| {
+                black_box(open_inventory_redb(&p, 64).unwrap());
+                clean(&p).unwrap()
+            },
+            BatchSize::LargeInput,
+        )
     });
-    groupe.bench_function("S5/redb_ouverture_inventaire_10000", |b| {
-        b.iter(|| match redb_lecture("s5-redb", black_box(&petites)) {
-            Ok(octets) => black_box(octets),
-            Err(erreur) => {
-                eprintln!("échec S5 redb : {erreur}");
-                0
-            }
-        });
-    });
-    groupe.bench_function("S6/redb_taille_apres_1000_versions", |b| {
-        b.iter(|| match redb_ecriture("s6-redb", black_box(&petites)) {
-            Ok(taille) => black_box(taille),
-            Err(erreur) => {
-                eprintln!("échec S6 redb : {erreur}");
-                0
-            }
-        });
+    g.bench_function("S6/redb_octets_disque", |b| {
+        b.iter(|| black_box(s6_redb(64).unwrap()))
     });
     #[cfg(feature = "rocksdb")]
     {
-        for (id, charge) in [
-            ("S1/1000_versions_courtes", &petites),
-            ("S2/100_configs_50000_lignes", &grosses),
-        ] {
-            groupe.bench_with_input(
-                criterion::BenchmarkId::new("rocksdb", id),
-                charge,
-                |b, charge| {
-                    b.iter(
-                        || match rocksdb_ecriture("rocksdb-write", black_box(charge)) {
-                            Ok(taille) => black_box(taille),
-                            Err(erreur) => {
-                                eprintln!("échec {id} : {erreur}");
-                                0
-                            }
-                        },
-                    );
-                },
-            );
-        }
-        for id in [
-            "S3/lecture_historique_10000",
-            "S4/recherche_et_parcours",
-            "S5/ouverture_inventaire_10000",
-        ] {
-            groupe.bench_function(criterion::BenchmarkId::new("rocksdb", id), |b| {
-                b.iter(
-                    || match rocksdb_lecture("rocksdb-read", black_box(&petites)) {
-                        Ok(octets) => black_box(octets),
-                        Err(erreur) => {
-                            eprintln!("échec {id} : {erreur}");
-                            0
-                        }
+        g.bench_function("S1/rocksdb_1000_commits_5_feuilles", |b| {
+            b.iter(|| {
+                s1_rocks(64).expect("S1 RocksDB");
+                black_box(())
+            })
+        });
+        g.bench_function("S2/rocksdb_50k_lignes_par_equipement", |b| {
+            b.iter(|| {
+                s2_rocks(64).expect("S2 RocksDB");
+                black_box(())
+            })
+        });
+        for age in ages {
+            let name = format!("S3/rocksdb_lecture_version_age_{age}");
+            g.bench_function(name, |b| {
+                b.iter_batched(
+                    || {
+                        let p = dir("s3-rocks").unwrap();
+                        let db = seed_history_rocks(&p, versions(), 64).unwrap();
+                        (p, db)
                     },
-                );
+                    |(p, db)| {
+                        black_box(read_rocks(&db, age, versions()).unwrap());
+                        drop(db);
+                        clean(&p).unwrap()
+                    },
+                    BatchSize::LargeInput,
+                )
             });
         }
+        g.bench_function("S4/rocksdb_recherche_instant_et_chemin", |b| {
+            b.iter_batched(
+                || {
+                    let p = dir("s4-rocks").unwrap();
+                    let db = seed_history_rocks(&p, versions(), 64).unwrap();
+                    (p, db)
+                },
+                |(p, db)| {
+                    black_box(search_rocks(&db, versions()).unwrap());
+                    clean(&p).unwrap()
+                },
+                BatchSize::LargeInput,
+            )
+        });
+        g.bench_function("S5/rocksdb_ouverture_inventaire_10000", |b| {
+            b.iter_batched(
+                || {
+                    let p = dir("s5-rocks").unwrap();
+                    let db = seed_inventory_rocks(&p, 64).unwrap();
+                    drop(db);
+                    p
+                },
+                |p| {
+                    black_box(open_inventory_rocks(&p, 64).unwrap());
+                    clean(&p).unwrap()
+                },
+                BatchSize::LargeInput,
+            )
+        });
+        g.bench_function("S6/rocksdb_octets_disque", |b| {
+            b.iter(|| black_box(s6_rocks(64).unwrap()))
+        });
     }
-    groupe.finish();
+    g.finish();
 }
+criterion_group! { name=benches; config=Criterion::default().warm_up_time(std::time::Duration::from_secs(1)).measurement_time(std::time::Duration::from_secs(3)); targets=mesurer }
 
-criterion_group! {
-    name = benches;
-    config = Criterion::default().warm_up_time(std::time::Duration::from_secs(1)).measurement_time(std::time::Duration::from_secs(3));
-    targets = mesurer
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+fn main() {
+    if let Ok(spec) = std::env::var("NOS_WP218_HWM_CHILD") {
+        let mut parts = spec.split(':');
+        let op = parts.next().unwrap_or("");
+        let cache = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(64);
+        let result = match op {
+            "S2" => {
+                #[cfg(feature = "rocksdb")]
+                {
+                    s2_rocks(cache)
+                }
+                #[cfg(not(feature = "rocksdb"))]
+                {
+                    s2_redb(cache)
+                }
+            }
+            "S5" => {
+                let p = dir("s7-child").unwrap();
+                #[cfg(feature = "rocksdb")]
+                let prep = seed_inventory_rocks(&p, cache).map(drop);
+                #[cfg(not(feature = "rocksdb"))]
+                let prep = seed_inventory_redb(&p, cache).map(drop);
+                prep.and_then(|_| {
+                    #[cfg(feature = "rocksdb")]
+                    let _ = open_inventory_rocks(&p, cache)?;
+                    #[cfg(not(feature = "rocksdb"))]
+                    let _ = open_inventory_redb(&p, cache)?;
+                    clean(&p)
+                })
+            }
+            _ => Err("opération S7 inconnue".into()),
+        };
+        if let Err(error) = result {
+            eprintln!("S7 child error: {error}");
+            std::process::exit(2);
+        }
+        let h = vmhwm_kib().unwrap_or(0);
+        println!(
+            "{} {} {}",
+            if cfg!(feature = "rocksdb") {
+                "rocksdb"
+            } else {
+                "redb"
+            },
+            op,
+            h
+        );
+        return;
+    }
+    for cache in [64, 256] {
+        for op in ["S2", "S5"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("NOS_WP218_HWM_CHILD", format!("{op}:{cache}"))
+                .output()
+                .unwrap();
+            if !output.status.success() {
+                eprintln!(
+                    "S7 enfant en échec: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                std::process::exit(2);
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let mut words = text.split_whitespace();
+            let motor = words.next().unwrap_or("?");
+            let operation = words.next().unwrap_or(op);
+            let hwm = words.next().unwrap_or("0");
+            eprintln!(
+                "MESURE S7 {motor} scenario={} operation={operation} cache_mio={cache} vmhwm_kio={hwm}",
+                if gros() { "gros" } else { "petit" }
+            );
+        }
+    }
+    benches();
 }
-criterion_main!(benches);
