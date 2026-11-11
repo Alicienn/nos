@@ -79,7 +79,7 @@ use nos_data::defauts::{ModeDefauts, forme_explicite, forme_reduite};
 use nos_data::diff::{Changement, Difference, GenreChangement, diff};
 use nos_data::erreurs::ErreurDonnees;
 use nos_data::valeur::Valeur;
-use nos_store::moteur::{Magasin, NumeroCommit};
+use nos_store::moteur::{ConfigStockee, IdEquipement, Magasin, NumeroCommit};
 use nos_yang::contexte::ContexteYang;
 use nos_yang::schema::GenreNoeud;
 
@@ -419,42 +419,41 @@ pub fn comparer(
 /// println!("{}", rapport.etat.etiquette_nso());
 /// # Ok(()) }
 /// ```
-pub async fn verifier_ecarts_sur_session<S: SessionEquipement>(
+/// Charge la copie de référence de l'équipement dans un unique instantané de lecture du magasin.
+///
+/// Renvoie `Ok(None)` si l'équipement est dans l'inventaire mais n'a jamais été synchronisé.
+/// Renvoie `Err(ErreurEquipement::EquipementInconnu)` si la fiche est absente.
+fn charger_copie_reference(
+    magasin: &Magasin,
+    id: &IdEquipement,
+    schema: &Arc<ContexteYang>,
+) -> Result<Option<ConfigStockee>, ErreurEquipement> {
+    let vue = magasin.lecture().map_err(|e| ErreurEquipement::Stockage {
+        equipement: id.clone(),
+        source: e,
+    })?;
+    let fiche = vue.lire_fiche(id).map_err(|e| ErreurEquipement::Stockage {
+        equipement: id.clone(),
+        source: e,
+    })?;
+    if fiche.is_none() {
+        return Err(ErreurEquipement::EquipementInconnu { id: id.clone() });
+    }
+    vue.lire_config(id, schema)
+        .map_err(|e| ErreurEquipement::Stockage {
+            equipement: id.clone(),
+            source: e,
+        })
+}
+
+/// Exécute la détection d'écarts à partir d'une copie gardée déjà lue dans l'instantané initial.
+async fn verifier_ecarts_avec_copie<S: SessionEquipement>(
     session: &mut S,
     eq: &Equipement,
     reglages: Option<&ReglagesEffectifs>,
     schema: &Arc<ContexteYang>,
-    magasin: &Magasin,
+    copie: ConfigStockee,
 ) -> Result<RapportEcarts, ErreurEquipement> {
-    // 1. Fiche absente de l'inventaire
-    let fiche = magasin
-        .lire_fiche(&eq.id)
-        .map_err(|e| ErreurEquipement::Stockage {
-            equipement: eq.id.clone(),
-            source: e,
-        })?;
-    if fiche.is_none() {
-        return Err(ErreurEquipement::EquipementInconnu { id: eq.id.clone() });
-    }
-
-    // 2. Copie absente : équipement jamais synchronisé
-    let copie = magasin
-        .lire_config(&eq.id, schema)
-        .map_err(|e| ErreurEquipement::Stockage {
-            equipement: eq.id.clone(),
-            source: e,
-        })?;
-    let (version_reference, arbre_gardee) = match copie {
-        Some(c) => (c.version, c.arbre),
-        None => {
-            return Ok(RapportEcarts {
-                etat: EtatSynchro::JamaisSynchronise,
-                difference: Difference::vide(Arc::clone(schema)),
-                version_reference: None,
-            });
-        }
-    };
-
     // 3. Détermination des réglages effectifs
     let session_reglages = session.reglages().cloned();
     let effectifs = match (&session_reglages, reglages) {
@@ -481,7 +480,7 @@ pub async fn verifier_ecarts_sur_session<S: SessionEquipement>(
     let arbre_lue = lire_config_equipement(&eq.id, session, &effectifs, schema).await?;
 
     // 5. Comparaison des configurations
-    let difference = comparer(&arbre_gardee, &arbre_lue, effectifs.mode_defauts).map_err(|e| {
+    let difference = comparer(&copie.arbre, &arbre_lue, effectifs.mode_defauts).map_err(|e| {
         ErreurEquipement::Donnees {
             equipement: eq.id.clone(),
             source: e,
@@ -497,8 +496,62 @@ pub async fn verifier_ecarts_sur_session<S: SessionEquipement>(
     Ok(RapportEcarts {
         etat,
         difference,
-        version_reference: Some(version_reference),
+        version_reference: Some(copie.version),
     })
+}
+
+/// Vérifie l'écart sur une session déjà ouverte. **Ne modifie rien** : ni la copie, ni l'historique
+/// (le magasin n'est lu que par un instantané). Séquence :
+///
+/// 1. fiche absente → [`ErreurEquipement::EquipementInconnu`] (aucune connexion utilisée) ;
+/// 2. copie absente → `Ok(RapportEcarts { etat: JamaisSynchronise, difference: vide, version_reference: None })`,
+///    sans lire l'équipement ;
+/// 3. réglages : ceux de la session (`session.reglages()`) priment ; `reglages` sert si la session
+///    n'en a pas (`warn` sans contenu s'ils diffèrent) ; aucun des deux : [`ErreurEquipement::ProfilIncompatible`] ;
+/// 4. [`lire_config_equipement`](crate::synchro::lire_config_equipement) (racines du profil seulement :
+///    un changement hors de ces racines n'est pas un écart) ;
+/// 5. [`comparer`] avec `reglages.mode_defauts` ; `EnPhase` si la différence est vide, sinon `Ecart`.
+///
+/// La copie est lue (étapes 1 et 2, un seul instantané) **avant** la lecture de l'équipement ; la
+/// version lue est `version_reference`. Une synchronisation concurrente entre les deux n'est pas
+/// détectée en J1.
+///
+/// # Erreurs
+///
+/// Celles de `lire_config_equipement` ; [`ErreurEquipement::Stockage`] (dont `SchemaIncompatible`) ;
+/// [`ErreurEquipement::Donnees`] (`SchemaDifferent`). Jamais `EnPhase` en cas d'erreur.
+///
+/// ```no_run
+/// # use std::sync::Arc;
+/// # use nos_connect::netconf_client::SessionEquipement;
+/// # use nos_devices::inventaire::Equipement;
+/// # use nos_store::moteur::Magasin;
+/// # use nos_yang::contexte::ContexteYang;
+/// # async fn exemple<S: SessionEquipement>(session: &mut S, eq: Equipement, schema: Arc<ContexteYang>, magasin: Magasin)
+/// #     -> Result<(), nos_devices::erreurs::ErreurEquipement> {
+/// let rapport = nos_devices::ecarts::verifier_ecarts_sur_session(session, &eq, None, &schema, &magasin).await?;
+/// println!("{}", rapport.etat.etiquette_nso());
+/// # Ok(()) }
+/// ```
+pub async fn verifier_ecarts_sur_session<S: SessionEquipement>(
+    session: &mut S,
+    eq: &Equipement,
+    reglages: Option<&ReglagesEffectifs>,
+    schema: &Arc<ContexteYang>,
+    magasin: &Magasin,
+) -> Result<RapportEcarts, ErreurEquipement> {
+    let copie = match charger_copie_reference(magasin, &eq.id, schema)? {
+        Some(c) => c,
+        None => {
+            return Ok(RapportEcarts {
+                etat: EtatSynchro::JamaisSynchronise,
+                difference: Difference::vide(Arc::clone(schema)),
+                version_reference: None,
+            });
+        }
+    };
+
+    verifier_ecarts_avec_copie(session, eq, reglages, schema, copie).await
 }
 
 /// Vérifie l'écart d'un équipement (`check-sync` et `compare-config`, `NSO-DEVICE-CHECKSYNC-06` :
@@ -531,31 +584,17 @@ pub async fn verifier_ecarts<C: Connecteur>(
     schema: &Arc<ContexteYang>,
     magasin: &Magasin,
 ) -> Result<RapportEcarts, ErreurEquipement> {
-    // 1. Fiche absente : pas de connexion
-    let fiche = magasin
-        .lire_fiche(&eq.id)
-        .map_err(|e| ErreurEquipement::Stockage {
-            equipement: eq.id.clone(),
-            source: e,
-        })?;
-    if fiche.is_none() {
-        return Err(ErreurEquipement::EquipementInconnu { id: eq.id.clone() });
-    }
-
-    // 2. Copie absente : jamais synchronisé, pas de connexion
-    let copie = magasin
-        .lire_config(&eq.id, schema)
-        .map_err(|e| ErreurEquipement::Stockage {
-            equipement: eq.id.clone(),
-            source: e,
-        })?;
-    if copie.is_none() {
-        return Ok(RapportEcarts {
-            etat: EtatSynchro::JamaisSynchronise,
-            difference: Difference::vide(Arc::clone(schema)),
-            version_reference: None,
-        });
-    }
+    // 1 et 2. Fiche et copie lues dans un seul instantané avant la connexion
+    let copie = match charger_copie_reference(magasin, &eq.id, schema)? {
+        Some(c) => c,
+        None => {
+            return Ok(RapportEcarts {
+                etat: EtatSynchro::JamaisSynchronise,
+                difference: Difference::vide(Arc::clone(schema)),
+                version_reference: None,
+            });
+        }
+    };
 
     let cible = Inventaire::cible_ssh(eq)?;
     let mut session = connecteur
@@ -563,7 +602,7 @@ pub async fn verifier_ecarts<C: Connecteur>(
         .await
         .map_err(|e| ErreurEquipement::depuis_connexion(eq.id.clone(), e))?;
 
-    let resultat = verifier_ecarts_sur_session(&mut session, eq, reglages, schema, magasin).await;
+    let resultat = verifier_ecarts_avec_copie(&mut session, eq, reglages, schema, copie).await;
 
     if let Err(e) = session.fermer().await {
         tracing::warn!(
@@ -781,6 +820,9 @@ mod tests {
         }
     }
 
+    // exigence: NSO-DEVICE-DEFAUTS-03
+    // exigence: RFC6243-2.2-MUST-1
+    // exigence: RFC6243-2.3-MUST-1
     #[test]
     fn normalisation_defaut_conteneur_sans_presence() {
         let ctx = contexte();
@@ -806,6 +848,9 @@ mod tests {
         assert_eq!(diff_explicite.changements()[0].chemin, ch_mtu);
     }
 
+    // exigence: NSO-DEVICE-DEFAUTS-03
+    // exigence: RFC6243-2.2-MUST-1
+    // exigence: RFC6243-2.3-MUST-1
     #[test]
     fn normalisation_defaut_entree_de_liste() {
         let ctx = contexte();
@@ -831,6 +876,9 @@ mod tests {
         assert_eq!(diff_explicite.changements()[0].chemin, ch_debit);
     }
 
+    // exigence: NSO-DEVICE-DEFAUTS-03
+    // exigence: RFC6243-2.2-MUST-1
+    // exigence: RFC6243-2.3-MUST-1
     #[test]
     fn normalisation_defaut_choice_cas_par_defaut() {
         let ctx = contexte();
@@ -851,6 +899,7 @@ mod tests {
         assert_eq!(diff_explicite.changements()[0].chemin, ch_v4);
     }
 
+    // exigence: NSO-DEVICE-COMPARE-02
     #[test]
     fn format_texte_lisible_chemins_avec_cles() {
         let ctx = contexte();
@@ -876,6 +925,7 @@ mod tests {
         );
     }
 
+    // exigence: NSO-DEVICE-COMPARE-02
     #[test]
     fn format_texte_sous_arbre_cree_et_supprime() {
         let ctx = contexte();
@@ -910,6 +960,7 @@ mod tests {
         );
     }
 
+    // exigence: NSO-DEVICE-COMPARE-02
     #[test]
     fn format_texte_conteneur_presence_vide() {
         let ctx = contexte();
@@ -928,6 +979,7 @@ mod tests {
         assert_eq!(rapport.texte(), "+ /test-ecarts:conteneur-presence\n");
     }
 
+    // exigence: NSO-DEVICE-COMPARE-02
     #[test]
     fn format_texte_deplacement_position() {
         let pos1 = Position::Premier;
@@ -943,6 +995,7 @@ mod tests {
         assert_eq!(formater_position(&pos5), "avant [k=\"a'b\"]");
     }
 
+    // exigence-na: contrat nos-data de comparaison entre schémas identiques uniquement
     #[test]
     fn comparer_schemas_differents() {
         let ctx1 = contexte();
@@ -959,6 +1012,7 @@ mod tests {
         assert!(matches!(res, Err(ErreurDonnees::SchemaDifferent { .. })));
     }
 
+    // exigence: NSO-DEVICE-CHECKSYNC-06
     #[tokio::test]
     async fn verifier_ecarts_sur_session_inconnu() {
         let magasin = Magasin::en_memoire().expect("magasin");
@@ -983,6 +1037,7 @@ mod tests {
         ));
     }
 
+    // exigence: NSO-DEVICE-CHECKSYNC-04
     #[tokio::test]
     async fn verifier_ecarts_sur_session_jamais_synchronise() {
         let magasin = Magasin::en_memoire().expect("magasin");
@@ -1017,6 +1072,7 @@ mod tests {
         assert!(rapport.version_reference.is_none());
     }
 
+    // exigence: NSO-DEVICE-CHECKSYNC-03
     #[tokio::test]
     async fn verifier_ecarts_sur_session_sans_reglages() {
         let magasin = Magasin::en_memoire().expect("magasin");
@@ -1063,8 +1119,9 @@ mod tests {
         ));
     }
 
+    // exigence-na: priorité aux réglages de la session en cas de discordance d'arguments
     #[tokio::test]
-    async fn verifier_ecarts_sur_session_reglages_differents_warn() {
+    async fn verifier_ecarts_sur_session_reglages_differents_priorite_session() {
         let magasin = Magasin::en_memoire().expect("magasin");
         let ctx = contexte();
         let reglages1 = reglages_test();
@@ -1114,6 +1171,7 @@ mod tests {
         assert_eq!(rapport.etat, EtatSynchro::EnPhase);
     }
 
+    // exigence-na: non-régression robustesse à la fermeture de session
     #[tokio::test]
     async fn verifier_ecarts_connecteur_fermeture_erreur_ne_bloque_pas() {
         let magasin = Magasin::en_memoire().expect("magasin");
@@ -1168,5 +1226,193 @@ mod tests {
             .await
             .expect("succès malgré l'échec de fermeture");
         assert_eq!(rapport.etat, EtatSynchro::EnPhase);
+    }
+
+    struct SessionAvecHook {
+        reponse_config: Vec<u8>,
+        reglages: Option<ReglagesEffectifs>,
+        capacites: Capacites,
+        action_lecture: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    impl SessionEquipement for SessionAvecHook {
+        fn capacites(&self) -> &Capacites {
+            &self.capacites
+        }
+
+        fn est_utilisable(&self) -> bool {
+            true
+        }
+
+        fn reglages(&self) -> Option<&ReglagesEffectifs> {
+            self.reglages.as_ref()
+        }
+
+        async fn lire_config(
+            &mut self,
+            _source: IdDatastore,
+            _filtre: Option<&Filtre>,
+        ) -> Result<Vec<u8>, ErreurConnexion> {
+            if let Some(action) = self.action_lecture.take() {
+                action();
+            }
+            Ok(self.reponse_config.clone())
+        }
+
+        async fn lire_etat(
+            &mut self,
+            _filtre: Option<&Filtre>,
+        ) -> Result<Vec<u8>, ErreurConnexion> {
+            Err(ErreurConnexion::SessionFermee)
+        }
+
+        async fn obtenir_schema(
+            &mut self,
+            _module: &str,
+            _revision: Option<&str>,
+            _format: &str,
+        ) -> Result<String, ErreurConnexion> {
+            Err(ErreurConnexion::SessionFermee)
+        }
+
+        async fn editer(
+            &mut self,
+            _cible: IdDatastore,
+            _contenu: &[u8],
+            _options: &OptionsEdition,
+        ) -> Result<(), ErreurConnexion> {
+            Err(ErreurConnexion::SessionFermee)
+        }
+
+        async fn verrouiller(&mut self, _datastore: IdDatastore) -> Result<(), ErreurConnexion> {
+            Err(ErreurConnexion::SessionFermee)
+        }
+
+        async fn deverrouiller(&mut self, _datastore: IdDatastore) -> Result<(), ErreurConnexion> {
+            Err(ErreurConnexion::SessionFermee)
+        }
+
+        async fn valider(&mut self, _datastore: IdDatastore) -> Result<(), ErreurConnexion> {
+            Err(ErreurConnexion::SessionFermee)
+        }
+
+        async fn valider_candidat(&mut self) -> Result<(), ErreurConnexion> {
+            Err(ErreurConnexion::SessionFermee)
+        }
+
+        async fn abandonner(&mut self) -> Result<(), ErreurConnexion> {
+            Err(ErreurConnexion::SessionFermee)
+        }
+
+        async fn fermer(self) -> Result<(), ErreurConnexion> {
+            Ok(())
+        }
+    }
+
+    // exigence: NSO-DEVICE-CHECKSYNC-03
+    #[tokio::test]
+    async fn verifier_ecarts_instantane_unique_version_rendue_egale_version_comparee() {
+        let magasin = Arc::new(Magasin::en_memoire().expect("magasin"));
+        let ctx = contexte();
+        let reglages = reglages_test();
+
+        let eq = Equipement::nouveau(
+            "r1",
+            "127.0.0.1",
+            "profil-test",
+            SourceIdentifiants::Environnement {
+                utilisateur: "USER".to_owned(),
+                mot_de_passe: "USER".to_owned(),
+            },
+            "SHA256:abc",
+        )
+        .expect("équipement");
+
+        Inventaire::sur(&magasin)
+            .ajouter(
+                eq.clone(),
+                &["profil-test".to_owned()],
+                "alice",
+                Horodatage(100),
+            )
+            .expect("ajouter");
+
+        // Commit 1 (version 1) : configuration initiale avec nom = "initial"
+        let ch_nom = CheminDonnees::analyser("/test-ecarts:params/nom").expect("chemin");
+        let mut arbre_v1 = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        arbre_v1
+            .definir_feuille(&ch_nom, Valeur::Chaine("initial".to_owned()))
+            .expect("feuille");
+
+        let diff_v1 = diff(&ArbreDonnees::nouveau(Arc::clone(&ctx)), &arbre_v1).expect("diff");
+        let mut tx1 = magasin.ecriture().expect("tx1");
+        tx1.ajouter(nos_store::moteur::ChangementEquipement::Config {
+            equipement: eq.id.clone(),
+            base: None,
+            difference: diff_v1,
+        })
+        .expect("config");
+        let commit1 = tx1
+            .valider(
+                "alice".to_owned(),
+                "commit initial".to_owned(),
+                Horodatage(101),
+            )
+            .expect("commit 1");
+
+        // Pendant la lecture de l'équipement, un commit concurrent (commit 2) modifie la config en magasin
+        let magasin_clone = Arc::clone(&magasin);
+        let eq_id_clone = eq.id.clone();
+        let ctx_clone = Arc::clone(&ctx);
+        let commit1_num = commit1;
+
+        let mut session = SessionAvecHook {
+            reponse_config: b"<params xmlns=\"urn:test:ecarts\"><nom>initial</nom></params>"
+                .to_vec(),
+            reglages: Some(reglages.clone()),
+            capacites: Capacites::default(),
+            action_lecture: Some(Box::new(move || {
+                let mut arbre_v2 = ArbreDonnees::nouveau(Arc::clone(&ctx_clone));
+                let ch_nom_concurrent =
+                    CheminDonnees::analyser("/test-ecarts:params/nom").expect("chemin");
+                arbre_v2
+                    .definir_feuille(&ch_nom_concurrent, Valeur::Chaine("concurrent".to_owned()))
+                    .expect("feuille");
+                let mut arbre_base = ArbreDonnees::nouveau(Arc::clone(&ctx_clone));
+                arbre_base
+                    .definir_feuille(&ch_nom_concurrent, Valeur::Chaine("initial".to_owned()))
+                    .expect("feuille");
+                let diff_v2 = diff(&arbre_base, &arbre_v2).expect("diff");
+
+                let mut tx2 = magasin_clone.ecriture().expect("tx2");
+                tx2.ajouter(nos_store::moteur::ChangementEquipement::Config {
+                    equipement: eq_id_clone,
+                    base: Some(commit1_num),
+                    difference: diff_v2,
+                })
+                .expect("config concurrent");
+                tx2.valider(
+                    "bob".to_owned(),
+                    "commit concurrent".to_owned(),
+                    Horodatage(102),
+                )
+                .expect("commit 2");
+            })),
+        };
+
+        // L'équipement renvoie "initial" (égal à la copie du commit 1).
+        // Grâce à l'instantané unique chargé au départ :
+        // - la copie comparée est celle de la version 1 ("initial") ;
+        // - la version_reference retournée est la version 1 ;
+        // - le rapport est en phase (car l'équipement a aussi "initial").
+        // Si le magasin avait été relu après, il aurait comparé avec "concurrent" (version 2) et trouvé un écart !
+        let rapport = verifier_ecarts_sur_session(&mut session, &eq, None, &ctx, &magasin)
+            .await
+            .expect("succès");
+
+        assert_eq!(rapport.version_reference, Some(commit1));
+        assert_eq!(rapport.etat, EtatSynchro::EnPhase);
+        assert!(rapport.en_phase());
+        assert!(rapport.difference.est_vide());
     }
 }
