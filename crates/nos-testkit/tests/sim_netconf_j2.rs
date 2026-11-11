@@ -21,11 +21,13 @@ use nos_testkit::client_netconf::{
 };
 use nos_testkit::sim_netconf::{
     Authentification, ConfigSimulateur, PoigneeSimulateur, Simulateur, VersionBase,
+    VersionCommitConfirme,
 };
 use nos_testkit::sim_store::{Datastore, NoeudXml, SchemaLeger, TagErreur};
 
 const NS_IF: &str = "urn:nos:test:ifs";
 const CAP_CANDIDATE: &str = "urn:ietf:params:netconf:capability:candidate:1.0";
+const CAP_CONFIRMED_10: &str = "urn:ietf:params:netconf:capability:confirmed-commit:1.0";
 const CAP_CONFIRMED_11: &str = "urn:ietf:params:netconf:capability:confirmed-commit:1.1";
 const CAP_VALIDATE_11: &str = "urn:ietf:params:netconf:capability:validate:1.1";
 
@@ -158,6 +160,15 @@ impl SimTest {
     /// Simulateur « par défaut de J2 » (`nouvelle_j2`) à horloge manuelle.
     async fn j2() -> SimTest {
         SimTest::demarrer(true, |c| c.horloge_manuelle = true).await
+    }
+
+    /// Simulateur qui n'annonce que `:confirmed-commit:1.0` (repli de M4), à horloge manuelle.
+    async fn repli_1_0() -> SimTest {
+        SimTest::demarrer(true, |c| {
+            c.horloge_manuelle = true;
+            *c = c.clone().avec_commit_confirme(VersionCommitConfirme::V1_0);
+        })
+        .await
     }
 
     /// Simulateur de J0/J1 (`nouvelle`), à horloge manuelle.
@@ -872,4 +883,122 @@ async fn non_regression_commit_simple_j0() {
         assert!(!r.ok, "lock d'une candidate modifiée accordé (j2 = {j2})");
         t.arreter().await;
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Repli confirmed-commit:1.0 (contrat WP203 § 8 : `avec_commit_confirme(V1_0)`)
+// ---------------------------------------------------------------------------------------
+
+// exigence: RFC6241-8.4.1-MUST-1
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repli_1_0_annonce() {
+    let t = SimTest::repli_1_0().await;
+    let s = t.session().await;
+    let caps = s.capacites_serveur().to_vec();
+    assert!(
+        caps.iter().any(|c| c == CAP_CONFIRMED_10),
+        "confirmed-commit:1.0 absente : {caps:?}"
+    );
+    assert!(
+        !caps.iter().any(|c| c == CAP_CONFIRMED_11),
+        "confirmed-commit:1.1 ne doit pas être annoncée : {caps:?}"
+    );
+    t.arreter().await;
+}
+
+// exigence: RFC6241-8.4.1-MUST-2
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repli_1_0_confirmation_meme_session() {
+    let t = SimTest::repli_1_0().await;
+    let mut a = t.session().await;
+    let mut b = t.session().await;
+    assert!(editer_candidate(&mut a, "e1", 1600).await.ok);
+    let r = rpc(&mut a, &commit_confirme(Some(30), None)).await;
+    assert!(r.ok, "commit confirmé 1.0 : {}", r.brut);
+    assert_eq!(t.running(), paires(&[("e1", "1600")]));
+    assert!(t.sim.confirmation_en_attente().is_some());
+    // Une autre session ne peut pas confirmer.
+    let r = ok(b.commit().await, "commit de B");
+    assert!(
+        !r.ok,
+        "confirmation par une autre session acceptée : {}",
+        r.brut
+    );
+    assert_eq!(t.running(), paires(&[("e1", "1600")]));
+    // La même session confirme.
+    let r = ok(a.commit().await, "commit de A");
+    assert!(r.ok, "confirmation : {}", r.brut);
+    assert!(t.sim.confirmation_en_attente().is_none());
+    t.sim.avancer(secondes(1000));
+    assert_eq!(t.running(), paires(&[("e1", "1600")]));
+    t.arreter().await;
+}
+
+// exigence: RFC6241-8.4.1-MUST-1
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repli_1_0_refuse_persist_persist_id_cancel_commit() {
+    let t = SimTest::repli_1_0().await;
+    let mut a = t.session().await;
+    assert!(editer_candidate(&mut a, "e1", 1600).await.ok);
+    // `<persist>` refusé : rien n'est appliqué.
+    let r = rpc(&mut a, &commit_confirme(Some(30), Some("jeton"))).await;
+    assert!(!r.ok, "persist accepté en 1.0 : {}", r.brut);
+    assert_eq!(tags(&r), vec![TagErreur::OperationNotSupported]);
+    assert_eq!(t.running(), initial());
+    assert!(t.sim.confirmation_en_attente().is_none());
+    // Un commit confirmé sans `persist` passe.
+    assert!(rpc(&mut a, &commit_confirme(Some(30), None)).await.ok);
+    // `<persist-id>` et `<cancel-commit>` refusés ; l'attente reste.
+    let r = rpc(&mut a, &commit_persist_id("jeton")).await;
+    assert_eq!(tags(&r), vec![TagErreur::OperationNotSupported]);
+    let r = rpc(&mut a, &cancel_commit(None)).await;
+    assert_eq!(tags(&r), vec![TagErreur::OperationNotSupported]);
+    let r = rpc(&mut a, &cancel_commit(Some("jeton"))).await;
+    assert_eq!(tags(&r), vec![TagErreur::OperationNotSupported]);
+    assert_eq!(t.running(), paires(&[("e1", "1600")]));
+    assert!(t.sim.confirmation_en_attente().is_some());
+    t.arreter().await;
+}
+
+// exigence: RFC6241-8.4.1-MUST-1
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repli_1_0_retour_a_l_echeance() {
+    let t = SimTest::repli_1_0().await;
+    let mut a = t.session().await;
+    assert!(editer_candidate(&mut a, "e1", 1600).await.ok);
+    assert!(rpc(&mut a, &commit_confirme(Some(2), None)).await.ok);
+    t.sim.avancer(Duration::from_millis(1500));
+    assert_eq!(t.running(), paires(&[("e1", "1600")]));
+    t.sim.avancer(Duration::from_millis(1500));
+    assert_eq!(t.running(), initial());
+    assert!(t.sim.confirmation_en_attente().is_none());
+    // Délai par défaut de 600 s aussi en 1.0.
+    assert!(editer_candidate(&mut a, "e1", 1700).await.ok);
+    assert!(rpc(&mut a, &commit_confirme(None, None)).await.ok);
+    t.sim.avancer(secondes(599));
+    assert_eq!(t.running(), paires(&[("e1", "1700")]));
+    t.sim.avancer(secondes(2));
+    assert_eq!(t.running(), initial());
+    t.arreter().await;
+}
+
+// exigence: RFC6241-8.4.1-MUST-4
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repli_1_0_fin_de_session_retour_immediat() {
+    let t = SimTest::repli_1_0().await;
+    let mut a = t.session().await;
+    let mut b = t.session().await;
+    assert!(editer_candidate(&mut a, "e1", 1600).await.ok);
+    assert!(rpc(&mut a, &commit_confirme(Some(600), None)).await.ok);
+    assert_eq!(t.running(), paires(&[("e1", "1600")]));
+    assert!(ok(a.close_session().await, "close-session").ok);
+    let attendu = initial();
+    assert_eq!(t.running_apres(&attendu).await, attendu);
+    let vue = ok(
+        b.get_config(Datastore::Running, None).await,
+        "get-config de B",
+    );
+    assert_eq!(interfaces(&vue), initial());
+    assert!(t.sim.confirmation_en_attente().is_none());
+    t.arreter().await;
 }
