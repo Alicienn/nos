@@ -1,7 +1,7 @@
 //! Arbre de schéma YANG exposé sans type libyang (contrat de WP101).
 //!
 //! Un [`NoeudSchema`] est une **poignée empruntée** (`Copy`) à un
-//! [`ContexteYang`](crate::contexte::ContexteYang) ; son identité stockable est
+//! [`ContexteYang`] ; son identité stockable est
 //! [`IdNoeudSchema`]. Le schéma est copié une fois pour toutes à la compilation du contexte dans
 //! une arène de données Rust (aucun pointeur libyang n'en sort).
 //!
@@ -781,6 +781,144 @@ impl<'c> TypeFeuille<'c> {
     /// ```
     pub fn exige_instance(&self) -> bool {
         self.d().exige_instance
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Expressions du modèle : `must`, `when`, `unique`, motifs (WP224T : squelette ; corps en WP224).
+// ---------------------------------------------------------------------------------------------
+
+/// Une expression XPath d'un modèle, avec ce qu'il faut pour l'évaluer.
+///
+/// Le texte est rendu **tel qu'écrit** dans le modèle. La table des préfixes est celle du module
+/// où l'expression est écrite, pas celle du module du nœud qui la porte : un `grouping` utilisé
+/// depuis un autre module garde les préfixes de son module d'origine (RFC 7950 §6.4.2).
+///
+/// ```no_run
+/// # fn exemple(c: nos_yang::schema::ContrainteXPath) {
+/// assert_eq!(c.texte, "mtu >= 576");
+/// assert_eq!(c.module_definition, "ex-ex");
+/// assert!(c.prefixes.contains(&("ex".to_owned(), "ex-ex".to_owned())));
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContrainteXPath {
+    /// Texte de l'expression, tel qu'écrit dans le modèle.
+    pub texte: String,
+    /// Table des préfixes du module où l'expression est écrite : (préfixe, nom de module),
+    /// `import` et propre préfixe compris.
+    pub prefixes: Vec<(String, String)>,
+    /// Module qui écrit l'expression (le module courant de la table des préfixes).
+    pub module_definition: String,
+    /// `error-message` du `must` ; `None` pour un `when` ou un `must` sans message.
+    pub message_erreur: Option<String>,
+    /// `error-app-tag` du `must` ; `None` pour un `when` ou un `must` sans étiquette.
+    pub etiquette_application: Option<String>,
+}
+
+/// Un `when` applicable à un nœud, avec la règle de contexte de RFC 7950 §7.21.5.
+///
+/// ```no_run
+/// # fn exemple(w: nos_yang::schema::ConditionWhen) {
+/// assert!(w.contexte_parent);
+/// assert_eq!(w.contrainte.texte, "mtu > 5");
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionWhen {
+    /// Le texte, les préfixes et le module de l'expression (`message_erreur` et
+    /// `etiquette_application` valent `None`).
+    pub contrainte: ContrainteXPath,
+    /// Vrai si le `when` est un enfant d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` :
+    /// le contexte est alors le plus proche ancêtre qui est un nœud de données (la racine à
+    /// défaut). Faux pour un `when` écrit sur le nœud lui-même : le contexte est le nœud.
+    pub contexte_parent: bool,
+    /// Chemins de schéma des nœuds de données de premier niveau que l'énoncé (`uses`, `augment`,
+    /// `choice`, `case`) ajoute, dans l'ordre de déclaration : leurs instances sont retirées de
+    /// l'arbre accessible pendant l'évaluation. Vide quand `contexte_parent` est faux.
+    pub noeuds_ajoutes: Vec<String>,
+}
+
+impl<'c> NoeudSchema<'c> {
+    /// Les `must` du nœud, dans l'ordre de déclaration (ceux ajoutés par une déviation `add`
+    /// compris, ceux retirés par `delete` exclus). Vide si le nœud n'en a pas.
+    ///
+    /// ```no_run
+    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// let m = n.contraintes_must();
+    /// assert_eq!(m[0].message_erreur.as_deref(), Some("mtu trop petit"));
+    /// # }
+    /// ```
+    pub fn contraintes_must(&self) -> Vec<ContrainteXPath> {
+        unimplemented!("WP224")
+    }
+
+    /// Les `when` du nœud, de son `uses`, de son `augment`, de son `choice` et de son `case`
+    /// (jamais ceux d'un ancêtre ordinaire), dans l'ordre de déclaration.
+    /// [`a_condition_when`](NoeudSchema::a_condition_when) est vrai si et seulement si la liste
+    /// n'est pas vide.
+    ///
+    /// ```no_run
+    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// assert_eq!(n.conditions_when().is_empty(), !n.a_condition_when());
+    /// # }
+    /// ```
+    pub fn conditions_when(&self) -> Vec<ConditionWhen> {
+        unimplemented!("WP224")
+    }
+
+    /// Pour une `List` : un élément par clause `unique`, dans l'ordre de déclaration ; chaque
+    /// clause est la liste des chemins relatifs aux feuilles, tels qu'écrits (`"a/b"` reste un
+    /// seul chemin). Vide pour un autre genre ou une liste sans `unique`.
+    ///
+    /// ```no_run
+    /// # fn exemple(l: nos_yang::schema::NoeudSchema<'_>) {
+    /// assert_eq!(l.clauses_unique(), vec![vec!["serial".to_owned(), "site".to_owned()]]);
+    /// # }
+    /// ```
+    pub fn clauses_unique(&self) -> Vec<Vec<String>> {
+        unimplemented!("WP224")
+    }
+}
+
+impl<'c> TypeFeuille<'c> {
+    /// Module où le `path` d'un `leafref` est écrit et sa table de préfixes (préfixe, nom de
+    /// module) ; `None` si le type n'est pas un `leafref`. Le texte du `path` est rendu par
+    /// [`chemin_leafref`](TypeFeuille::chemin_leafref).
+    ///
+    /// ```no_run
+    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
+    /// let (module, prefixes) = t.contexte_leafref().unwrap_or_default();
+    /// assert_eq!(module, "ex-ex");
+    /// assert!(prefixes.contains(&("x".to_owned(), "ex-lib".to_owned())));
+    /// # }
+    /// ```
+    pub fn contexte_leafref(&self) -> Option<(String, Vec<(String, String)>)> {
+        unimplemented!("WP224")
+    }
+}
+
+impl ContexteYang {
+    /// `texte` correspond-il **en entier** à l'expression régulière XSD `expression` (ancrée aux
+    /// deux bouts, RFC 7950 §9.4.5) ? `inverse` vaut `invert-match` de YANG : le résultat est
+    /// alors inversé. Sert à `re-match()`. Une expression invalide rend une [`ErreurYang`], sans
+    /// panique.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), nos_yang::erreurs::ErreurYang> {
+    /// # let ctx = nos_yang::contexte::ConstructeurContexte::nouveau().compiler()?;
+    /// assert!(ctx.motif_correspond("eth[0-9]", false, "eth0")?);
+    /// assert!(!ctx.motif_correspond("eth[0-9]", false, "xeth0")?);
+    /// # Ok(()) }
+    /// ```
+    pub fn motif_correspond(
+        &self,
+        expression: &str,
+        inverse: bool,
+        texte: &str,
+    ) -> Result<bool, ErreurYang> {
+        let _ = (expression, inverse, texte);
+        unimplemented!("WP224")
     }
 }
 
