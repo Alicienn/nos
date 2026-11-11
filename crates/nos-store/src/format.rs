@@ -243,10 +243,10 @@ pub struct EntreeJournal {
 /// assert_eq!(somme_controle(b"123456789"), 0xCBF4_3926);
 /// ```
 pub fn somme_controle(octets: &[u8]) -> u32 {
-    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
+    static TABLE: OnceLock<[[u32; 256]; 8]> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, item) in t.iter_mut().enumerate() {
+        let mut t = [[0u32; 256]; 8];
+        for (i, item) in t[0].iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
                 if c & 1 != 0 {
@@ -257,13 +257,31 @@ pub fn somme_controle(octets: &[u8]) -> u32 {
             }
             *item = c;
         }
+        for k in 1..8 {
+            for i in 0..256 {
+                let prec = t[k - 1][i];
+                t[k][i] = t[0][(prec & 0xFF) as usize] ^ (prec >> 8);
+            }
+        }
         t
     });
 
     let mut crc = 0xFFFF_FFFFu32;
-    for &b in octets {
+    let (blocs, reste) = octets.as_chunks::<8>();
+    for bloc in blocs {
+        let bas = u32::from_le_bytes([bloc[0], bloc[1], bloc[2], bloc[3]]) ^ crc;
+        crc = table[7][(bas & 0xFF) as usize]
+            ^ table[6][((bas >> 8) & 0xFF) as usize]
+            ^ table[5][((bas >> 16) & 0xFF) as usize]
+            ^ table[4][(bas >> 24) as usize]
+            ^ table[3][bloc[4] as usize]
+            ^ table[2][bloc[5] as usize]
+            ^ table[1][bloc[6] as usize]
+            ^ table[0][bloc[7] as usize];
+    }
+    for &b in reste {
         let idx = ((crc ^ (b as u32)) & 0xFF) as usize;
-        crc = table[idx] ^ (crc >> 8);
+        crc = table[0][idx] ^ (crc >> 8);
     }
     crc ^ 0xFFFF_FFFF
 }
@@ -347,7 +365,65 @@ fn ecrire_predicat(buf: &mut Vec<u8>, pred: &Predicat) -> Result<(), ErreurStock
     Ok(())
 }
 
-fn collecter_noeuds_vue(vue: VueNoeud<'_>, out: &mut Vec<(String, Option<String>)>) {
+fn ajouter_litteral_predicat(sortie: &mut String, valeur: &str) {
+    if valeur.contains('\'') {
+        sortie.push('"');
+        for c in valeur.chars() {
+            if c == '\\' || c == '"' {
+                sortie.push('\\');
+            }
+            sortie.push(c);
+        }
+        sortie.push('"');
+    } else {
+        sortie.push('\'');
+        sortie.push_str(valeur);
+        sortie.push('\'');
+    }
+}
+
+fn ajouter_etape_chemin(sortie: &mut String, vue: VueNoeud<'_>, module_parent: Option<&str>) {
+    sortie.push('/');
+    let module = vue.module();
+    if module_parent != Some(module) {
+        sortie.push_str(module);
+        sortie.push(':');
+    }
+    sortie.push_str(vue.nom());
+    if matches!(
+        vue.schema().genre(),
+        GenreNoeud::Liste | GenreNoeud::ListeFeuilles
+    ) {
+        match vue.etape().predicat {
+            Predicat::Aucun => {}
+            Predicat::Valeur(v) => {
+                sortie.push_str("[.=");
+                ajouter_litteral_predicat(sortie, &v);
+                sortie.push(']');
+            }
+            Predicat::Cles(couples) => {
+                for (cle, v) in &couples {
+                    sortie.push('[');
+                    sortie.push_str(cle);
+                    sortie.push('=');
+                    ajouter_litteral_predicat(sortie, v);
+                    sortie.push(']');
+                }
+            }
+        }
+    }
+}
+
+fn encoder_noeuds_vue(
+    vue: VueNoeud<'_>,
+    module_parent: Option<&str>,
+    chemin: &mut String,
+    buf: &mut Vec<u8>,
+    compteur: &mut u64,
+) -> Result<(), ErreurStockage> {
+    let taille_avant = chemin.len();
+    ajouter_etape_chemin(chemin, vue, module_parent);
+
     let genre = vue.schema().genre();
     let skip = match genre {
         GenreNoeud::Conteneur { presence } => !presence,
@@ -356,47 +432,58 @@ fn collecter_noeuds_vue(vue: VueNoeud<'_>, out: &mut Vec<(String, Option<String>
     };
 
     if !skip {
-        let valeur = if matches!(genre, GenreNoeud::Feuille) {
+        *compteur += 1;
+        ecrire_texte(buf, chemin)?;
+        if matches!(genre, GenreNoeud::Feuille) {
             let is_empty = vue
                 .schema()
                 .type_feuille()
                 .is_some_and(|t| t.genre() == GenreType::Vide);
             if is_empty {
-                None
+                ecrire_u8(buf, 0);
+            } else if let Some(val) = vue.valeur() {
+                ecrire_u8(buf, 1);
+                ecrire_texte(buf, &val.canonique())?;
             } else {
-                vue.valeur().map(Valeur::canonique)
+                ecrire_u8(buf, 0);
             }
         } else {
-            None
-        };
-        out.push((vue.chemin().to_string(), valeur));
+            ecrire_u8(buf, 0);
+        }
     }
 
+    let mod_courant = Some(vue.module());
     for enfant in vue.enfants() {
-        collecter_noeuds_vue(enfant, out);
+        encoder_noeuds_vue(enfant, mod_courant, chemin, buf, compteur)?;
     }
+
+    chemin.truncate(taille_avant);
+    Ok(())
 }
 
 fn encoder_sous_arbre_corps(sa: &SousArbre, buf: &mut Vec<u8>) -> Result<(), ErreurStockage> {
-    let mut noeuds = Vec::new();
-    collecter_noeuds_vue(sa.vue(), &mut noeuds);
-    if noeuds.len() > u32::MAX as usize {
+    let pos_compteur = buf.len();
+    ecrire_u32(buf, 0);
+    let origine = sa.chemin();
+    let parent_opt = origine.parent().filter(|p| !p.est_racine());
+    let mut chemin = parent_opt
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let module_parent = parent_opt
+        .as_ref()
+        .and_then(|p| p.derniere_etape())
+        .and_then(|e| e.module.as_deref());
+    let mut compteur = 0u64;
+    encoder_noeuds_vue(sa.vue(), module_parent, &mut chemin, buf, &mut compteur)?;
+    if compteur > u32::MAX as u64 {
         return Err(ErreurStockage::EspaceInsuffisant {
             message: "sous-arbre contenant plus de u32::MAX nœuds".to_owned(),
         });
     }
-    ecrire_u32(buf, noeuds.len() as u32);
-    for (chemin, val) in noeuds {
-        ecrire_texte(buf, &chemin)?;
-        match val {
-            Some(v) => {
-                ecrire_u8(buf, 1);
-                ecrire_texte(buf, &v)?;
-            }
-            None => {
-                ecrire_u8(buf, 0);
-            }
-        }
+    let octets_nb = (compteur as u32).to_le_bytes();
+    if let Some(tranche) = buf.get_mut(pos_compteur..pos_compteur + 4) {
+        tranche.copy_from_slice(&octets_nb);
     }
     Ok(())
 }
@@ -569,20 +656,14 @@ impl<'a> Lecteur<'a> {
             return Err(self.corrompu("nombre de nœuds supérieur aux octets restants"));
         }
         let mut arbre_temp = ArbreDonnees::nouveau(Arc::clone(schema));
+        arbre_temp.reserver(count.min(self.restant() / 8));
+        let mut constructeur = arbre_temp.constructeur();
         for _ in 0..count {
             let chem_txt = self.lire_texte()?;
-            let val_opt = self.lire_option(|l| Ok(l.lire_texte()?.to_owned()))?;
-            let c = CheminDonnees::analyser(chem_txt).map_err(ErreurStockage::Donnees)?;
-            match val_opt {
-                Some(v) => {
-                    arbre_temp
-                        .definir_texte(&c, &v)
-                        .map_err(ErreurStockage::Donnees)?;
-                }
-                None => {
-                    let _ = arbre_temp.creer(&c).map_err(ErreurStockage::Donnees)?;
-                }
-            }
+            let val_opt = self.lire_option(|l| l.lire_texte())?;
+            constructeur
+                .inserer(chem_txt, val_opt)
+                .map_err(ErreurStockage::Donnees)?;
         }
         arbre_temp
             .sous_arbre(chemin_attendu)
@@ -1205,30 +1286,23 @@ pub fn decoder_resume(octets: &[u8]) -> Result<ResumeCommit, ErreurStockage> {
 /// # Ok(()) }
 /// ```
 pub fn encoder_arbre(arbre: &ArbreDonnees) -> Result<Vec<u8>, ErreurStockage> {
-    let mut noeuds = Vec::new();
+    let mut buf = Vec::with_capacity(arbre.taille().saturating_mul(48).saturating_add(4));
+    ecrire_u32(&mut buf, 0);
+    let mut chemin = String::with_capacity(128);
+    let mut compteur = 0u64;
     for racine in arbre.racines() {
-        collecter_noeuds_vue(racine, &mut noeuds);
+        encoder_noeuds_vue(racine, None, &mut chemin, &mut buf, &mut compteur)?;
     }
 
-    if noeuds.len() > u32::MAX as usize {
+    if compteur > u32::MAX as u64 {
         return Err(ErreurStockage::EspaceInsuffisant {
             message: "arbre contenant plus de u32::MAX nœuds".to_owned(),
         });
     }
 
-    let mut buf = Vec::new();
-    ecrire_u32(&mut buf, noeuds.len() as u32);
-    for (chemin, val) in noeuds {
-        ecrire_texte(&mut buf, &chemin)?;
-        match val {
-            Some(v) => {
-                ecrire_u8(&mut buf, 1);
-                ecrire_texte(&mut buf, &v)?;
-            }
-            None => {
-                ecrire_u8(&mut buf, 0);
-            }
-        }
+    let octets_nb = (compteur as u32).to_le_bytes();
+    if let Some(tranche) = buf.get_mut(0..4) {
+        tranche.copy_from_slice(&octets_nb);
     }
     Ok(buf)
 }
@@ -1261,20 +1335,14 @@ pub fn decoder_arbre(
     }
 
     let mut arbre = ArbreDonnees::nouveau(Arc::clone(schema));
+    arbre.reserver(count.min(lecteur.restant() / 8));
+    let mut constructeur = arbre.constructeur();
     for _ in 0..count {
         let chem_txt = lecteur.lire_texte()?;
-        let val_opt = lecteur.lire_option(|l| Ok(l.lire_texte()?.to_owned()))?;
-        let c = CheminDonnees::analyser(chem_txt).map_err(ErreurStockage::Donnees)?;
-        match val_opt {
-            Some(v) => {
-                arbre
-                    .definir_texte(&c, &v)
-                    .map_err(ErreurStockage::Donnees)?;
-            }
-            None => {
-                let _ = arbre.creer(&c).map_err(ErreurStockage::Donnees)?;
-            }
-        }
+        let val_opt = lecteur.lire_option(|l| l.lire_texte())?;
+        constructeur
+            .inserer(chem_txt, val_opt)
+            .map_err(ErreurStockage::Donnees)?;
     }
 
     if lecteur.restant() != 0 {
