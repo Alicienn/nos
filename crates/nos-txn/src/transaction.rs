@@ -1561,16 +1561,17 @@ impl Transaction {
         };
         let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
         let mut echecs_abandon = BTreeSet::new();
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(ctx.reglages.parallelisme));
-        let controle_synchro = Arc::new(crate::application::ControleSynchroTransaction::nouvelle(
-            lignes.len(),
-        ));
+        let controle_synchro = Arc::new(
+            crate::application::ControleSynchroTransaction::avec_parallelisme(
+                lignes.len(),
+                ctx.reglages.parallelisme,
+            ),
+        );
         let taches = joindre_tout(
             lignes
                 .iter()
                 .map(|(pe, eq, cible, copie, schema, reglages)| {
                   let parent = span_racine.clone();
-                  let semaphore = Arc::clone(&semaphore);
                   let jeton = plan.jeton.clone();
                   let controle_synchro = Arc::clone(&controle_synchro);
                   async move {
@@ -1589,18 +1590,6 @@ impl Transaction {
                         jeton: &jeton,
                         delai_preparation: ctx.reglages.delai_preparation,
                         controle_synchro: Some(controle_synchro),
-                    };
-                    let Ok(_permis) = semaphore.acquire_owned().await else {
-                        return Err(Box::new(crate::application::EchecOperationEquipement {
-                            erreur: ErreurTxn::ReglagesInvalides {
-                                champ: "parallelisme".into(),
-                                raison: "sémaphore de préparation fermé".into(),
-                            },
-                            etat: crate::application::EtatEquipement::Intact,
-                            session: None,
-                            envoye: Vec::new(),
-                            annulee_par_controle: false,
-                        }));
                     };
                     let futur = preparer_equipement(ctx.connecteur, &params).instrument(envoi);
                     futur.instrument(connexion).instrument(span).await
@@ -1655,6 +1644,7 @@ impl Transaction {
                             delai_preparation: ctx.reglages.delai_preparation,
                             controle_synchro: None,
                         };
+                        let modifiant_commence = etat != crate::application::EtatEquipement::Intact;
                         if annuler_ou_reprendre(
                             ctx,
                             &mut pret,
@@ -1663,6 +1653,7 @@ impl Transaction {
                         )
                         .await
                         .is_err()
+                            && modifiant_commence
                         {
                             echecs_abandon.insert(pe.plan.equipement.clone());
                         }
