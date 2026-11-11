@@ -60,10 +60,14 @@ mod tests {
     };
     use nos_north::erreurs::ErreurNord;
     use nos_store::erreurs::ErreurStockage;
-    use nos_store::historique::{DetailCommit, FiltreJournal, ResumeCommit};
+    use nos_store::historique::{
+        DetailCommit, FiltreJournal, FiltreTemps, NatureChangement as NatureChangementStore,
+        ResumeCommit,
+    };
     use nos_store::moteur::{
         ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
     };
+    use nos_store::retour::PorteeRetour;
     use nos_testkit::sim_comportements::{Declencheur, Effet, Panne, Repetition};
     use nos_testkit::sim_netconf::{
         Authentification as AuthentificationSim, CleHote, CleHotePartagee, ConfigSimulateur,
@@ -83,9 +87,9 @@ mod tests {
         transactions_inachevees,
     };
     use nos_txn::transaction::{
-        ContexteTransaction, FournisseurEquipement, Horloge, OptionsTransaction, PlanTransaction,
-        RapportReprise, RapportTransaction, Transaction, message_debut_cible,
-        reprendre_transactions, transactions_multiples_inachevees,
+        CibleRetour as CibleRetourTxn, ContexteTransaction, FournisseurEquipement, Horloge,
+        OptionsTransaction, PlanTransaction, RapportReprise, RapportTransaction, Transaction,
+        message_debut_cible, reprendre_transactions, transactions_multiples_inachevees,
     };
     use nos_txn::verrous::GestionnaireVerrous;
     use nos_yang::contexte::ContexteYang;
@@ -504,31 +508,6 @@ mode_defauts: explicit
             )
         }
 
-        /// Dernière config connue d'un équipement à un numéro de commit donné ou avant : le moteur de
-        /// test lit les versions par `lire_version` (J1) ; la fonction de lecture dans le temps de
-        /// WP202 n'est pas encore dans cette branche (voir le rapport).
-        fn config_jusqu_a(
-            &self,
-            id: &IdEquipement,
-            numero: NumeroCommit,
-            schema: &Arc<ContexteYang>,
-        ) -> Option<ArbreDonnees> {
-            let commits = self
-                .magasin
-                .journal(&FiltreJournal {
-                    equipement: Some(id.clone()),
-                    depuis: None,
-                    limite: None,
-                })
-                .ok()?;
-            commits.iter().filter(|c| c.numero <= numero).find_map(|c| {
-                self.magasin
-                    .lire_version(id, c.numero, schema)
-                    .ok()
-                    .flatten()
-            })
-        }
-
         /// Écrit, dans la copie de `id`, le changement d'un autre client (nouvelle description).
         fn ecrire_concurrent(&self, id: &IdEquipement, description: &str) {
             let schema = self.schema_charge().expect("modèles chargés");
@@ -925,38 +904,24 @@ mode_defauts: explicit
         ) -> Result<Option<ArbreDonnees>, ErreurNord> {
             self.equipement(id)?;
             let schema = self.modeles(id).await?;
-            let commits = self
-                .magasin
-                .journal(&FiltreJournal {
-                    equipement: Some(id.clone()),
-                    depuis: None,
-                    limite: None,
-                })
-                .map_err(es)?;
-            let Some(commit) = commits.iter().find(|c| c.horodatage <= instant) else {
-                return Ok(None);
-            };
-            Ok(self.config_jusqu_a(id, commit.numero, &schema))
+            self.magasin
+                .lire_version_a(id, instant, &schema)
+                .map_err(es)
         }
 
         async fn journal_filtre(
             &self,
             filtre: &FiltreHistorique,
         ) -> Result<Vec<ResumeCommit>, ErreurNord> {
-            let tous = self
-                .magasin
-                .journal(&FiltreJournal {
+            self.magasin
+                .versions_entre(&FiltreTemps {
+                    depuis: filtre.depuis,
+                    jusqu_a: filtre.jusqu_a,
                     equipement: filtre.equipement.clone(),
-                    depuis: None,
-                    limite: None,
+                    auteur: filtre.auteur.clone(),
+                    ..FiltreTemps::default()
                 })
-                .map_err(es)?;
-            Ok(tous
-                .into_iter()
-                .filter(|c| filtre.depuis.is_none_or(|d| c.horodatage >= d))
-                .filter(|c| filtre.jusqu_a.is_none_or(|j| c.horodatage <= j))
-                .filter(|c| filtre.auteur.as_ref().is_none_or(|a| &c.auteur == a))
-                .collect())
+                .map_err(es)
         }
 
         async fn historique_du_chemin(
@@ -969,37 +934,34 @@ mode_defauts: explicit
                 });
             };
             let schema = self.modeles(equipement).await?;
-            let mut commits = self
+            let (normalise, _) = chemin
+                .resoudre(&schema)
+                .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+            let lignes = self
                 .magasin
-                .journal(&FiltreJournal {
-                    equipement: Some(equipement.clone()),
-                    depuis: None,
-                    limite: None,
-                })
+                .historique_chemin(
+                    equipement,
+                    &normalise,
+                    &FiltreTemps {
+                        depuis: filtre.depuis,
+                        jusqu_a: filtre.jusqu_a,
+                        auteur: filtre.auteur.clone(),
+                        ..FiltreTemps::default()
+                    },
+                    &schema,
+                )
                 .map_err(es)?;
-            commits.reverse();
-            let mut lignes = Vec::new();
-            // `None` : le nœud est absent ; `Some(v)` : présent, avec la valeur `v` (feuille).
-            let mut precedent: Option<Option<nos_data::valeur::Valeur>> = None;
-            for commit in commits {
-                let Some(arbre) = self.config_jusqu_a(equipement, commit.numero, &schema) else {
-                    continue;
-                };
-                let courant = arbre.obtenir(chemin).map(|v| v.valeur().cloned());
-                if precedent != courant {
-                    let nature = if precedent.is_none() {
-                        NatureChangement::Creation
-                    } else if courant.is_none() {
-                        NatureChangement::Suppression
-                    } else {
-                        NatureChangement::Modification
-                    };
-                    lignes.push(LigneChemin { commit, nature });
-                    precedent = courant;
-                }
-            }
-            lignes.reverse();
-            Ok(lignes)
+            Ok(lignes
+                .into_iter()
+                .map(|l| LigneChemin {
+                    commit: l.commit,
+                    nature: match l.nature {
+                        NatureChangementStore::Creation => NatureChangement::Creation,
+                        NatureChangementStore::Modification => NatureChangement::Modification,
+                        NatureChangementStore::Suppression => NatureChangement::Suppression,
+                    },
+                })
+                .collect())
         }
 
         async fn preparer_retour(
@@ -1007,45 +969,48 @@ mode_defauts: explicit
             cible: NumeroCommit,
             equipements: &[IdEquipement],
         ) -> Result<RetourPrepare, ErreurNord> {
-            let dernier = self.magasin.dernier_commit().map_err(es)?;
-            if cible.0 == 0 || dernier.is_none_or(|d| cible > d) {
-                return Err(ErreurNord::Usage {
-                    message: format!("version {cible} inconnue"),
-                });
+            for equipement in equipements {
+                self.equipement(equipement)?;
             }
-            let inventaire = Inventaire::sur(&self.magasin).lister().map_err(ee)?;
-            let mut voulus: Vec<IdEquipement> = if equipements.is_empty() {
-                inventaire.iter().map(|e| e.id.clone()).collect()
+            let portee = if equipements.is_empty() {
+                PorteeRetour::Tout
             } else {
-                equipements.to_vec()
+                PorteeRetour::Equipements(equipements.to_vec())
             };
-            voulus.sort();
-            let mut blocs = Vec::new();
-            let mut ignores = Vec::new();
-            for equipement in voulus {
-                self.equipement(&equipement)?;
-                let schema = self.modeles(&equipement).await?;
-                let base = self
-                    .magasin
-                    .lire_config(&equipement, &schema)
-                    .map_err(es)?
-                    .map(|c| c.version);
-                match (self.config_jusqu_a(&equipement, cible, &schema), base) {
-                    (Some(arbre), Some(base)) => blocs.push(nos_txn::transaction::CibleRetour {
-                        equipement,
-                        cible: arbre,
-                        base,
-                    }),
-                    _ => ignores.push((
-                        equipement,
-                        format!("pas de configuration à la version {cible}"),
-                    )),
+            // Tous les équipements du banc partagent un seul schéma.
+            let schema = self.schema_charge().ok_or_else(|| ErreurNord::Usage {
+                message: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+            })?;
+            let preparation = match self.magasin.preparer_retour(cible, &portee, &schema) {
+                Ok(p) => p,
+                Err(ErreurStockage::CommitInconnu { .. }) => {
+                    return Err(ErreurNord::Usage {
+                        message: format!("version {cible} inconnue"),
+                    });
                 }
-            }
+                Err(e) => return Err(es(e)),
+            };
             Ok(RetourPrepare {
                 cible,
-                blocs,
-                ignores,
+                blocs: preparation
+                    .equipements
+                    .into_iter()
+                    .map(|e| CibleRetourTxn {
+                        equipement: e.equipement,
+                        cible: e.cible,
+                        base: e.version_actuelle,
+                    })
+                    .collect(),
+                ignores: preparation
+                    .ignores
+                    .into_iter()
+                    .map(|i| {
+                        (
+                            i.equipement,
+                            format!("pas de configuration à la version {cible}"),
+                        )
+                    })
+                    .collect(),
             })
         }
     }
@@ -2723,6 +2688,133 @@ mode_defauts: explicit
         let deux = banc.lancer(&["transaction", "reprendre"]).await;
         assert_eq!(deux.code, CodeSortie::Succes, "{}", deux.err);
         assert_eq!(deux.out, "aucune transaction à reprendre\n");
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[tokio::test]
+    async fn j2_transaction_persist_et_persist_id() {
+        let banc = Banc::pret().await;
+        let avant = banc.dernier();
+        let s = banc
+            .lancer_v(cmd(
+                &["transaction", "appliquer"],
+                blocs(&[("r1", "nouvelle-r1"), ("r2", "nouvelle-r2")]),
+                &["--confirme", "90", "--persist", "mon-jeton.1"],
+            ))
+            .await;
+        assert_eq!(s.code, CodeSortie::Succes, "{}", s.err);
+        let ident = id_de_sortie(&s.out);
+        let ligne = format!(
+            "transaction {ident} : en attente de confirmation jusqu'à 2023-11-14T22:14:50Z (jeton mon-jeton.1 ; 2 équipement(s))"
+        );
+        assert!(
+            s.out.lines().any(|l| l == ligne),
+            "ligne attendue « {ligne} » : {}",
+            s.out
+        );
+        // Un mauvais jeton est refusé (code 2), ne change rien et laisse l'attente valable.
+        let mauvais = banc
+            .lancer(&[
+                "transaction",
+                "confirmer",
+                &ident,
+                "--persist-id",
+                "autre-jeton",
+            ])
+            .await;
+        assert_eq!(mauvais.code, CodeSortie::Usage, "sortie : {}", mauvais.out);
+        assert!(
+            mauvais.err.starts_with("erreur : "),
+            "erreur : {}",
+            mauvais.err
+        );
+        assert!(
+            !mauvais.err.contains("autre-jeton"),
+            "la valeur du jeton est recopiée : {}",
+            mauvais.err
+        );
+        assert!(
+            banc.commits_succes_apres(avant).is_empty(),
+            "aucun commit de config"
+        );
+        let etat = banc.lancer(&["transaction", "etat", &ident]).await;
+        assert_eq!(etat.code, CodeSortie::Succes, "{}", etat.err);
+        assert_eq!(
+            etat.out,
+            format!(
+                "{ident}  en attente  jusqu'à {}  r1,r2
+",
+                iso(90)
+            )
+        );
+        // Le bon jeton confirme.
+        let bon = banc
+            .lancer(&[
+                "transaction",
+                "confirmer",
+                &ident,
+                "--persist-id",
+                "mon-jeton.1",
+            ])
+            .await;
+        assert_eq!(bon.code, CodeSortie::Succes, "{}", bon.err);
+        assert!(
+            bon.out
+                .starts_with(&format!("transaction {ident} : confirmée (version ")),
+            "sortie : {}",
+            bon.out
+        );
+        assert_eq!(banc.commits_succes_apres(avant).len(), 1);
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[tokio::test]
+    async fn j2_transaction_reprendre_ecraser() {
+        let banc = Banc::pret().await;
+        // Transaction ouverte (arrêt brutal simulé) sur `r1`, dont la cible ne correspond à rien ;
+        // puis un changement manuel sur l'équipement.
+        banc.moteur.marquer_debut_j2(&id("r1"), 0x67a1_c2e1);
+        banc.sim("r1")
+            .remplacer_config(Datastore::Running, config_sim("manuelle"));
+        banc.sim("r1")
+            .remplacer_config(Datastore::Candidate, config_sim("manuelle"));
+        let s = banc.lancer(&["transaction", "reprendre"]).await;
+        assert_eq!(
+            s.code,
+            CodeSortie::EffetInconnu,
+            "sortie : {} {}",
+            s.out,
+            s.err
+        );
+        assert!(s.err.contains("r1"), "équipement non nommé : {}", s.err);
+        assert!(
+            s.err.contains("changement manuel"),
+            "changement manuel non signalé : {}",
+            s.err
+        );
+        // Rien n'est écrasé : l'équipement garde son changement, la transaction reste ouverte.
+        assert!(banc.running("r1").contains("manuelle"));
+        let ouvertes =
+            transactions_multiples_inachevees(&banc.moteur.magasin).expect("lecture des marqueurs");
+        assert!(!ouvertes.is_empty(), "la transaction doit rester ouverte");
+        // Avec `--ecraser` : retour à la copie, transaction close.
+        let e = banc
+            .lancer(&["transaction", "reprendre", "--ecraser"])
+            .await;
+        assert_eq!(e.code, CodeSortie::Succes, "sortie : {} {}", e.out, e.err);
+        assert!(
+            e.out.contains("transaction 0000000067a1c2e1 : reprise"),
+            "sortie : {}",
+            e.out
+        );
+        assert!(banc.running("r1").contains("ancienne-r1"));
+        assert!(!banc.running("r1").contains("manuelle"));
+        let encore =
+            transactions_multiples_inachevees(&banc.moteur.magasin).expect("lecture des marqueurs");
+        assert!(
+            encore.is_empty(),
+            "la transaction doit être close : {encore:?}"
+        );
     }
 
     // ------------------------------------------------------------------ tests : inventaire
