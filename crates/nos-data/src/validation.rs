@@ -29,6 +29,7 @@ use nos_yang::schema::{GenreNoeud, NoeudSchema};
 
 use crate::arbre::{ArbreDonnees, VueNoeud};
 use crate::chemin::{CheminDonnees, Etape, Predicat};
+use crate::defauts::{cas_a_noeud_present, est_sous_condition_when};
 use crate::erreurs::{ErreurDonnees, ErreurValidation, GenreValidation, RapportValidation};
 
 /// Quelle part des données est validée.
@@ -63,18 +64,6 @@ pub struct OptionsValidation {
     pub portee: Portee,
 }
 
-/// Vérifie récursivement si un nœud de schéma ou un de ses ancêtres porte une condition `when`.
-fn est_sous_condition_when(noeud: NoeudSchema<'_>) -> bool {
-    let mut courant = Some(noeud);
-    while let Some(n) = courant {
-        if n.a_condition_when() {
-            return true;
-        }
-        courant = n.parent();
-    }
-    false
-}
-
 /// Vérifie les nœuds `config false` dans l'arbre pour la portée `Config`.
 ///
 /// Conforme à la règle : une erreur par nœud `config false` le plus haut, ses descendants ne sont
@@ -94,79 +83,6 @@ fn valider_non_config(vue: VueNoeud<'_>, erreurs: &mut Vec<ErreurValidation>) {
     for enfant in vue.enfants() {
         valider_non_config(enfant, erreurs);
     }
-}
-
-/// Vérifie si un enfant de données donné existe dans l'arbre sous un chemin de référence parent.
-fn enfant_de_donnees_existe_sous(
-    arbre: &ArbreDonnees,
-    parent_contexte: &CheminDonnees,
-    enfant_schema: NoeudSchema<'_>,
-) -> bool {
-    // Collecter les étapes de conteneurs sans présence entre le parent et l'enfant
-    let mut etapes_intermediaires = Vec::new();
-    let mut courant = enfant_schema.parent_donnees();
-    let id_cible_ancetre = if parent_contexte.est_racine() {
-        None
-    } else {
-        arbre.obtenir(parent_contexte).map(|v| v.schema().id())
-    };
-
-    while let Some(anc) = courant {
-        if id_cible_ancetre == Some(anc.id()) {
-            break;
-        }
-        if matches!(anc.genre(), GenreNoeud::Conteneur { presence: false }) {
-            etapes_intermediaires.push(Etape::simple(Some(anc.module()), anc.nom()));
-        }
-        courant = anc.parent_donnees();
-    }
-    etapes_intermediaires.reverse();
-
-    let mut chemin_parent_direct = parent_contexte.clone();
-    for etape in etapes_intermediaires {
-        chemin_parent_direct = chemin_parent_direct.joindre(etape);
-    }
-
-    match enfant_schema.genre() {
-        GenreNoeud::Feuille | GenreNoeud::Conteneur { .. } => {
-            let chemin_complet = chemin_parent_direct.joindre(Etape::simple(
-                Some(enfant_schema.module()),
-                enfant_schema.nom(),
-            ));
-            arbre.obtenir(&chemin_complet).is_some()
-        }
-        GenreNoeud::Liste | GenreNoeud::ListeFeuilles => {
-            let vues_enfants = if chemin_parent_direct.est_racine() {
-                arbre.racines()
-            } else {
-                match arbre.obtenir(&chemin_parent_direct) {
-                    Some(v) => v.enfants(),
-                    None => Vec::new(),
-                }
-            };
-            vues_enfants
-                .into_iter()
-                .any(|v| v.schema().id() == enfant_schema.id())
-        }
-        _ => false,
-    }
-}
-
-/// Vérifie si un cas d'un choix a au moins un nœud de données présent dans l'arbre sous un parent.
-fn cas_a_noeud_present(
-    arbre: &ArbreDonnees,
-    cas: NoeudSchema<'_>,
-    parent_contexte: &CheminDonnees,
-) -> bool {
-    if !parent_contexte.est_racine() && arbre.obtenir(parent_contexte).is_none() {
-        return false;
-    }
-    for enfant in cas.enfants_donnees() {
-        if enfant_de_donnees_existe_sous(arbre, parent_contexte, enfant) {
-            return true;
-        }
-    }
-    false
 }
 
 /// Vérifie les feuilles et choix obligatoires sous un domaine d'ancêtre de référence.
@@ -658,10 +574,9 @@ pub fn revalider_dans(
             | GenreNoeud::Conteneur { presence: true }
             | GenreNoeud::Liste => {
                 if let Err(e) = nouveau.creer(&chemin) {
-                    let val_txt = if vue.schema().genre() == GenreNoeud::ListeFeuilles {
-                        vue.valeur().map(|v| v.canonique())
-                    } else {
-                        None
+                    let val_txt = match vue.schema().genre() {
+                        GenreNoeud::ListeFeuilles => vue.valeur().map(|v| v.canonique()),
+                        _ => None,
                     };
                     erreurs_reconstruction.push(erreur_donnees_vers_erreur_validation(
                         e,
@@ -669,9 +584,6 @@ pub fn revalider_dans(
                         val_txt.as_deref(),
                     ));
                 }
-            }
-            GenreNoeud::Conteneur { presence: false } => {
-                // Créé automatiquement par ses descendants
             }
             _ => {}
         }
@@ -857,5 +769,185 @@ mod tests {
         };
         let ev5 = erreur_donnees_vers_erreur_validation(e5, &ch, None);
         assert!(matches!(ev5.genre, GenreValidation::ValeurInvalide { .. }));
+    }
+
+    #[test]
+    fn test_revalider_portee_tout_verifie_obligatoire_non_config() {
+        // exigence: WP115-MUTANT-PORTÉE-TOUT
+        const YANG: &str = r#"
+        module test-etat-obligatoire {
+          yang-version 1.1; namespace "urn:nos:test:etat:obl"; prefix teo;
+          container etat { config false; leaf requis { type string; mandatory true; } }
+        }
+        "#;
+        let b = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(YANG, FormatSource::Yang)
+            .expect("module état");
+        let ctx = Arc::new(b.compiler().expect("compilation état"));
+        let arbre = ArbreDonnees::nouveau(ctx);
+        let resultat = valider(
+            &arbre,
+            &OptionsValidation {
+                portee: Portee::Tout,
+            },
+        );
+        assert!(resultat.is_err());
+        assert!(resultat.err().is_some_and(|r| r.erreurs.iter().any(|e| matches!(e.genre, GenreValidation::ObligatoireManquant { ref nom } if nom == "requis"))));
+    }
+
+    #[test]
+    fn test_schema_cible_respecte_nom_et_module_du_racine() {
+        // exigence: WP115-MUTANT-RESOLUTION-RACINE
+        const YANG: &str = r#"
+        module test-cible { yang-version 1.1; namespace "urn:nos:test:cible"; prefix tc;
+          container racine { leaf valeur { type string; } }
+        }
+        "#;
+        let b = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(YANG, FormatSource::Yang)
+            .expect("module cible");
+        let cible = b.compiler().expect("compilation cible");
+        let chemin =
+            CheminDonnees::depuis_etapes(vec![Etape::simple(Some("autre-module"), "racine")]);
+        assert!(matches!(
+            trouver_noeud_dans_schema(&cible, &chemin),
+            Err(GenreValidation::NoeudInconnu)
+        ));
+    }
+
+    #[test]
+    fn test_revalider_ne_signale_pas_les_descendants_d_un_ancetre_invalide() {
+        // exigence: WP115-MUTANT-REVALIDATION-ANCETRE
+        const SOURCE: &str = r#"
+        module test-ancetre { yang-version 1.1; namespace "urn:nos:test:ancetre"; prefix ta;
+          container racine {
+            container retire { leaf detail { type string; } }
+            container etat { leaf compte { type string; } }
+          }
+        }
+        "#;
+        const CIBLE: &str = r#"
+        module test-ancetre { yang-version 1.1; namespace "urn:nos:test:ancetre"; prefix ta;
+          revision 2026-11-01;
+          container racine { container etat { config false; leaf compte { type string; } } }
+        }
+        "#;
+        let b_source = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(SOURCE, FormatSource::Yang)
+            .expect("module source");
+        let source = Arc::new(b_source.compiler().expect("compilation source"));
+        let b_cible = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(CIBLE, FormatSource::Yang)
+            .expect("module cible");
+        let cible = Arc::new(b_cible.compiler().expect("compilation cible"));
+        let mut arbre = ArbreDonnees::nouveau(source);
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser("/test-ancetre:racine/retire/detail").unwrap(),
+                "x",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser("/test-ancetre:racine/etat/compte").unwrap(),
+                "1",
+            )
+            .unwrap();
+        let rapport = match revalider_dans(&arbre, &cible) {
+            Err(r) => r,
+            Ok(_) => panic!("la revalidation doit échouer"),
+        };
+        assert_eq!(rapport.erreurs.len(), 2);
+        assert!(
+            rapport.erreurs.iter().any(
+                |e| e.chemin == CheminDonnees::analyser("/test-ancetre:racine/retire").unwrap()
+            )
+        );
+        assert!(
+            rapport
+                .erreurs
+                .iter()
+                .any(|e| e.chemin == CheminDonnees::analyser("/test-ancetre:racine/etat").unwrap())
+        );
+    }
+
+    #[test]
+    fn test_revalider_reconstruit_listes_conteneurs_presence_et_sans_presence() {
+        // exigence: WP115-MUTANT-RECONSTRUCTION-GENRES
+        const SOURCE: &str = r#"
+        module test-reconstr { yang-version 1.1; namespace "urn:nos:test:reconstr"; prefix tr;
+          container racine {
+            container simple { leaf valeur { type string; } }
+            container actif { presence "actif"; leaf valeur { type string; } }
+            list item { key id; leaf id { type string; } leaf valeur { type string; } }
+            leaf-list noms { type string; }
+          }
+        }
+        "#;
+        const CIBLE: &str = r#"
+        module test-reconstr { yang-version 1.1; namespace "urn:nos:test:reconstr"; prefix tr;
+          revision 2026-11-01;
+          container racine {
+            container simple { leaf valeur { type string; } }
+            container actif { presence "actif"; leaf valeur { type string; } }
+            list item { key id; leaf id { type string; } leaf valeur { type string; } }
+            leaf-list noms { type string; }
+            leaf added { type string; }
+          }
+        }
+        "#;
+        let b_source = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(SOURCE, FormatSource::Yang)
+            .expect("source");
+        let source = Arc::new(b_source.compiler().expect("compilation source"));
+        let b_cible = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(CIBLE, FormatSource::Yang)
+            .expect("cible");
+        let cible = Arc::new(b_cible.compiler().expect("compilation cible"));
+        let mut arbre = ArbreDonnees::nouveau(source);
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser("/test-reconstr:racine/simple/valeur").unwrap(),
+                "s",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser("/test-reconstr:racine/actif/valeur").unwrap(),
+                "p",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser("/test-reconstr:racine/item[id='1']/valeur").unwrap(),
+                "v",
+            )
+            .unwrap();
+        arbre
+            .creer(&CheminDonnees::analyser("/test-reconstr:racine/noms[.='a']").unwrap())
+            .unwrap();
+        let reconstruit = revalider_dans(&arbre, &cible).expect("reconstruction compatible");
+        assert!(
+            reconstruit
+                .obtenir(&CheminDonnees::analyser("/test-reconstr:racine/simple/valeur").unwrap())
+                .is_some()
+        );
+        assert!(
+            reconstruit
+                .obtenir(&CheminDonnees::analyser("/test-reconstr:racine/actif/valeur").unwrap())
+                .is_some()
+        );
+        assert!(
+            reconstruit
+                .obtenir(
+                    &CheminDonnees::analyser("/test-reconstr:racine/item[id='1']/valeur").unwrap()
+                )
+                .is_some()
+        );
+        assert!(
+            reconstruit
+                .obtenir(&CheminDonnees::analyser("/test-reconstr:racine/noms[.='a']").unwrap())
+                .is_some()
+        );
     }
 }
