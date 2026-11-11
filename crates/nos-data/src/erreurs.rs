@@ -41,6 +41,21 @@
 //! `data-missing` avec `missing-choice` (RFC 7950 §15.6) ; `NoeudNonConfig` `bad-element` ;
 //! `NoeudInconnu` `unknown-element` ; `ValeurInvalide` `invalid-value` ; `CleManquante`
 //! `missing-element`.
+//!
+//! Ajouts de J2 (WP201, corps à écrire par WP211) pour [`GenreValidation`] :
+//!
+//! | Genre | `error-tag` | `error-app-tag` par défaut | RFC 7950 |
+//! |---|---|---|---|
+//! | `MustViolation` | `operation-failed` | `must-violation` (ou celui du modèle, voir `etiquette_application_finale`) | §15.4 |
+//! | `WhenFaux` | `operation-failed` | — | §7.21.5 (aucune erreur normalisée) |
+//! | `InstanceRequise` | `data-missing` | `instance-required` | §15.5 |
+//! | `ValeurNonUnique` | `operation-failed` | `data-not-unique` | §15.1 |
+//! | `TropPeuDElements` | `operation-failed` | `too-few-elements` | §15.3 |
+//! | `TropDElements` | `operation-failed` | `too-many-elements` | §15.2 |
+//! | `ExpressionInvalide` | `operation-failed` | — | §6.4 |
+//!
+//! [`ErreurXPath`] (erreur de l'évaluateur de [`crate::xpath`]) n'a pas d'étiquette NETCONF : elle ne
+//! sort jamais telle quelle vers un client, la validation la convertit en `ExpressionInvalide`.
 
 use std::fmt;
 
@@ -92,6 +107,63 @@ pub enum GenreValidation {
         /// Nom de la clé manquante.
         nom: String,
     },
+    /// Un `must` du modèle est faux (RFC 7950 §7.5.3, §15.4). `chemin` de l'erreur : le nœud qui
+    /// porte le `must`. Le `message` de l'[`ErreurValidation`] est l'`error-message` du modèle
+    /// s'il existe, sinon un message par défaut.
+    MustViolation {
+        /// Texte de l'expression du `must`, tel qu'écrit dans le modèle.
+        expression: String,
+        /// `error-message` du modèle, s'il existe.
+        message_modele: Option<String>,
+        /// `error-app-tag` du modèle, s'il existe (il remplace `must-violation`).
+        etiquette_app_modele: Option<String>,
+    },
+    /// Un nœud est présent alors que son `when` est faux (RFC 7950 §7.21.5, §8.1). `chemin` de
+    /// l'erreur : le nœud présent.
+    WhenFaux {
+        /// Texte de l'expression du `when`.
+        expression: String,
+    },
+    /// Un `leafref` (ou un `instance-identifier`) avec `require-instance true` désigne une
+    /// instance absente (RFC 7950 §9.9, §15.5). `chemin` de l'erreur : la feuille.
+    InstanceRequise {
+        /// Valeur de la feuille, en forme canonique.
+        valeur: String,
+    },
+    /// Deux entrées de liste ont les mêmes valeurs pour une clause `unique` (RFC 7950 §7.8.3,
+    /// §15.1). `chemin` de l'erreur : l'entrée la plus tardive en ordre du document.
+    ValeurNonUnique {
+        /// Chemin de la première entrée du groupe, en ordre du document.
+        autre_entree: CheminDonnees,
+    },
+    /// Une liste ou liste de feuilles a moins d'entrées que `min-elements` (RFC 7950 §7.7.5,
+    /// §15.3). `chemin` de l'erreur : celui du nœud sous lequel la liste devrait se trouver.
+    TropPeuDElements {
+        /// Nom de la liste ou liste de feuilles.
+        nom: String,
+        /// Valeur de `min-elements`.
+        minimum: u32,
+        /// Nombre d'entrées trouvées.
+        trouve: u32,
+    },
+    /// Une liste ou liste de feuilles a plus d'entrées que `max-elements` (RFC 7950 §7.7.6, §15.2).
+    /// `chemin` de l'erreur : celui du nœud sous lequel la liste se trouve.
+    TropDElements {
+        /// Nom de la liste ou liste de feuilles.
+        nom: String,
+        /// Valeur de `max-elements`.
+        maximum: u32,
+        /// Nombre d'entrées trouvées.
+        trouve: u32,
+    },
+    /// Une expression XPath du modèle (`must`, `when`, `path`) est invalide ou ne peut pas être
+    /// évaluée : erreur du modèle, pas des données (`ErreurXPath` convertie en texte, ou
+    /// dépendance circulaire entre `when`, RFC 7950 §7.21.5). `chemin` de l'erreur : le nœud
+    /// concerné.
+    ExpressionInvalide {
+        /// Cause, jamais vide.
+        raison: String,
+    },
 }
 
 impl GenreValidation {
@@ -112,6 +184,13 @@ impl GenreValidation {
             GenreValidation::NoeudNonConfig => "bad-element",
             GenreValidation::NoeudInconnu => "unknown-element",
             GenreValidation::ValeurInvalide { .. } => "invalid-value",
+            GenreValidation::MustViolation { .. }
+            | GenreValidation::WhenFaux { .. }
+            | GenreValidation::InstanceRequise { .. }
+            | GenreValidation::ValeurNonUnique { .. }
+            | GenreValidation::TropPeuDElements { .. }
+            | GenreValidation::TropDElements { .. }
+            | GenreValidation::ExpressionInvalide { .. } => unimplemented!("WP211"),
         }
     }
 
@@ -125,8 +204,31 @@ impl GenreValidation {
     pub fn etiquette_application(&self) -> Option<&'static str> {
         match self {
             GenreValidation::ChoixObligatoireManquant { .. } => Some("missing-choice"),
+            GenreValidation::MustViolation { .. }
+            | GenreValidation::InstanceRequise { .. }
+            | GenreValidation::ValeurNonUnique { .. }
+            | GenreValidation::TropPeuDElements { .. }
+            | GenreValidation::TropDElements { .. } => unimplemented!("WP211"),
             _ => None,
         }
+    }
+
+    /// `error-app-tag` final : celui du modèle pour un `must` qui en a un (`etiquette_app_modele`),
+    /// sinon celui de [`GenreValidation::etiquette_application`]. Existe parce que ce dernier rend
+    /// un `&'static str` (signature de J1, inchangée) et ne peut pas porter un texte du modèle.
+    ///
+    /// ```no_run
+    /// use nos_data::erreurs::GenreValidation;
+    ///
+    /// let g = GenreValidation::MustViolation {
+    ///     expression: "../mtu > 0".to_owned(),
+    ///     message_modele: None,
+    ///     etiquette_app_modele: Some("mtu-trop-petit".to_owned()),
+    /// };
+    /// assert_eq!(g.etiquette_application_finale(), Some("mtu-trop-petit"));
+    /// ```
+    pub fn etiquette_application_finale(&self) -> Option<&str> {
+        unimplemented!("WP211")
     }
 }
 
@@ -253,6 +355,83 @@ impl fmt::Display for RapportValidation {
 }
 
 impl std::error::Error for RapportValidation {}
+
+/// Limite de [`crate::xpath::LimitesXPath`] qui a été dépassée.
+///
+/// ```
+/// use nos_data::erreurs::LimiteXPath;
+///
+/// assert_ne!(LimiteXPath::Profondeur, LimiteXPath::Etapes);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum LimiteXPath {
+    /// `profondeur`.
+    Profondeur,
+    /// `etapes`.
+    Etapes,
+    /// `taille_ensemble`.
+    TailleEnsemble,
+    /// `longueur_texte`.
+    LongueurTexte,
+}
+
+/// Erreur de l'analyse ou de l'évaluation d'une expression XPath (voir [`crate::xpath`], qui donne
+/// le tableau « fonction → erreurs »).
+///
+/// ```
+/// use nos_data::erreurs::ErreurXPath;
+///
+/// let e = ErreurXPath::PrefixeInconnu { prefixe: "x".to_owned() };
+/// assert_eq!(e.to_string(), "préfixe XPath inconnu : « x »");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ErreurXPath {
+    /// L'expression est mal formée.
+    #[error("expression XPath mal formée à l'octet {position} : {raison}")]
+    Syntaxe {
+        /// Décalage en octets UTF-8 du premier caractère fautif (longueur du texte si
+        /// l'expression se termine trop tôt).
+        position: usize,
+        /// Explication, jamais vide.
+        raison: String,
+    },
+    /// Un préfixe n'est pas dans la table (RFC 7950 §6.4) ou son module n'est pas dans le schéma.
+    #[error("préfixe XPath inconnu : « {prefixe} »")]
+    PrefixeInconnu {
+        /// Le préfixe fautif.
+        prefixe: String,
+    },
+    /// Appel d'une fonction qui n'existe pas (ni de base, ni de RFC 7950 §10, ni ajoutée).
+    #[error("fonction XPath inconnue : « {nom} »")]
+    FonctionInconnue {
+        /// Nom de la fonction.
+        nom: String,
+    },
+    /// Une variable `$nom` n'est pas définie.
+    #[error("variable XPath absente : « ${nom} »")]
+    VariableAbsente {
+        /// Nom de la variable, sans le `$`.
+        nom: String,
+    },
+    /// Mauvais type ou mauvais nombre d'arguments, ou ensemble de nœuds attendu.
+    #[error("erreur de type XPath : {raison}")]
+    Type {
+        /// Explication, jamais vide.
+        raison: String,
+    },
+    /// Une limite de [`crate::xpath::LimitesXPath`] est dépassée.
+    #[error("limite XPath dépassée : {limite:?}")]
+    LimiteDepassee {
+        /// La limite dépassée.
+        limite: LimiteXPath,
+    },
+    /// Le nœud de contexte (ou un nœud d'un ensemble) n'est pas dans l'arbre.
+    #[error("nœud XPath absent de l'arbre : {chemin}")]
+    NoeudInconnu {
+        /// Chemin du nœud.
+        chemin: CheminDonnees,
+    },
+}
 
 /// Erreur d'une opération de `nos-data`.
 ///
