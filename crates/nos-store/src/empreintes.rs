@@ -304,12 +304,13 @@ pub fn branches_differentes(
             })?
     };
     let changements = nos_data::diff::diff(a, b).map_err(ErreurStockage::Donnees)?;
-    let mut resultats: std::collections::BTreeSet<CheminDonnees> = changements
-        .chemins_touches()
-        .into_iter()
+    let chemins_touches = changements.chemins_touches();
+    let mut resultats: std::collections::BTreeSet<CheminDonnees> = chemins_touches
+        .iter()
         .filter(|c| c.etapes().starts_with(sous_normalise.etapes()))
+        .cloned()
         .collect();
-    let parent_touche = changements.chemins_touches().iter().any(|c| {
+    let parent_touche = chemins_touches.iter().any(|c| {
         sous_normalise.etapes().starts_with(c.etapes())
             && c.profondeur() < sous_normalise.profondeur()
     });

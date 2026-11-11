@@ -1003,6 +1003,7 @@ impl Instantane<'_> {
         let filtre = FiltreTemps {
             equipement: Some(equipement.clone()),
             jusqu_a: Some(instant),
+            limite: Some(1),
             ..FiltreTemps::default()
         };
         Ok(self.versions_entre(&filtre)?.first().map(|r| r.numero))
@@ -1064,74 +1065,122 @@ impl Instantane<'_> {
         if filtre.limite == Some(0) {
             return Ok(Vec::new());
         }
-        let filtre_commits = FiltreTemps {
-            equipement: Some(equipement.clone()),
-            limite: None,
-            ..filtre.clone()
-        };
-        let candidats = self.versions_entre(&filtre_commits)?;
+        // Les détails sont relus un par un : la page borne la mémoire, même si l'historique est
+        // long ou si peu de commits touchent le chemin demandé.
+        const TAILLE_PAGE: usize = 64;
         let mut resultat = Vec::new();
-        for resume in candidats {
-            let Some(detail) = self.detail_commit(resume.numero, schemas)? else {
-                continue;
+        let mut avant = filtre.avant;
+        loop {
+            let filtre_page = FiltreTemps {
+                equipement: Some(equipement.clone()),
+                avant,
+                limite: Some(TAILLE_PAGE),
+                ..filtre.clone()
             };
-            let mut schema_config = None;
-            let mut retire = false;
-            for changement in &detail.changements {
-                match changement {
-                    ChangementEnregistre::Config { difference, .. } => {
-                        schema_config = Some(Arc::clone(difference.schema()))
-                    }
-                    ChangementEnregistre::Fiche { fiche: None, .. } => retire = true,
-                    _ => {}
-                }
-            }
-            let Some(schema) = schema_config else {
-                continue;
+            let candidats = self.versions_entre(&filtre_page)?;
+            let Some(dernier_numero_page) = candidats.last().map(|r| r.numero) else {
+                break;
             };
-            if !chemin.est_racine() && chemin.resoudre(&schema).is_err() {
-                return Err(ErreurStockage::CheminInvalide {
-                    chemin: chemin.clone(),
-                    raison: format!(
-                        "le chemin ne se résout pas dans le schéma {}",
-                        schema.empreinte()
-                    ),
-                });
-            }
-            let avant = if resume.numero.0 <= 1 {
-                Some(ArbreDonnees::nouveau(Arc::clone(&schema)))
-            } else if let Some(empreinte) =
-                self.empreinte_schema_version(equipement, NumeroCommit(resume.numero.0 - 1))?
-            {
-                let schema_avant = schemas
-                    .schema(empreinte)
-                    .ok_or(ErreurStockage::SchemaAbsent { empreinte })?;
-                self.lire_version(equipement, NumeroCommit(resume.numero.0 - 1), &schema_avant)?
-            } else {
-                None
-            };
-            let apres = if retire {
-                None
-            } else {
-                self.lire_version(equipement, resume.numero, &schema)?
-            };
-            let avant = avant.unwrap_or_else(|| ArbreDonnees::nouveau(Arc::clone(&schema)));
-            let apres = apres.unwrap_or_else(|| ArbreDonnees::nouveau(Arc::clone(&schema)));
-            let e_avant = crate::empreintes::empreinte_arbre(&avant, chemin);
-            let e_apres = crate::empreintes::empreinte_arbre(&apres, chemin);
-            if e_avant != e_apres {
-                let nature = match (e_avant, e_apres) {
-                    (None, Some(_)) => NatureChangement::Creation,
-                    (Some(_), None) => NatureChangement::Suppression,
-                    _ => NatureChangement::Modification,
+            for resume in candidats {
+                let Some(detail) = self.detail_commit(resume.numero, schemas)? else {
+                    continue;
                 };
-                resultat.push(ChangementChemin {
-                    commit: detail.resume,
-                    nature,
-                });
-                if filtre.limite.is_some_and(|lim| resultat.len() >= lim) {
-                    break;
+                let mut schema_config = None;
+                let mut retire = false;
+                let mut chemin_touche = false;
+                for changement in &detail.changements {
+                    match changement {
+                        ChangementEnregistre::Config {
+                            difference,
+                            equipement: equipement_changement,
+                            ..
+                        } if equipement_changement == equipement => {
+                            let chemins = difference.chemins_touches();
+                            chemin_touche |= chemin.est_racine()
+                                || chemins.iter().any(|touche| {
+                                    touche.etapes().starts_with(chemin.etapes())
+                                        || chemin.etapes().starts_with(touche.etapes())
+                                });
+                            schema_config = Some(Arc::clone(difference.schema()));
+                        }
+                        ChangementEnregistre::Fiche {
+                            equipement: equipement_changement,
+                            fiche: None,
+                        } if equipement_changement == equipement => retire = true,
+                        _ => {}
+                    }
                 }
+                // Une modification d'un chemin frère n'a pas besoin de relire les deux versions.
+                if schema_config.is_some() && !chemin_touche {
+                    continue;
+                }
+
+                let schema = if let Some(schema) = schema_config {
+                    schema
+                } else if retire && resume.numero.0 > 1 {
+                    let Some(empreinte) = self
+                        .empreinte_schema_version(equipement, NumeroCommit(resume.numero.0 - 1))?
+                    else {
+                        continue;
+                    };
+                    schemas
+                        .schema(empreinte)
+                        .ok_or(ErreurStockage::SchemaAbsent { empreinte })?
+                } else {
+                    continue;
+                };
+                if !chemin.est_racine() && chemin.resoudre(&schema).is_err() {
+                    return Err(ErreurStockage::CheminInvalide {
+                        chemin: chemin.clone(),
+                        raison: format!(
+                            "le chemin ne se résout pas dans le schéma {}",
+                            schema.empreinte()
+                        ),
+                    });
+                }
+                let avant_arbre = if resume.numero.0 <= 1 {
+                    Some(ArbreDonnees::nouveau(Arc::clone(&schema)))
+                } else if let Some(empreinte) =
+                    self.empreinte_schema_version(equipement, NumeroCommit(resume.numero.0 - 1))?
+                {
+                    let schema_avant = schemas
+                        .schema(empreinte)
+                        .ok_or(ErreurStockage::SchemaAbsent { empreinte })?;
+                    self.lire_version(equipement, NumeroCommit(resume.numero.0 - 1), &schema_avant)?
+                } else {
+                    None
+                };
+                let apres_arbre = if retire {
+                    None
+                } else {
+                    self.lire_version(equipement, resume.numero, &schema)?
+                };
+                let avant_arbre =
+                    avant_arbre.unwrap_or_else(|| ArbreDonnees::nouveau(Arc::clone(&schema)));
+                let apres_arbre =
+                    apres_arbre.unwrap_or_else(|| ArbreDonnees::nouveau(Arc::clone(&schema)));
+                let e_avant = crate::empreintes::empreinte_arbre(&avant_arbre, chemin);
+                let e_apres = crate::empreintes::empreinte_arbre(&apres_arbre, chemin);
+                if e_avant != e_apres {
+                    let nature = match (e_avant, e_apres) {
+                        (None, Some(_)) => NatureChangement::Creation,
+                        (Some(_), None) => NatureChangement::Suppression,
+                        _ => NatureChangement::Modification,
+                    };
+                    resultat.push(ChangementChemin {
+                        commit: detail.resume,
+                        nature,
+                    });
+                    if filtre.limite.is_some_and(|lim| resultat.len() >= lim) {
+                        return Ok(resultat);
+                    }
+                }
+            }
+            // `avant` est une borne exclusive : utiliser le numéro terminal garantit qu'il ne
+            // sera pas relu, et garde le numéro immédiatement précédent dans la page suivante.
+            avant = Some(dernier_numero_page);
+            if dernier_numero_page.0 <= 1 {
+                break;
             }
         }
         Ok(resultat)
