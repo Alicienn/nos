@@ -4,10 +4,8 @@
 //! de libyang à l'exécution. Il sert à la validation complète (`must`, `when`, `leafref`, voir
 //! [`crate::validation`]) et, en J3, aux templates de services.
 //!
-//! L’évaluateur suit le contrat de WP201 ; les constructeurs et accesseurs de [`Prefixes`]
-//! et [`LimitesXPath`] sont également définis ici.
-//! (`Default`), [`Expression::texte`], [`Expression::prefixes`], [`ContexteXPath::nouveau`] et les
-//! méthodes `avec_*` et d'accès de [`ContexteXPath`] (masques compris).
+//! L’évaluateur suit le contrat de WP201. Les constructeurs et accesseurs de [`Prefixes`],
+//! [`LimitesXPath`] et [`ContexteXPath`] sont également définis ici.
 //!
 //! # Règles
 //!
@@ -49,7 +47,9 @@
 //!   de base : la fonction de base gagne.
 //! - **Limites** : [`LimitesXPath`], appliquées **par expression** (le compteur d'étapes repart de
 //!   zéro à chaque appel d'`evaluer`) ; tout dépassement rend [`ErreurXPath::LimiteDepassee`].
-//!   Aucune expression ne provoque de `panic!` ni de boucle sans fin.
+//!   Les parenthèses et appels sont analysés récursivement, mais bornés par `profondeur` ; configurer
+//!   une valeur exceptionnellement haute expose le parseur à la taille de pile du thread. Aucune
+//!   expression dans les limites par défaut ne provoque de `panic!` ni de boucle sans fin.
 //!
 //! # Tableau « fonction → erreurs possibles »
 //!
@@ -108,6 +108,7 @@
 //! | nœud masqué ([`ContexteXPath::avec_noeuds_masques`]) | absent de tout ensemble, de `count()` et des axes |
 //! | nœud factice ([`ContexteXPath::avec_noeuds_factices`]) | présent, `string()` vaut `""`, aucun enfant |
 //! | conteneur sans `presence` vide dont le parent existe | présent dans l'arbre accessible (RFC 7950 §6.4.1) |
+//! | conteneur virtuel absent de l'arbre stocké | trié après les nœuds stockés ; ses axes `following` et `preceding` ne trouvent pas de rang |
 //! | `current()` | le nœud de contexte donné à `ContexteXPath::nouveau`, même dans un prédicat |
 //! | variable `$x` non définie | `VariableAbsente` |
 
@@ -318,7 +319,7 @@ impl ValeurXPath {
             ValeurXPath::Noeuds(nodes) => match nodes.first() {
                 None => Ok(String::new()),
                 Some(path) if path.est_racine() => Ok(String::new()),
-                Some(path) => valeur_noeud(contexte, path),
+                Some(path) => valeur_noeud_impl(contexte, path, None),
             },
         }
     }
@@ -335,12 +336,12 @@ impl ValeurXPath {
     /// assert!(ValeurXPath::Chaine("abc".to_owned()).en_nombre(c)?.is_nan());
     /// # Ok(()) }
     /// ```
-    pub fn en_nombre(&self, _contexte: &ContexteXPath<'_>) -> Result<f64, ErreurXPath> {
+    pub fn en_nombre(&self, contexte: &ContexteXPath<'_>) -> Result<f64, ErreurXPath> {
         match self {
             ValeurXPath::Nombre(n) => Ok(*n),
             ValeurXPath::Booleen(b) => Ok(if *b { 1.0 } else { 0.0 }),
             _ => {
-                let s = self.en_chaine(_contexte)?;
+                let s = self.en_chaine(contexte)?;
                 Ok(nombre_depuis_chaine(&s))
             }
         }
@@ -421,6 +422,7 @@ pub struct Expression {
     texte: String,
     prefixes: Prefixes,
     arbre: Expr,
+    profondeur_analyse: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,7 +433,7 @@ enum Expr {
     Appel(String, Vec<Expr>),
     Filtre(Box<Expr>, Vec<Expr>),
     Unaire(usize, Box<Expr>),
-    Binaire(&'static str, Box<Expr>, Box<Expr>),
+    Binaire(&'static str, Vec<Expr>),
     Chemin {
         absolu: bool,
         base: Option<Box<Expr>>,
@@ -460,12 +462,15 @@ enum AxeXPath {
     Attribute,
     Namespace,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum TestXPath {
     Nom(Option<String>, String),
+    ToutDuModule(String),
     Tout,
     Node,
     Text,
+    Comment,
+    ProcessingInstruction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -500,6 +505,14 @@ fn nom_suite(c: char) -> bool {
     nom_debut(c) || c.is_ascii_digit() || c == '-' || c == '.'
 }
 
+fn peut_commencer_pas(g: &GenreJeton) -> bool {
+    match g {
+        GenreJeton::Nom(n) => !matches!(n.as_str(), "and" | "or"),
+        GenreJeton::Sym('.') | GenreJeton::Sym('@') | GenreJeton::Sym('*') => true,
+        _ => false,
+    }
+}
+
 fn lex(texte: &str) -> Result<Vec<Jeton>, ErreurXPath> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -514,11 +527,7 @@ fn lex(texte: &str) -> Result<Vec<Jeton>, ErreurXPath> {
         }
         let start = i;
         if c.is_control() {
-            return Err(xpath_syntaxe(
-                texte,
-                start,
-                "caractère de contrôle interdit",
-            ));
+            return Err(xpath_syntaxe(start, "caractère de contrôle interdit"));
         }
         let push = |out: &mut Vec<Jeton>, genre| {
             out.push(Jeton {
@@ -543,7 +552,7 @@ fn lex(texte: &str) -> Result<Vec<Jeton>, ErreurXPath> {
                 s.push(ch);
             }
             if !ferme {
-                return Err(xpath_syntaxe(texte, start, "littéral non fermé"));
+                return Err(xpath_syntaxe(start, "littéral non fermé"));
             }
             push(&mut out, GenreJeton::Chaine(s));
             continue;
@@ -592,7 +601,9 @@ fn lex(texte: &str) -> Result<Vec<Jeton>, ErreurXPath> {
                         Some(ch) => ch,
                         None => break,
                     };
-                    if nom_debut(ch) {
+                    if ch == '*' {
+                        i += 1;
+                    } else if nom_debut(ch) {
                         i += ch.len_utf8();
                         while i < texte.len() {
                             let ch = match texte[i..].chars().next() {
@@ -605,8 +616,10 @@ fn lex(texte: &str) -> Result<Vec<Jeton>, ErreurXPath> {
                             i += ch.len_utf8();
                         }
                     } else {
-                        return Err(xpath_syntaxe(texte, i, "nom local attendu"));
+                        return Err(xpath_syntaxe(i, "nom local attendu"));
                     }
+                } else {
+                    return Err(xpath_syntaxe(start, "nom local attendu"));
                 }
             }
             push(&mut out, GenreJeton::Nom(texte[start..i].to_owned()));
@@ -651,6 +664,7 @@ struct Analyseur<'a> {
     ts: Vec<Jeton>,
     i: usize,
     profondeur: usize,
+    profondeur_max: usize,
     max: usize,
     prefixes: &'a Prefixes,
 }
@@ -678,6 +692,7 @@ impl<'a> Analyseur<'a> {
         f: impl FnOnce(&mut Self) -> Result<Expr, ErreurXPath>,
     ) -> Result<Expr, ErreurXPath> {
         self.profondeur += 1;
+        self.profondeur_max = self.profondeur_max.max(self.profondeur);
         if self.profondeur > self.max {
             return Err(ErreurXPath::LimiteDepassee {
                 limite: LimiteXPath::Profondeur,
@@ -690,11 +705,7 @@ impl<'a> Analyseur<'a> {
     fn parse(&mut self) -> Result<Expr, ErreurXPath> {
         let e = self.ou()?;
         if !matches!(self.courant(), GenreJeton::Fin) {
-            return Err(xpath_syntaxe(
-                self.texte,
-                self.ts[self.i].debut,
-                "jeton inattendu",
-            ));
+            return Err(xpath_syntaxe(self.ts[self.i].debut, "jeton inattendu"));
         }
         Ok(e)
     }
@@ -712,7 +723,10 @@ impl<'a> Analyseur<'a> {
             let Some(op) = found else { break };
             self.prend();
             let r = lower(self)?;
-            e = Expr::Binaire(op, Box::new(e), Box::new(r));
+            match &mut e {
+                Expr::Binaire(previous, operands) if *previous == op => operands.push(r),
+                _ => e = Expr::Binaire(op, vec![e, r]),
+            }
         }
         Ok(e)
     }
@@ -739,7 +753,7 @@ impl<'a> Analyseur<'a> {
     }
     fn relation(&mut self) -> Result<Expr, ErreurXPath> {
         self.binaire(
-            Self::union,
+            Self::add,
             &[
                 ("<", |g| matches!(g, GenreJeton::Inferieur)),
                 ("<=", |g| matches!(g, GenreJeton::InferieurEgal)),
@@ -747,9 +761,6 @@ impl<'a> Analyseur<'a> {
                 (">=", |g| matches!(g, GenreJeton::SuperieurEgal)),
             ],
         )
-    }
-    fn union(&mut self) -> Result<Expr, ErreurXPath> {
-        self.binaire(Self::add, &[("|", |g| g == &GenreJeton::Sym('|'))])
     }
     fn add(&mut self) -> Result<Expr, ErreurXPath> {
         self.binaire(
@@ -775,12 +786,15 @@ impl<'a> Analyseur<'a> {
         while self.sym('-') {
             signes = signes.saturating_add(1);
         }
-        let e = self.chemin_expr()?;
+        let e = self.union()?;
         Ok(if signes == 0 {
             e
         } else {
             Expr::Unaire(signes, Box::new(e))
         })
+    }
+    fn union(&mut self) -> Result<Expr, ErreurXPath> {
+        self.binaire(Self::chemin_expr, &[("|", |g| g == &GenreJeton::Sym('|'))])
     }
     fn chemin_expr(&mut self) -> Result<Expr, ErreurXPath> {
         if self.sym('/') || matches!(self.courant(), GenreJeton::DoubleSlash) {
@@ -789,20 +803,10 @@ impl<'a> Analyseur<'a> {
                 self.prend();
             }
             if descendant && matches!(self.courant(), GenreJeton::Fin) {
-                return Err(xpath_syntaxe(
-                    self.texte,
-                    self.texte.len(),
-                    "pas après // attendu",
-                ));
+                return Err(xpath_syntaxe(self.texte.len(), "pas après // attendu"));
             }
             let mut ps = Vec::new();
-            if !matches!(
-                self.courant(),
-                GenreJeton::Fin
-                    | GenreJeton::Sym(')')
-                    | GenreJeton::Sym(']')
-                    | GenreJeton::Sym(',')
-            ) {
+            if peut_commencer_pas(self.courant()) {
                 let mut p = self.pas(AxeXPath::Child)?;
                 if descendant {
                     ps.push(PasXPath {
@@ -823,11 +827,11 @@ impl<'a> Analyseur<'a> {
         if matches!(
             self.courant(),
             GenreJeton::Sym('.') | GenreJeton::Sym('@') | GenreJeton::Sym('*')
-        ) || matches!(self.courant(),GenreJeton::Nom(n) if n=="..")
+        ) || matches!(self.courant(),GenreJeton::Nom(n) if n==".." || matches!(n.as_str(), "node" | "text" | "comment" | "processing-instruction") && self.ts.get(self.i + 1).is_some_and(|x| x.genre == GenreJeton::Sym('(')))
             || (matches!(self.courant(), GenreJeton::Nom(_))
-                && matches!(
+                && !matches!(
                     self.ts.get(self.i + 1).map(|t| &t.genre),
-                    Some(GenreJeton::Axe)
+                    Some(GenreJeton::Sym('('))
                 ))
         {
             let mut ps = self.pas(AxeXPath::Child)?;
@@ -838,7 +842,11 @@ impl<'a> Analyseur<'a> {
                 pas: ps,
             });
         }
-        let prim = self.primaire()?;
+        let mut prim = self.primaire()?;
+        let filters = self.predicats()?;
+        if !filters.is_empty() {
+            prim = Expr::Filtre(Box::new(prim), filters);
+        }
         let mut ps = Vec::new();
         if self.sym('/') {
             let mut p = self.pas(AxeXPath::Child)?;
@@ -871,6 +879,9 @@ impl<'a> Analyseur<'a> {
     fn suite_chemin(&mut self, ps: &mut Vec<PasXPath>) -> Result<(), ErreurXPath> {
         loop {
             if self.sym('/') {
+                if !peut_commencer_pas(self.courant()) {
+                    break;
+                }
                 let mut p = self.pas(AxeXPath::Child)?;
                 ps.append(&mut p);
             } else if matches!(self.courant(), GenreJeton::DoubleSlash) {
@@ -880,6 +891,9 @@ impl<'a> Analyseur<'a> {
                     test: TestXPath::Node,
                     predicats: vec![],
                 });
+                if !peut_commencer_pas(self.courant()) {
+                    return Err(xpath_syntaxe(self.texte.len(), "pas après // attendu"));
+                }
                 let mut p = self.pas(AxeXPath::Child)?;
                 ps.append(&mut p);
             } else {
@@ -932,7 +946,6 @@ impl<'a> Analyseur<'a> {
                 "namespace" => AxeXPath::Namespace,
                 _ => {
                     return Err(xpath_syntaxe(
-                        self.texte,
                         self.ts[self.i - 2].debut,
                         "axe XPath inconnu",
                     ));
@@ -950,10 +963,38 @@ impl<'a> Analyseur<'a> {
                 self.sym(')');
                 TestXPath::Text
             }
+            GenreJeton::Nom(n) if n == "comment" && self.sym('(') => {
+                if !self.sym(')') {
+                    return Err(xpath_syntaxe(self.ts[self.i].debut, "')' attendu"));
+                }
+                TestXPath::Comment
+            }
+            GenreJeton::Nom(n) if n == "processing-instruction" && self.sym('(') => {
+                if !self.sym(')') {
+                    if !matches!(self.prend(), GenreJeton::Chaine(_)) {
+                        return Err(xpath_syntaxe(self.ts[self.i].debut, "cible attendue"));
+                    }
+                    if !self.sym(')') {
+                        return Err(xpath_syntaxe(self.ts[self.i].debut, "')' attendu"));
+                    }
+                }
+                TestXPath::ProcessingInstruction
+            }
             GenreJeton::Nom(n) => {
                 let (p, l) = n
                     .split_once(':')
                     .map_or((None, n.as_str()), |(p, l)| (Some(p.to_owned()), l));
+                if l == "*" {
+                    let prefixe = p.clone().unwrap_or_else(String::new);
+                    if self.prefixes.module(&prefixe).is_none() {
+                        return Err(ErreurXPath::PrefixeInconnu { prefixe });
+                    }
+                    return Ok(vec![PasXPath {
+                        axe,
+                        test: TestXPath::ToutDuModule(prefixe),
+                        predicats: self.predicats()?,
+                    }]);
+                }
                 if let Some(ref prefix) = p
                     && self.prefixes.module(prefix).is_none()
                 {
@@ -965,7 +1006,6 @@ impl<'a> Analyseur<'a> {
             }
             _ => {
                 return Err(xpath_syntaxe(
-                    self.texte,
                     if matches!(self.courant(), GenreJeton::Fin) {
                         self.texte.len()
                     } else {
@@ -986,7 +1026,6 @@ impl<'a> Analyseur<'a> {
         while self.sym('[') {
             if matches!(self.courant(), GenreJeton::Fin) {
                 return Err(xpath_syntaxe(
-                    self.texte,
                     self.texte.len(),
                     "expression de prédicat attendue",
                 ));
@@ -998,7 +1037,7 @@ impl<'a> Analyseur<'a> {
                 } else {
                     self.ts[self.i].debut
                 };
-                return Err(xpath_syntaxe(self.texte, position, "']' attendu"));
+                return Err(xpath_syntaxe(position, "']' attendu"));
             }
             p.push(e);
         }
@@ -1006,6 +1045,7 @@ impl<'a> Analyseur<'a> {
     }
     fn arguments(&mut self) -> Result<Vec<Expr>, ErreurXPath> {
         self.profondeur += 1;
+        self.profondeur_max = self.profondeur_max.max(self.profondeur);
         if self.profondeur > self.max {
             return Err(ErreurXPath::LimiteDepassee {
                 limite: LimiteXPath::Profondeur,
@@ -1020,11 +1060,7 @@ impl<'a> Analyseur<'a> {
                         break;
                     }
                     if !self.sym(',') {
-                        return Err(xpath_syntaxe(
-                            self.texte,
-                            self.ts[self.i].debut,
-                            "',' attendu",
-                        ));
+                        return Err(xpath_syntaxe(self.ts[self.i].debut, "',' attendu"));
                     }
                 }
             }
@@ -1040,7 +1076,6 @@ impl<'a> Analyseur<'a> {
             GenreJeton::Sym('$') => match self.prend() {
                 GenreJeton::Nom(n) => Ok(Expr::Variable(n)),
                 _ => Err(xpath_syntaxe(
-                    self.texte,
                     self.ts[self.i].debut,
                     "nom de variable attendu",
                 )),
@@ -1048,11 +1083,7 @@ impl<'a> Analyseur<'a> {
             GenreJeton::Sym('(') => {
                 let e = self.niveau(|s| s.ou())?;
                 if !self.sym(')') {
-                    return Err(xpath_syntaxe(
-                        self.texte,
-                        self.ts[self.i].debut,
-                        "')' attendu",
-                    ));
+                    return Err(xpath_syntaxe(self.ts[self.i].debut, "')' attendu"));
                 }
                 let predicates = self.predicats()?;
                 if predicates.is_empty() {
@@ -1087,7 +1118,6 @@ impl<'a> Analyseur<'a> {
                 })
             }
             _ => Err(xpath_syntaxe(
-                self.texte,
                 if matches!(self.courant(), GenreJeton::Fin) {
                     self.texte.len()
                 } else {
@@ -1123,8 +1153,8 @@ impl Expression {
     /// assert!(Expression::analyser("autre:x", &p).is_err()); // préfixe inconnu
     /// # Ok(()) }
     /// ```
-    pub fn analyser(_texte: &str, _prefixes: &Prefixes) -> Result<Expression, ErreurXPath> {
-        Self::analyser_avec_limites(_texte, _prefixes, &LimitesXPath::default())
+    pub fn analyser(texte: &str, prefixes: &Prefixes) -> Result<Expression, ErreurXPath> {
+        Self::analyser_avec_limites(texte, prefixes, &LimitesXPath::default())
     }
 
     /// Comme [`Expression::analyser`] avec des limites choisies (`longueur_texte` borne le texte,
@@ -1138,29 +1168,32 @@ impl Expression {
     /// # }
     /// ```
     pub fn analyser_avec_limites(
-        _texte: &str,
-        _prefixes: &Prefixes,
-        _limites: &LimitesXPath,
+        texte: &str,
+        prefixes: &Prefixes,
+        limites: &LimitesXPath,
     ) -> Result<Expression, ErreurXPath> {
-        if _texte.len() > _limites.longueur_texte {
+        if texte.len() > limites.longueur_texte {
             return Err(ErreurXPath::LimiteDepassee {
                 limite: LimiteXPath::LongueurTexte,
             });
         }
-        let ts = lex(_texte)?;
+        let ts = lex(texte)?;
         let mut parser = Analyseur {
-            texte: _texte,
+            texte,
             ts,
             i: 0,
             profondeur: 0,
-            max: _limites.profondeur,
-            prefixes: _prefixes,
+            profondeur_max: 0,
+            max: limites.profondeur,
+            prefixes,
         };
         let arbre = parser.parse()?;
+        let profondeur_analyse = parser.profondeur_max;
         Ok(Expression {
-            texte: _texte.to_owned(),
-            prefixes: _prefixes.clone(),
+            texte: texte.to_owned(),
+            prefixes: prefixes.clone(),
             arbre,
+            profondeur_analyse,
         })
     }
 
@@ -1195,29 +1228,31 @@ impl Expression {
     /// }
     /// # Ok(()) }
     /// ```
-    pub fn evaluer(&self, _contexte: &ContexteXPath<'_>) -> Result<ValeurXPath, ErreurXPath> {
-        if !_contexte.noeud.est_racine() && _contexte.arbre.obtenir(&_contexte.noeud).is_none() {
+    pub fn evaluer(&self, contexte: &ContexteXPath<'_>) -> Result<ValeurXPath, ErreurXPath> {
+        if !contexte.noeud.est_racine() && contexte.arbre.obtenir(&contexte.noeud).is_none() {
             return Err(ErreurXPath::NoeudInconnu {
-                chemin: _contexte.noeud.clone(),
+                chemin: contexte.noeud.clone(),
             });
         }
-        verifier_prefixes_schema(_contexte, &self.prefixes, &self.arbre)?;
-        if profondeur_expr(&self.arbre, 0) > _contexte.limites.profondeur {
+        verifier_prefixes_schema(contexte, &self.prefixes, &self.arbre)?;
+        if self.profondeur_analyse.max(profondeur_expr(&self.arbre, 0))
+            > contexte.limites.profondeur
+        {
             return Err(ErreurXPath::LimiteDepassee {
                 limite: LimiteXPath::Profondeur,
             });
         }
         {
             let focus = Focus {
-                node: &_contexte.noeud,
-                position: _contexte.position,
-                last: _contexte.taille_contexte,
+                node: &contexte.noeud,
+                position: contexte.position,
+                last: contexte.taille_contexte,
             };
             evaluer_expr(
                 &self.arbre,
-                _contexte,
+                contexte,
                 &self.prefixes,
-                &mut EtatEval::nouveau(_contexte),
+                &mut EtatEval::nouveau(contexte),
                 &focus,
             )
         }
@@ -1230,8 +1265,8 @@ impl Expression {
     /// let _vrai: Result<bool, _> = e.evaluer_booleen(c);
     /// # }
     /// ```
-    pub fn evaluer_booleen(&self, _contexte: &ContexteXPath<'_>) -> Result<bool, ErreurXPath> {
-        Ok(self.evaluer(_contexte)?.en_booleen())
+    pub fn evaluer_booleen(&self, contexte: &ContexteXPath<'_>) -> Result<bool, ErreurXPath> {
+        Ok(self.evaluer(contexte)?.en_booleen())
     }
 
     /// Évalue et rend l'ensemble de nœuds (sans doublon, en ordre du document). `Type` si le
@@ -1244,9 +1279,9 @@ impl Expression {
     /// ```
     pub fn evaluer_noeuds(
         &self,
-        _contexte: &ContexteXPath<'_>,
+        contexte: &ContexteXPath<'_>,
     ) -> Result<Vec<CheminDonnees>, ErreurXPath> {
-        match self.evaluer(_contexte)? {
+        match self.evaluer(contexte)? {
             ValeurXPath::Noeuds(n) => Ok(n),
             _ => Err(xpath_type("un ensemble de nœuds était attendu")),
         }
@@ -1462,7 +1497,7 @@ fn xpath_type(raison: &str) -> ErreurXPath {
         raison: raison.to_owned(),
     }
 }
-fn xpath_syntaxe(_texte: &str, position: usize, raison: &str) -> ErreurXPath {
+fn xpath_syntaxe(position: usize, raison: &str) -> ErreurXPath {
     ErreurXPath::Syntaxe {
         position,
         raison: raison.to_owned(),
@@ -1470,29 +1505,29 @@ fn xpath_syntaxe(_texte: &str, position: usize, raison: &str) -> ErreurXPath {
 }
 
 fn profondeur_expr(expr: &Expr, niveau: usize) -> usize {
-    match expr {
-        Expr::Appel(_, args) => args
-            .iter()
-            .map(|e| profondeur_expr(e, niveau + 1))
-            .max()
-            .unwrap_or(niveau + 1),
-        Expr::Chemin { base, pas, .. } => base
-            .iter()
-            .map(|e| profondeur_expr(e, niveau))
-            .chain(
-                pas.iter()
-                    .flat_map(|p| p.predicats.iter().map(|e| profondeur_expr(e, niveau + 1))),
-            )
-            .max()
-            .unwrap_or(niveau),
-        Expr::Filtre(base, predicates) => predicates
-            .iter()
-            .map(|e| profondeur_expr(e, niveau + 1))
-            .fold(profondeur_expr(base, niveau), usize::max),
-        Expr::Unaire(_, e) => profondeur_expr(e, niveau),
-        Expr::Binaire(_, a, b) => profondeur_expr(a, niveau).max(profondeur_expr(b, niveau)),
-        _ => niveau,
+    let mut max = niveau;
+    let mut pending = vec![(expr, niveau)];
+    while let Some((e, depth)) = pending.pop() {
+        max = max.max(depth);
+        match e {
+            Expr::Appel(_, args) => pending.extend(args.iter().map(|x| (x, depth + 1))),
+            Expr::Chemin { base, pas, .. } => {
+                pending.extend(base.iter().map(|x| (x.as_ref(), depth)));
+                pending.extend(
+                    pas.iter()
+                        .flat_map(|step| step.predicats.iter().map(|x| (x, depth + 1))),
+                );
+            }
+            Expr::Filtre(base, predicates) => {
+                pending.push((base, depth));
+                pending.extend(predicates.iter().map(|x| (x, depth + 1)));
+            }
+            Expr::Unaire(_, x) => pending.push((x, depth)),
+            Expr::Binaire(_, xs) => pending.extend(xs.iter().map(|x| (x, depth))),
+            _ => {}
+        }
     }
+    max
 }
 
 fn verifier_prefixes_schema(
@@ -1501,35 +1536,33 @@ fn verifier_prefixes_schema(
     expr: &Expr,
 ) -> Result<(), ErreurXPath> {
     let mut prefixes = Vec::new();
-    fn parcourir(expr: &Expr, prefixes: &mut Vec<String>) {
+    let mut pending = vec![expr];
+    while let Some(expr) = pending.pop() {
         match expr {
             Expr::Chemin { base, pas, .. } => {
                 if let Some(base) = base {
-                    parcourir(base, prefixes);
+                    pending.push(base);
                 }
                 for step in pas {
-                    if let TestXPath::Nom(Some(pre), _) = &step.test {
-                        prefixes.push(pre.clone());
+                    match &step.test {
+                        TestXPath::Nom(Some(pre), _) | TestXPath::ToutDuModule(pre) => {
+                            prefixes.push(pre.clone())
+                        }
+                        _ => {}
                     }
-                    for pred in &step.predicats {
-                        parcourir(pred, prefixes);
-                    }
+                    pending.extend(step.predicats.iter());
                 }
             }
             Expr::Filtre(base, predicates) => {
-                parcourir(base, prefixes);
-                predicates.iter().for_each(|e| parcourir(e, prefixes));
+                pending.push(base);
+                pending.extend(predicates.iter());
             }
-            Expr::Appel(_, args) => args.iter().for_each(|e| parcourir(e, prefixes)),
-            Expr::Unaire(_, e) => parcourir(e, prefixes),
-            Expr::Binaire(_, a, b) => {
-                parcourir(a, prefixes);
-                parcourir(b, prefixes);
-            }
+            Expr::Appel(_, args) => pending.extend(args.iter()),
+            Expr::Unaire(_, e) => pending.push(e),
+            Expr::Binaire(_, xs) => pending.extend(xs.iter()),
             _ => {}
         }
     }
-    parcourir(expr, &mut prefixes);
     for prefix in prefixes {
         let Some(module) = p.module(&prefix) else {
             continue;
@@ -1568,42 +1601,53 @@ fn evaluer_expr(
             let v = evaluer_expr(e, c, p, st, focus)?.en_nombre(c)?;
             Ok(ValeurXPath::Nombre(if n % 2 == 0 { v } else { -v }))
         }
-        Expr::Binaire(op, a, b) => {
-            let x = evaluer_expr(a, c, p, st, focus)?;
-            if *op == "and" && !x.en_booleen() {
-                return Ok(ValeurXPath::Booleen(false));
-            }
-            if *op == "or" && x.en_booleen() {
-                return Ok(ValeurXPath::Booleen(true));
-            }
-            let y = evaluer_expr(b, c, p, st, focus)?;
-            match *op {
-                "and" => Ok(ValeurXPath::Booleen(y.en_booleen())),
-                "or" => Ok(ValeurXPath::Booleen(y.en_booleen())),
-                "|" => {
-                    let (ValeurXPath::Noeuds(mut l), ValeurXPath::Noeuds(r)) = (x, y) else {
-                        return Err(xpath_type("union exige des ensembles de nœuds"));
-                    };
-                    l.extend(r);
-                    trier_ensemble(&mut l, c, st);
-                    check_size(c, l.len())?;
-                    Ok(ValeurXPath::Noeuds(l))
+        Expr::Binaire(op, operands) => {
+            let mut values = operands.iter();
+            let mut result = evaluer_expr(
+                values.next().ok_or_else(|| xpath_type("suite vide"))?,
+                c,
+                p,
+                st,
+                focus,
+            )?;
+            for operand in values {
+                if *op == "and" && !result.en_booleen() {
+                    return Ok(ValeurXPath::Booleen(false));
                 }
-                "=" | "!=" | "<" | "<=" | ">" | ">=" => {
-                    Ok(ValeurXPath::Booleen(compare_xpath(&x, &y, op, c)?))
+                if *op == "or" && result.en_booleen() {
+                    return Ok(ValeurXPath::Booleen(true));
                 }
-                "+" | "-" | "*" | "div" | "mod" => {
-                    let (a, b) = (x.en_nombre(c)?, y.en_nombre(c)?);
-                    Ok(ValeurXPath::Nombre(match *op {
-                        "+" => a + b,
-                        "-" => a - b,
-                        "*" => a * b,
-                        "div" => a / b,
-                        _ => a % b,
-                    }))
-                }
-                _ => Err(xpath_type("opérateur inconnu")),
+                let y = evaluer_expr(operand, c, p, st, focus)?;
+                result = match *op {
+                    "and" => Ok(ValeurXPath::Booleen(y.en_booleen())),
+                    "or" => Ok(ValeurXPath::Booleen(y.en_booleen())),
+                    "|" => {
+                        let (ValeurXPath::Noeuds(mut l), ValeurXPath::Noeuds(r)) = (result, y)
+                        else {
+                            return Err(xpath_type("union exige des ensembles de nœuds"));
+                        };
+                        l.extend(r);
+                        trier_ensemble(&mut l, c, st)?;
+                        check_size(c, l.len())?;
+                        Ok(ValeurXPath::Noeuds(l))
+                    }
+                    "=" | "!=" | "<" | "<=" | ">" | ">=" => {
+                        Ok(ValeurXPath::Booleen(compare_xpath(&result, &y, op, c, st)?))
+                    }
+                    "+" | "-" | "*" | "div" | "mod" => {
+                        let (a, b) = (result.en_nombre(c)?, y.en_nombre(c)?);
+                        Ok(ValeurXPath::Nombre(match *op {
+                            "+" => a + b,
+                            "-" => a - b,
+                            "*" => a * b,
+                            "div" => a / b,
+                            _ => a % b,
+                        }))
+                    }
+                    _ => Err(xpath_type("opérateur inconnu")),
+                }?;
             }
+            Ok(result)
         }
         Expr::Chemin { absolu, base, pas } => {
             let seeds = if let Some(b) = base {
@@ -1616,7 +1660,7 @@ fn evaluer_expr(
             } else {
                 vec![focus.node.clone()]
             };
-            evaluer_pas(seeds, pas, c, p, st, focus)
+            evaluer_pas(seeds, pas, c, p, st)
         }
         Expr::Filtre(base, predicates) => {
             let mut nodes = match evaluer_expr(base, c, p, st, focus)? {
@@ -1639,7 +1683,11 @@ fn evaluer_expr(
                             limite: LimiteXPath::Profondeur,
                         });
                     }
-                    let value = evaluer_expr(pred, c, p, st, &local_focus)?;
+                    let shortcut = predicat_fratrie(pred, &local_focus, c, p, st)?;
+                    let value = match shortcut {
+                        Some(b) => ValeurXPath::Booleen(b),
+                        None => evaluer_expr(pred, c, p, st, &local_focus)?,
+                    };
                     st.profondeur -= 1;
                     if matches!(value, ValeurXPath::Nombre(n) if n == local_focus.position as f64)
                         || (!matches!(value, ValeurXPath::Nombre(_)) && value.en_booleen())
@@ -1679,6 +1727,8 @@ struct Focus<'a> {
 }
 struct EtatEval {
     rang: std::sync::OnceLock<HashMap<CheminDonnees, usize>>,
+    fratries: HashMap<CheminDonnees, Vec<CheminDonnees>>,
+    index_fratries: HashMap<CheminDonnees, HashMap<CheminDonnees, usize>>,
     steps: u64,
     profondeur: usize,
 }
@@ -1686,6 +1736,8 @@ impl EtatEval {
     fn nouveau(_: &ContexteXPath<'_>) -> Self {
         Self {
             rang: std::sync::OnceLock::new(),
+            fratries: HashMap::new(),
+            index_fratries: HashMap::new(),
             steps: 0,
             profondeur: 0,
         }
@@ -1700,21 +1752,57 @@ impl EtatEval {
             Ok(())
         }
     }
-    fn rank(&mut self, c: &ContexteXPath<'_>, p: &CheminDonnees) -> usize {
-        self.rang
-            .get_or_init(|| {
-                std::iter::once((CheminDonnees::racine(), 0))
-                    .chain(
-                        c.arbre
-                            .parcourir()
-                            .enumerate()
-                            .map(|(i, (p, _))| (p, i + 1)),
-                    )
-                    .collect()
-            })
-            .get(p)
-            .copied()
-            .unwrap_or(usize::MAX)
+    fn rank(&mut self, c: &ContexteXPath<'_>, p: &CheminDonnees) -> Result<usize, ErreurXPath> {
+        if self.rang.get().is_none() {
+            let mut rank = HashMap::new();
+            rank.insert(CheminDonnees::racine(), 0);
+            for (i, (path, _)) in c.arbre.parcourir().enumerate() {
+                self.step(c)?;
+                rank.insert(path, i + 1);
+            }
+            let _ = self.rang.set(rank);
+        }
+        Ok(match self.rang.get().and_then(|r| r.get(p)) {
+            Some(rank) => *rank,
+            None => usize::MAX,
+        })
+    }
+    fn fratrie(
+        &mut self,
+        c: &ContexteXPath<'_>,
+        parent: &CheminDonnees,
+    ) -> Result<Vec<CheminDonnees>, ErreurXPath> {
+        if let Some(nodes) = self.fratries.get(parent) {
+            return Ok(nodes.clone());
+        }
+        let nodes = enfants_testes(parent, &TestXPath::Node, c, &Prefixes::nouveau(), self)?;
+        let positions = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (node.clone(), i))
+            .collect();
+        self.index_fratries.insert(parent.clone(), positions);
+        self.fratries.insert(parent.clone(), nodes.clone());
+        Ok(nodes)
+    }
+    fn position_fratrie(
+        &mut self,
+        c: &ContexteXPath<'_>,
+        node: &CheminDonnees,
+    ) -> Result<Option<(usize, usize)>, ErreurXPath> {
+        let Some(parent) = node.parent() else {
+            return Ok(None);
+        };
+        if !self.fratries.contains_key(&parent) {
+            let _ = self.fratrie(c, &parent)?;
+        }
+        let len = self.fratries.get(&parent).map_or(0, Vec::len);
+        let position = self
+            .index_fratries
+            .get(&parent)
+            .and_then(|index| index.get(node))
+            .copied();
+        Ok(position.map(|i| (i, len)))
     }
 }
 fn check_size(c: &ContexteXPath<'_>, n: usize) -> Result<(), ErreurXPath> {
@@ -1740,7 +1828,7 @@ fn descendants(
         if (include || path != *from) && accessible(c, &path) {
             out.push(path.clone());
         }
-        let mut kids = enfants_testes(&path, &TestXPath::Node, c, &Prefixes::nouveau(), &path, st)?;
+        let mut kids = enfants_testes(&path, &TestXPath::Node, c, &Prefixes::nouveau(), st)?;
         kids.reverse();
         stack.extend(kids);
     }
@@ -1755,9 +1843,18 @@ fn evaluer_pas(
     c: &ContexteXPath<'_>,
     prefixes: &Prefixes,
     st: &mut EtatEval,
-    focus: &Focus,
 ) -> Result<ValeurXPath, ErreurXPath> {
     for step in pas {
+        if step.predicats.is_empty()
+            && matches!(
+                step.axe,
+                AxeXPath::FollowingSibling | AxeXPath::PrecedingSibling
+            )
+        {
+            nodes = union_fratries(&nodes, step, c, prefixes, st)?;
+            check_size(c, nodes.len())?;
+            continue;
+        }
         let seul = nodes.len() <= 1;
         let axe_inverse = matches!(
             step.axe,
@@ -1770,11 +1867,11 @@ fn evaluer_pas(
         for n in nodes {
             st.step(c)?;
             let mut axis_nodes: Vec<CheminDonnees> = if matches!(step.axe, AxeXPath::Child) {
-                enfants_testes(&n, &step.test, c, prefixes, focus.node, st)?
+                enfants_testes(&n, &step.test, c, prefixes, st)?
             } else {
                 axe(&n, &step.axe, c, st)?
                     .into_iter()
-                    .filter(|q| test_noeud(q, &step.test, c, prefixes, focus.node))
+                    .filter(|q| test_noeud(q, &step.test, c, prefixes))
                     .collect()
             };
             if matches!(step.axe, AxeXPath::Preceding | AxeXPath::PrecedingSibling) {
@@ -1796,7 +1893,11 @@ fn evaluer_pas(
                             limite: LimiteXPath::Profondeur,
                         });
                     }
-                    let v = evaluer_expr(pred, c, prefixes, st, &f)?;
+                    let shortcut = predicat_fratrie(pred, &f, c, prefixes, st)?;
+                    let v = match shortcut {
+                        Some(b) => ValeurXPath::Booleen(b),
+                        None => evaluer_expr(pred, c, prefixes, st, &f)?,
+                    };
                     st.profondeur -= 1;
                     let yes = match v {
                         ValeurXPath::Nombre(x) => x == f.position as f64,
@@ -1813,12 +1914,119 @@ fn evaluer_pas(
         if seul && !axe_inverse {
             // Un seul point de départ et un axe vers l'avant : déjà en ordre du document, sans doublon.
         } else {
-            trier_ensemble(&mut next, c, st);
+            trier_ensemble(&mut next, c, st)?;
         }
         check_size(c, next.len())?;
         nodes = next;
     }
     Ok(ValeurXPath::Noeuds(nodes))
+}
+
+fn union_fratries(
+    sources: &[CheminDonnees],
+    step: &PasXPath,
+    c: &ContexteXPath<'_>,
+    prefixes: &Prefixes,
+    st: &mut EtatEval,
+) -> Result<Vec<CheminDonnees>, ErreurXPath> {
+    let mut groupes: HashMap<CheminDonnees, (Vec<CheminDonnees>, Vec<usize>)> = HashMap::new();
+    for source in sources {
+        st.step(c)?;
+        let Some(parent) = source.parent() else {
+            continue;
+        };
+        if !groupes.contains_key(&parent) {
+            let enfants = st.fratrie(c, &parent)?;
+            let correspondants = enfants
+                .into_iter()
+                .filter(|child| test_noeud(child, &step.test, c, prefixes))
+                .collect();
+            groupes.insert(parent.clone(), (correspondants, Vec::new()));
+        }
+        let Some((enfants, positions)) = groupes.get_mut(&parent) else {
+            continue;
+        };
+        if let Some(position) = enfants.iter().position(|child| child == source) {
+            positions.push(position);
+        }
+    }
+    let mut resultat = Vec::new();
+    for (_parent, (enfants, positions)) in groupes {
+        if positions.is_empty() {
+            continue;
+        }
+        let minimum = positions.iter().copied().min().unwrap_or(usize::MAX);
+        let maximum = positions.iter().copied().max().unwrap_or(0);
+        let debut = if matches!(step.axe, AxeXPath::FollowingSibling) {
+            minimum.saturating_add(1)
+        } else {
+            0
+        };
+        let fin = if matches!(step.axe, AxeXPath::PrecedingSibling) {
+            maximum
+        } else {
+            enfants.len()
+        };
+        resultat.extend(
+            enfants
+                .into_iter()
+                .skip(debut)
+                .take(fin.saturating_sub(debut)),
+        );
+    }
+    trier_ensemble(&mut resultat, c, st)?;
+    Ok(resultat)
+}
+
+fn predicat_fratrie(
+    expr: &Expr,
+    focus: &Focus,
+    c: &ContexteXPath<'_>,
+    prefixes: &Prefixes,
+    st: &mut EtatEval,
+) -> Result<Option<bool>, ErreurXPath> {
+    let Expr::Chemin {
+        absolu: false,
+        base: None,
+        pas,
+    } = expr
+    else {
+        return Ok(None);
+    };
+    let [step] = pas.as_slice() else {
+        return Ok(None);
+    };
+    if !step.predicats.is_empty()
+        || !matches!(
+            step.axe,
+            AxeXPath::FollowingSibling | AxeXPath::PrecedingSibling
+        )
+    {
+        return Ok(None);
+    }
+    let Some((position, len)) = st.position_fratrie(c, focus.node)? else {
+        return Ok(Some(false));
+    };
+    let Some(parent) = focus.node.parent() else {
+        return Ok(Some(false));
+    };
+    let (start, end) = if matches!(step.axe, AxeXPath::FollowingSibling) {
+        (position + 1, len)
+    } else {
+        (0, position)
+    };
+    for i in start..end {
+        st.step(c)?;
+        if st
+            .fratries
+            .get(&parent)
+            .and_then(|siblings| siblings.get(i))
+            .is_some_and(|node| test_noeud(node, &step.test, c, prefixes))
+        {
+            return Ok(Some(true));
+        }
+    }
+    Ok(Some(false))
 }
 fn axe(
     n: &CheminDonnees,
@@ -1828,7 +2036,7 @@ fn axe(
 ) -> Result<Vec<CheminDonnees>, ErreurXPath> {
     let one = |q: Option<CheminDonnees>| q.into_iter().collect();
     Ok(match a {
-        AxeXPath::Child => enfants_testes(n, &TestXPath::Node, c, &Prefixes::nouveau(), n, st)?,
+        AxeXPath::Child => enfants_testes(n, &TestXPath::Node, c, &Prefixes::nouveau(), st)?,
         AxeXPath::Parent => one(n.parent()),
         AxeXPath::SelfAxis => one(Some(n.clone())),
         AxeXPath::Descendant => descendants(c, n, false, st)?,
@@ -1853,7 +2061,7 @@ fn axe(
             let Some(parent) = n.parent() else {
                 return Ok(vec![]);
             };
-            let all = axe(&parent, &AxeXPath::Child, c, st)?;
+            let all = st.fratrie(c, &parent)?;
             let pos = all.iter().position(|q| q == n).unwrap_or(0);
             if matches!(a, AxeXPath::FollowingSibling) {
                 all.into_iter().skip(pos + 1).collect()
@@ -1862,12 +2070,12 @@ fn axe(
             }
         }
         AxeXPath::Following | AxeXPath::Preceding => {
-            let rank = st.rank(c, n);
+            let rank = st.rank(c, n)?;
             let suivant = matches!(a, AxeXPath::Following);
             let mut o = Vec::new();
             for (q, _) in c.arbre.parcourir() {
                 st.step(c)?;
-                let r = st.rank(c, &q);
+                let r = st.rank(c, &q)?;
                 let ok = if suivant {
                     r > rank && !q.etapes().starts_with(n.etapes())
                 } else {
@@ -1882,13 +2090,7 @@ fn axe(
         AxeXPath::Attribute | AxeXPath::Namespace => Vec::new(),
     })
 }
-fn test_noeud(
-    path: &CheminDonnees,
-    t: &TestXPath,
-    c: &ContexteXPath<'_>,
-    p: &Prefixes,
-    context: &CheminDonnees,
-) -> bool {
+fn test_noeud(path: &CheminDonnees, t: &TestXPath, c: &ContexteXPath<'_>, p: &Prefixes) -> bool {
     if path.est_racine() {
         return matches!(t, TestXPath::Node);
     }
@@ -1903,35 +2105,29 @@ fn test_noeud(
         }
         return match t {
             TestXPath::Tout | TestXPath::Node => true,
-            TestXPath::Text => false,
+            TestXPath::ToutDuModule(pre) => p.module(pre) == Some(schema.module()),
+            TestXPath::Text | TestXPath::Comment | TestXPath::ProcessingInstruction => false,
             TestXPath::Nom(pre, nom) => {
                 schema.nom() == nom
                     && match pre {
                         Some(prefix) => p.module(prefix) == Some(schema.module()),
-                        None => context
-                            .etapes()
-                            .last()
-                            .and_then(|e| e.module.as_deref())
-                            .is_none_or(|m| m == schema.module()),
+                        None => context_module(c).is_none_or(|m| m == schema.module()),
                     }
             }
         };
     };
     match t {
         TestXPath::Tout | TestXPath::Node => true,
+        TestXPath::ToutDuModule(pre) => p.module(pre) == Some(v.module()),
         // Les valeurs des feuilles ne sont pas des nœuds texte autonomes dans l'arbre YANG.
-        TestXPath::Text => false,
+        TestXPath::Text | TestXPath::Comment | TestXPath::ProcessingInstruction => false,
         TestXPath::Nom(pre, nom) => {
             if v.nom() != nom {
                 return false;
             }
             match pre {
                 Some(x) => p.module(x) == Some(v.module()),
-                None => context
-                    .etapes()
-                    .last()
-                    .and_then(|e| e.module.as_deref())
-                    .is_none_or(|m| m == v.module()),
+                None => context_module(c).is_none_or(|m| m == v.module()),
             }
         }
     }
@@ -1944,7 +2140,6 @@ fn enfants_testes(
     t: &TestXPath,
     c: &ContexteXPath<'_>,
     p: &Prefixes,
-    context: &CheminDonnees,
     st: &mut EtatEval,
 ) -> Result<Vec<CheminDonnees>, ErreurXPath> {
     let mut out = Vec::new();
@@ -1961,7 +2156,7 @@ fn enfants_testes(
     } else {
         parent.map_or_else(Vec::new, |v| v.enfants())
     };
-    let module_contexte = context.etapes().last().and_then(|e| e.module.as_deref());
+    let module_contexte = context_module(c);
     for v in vues {
         st.step(c)?;
         if !nom_correspond(t, v.nom(), v.module(), p, module_contexte) {
@@ -1994,7 +2189,7 @@ fn enfants_testes(
             let chemin = CheminDonnees::depuis_etapes(etapes);
             if c.arbre.obtenir(&chemin).is_none()
                 && accessible(c, &chemin)
-                && test_noeud(&chemin, t, c, p, context)
+                && test_noeud(&chemin, t, c, p)
             {
                 out.push(chemin);
             }
@@ -2013,7 +2208,8 @@ fn nom_correspond(
 ) -> bool {
     match t {
         TestXPath::Tout | TestXPath::Node => true,
-        TestXPath::Text => false,
+        TestXPath::ToutDuModule(prefix) => p.module(prefix) == Some(module),
+        TestXPath::Text | TestXPath::Comment | TestXPath::ProcessingInstruction => false,
         TestXPath::Nom(pre, n) => {
             n == nom
                 && match pre {
@@ -2024,24 +2220,39 @@ fn nom_correspond(
     }
 }
 
-/// Trie un ensemble en ordre du document et retire les doublons.
-fn trier_ensemble(l: &mut Vec<CheminDonnees>, c: &ContexteXPath<'_>, st: &mut EtatEval) {
-    if l.len() < 2 {
-        return;
+fn context_module<'a>(c: &ContexteXPath<'a>) -> Option<&'a str> {
+    let current = &c.courant;
+    if current.est_racine() {
+        None
+    } else {
+        c.arbre.obtenir(current).map(|n| n.module())
     }
-    let mut cles: Vec<(usize, CheminDonnees)> = std::mem::take(l)
-        .into_iter()
-        .map(|q| (st.rank(c, &q), q))
-        .collect();
+}
+
+/// Trie un ensemble en ordre du document et retire les doublons.
+fn trier_ensemble(
+    l: &mut Vec<CheminDonnees>,
+    c: &ContexteXPath<'_>,
+    st: &mut EtatEval,
+) -> Result<(), ErreurXPath> {
+    if l.len() < 2 {
+        return Ok(());
+    }
+    let mut cles = Vec::with_capacity(l.len());
+    for q in std::mem::take(l) {
+        cles.push((st.rank(c, &q)?, q));
+    }
     cles.sort();
     cles.dedup();
     l.extend(cles.into_iter().map(|(_, q)| q));
+    Ok(())
 }
 fn compare_xpath(
     a: &ValeurXPath,
     b: &ValeurXPath,
     op: &str,
     c: &ContexteXPath<'_>,
+    st: &mut EtatEval,
 ) -> Result<bool, ErreurXPath> {
     if (op == "=" || op == "!=")
         && (matches!(a, ValeurXPath::Booleen(_)) || matches!(b, ValeurXPath::Booleen(_)))
@@ -2058,14 +2269,21 @@ fn compare_xpath(
         _ => x >= y,
     };
     if let (ValeurXPath::Noeuds(xs), ValeurXPath::Noeuds(ys)) = (a, b) {
-        for x in xs {
-            let sx = valeur_noeud(c, x)?;
-            for y in ys {
-                let sy = valeur_noeud(c, y)?;
+        let left = xs
+            .iter()
+            .map(|x| valeur_noeud(c, x, st))
+            .collect::<Result<Vec<_>, _>>()?;
+        let right = ys
+            .iter()
+            .map(|y| valeur_noeud(c, y, st))
+            .collect::<Result<Vec<_>, _>>()?;
+        for sx in &left {
+            for sy in &right {
+                st.step(c)?;
                 let ok = if op == "=" || op == "!=" {
                     if op == "=" { sx == sy } else { sx != sy }
                 } else {
-                    cmp(nombre_depuis_chaine(&sx), nombre_depuis_chaine(&sy))
+                    cmp(nombre_depuis_chaine(sx), nombre_depuis_chaine(sy))
                 };
                 if ok {
                     return Ok(true);
@@ -2076,13 +2294,15 @@ fn compare_xpath(
     }
     if let ValeurXPath::Noeuds(xs) = a {
         for x in xs {
-            let sx = valeur_noeud(c, x)?;
+            let sx = valeur_noeud(c, x, st)?;
+            st.step(c)?;
             let left = if op == "=" || op == "!=" {
                 ValeurXPath::Chaine(sx)
             } else {
                 ValeurXPath::Nombre(nombre_depuis_chaine(&sx))
             };
-            if compare_xpath(&left, b, op, c)? {
+            let ok = compare_scalars(&left, b, op, c)?;
+            if ok {
                 return Ok(true);
             }
         }
@@ -2090,18 +2310,36 @@ fn compare_xpath(
     }
     if let ValeurXPath::Noeuds(ys) = b {
         for y in ys {
-            let sy = valeur_noeud(c, y)?;
+            let sy = valeur_noeud(c, y, st)?;
+            st.step(c)?;
             let right = if op == "=" || op == "!=" {
                 ValeurXPath::Chaine(sy)
             } else {
                 ValeurXPath::Nombre(nombre_depuis_chaine(&sy))
             };
-            if compare_xpath(a, &right, op, c)? {
+            if compare_scalars(a, &right, op, c)? {
                 return Ok(true);
             }
         }
         return Ok(false);
     }
+    compare_scalars(a, b, op, c)
+}
+
+fn compare_scalars(
+    a: &ValeurXPath,
+    b: &ValeurXPath,
+    op: &str,
+    c: &ContexteXPath<'_>,
+) -> Result<bool, ErreurXPath> {
+    let cmp = |x: f64, y: f64| match op {
+        "=" => x == y,
+        "!=" => x != y,
+        "<" => x < y,
+        "<=" => x <= y,
+        ">" => x > y,
+        _ => x >= y,
+    };
     if op == "=" || op == "!=" {
         let eq = match (a, b) {
             (ValeurXPath::Booleen(_), _) | (_, ValeurXPath::Booleen(_)) => {
@@ -2146,8 +2384,8 @@ fn appel(
     n: &str,
     args: &[ValeurXPath],
     c: &ContexteXPath<'_>,
-    _p: &Prefixes,
-    _st: &mut EtatEval,
+    p: &Prefixes,
+    st: &mut EtatEval,
     f: &Focus,
 ) -> Result<ValeurXPath, ErreurXPath> {
     let arity = |min, max| {
@@ -2189,7 +2427,7 @@ fn appel(
                 .cloned()
                 .unwrap_or_else(|| ValeurXPath::Noeuds(vec![f.node.clone()]));
             if n == "string" {
-                chaine_xpath(v.en_chaine(c)?, c)
+                chaine_xpath(valeur_chaine_comptee(&v, c, st)?, c)
             } else {
                 Ok(ValeurXPath::Nombre(v.en_nombre(c)?))
             }
@@ -2224,16 +2462,16 @@ fn appel(
         "string-length" => {
             arity(0, 1)?;
             let s = match args.first() {
-                Some(v) => v.en_chaine(c)?,
-                None => valeur_noeud(c, f.node)?,
+                Some(v) => valeur_chaine_comptee(v, c, st)?,
+                None => valeur_noeud(c, f.node, st)?,
             };
             Ok(ValeurXPath::Nombre(s.chars().count() as f64))
         }
         "normalize-space" => {
             arity(0, 1)?;
             let s = match args.first() {
-                Some(v) => v.en_chaine(c)?,
-                None => valeur_noeud(c, f.node)?,
+                Some(v) => valeur_chaine_comptee(v, c, st)?,
+                None => valeur_noeud(c, f.node, st)?,
             };
             Ok(ValeurXPath::Chaine(
                 s.split(blanc)
@@ -2308,7 +2546,7 @@ fn appel(
             if let ValeurXPath::Noeuds(v) = &args[0] {
                 let mut z = 0.0;
                 for q in v {
-                    z += nombre_depuis_chaine(&valeur_noeud(c, q)?);
+                    z += nombre_depuis_chaine(&valeur_noeud(c, q, st)?);
                 }
                 Ok(ValeurXPath::Nombre(z))
             } else {
@@ -2360,7 +2598,7 @@ fn appel(
                 return Err(xpath_type("ensemble de nœuds attendu"));
             };
             let identity_text = args[1].en_chaine(c)?;
-            let identity = identite_depuis_texte(&identity_text, c, _p)?
+            let identity = identite_depuis_texte(&identity_text, c, p)?
                 .ok_or_else(|| xpath_type("identité YANG inconnue"))?;
             let mut matched = false;
             for path in nodes {
@@ -2479,28 +2717,52 @@ fn appel(
                 prefixes = prefixes.avec(&info.prefixe, &module);
             }
             let expr = Expression::analyser(&target_path, &prefixes)?;
-            let context = ContexteXPath::nouveau(c.arbre, source);
-            let targets = match expr.evaluer(&context)? {
+            let mut context = c.clone();
+            context.noeud = source.clone();
+            context.courant = source.clone();
+            let focus = Focus {
+                node: source,
+                position: 1,
+                last: 1,
+            };
+            let targets = match evaluer_expr(&expr.arbre, &context, &expr.prefixes, st, &focus)? {
                 ValeurXPath::Noeuds(v) => v,
                 _ => Vec::new(),
             };
-            let wanted = valeur_noeud(c, source)?;
+            let wanted = valeur_noeud(c, source, st)?;
             let target_module = target.module().to_owned();
             let target_name = target.nom().to_owned();
-            let out = targets
-                .into_iter()
-                .filter(|path| {
+            let mut out = Vec::new();
+            for path in targets {
+                st.step(c)?;
+                if {
                     path.etapes().last().is_some_and(|e| {
                         e.module.as_deref() == Some(&target_module) && e.nom == target_name
-                    }) && valeur_noeud(c, path).is_ok_and(|v| v == wanted)
-                })
-                .collect();
+                    }) && valeur_noeud(c, &path, st)? == wanted
+                } {
+                    out.push(path);
+                }
+            }
             Ok(ValeurXPath::Noeuds(out))
         }
         _ => c
             .fonction(n)
             .ok_or_else(|| ErreurXPath::FonctionInconnue { nom: n.to_owned() })?
             .appeler(c, args),
+    }
+}
+
+fn valeur_chaine_comptee(
+    v: &ValeurXPath,
+    c: &ContexteXPath<'_>,
+    st: &mut EtatEval,
+) -> Result<String, ErreurXPath> {
+    match v {
+        ValeurXPath::Noeuds(nodes) => match nodes.first() {
+            Some(path) => valeur_noeud(c, path, st),
+            None => Ok(String::new()),
+        },
+        _ => v.en_chaine(c),
     }
 }
 
@@ -2512,7 +2774,19 @@ fn xpath_round(value: f64) -> f64 {
     }
 }
 
-fn valeur_noeud(c: &ContexteXPath<'_>, path: &CheminDonnees) -> Result<String, ErreurXPath> {
+fn valeur_noeud(
+    c: &ContexteXPath<'_>,
+    path: &CheminDonnees,
+    st: &mut EtatEval,
+) -> Result<String, ErreurXPath> {
+    valeur_noeud_impl(c, path, Some(st))
+}
+
+fn valeur_noeud_impl(
+    c: &ContexteXPath<'_>,
+    path: &CheminDonnees,
+    mut st: Option<&mut EtatEval>,
+) -> Result<String, ErreurXPath> {
     let Some(v) = c.arbre.obtenir(path) else {
         return Ok(String::new());
     };
@@ -2540,13 +2814,32 @@ fn valeur_noeud(c: &ContexteXPath<'_>, path: &CheminDonnees) -> Result<String, E
         });
     }
     let mut out = String::new();
-    for (q, node) in c.arbre.parcourir() {
-        if q != *path
-            && q.etapes().starts_with(path.etapes())
-            && accessible(c, &q)
-            && let Some(x) = node.valeur()
+    let mut pending = vec![path.clone()];
+    while let Some(current) = pending.pop() {
+        if let Some(state) = st.as_deref_mut() {
+            state.step(c)?;
+        }
+        if !accessible(c, &current)
+            || c.factices
+                .iter()
+                .any(|f| current.etapes().starts_with(f.etapes()))
         {
-            out.push_str(&x.canonique());
+            continue;
+        }
+        if let Some(node) = c.arbre.obtenir(&current) {
+            if current != *path
+                && let Some(value) = node.valeur()
+            {
+                out.push_str(&value.canonique());
+            } else {
+                let mut children = node
+                    .enfants()
+                    .into_iter()
+                    .map(|child| current.joindre(child.etape()))
+                    .collect::<Vec<_>>();
+                children.reverse();
+                pending.extend(children);
+            }
         }
     }
     Ok(out)
