@@ -2,7 +2,7 @@
 //!
 //! Écrits contre l'API publique du squelette (`GestionnaireVerrous`, `GardeVerrous`, `EtatVerrous`,
 //! `AttenteVerrou`, `ErreurTxn::{VerrouNonObtenu, VerrouDejaTenu}`), sans lire d'implémentation.
-//! Les délais sont courts (20 ms) et réels : la fonction `start_paused` de `tokio` demande la fonction `test-util`, absente de `Cargo.toml` (voir le rapport). Les
+//! Les délais sont en temps `tokio` **en pause** (`start_paused`, `advance`) : aucune attente réelle. Les
 //! tâches concurrentes sont des tâches `tokio` sur un runtime à un fil ; `laisser_courir` leur donne
 //! la main pour qu'elles avancent jusqu'à leur prochain point d'attente.
 //!
@@ -74,7 +74,7 @@ async fn acquerir_vite(v: &GestionnaireVerrous, noms: &[&str], n: u64) -> GardeV
         v.acquerir(&c, t(n), Some(Duration::ZERO)),
     )
     .await;
-    let vite = avant.elapsed() < ms(500);
+    let vite = avant.elapsed() < ms(1);
     let garde = ok(ok(r, "acquisition bloquée"), "acquisition refusée");
     assert!(vite, "l'acquisition aurait dû être immédiate");
     garde
@@ -102,7 +102,7 @@ fn noms_attentes(v: &GestionnaireVerrous) -> Vec<u64> {
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_acquerir_puis_liberer() {
     let v = GestionnaireVerrous::nouveau();
     let g = acquerir_vite(&v, &["A"], 1).await;
@@ -116,15 +116,17 @@ async fn verrou_acquerir_puis_liberer() {
 }
 
 // exigence: RFC6241-7.5-MUST-1
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_delai_depasse_nomme_equipement_et_detenteur() {
     let v = GestionnaireVerrous::nouveau();
     let _g1 = acquerir_vite(&v, &["A"], 1).await;
-    let h = demander(&v, &["A"], 2, Some(ms(20)));
+    let h = demander(&v, &["A"], 2, Some(ms(100)));
+    laisser_courir().await;
+    tokio::time::advance(ms(99)).await;
     laisser_courir().await;
     assert!(!h.is_finished(), "pas d'abandon avant la fin du délai");
     assert_eq!(noms_attentes(&v), vec![2]);
-    tokio::time::sleep(ms(45)).await;
+    tokio::time::advance(ms(2)).await;
     laisser_courir().await;
     assert!(h.is_finished());
     let r = ok(h.await, "tâche");
@@ -140,13 +142,13 @@ async fn verrou_delai_depasse_nomme_equipement_et_detenteur() {
     assert_eq!(equipement, eq("A"));
     assert_eq!(tient, Some(t(1)));
     assert_eq!(devant, None);
-    assert_eq!(delai, ms(20));
+    assert_eq!(delai, ms(100));
     assert!(v.etat().attentes.is_empty(), "T2 n'est plus dans la file");
     assert_eq!(detenteur(&v, "A"), Some(t(1)));
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_attente_puis_obtention() {
     let v = GestionnaireVerrous::nouveau();
     let g1 = acquerir_vite(&v, &["A"], 1).await;
@@ -163,7 +165,7 @@ async fn verrou_attente_puis_obtention() {
 }
 
 // exigence: NSO-TXN-CONCURRENCE-06
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_acquisition_atomique_ne_tient_pas_une_partie() {
     let v = GestionnaireVerrous::nouveau();
     let g1 = acquerir_vite(&v, &["B"], 1).await;
@@ -190,7 +192,7 @@ async fn verrou_acquisition_atomique_ne_tient_pas_une_partie() {
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_equite_fifo_par_cle() {
     let v = GestionnaireVerrous::nouveau();
     let g1 = acquerir_vite(&v, &["A"], 1).await;
@@ -215,7 +217,7 @@ async fn verrou_equite_fifo_par_cle() {
 }
 
 // exigence: NSO-TXN-CONCURRENCE-06
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_pas_de_depassement_d_une_demande_multi_cles() {
     let v = GestionnaireVerrous::nouveau();
     let g1 = acquerir_vite(&v, &["B"], 1).await;
@@ -241,16 +243,16 @@ async fn verrou_pas_de_depassement_d_une_demande_multi_cles() {
 }
 
 // exigence: NSO-TXN-CONCURRENCE-06
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_demande_abandonnee_libere_la_file() {
     let v = GestionnaireVerrous::nouveau();
     let _g1 = acquerir_vite(&v, &["B"], 1).await;
-    let h2 = demander(&v, &["A", "B"], 2, Some(ms(20)));
+    let h2 = demander(&v, &["A", "B"], 2, Some(ms(100)));
     laisser_courir().await;
     let h3 = demander(&v, &["A"], 3, None);
     laisser_courir().await;
     assert!(!h3.is_finished());
-    tokio::time::sleep(ms(45)).await;
+    tokio::time::advance(ms(101)).await;
     laisser_courir().await;
     assert!(h2.is_finished());
     assert!(matches!(
@@ -265,7 +267,7 @@ async fn verrou_demande_abandonnee_libere_la_file() {
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_garde_detruite_libere() {
     let v = GestionnaireVerrous::nouveau();
     {
@@ -279,7 +281,7 @@ async fn verrou_garde_detruite_libere() {
 }
 
 // exigence: BRIEF-TEST-6
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_tache_annulee_en_tenant_libere() {
     let v = GestionnaireVerrous::nouveau();
     let v2 = v.clone();
@@ -298,7 +300,7 @@ async fn verrou_tache_annulee_en_tenant_libere() {
 }
 
 // exigence: BRIEF-TEST-6
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_tache_annulee_en_attente_sort_de_la_file() {
     let v = GestionnaireVerrous::nouveau();
     let g1 = acquerir_vite(&v, &["A"], 1).await;
@@ -319,7 +321,7 @@ async fn verrou_tache_annulee_en_attente_sort_de_la_file() {
 }
 
 // exigence: BRIEF-TEST-6
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_panique_libere() {
     let v = GestionnaireVerrous::nouveau();
     let v2 = v.clone();
@@ -335,7 +337,7 @@ async fn verrou_panique_libere() {
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_ensemble_vide() {
     let v = GestionnaireVerrous::nouveau();
     let g = acquerir_vite(&v, &[], 1).await;
@@ -357,7 +359,7 @@ async fn verrou_ensemble_vide() {
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_cles_en_double() {
     let v = GestionnaireVerrous::nouveau();
     let liste = vec![eq("A"), eq("A"), eq("B"), eq("A")];
@@ -389,7 +391,7 @@ async fn verrou_cles_en_double() {
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_etat_detenteurs_et_attentes() {
     let v = GestionnaireVerrous::nouveau();
     let _g1 = acquerir_vite(&v, &["A"], 1).await;
@@ -417,7 +419,7 @@ async fn verrou_etat_detenteurs_et_attentes() {
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_delai_zero_echoue_tout_de_suite() {
     let v = GestionnaireVerrous::nouveau();
     let _g1 = acquerir_vite(&v, &["A"], 1).await;
@@ -428,7 +430,7 @@ async fn verrou_delai_zero_echoue_tout_de_suite() {
     )
     .await;
     assert!(
-        avant.elapsed() < ms(500),
+        avant.elapsed() < ms(1),
         "aucune attente avec un délai de zéro"
     );
     let r = ok(r, "un délai de zéro n'est pas « sans délai »");
@@ -454,7 +456,7 @@ async fn verrou_delai_zero_echoue_tout_de_suite() {
 }
 
 // exigence: NSO-TXN-CONCURRENCE-06
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_liberation_reveille_les_bons_suivants() {
     let v = GestionnaireVerrous::nouveau();
     let g1 = acquerir_vite(&v, &["A", "B"], 1).await;
@@ -553,18 +555,18 @@ async fn verrou_mutex_empoisonne_sans_effet() {
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_reentrance_refusee_tout_de_suite() {
     let v = GestionnaireVerrous::nouveau();
     let _g1 = acquerir_vite(&v, &["A", "B"], 1).await;
-    for delai in [None, Some(ms(20))] {
+    for delai in [None, Some(ms(100))] {
         let avant = Instant::now();
         let r = tokio::time::timeout(
             Duration::from_secs(1),
             v.acquerir(&cles(&["B", "C"]), t(1), delai),
         )
         .await;
-        assert!(avant.elapsed() < ms(500), "le refus est immédiat");
+        assert!(avant.elapsed() < ms(1), "le refus est immédiat");
         let r = ok(r, "ré-entrance : attente au lieu d'un refus");
         let Err(ErreurTxn::VerrouDejaTenu {
             equipement,
@@ -585,7 +587,7 @@ async fn verrou_reentrance_refusee_tout_de_suite() {
 }
 
 // exigence: NSO-TXN-VERROU-05
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_meme_transaction_en_attente_redemande() {
     let v = GestionnaireVerrous::nouveau();
     let g1 = acquerir_vite(&v, &["A"], 1).await;
@@ -599,7 +601,7 @@ async fn verrou_meme_transaction_en_attente_redemande() {
         v.acquerir(&cles(&["A"]), t(2), None),
     )
     .await;
-    assert!(avant.elapsed() < ms(500), "le refus est immédiat");
+    assert!(avant.elapsed() < ms(1), "le refus est immédiat");
     let r = ok(r, "double demande : attente au lieu d'un refus");
     let Err(ErreurTxn::VerrouDejaTenu {
         equipement,
@@ -623,18 +625,18 @@ async fn verrou_meme_transaction_en_attente_redemande() {
 }
 
 // exigence: NSO-TXN-CONCURRENCE-06
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_sortie_par_delai_reveille_une_demande_multi_cles() {
     let v = GestionnaireVerrous::nouveau();
     let _g1 = acquerir_vite(&v, &["B"], 1).await;
-    let h2 = demander(&v, &["A", "B"], 2, Some(ms(20)));
+    let h2 = demander(&v, &["A", "B"], 2, Some(ms(100)));
     laisser_courir().await;
     // T3 veut A et C (C libre) : bloquée seulement par T2 sur A
     let h3 = demander(&v, &["A", "C"], 3, None);
     laisser_courir().await;
     assert!(!h3.is_finished());
     assert_eq!(detenteur(&v, "C"), None);
-    tokio::time::sleep(ms(45)).await;
+    tokio::time::advance(ms(101)).await;
     laisser_courir().await;
     assert!(matches!(
         ok(h2.await, "tâche"),
@@ -646,15 +648,15 @@ async fn verrou_sortie_par_delai_reveille_une_demande_multi_cles() {
 }
 
 // exigence: RFC6241-7.5-MUST-1
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_delai_nomme_celui_qui_est_devant() {
     let v = GestionnaireVerrous::nouveau();
     let _g1 = acquerir_vite(&v, &["A"], 1).await;
     let _h2 = demander(&v, &["A"], 2, None);
     laisser_courir().await;
-    let h3 = demander(&v, &["A"], 3, Some(ms(20)));
+    let h3 = demander(&v, &["A"], 3, Some(ms(100)));
     laisser_courir().await;
-    tokio::time::sleep(ms(45)).await;
+    tokio::time::advance(ms(101)).await;
     laisser_courir().await;
     assert!(h3.is_finished());
     let r = ok(h3.await, "tâche");
@@ -670,7 +672,7 @@ async fn verrou_delai_nomme_celui_qui_est_devant() {
     assert_eq!(equipement, eq("A"));
     assert_eq!(tient, Some(t(1)));
     assert_eq!(devant, Some(t(2)));
-    assert_eq!(delai, ms(20));
+    assert_eq!(delai, ms(100));
     assert_eq!(
         noms_attentes(&v),
         vec![2],
@@ -679,14 +681,14 @@ async fn verrou_delai_nomme_celui_qui_est_devant() {
 }
 
 // exigence: RFC6241-7.5-MUST-1
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verrou_delai_nomme_la_premiere_cle_qui_bloque() {
     let v = GestionnaireVerrous::nouveau();
     let _g1 = acquerir_vite(&v, &["B"], 1).await;
     let _g2 = acquerir_vite(&v, &["C"], 2).await;
-    let h = demander(&v, &["A", "B", "C"], 3, Some(ms(20)));
+    let h = demander(&v, &["A", "B", "C"], 3, Some(ms(100)));
     laisser_courir().await;
-    tokio::time::sleep(ms(45)).await;
+    tokio::time::advance(ms(101)).await;
     laisser_courir().await;
     let r = ok(h.await, "tâche");
     let Err(ErreurTxn::VerrouNonObtenu {
