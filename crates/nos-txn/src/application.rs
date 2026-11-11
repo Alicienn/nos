@@ -1490,7 +1490,9 @@ pub struct ParametresEquipement<'a> {
     pub plan: &'a Plan,
     /// Séquence J2 de cet équipement.
     pub sequence: &'a crate::transaction::SequenceEquipement,
-    /// Copie A lue sous verrou (version = `plan.version_base`).
+    /// Copie A lue sous verrou (version = `plan.version_base`). Pour la **restauration** après un refus
+    /// `BaseObsolete` du commit final, l'appelant fournit la copie **courante** du magasin (relue : elle contient
+    /// l'écriture concurrente), pas la copie A.
     pub copie: &'a nos_store::moteur::ConfigStockee,
     /// Modèles de l'équipement.
     pub schema: &'a Arc<ContexteYang>,

@@ -622,11 +622,14 @@ pub enum ResultatTransaction {
     },
 }
 
-/// Une cible de **retour** (WP202) : la config d'un équipement à la version visée et la version que le
-/// retour a **vue** (`base`) quand il a été préparé. Au moment de l'application, **sous les verrous**,
-/// `appliquer` appelle [`VerificateurRetour::verifier_fraicheur`] (`verifier_fraicheur` de WP202 : accepte
-/// si les empreintes de toutes les branches touchées sont inchangées, sinon `ConflitTransaction`) puis
-/// **recalcule le plan** avec `cible` contre la copie actuelle, version attendue = `base`.
+/// Une cible de **retour** (même forme que `CibleRetour` de WP202) : `base` = la version de la copie
+/// **trouvée**, `cible` = la config à écrire, calculée depuis **cette** config trouvée (elle garde donc une
+/// écriture faite ailleurs). Au moment de l'application, **sous les verrous**, `appliquer` appelle
+/// [`VerificateurRetour::verifier_fraicheur`] (`verifier_fraicheur` de WP202 : accepte si les empreintes de
+/// toutes les branches touchées sont inchangées, sinon `ConflitTransaction`), reçoit les `CibleRetour`
+/// **recalculées**, puis **recalcule le plan** de chaque équipement avec `CibleModification::Voulue(cible)` ;
+/// la version attendue du plan est `base`. Écrire la cible **périmée** de la préparation est interdit (elle
+/// perdrait l'écriture concurrente).
 ///
 /// ```
 /// # fn exemple(c: &nos_txn::transaction::CibleRetour) {
@@ -637,9 +640,9 @@ pub enum ResultatTransaction {
 pub struct CibleRetour {
     /// Équipement.
     pub equipement: IdEquipement,
-    /// Config à la version visée.
+    /// Config à écrire (recalculée depuis la config trouvée quand la version a bougé).
     pub cible: nos_data::arbre::ArbreDonnees,
-    /// Version de la copie vue au moment de la préparation du retour.
+    /// Version de la copie trouvée : la version attendue de la transaction.
     pub base: NumeroCommit,
 }
 
@@ -657,10 +660,12 @@ impl fmt::Debug for CibleRetour {
 /// Vérifie la fraîcheur d'un retour **sous les verrous** (implémenté par le serveur au-dessus de
 /// `PreparationRetour::verifier_fraicheur` de WP202).
 pub trait VerificateurRetour: Send + Sync {
-    /// `Ok(())` si, pour chaque cible, la version de la copie est `base` ou si les empreintes de toutes les
-    /// branches touchées sont inchangées ; sinon `ErreurTxn::ConflitTransaction` qui nomme l'équipement et
-    /// les branches.
-    fn verifier_fraicheur(&self, retours: &[CibleRetour]) -> Result<(), ErreurTxn>;
+    /// Rend une `CibleRetour` **recalculée** par équipement de `retours`, dans le même ordre (`base` = version
+    /// trouvée, `cible` = config trouvée + retour) si, pour chaque cible, les empreintes de toutes les
+    /// branches touchées sont inchangées. L'implémenteur range `ConflitDeVersion` de WP202 dans
+    /// `ErreurTxn::ConflitTransaction` (équipement, `base`, version trouvée, branches), `RetourImpossible`
+    /// et les autres erreurs du magasin dans `ErreurTxn::Stockage`.
+    fn verifier_fraicheur(&self, retours: &[CibleRetour]) -> Result<Vec<CibleRetour>, ErreurTxn>;
 }
 
 /// Rapport d'une transaction réussie. `Debug` : tailles seulement.
@@ -780,7 +785,7 @@ impl Transaction {
     /// # Erreurs
     ///
     /// `TransactionVide`, `JetonInvalide`, `ConfirmationNonSupportee`, `EquipementInconnu`,
-    /// `EquipementNonSynchronise`, `ValidationRefusee`, `Donnees`, `Equipement`, `Stockage`,
+    /// `EquipementNonSynchronise`, `ValidationRefuseeEquipement`, `Donnees`, `Equipement`, `Stockage`,
     /// `ReglagesInvalides`. Aucune ne laisse de trace dans le magasin.
     ///
     /// ```no_run

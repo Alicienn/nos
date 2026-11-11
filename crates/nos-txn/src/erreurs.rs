@@ -490,6 +490,18 @@ pub enum ErreurTxn {
         raison: String,
     },
 
+    /// J2 : la config voulue d'**un équipement d'une transaction** viole le modèle (`valider_complet`,
+    /// temps 1 de `planifier`). Contrairement à `ValidationRefusee` de J1 (variante à un champ, que des tests
+    /// verrouillés de J1 construisent et qu'on ne change donc pas), celle-ci **nomme l'équipement**.
+    /// Aucune connexion, aucun commit. Effet `Inchange` ; code 7.
+    #[error("équipement {equipement} : configuration voulue refusée : {rapport}")]
+    ValidationRefuseeEquipement {
+        /// Équipement dont la config voulue est refusée (le premier dans l'ordre des noms).
+        equipement: IdEquipement,
+        /// Toutes les violations de cet équipement.
+        rapport: RapportValidation,
+    },
+
     /// J2 (reprise) : après le retour automatique, la config relue de l'équipement diffère **à la fois**
     /// de la copie et de la cible de la transaction (hachage `cible` du marqueur de début) : un changement
     /// **manuel** a eu lieu après l'arrêt. La reprise **refuse de l'écraser** sauf option explicite
@@ -688,6 +700,14 @@ impl std::fmt::Debug for ErreurTxn {
                 .field("champ", champ)
                 .field("raison", raison)
                 .finish(),
+            ErreurTxn::ValidationRefuseeEquipement {
+                equipement,
+                rapport,
+            } => f
+                .debug_struct("ValidationRefuseeEquipement")
+                .field("equipement", equipement)
+                .field("rapport", rapport)
+                .finish(),
             ErreurTxn::ChangementManuelDetecte {
                 equipement,
                 difference,
@@ -787,6 +807,7 @@ impl ErreurTxn {
             | ErreurTxn::JetonInvalide { .. }
             | ErreurTxn::EquipementDejaModifie { .. }
             | ErreurTxn::TransactionVide
+            | ErreurTxn::ValidationRefuseeEquipement { .. }
             | ErreurTxn::ReglagesInvalides { .. } => EffetSurEquipement::Inchange,
             ErreurTxn::AbandonIncomplet { .. } | ErreurTxn::ChangementManuelDetecte { .. } => {
                 EffetSurEquipement::Incertain
