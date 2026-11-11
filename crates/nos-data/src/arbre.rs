@@ -1267,7 +1267,7 @@ fn definir_texte_interne(
             Valeur::InstanceIdentifier(normaliser_instance(schema, c, &valeur, &chemin_feuille)?);
         return arene.ecrire_feuille(schema, &pas, normalisee);
     }
-    arene.ecrire_feuille_verifiee(&pas, valeur)
+    arene.ecrire_feuille(schema, &pas, valeur)
 }
 
 /// `definir_feuille` et `definir_defaut` : un `instance-identifier` doit déjà être normalisé.
@@ -1811,22 +1811,13 @@ impl Arene {
         valeur: Valeur,
     ) -> Result<(), ErreurDonnees> {
         verifier_feuille(pas)?;
-        let dernier = pas.last().ok_or_else(racine_non_noeud)?;
+        let (dernier, ancetres) = pas.split_last().ok_or_else(racine_non_noeud)?;
         valeur
             .conforme_a(dernier.noeud)
             .map_err(|e| avec_chemin(e, chemin_de(pas)))?;
         if matches!(valeur, Valeur::InstanceIdentifier(_)) {
             verifier_instance(schema, &valeur, &chemin_de(pas))?;
         }
-        self.ecrire_feuille_verifiee(pas, valeur)
-    }
-
-    fn ecrire_feuille_verifiee(
-        &mut self,
-        pas: &[PasResolu<'_>],
-        valeur: Valeur,
-    ) -> Result<(), ErreurDonnees> {
-        let (dernier, ancetres) = pas.split_last().ok_or_else(racine_non_noeud)?;
         if dernier.noeud.genre() == GenreNoeud::ListeFeuilles
             && dernier.cles.first() != Some(&valeur)
         {
@@ -2381,6 +2372,7 @@ impl InfoSchema<'_> {
                 if matches!(val, Valeur::InstanceIdentifier(_)) {
                     None
                 } else {
+                    val.conforme_a(self.noeud).ok()?;
                     Some(val)
                 }
             }
@@ -2886,6 +2878,12 @@ impl<'a> ConstructeurArbre<'a> {
         let genre_groupe = info.genre_groupe;
         let genre_noeud = info.genre;
         let nb_enfants = info.nb_enfants;
+        if genre_noeud == GenreNoeud::Liste {
+            for (rang_cle, &idx_cle) in info.cles_idx.iter().enumerate() {
+                let _ = cles.as_slice().get(rang_cle)?;
+                let _ = self.infos.get(idx_cle)?.as_ref()?;
+            }
+        }
 
         let id = self.arene.allouer(Noeud {
             schema: schema_id,
@@ -3871,5 +3869,253 @@ mod tests {
             ));
         }
         assert_eq!(construit, sauvegarde);
+    }
+
+    fn contexte_equivalence() -> Arc<ContexteYang> {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+        let yang_extra = r#"
+module t-equiv {
+  yang-version 1.1;
+  namespace "urn:nos:test:equiv";
+  prefix te;
+  container bloc {
+    leaf u {
+      type union {
+        type string { length "1"; }
+        type uint8;
+      }
+    }
+    leaf entier-u8 { type uint8; }
+    leaf entier-i8 { type int8; }
+    leaf texte { type string; }
+    list element {
+      key "code";
+      leaf code {
+        type uint16 { range "10..100"; }
+      }
+      leaf label { type string; }
+    }
+  }
+}
+"#;
+        let b = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(crate::valeur::essais::MODULE, FormatSource::Yang)
+            .expect("module t-unite")
+            .ajouter_module_texte(yang_extra, FormatSource::Yang)
+            .expect("module t-equiv");
+        Arc::new(b.compiler().expect("compilation contexte_equivalence"))
+    }
+
+    fn appliquer_chemin_normal(
+        arbre: &mut ArbreDonnees,
+        chemin_texte: &str,
+        valeur_texte: Option<&str>,
+    ) -> Result<(), ErreurDonnees> {
+        let chemin = CheminDonnees::analyser(chemin_texte)?;
+        match valeur_texte {
+            Some(texte) => arbre.definir_texte(&chemin, texte),
+            None => arbre.creer(&chemin).map(|_| ()),
+        }
+    }
+
+    // exigence: RFC7950-8.1-MUST-6
+    #[test]
+    fn definir_texte_et_constructeur_refusent_union_forme_canonique_instable() {
+        let ctx = contexte_equivalence();
+        let noeud_u = ctx.noeud("/t-equiv:bloc/u").expect("feuille union u");
+        // "+5" est accepté par depuis_lexical (membre uint8, canonisé en "5"), mais sa forme
+        // canonique "5" est capturée par le 1er membre (string), donc conforme_a la rejette (I1/I14).
+        let v_lex = Valeur::depuis_lexical(noeud_u, "+5").expect("depuis_lexical accepte +5");
+        assert_eq!(v_lex, Valeur::Uint8(5));
+        assert!(matches!(
+            v_lex.conforme_a(noeud_u),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+
+        for invalide in ["+5", "007"] {
+            let mut a_norm = ArbreDonnees::nouveau(Arc::clone(&ctx));
+            let mut a_rap = ArbreDonnees::nouveau(Arc::clone(&ctx));
+            let err_norm = appliquer_chemin_normal(&mut a_norm, "/t-equiv:bloc/u", Some(invalide))
+                .expect_err("definir_texte doit refuser la valeur d'union instable");
+            let err_rap = a_rap
+                .constructeur()
+                .inserer("/t-equiv:bloc/u", Some(invalide))
+                .expect_err("constructeur doit refuser la valeur d'union instable");
+            assert_eq!(err_rap, err_norm);
+            assert!(matches!(err_norm, ErreurDonnees::ValeurInvalide { .. }));
+            assert!(a_norm.est_vide());
+            assert_eq!(a_rap, a_norm);
+        }
+
+        // Une valeur stable ("5" retenue par le 1er membre string) est acceptée des deux côtés.
+        let mut a_norm = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        let mut a_rap = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        appliquer_chemin_normal(&mut a_norm, "/t-equiv:bloc/u", Some("5")).expect("normal 5");
+        a_rap
+            .constructeur()
+            .inserer("/t-equiv:bloc/u", Some("5"))
+            .expect("rapide 5");
+        assert_eq!(a_rap, a_norm);
+        assert_eq!(
+            a_rap
+                .obtenir(&ch("/t-equiv:bloc/u"))
+                .and_then(|v| v.valeur()),
+            Some(&Valeur::Chaine("5".to_owned()))
+        );
+    }
+
+    // exigence: RFC7950-8.1-MUST-6
+    #[test]
+    fn equivalence_chemin_rapide_et_chemin_normal() {
+        let ctx = contexte_equivalence();
+        let cas: Vec<(&str, Option<&str>)> = vec![
+            // 1. Entiers : +5, 007, -0 (signé accepté, non signé refusé), hors plage
+            ("/t-equiv:bloc/entier-u8", Some("+5")),
+            ("/t-equiv:bloc/entier-u8", Some("007")),
+            ("/t-equiv:bloc/entier-u8", Some("-0")),
+            ("/t-equiv:bloc/entier-i8", Some("+5")),
+            ("/t-equiv:bloc/entier-i8", Some("007")),
+            ("/t-equiv:bloc/entier-i8", Some("-0")),
+            ("/t-equiv:bloc/entier-u8", Some("256")),
+            ("/t-equiv:bloc/entier-i8", Some("-129")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("+1500")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("00700")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("-0")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("67")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("9217")),
+            // 2. Chaîne avec caractère interdit (\u{1})
+            ("/t-equiv:bloc/texte", Some("a\u{1}b")),
+            (
+                "/t-unite:racine/interface[nom='eth0']/description",
+                Some("\u{1}"),
+            ),
+            // 3. Union du point 1
+            ("/t-equiv:bloc/u", Some("+5")),
+            ("/t-equiv:bloc/u", Some("007")),
+            ("/t-equiv:bloc/u", Some("42")),
+            ("/t-equiv:bloc/u", Some("invalide")),
+            // 4. Clé avec apostrophe (valide entre guillemets et invalide entre apostrophes)
+            ("/t-unite:racine/interface[nom=\"eth'0\"]", None),
+            (
+                "/t-unite:racine/interface[nom=\"eth'0\"]/description",
+                Some("apostrophe"),
+            ),
+            (
+                "/t-unite:racine/interface[nom='eth'0']/description",
+                Some("x"),
+            ),
+            // 5. Clés multiples dans le désordre (et valeurs non canoniques)
+            (
+                "/t-unite:racine/voisin[vrf='bleu'][adresse='10']/poids",
+                Some("5"),
+            ),
+            ("/t-unite:autre/paire[b='2'][a='1']", None),
+            ("/t-unite:autre/paire[b='004'][a='+3']", None),
+            // 6. Clé de type non rapide (uint16 avec range "10..100")
+            (
+                "/t-equiv:bloc/element[code='42']/label",
+                Some("quarante-deux"),
+            ),
+            ("/t-equiv:bloc/element[code='+50']/label", Some("cinquante")),
+            (
+                "/t-equiv:bloc/element[code='5']/label",
+                Some("hors-plage-bas"),
+            ),
+            (
+                "/t-equiv:bloc/element[code='200']/label",
+                Some("hors-plage-haut"),
+            ),
+            // 7. Doublons (réinsertion d'entrées, écrasement de feuille, clé dupliquée dans prédicat)
+            ("/t-unite:racine/interface[nom='eth0']", None),
+            ("/t-unite:racine/interface[nom='eth0']", None),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("1500")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("9000")),
+            (
+                "/t-unite:racine/interface[nom='eth0']/groupes[.='g1']",
+                None,
+            ),
+            (
+                "/t-unite:racine/interface[nom='eth0']/groupes[.='g2']",
+                None,
+            ),
+            (
+                "/t-unite:racine/interface[nom='eth0']/groupes[.='g1']",
+                None,
+            ),
+            ("/t-unite:racine/interface[nom='eth0'][nom='eth0']", None),
+            ("/t-unite:autre/paire[a='1'][a='1'][b='2']", None),
+            // 8. Chemin inconnu
+            ("/inconnu:racine", None),
+            ("/t-unite:inconnu", None),
+            ("/t-unite:racine/inconnu", Some("x")),
+            ("/t-unite:racine/interface[nom='eth0']/inconnu", Some("x")),
+            // 9. Liste de feuilles dont la valeur diffère du prédicat (et cas égal)
+            (
+                "/t-unite:racine/interface[nom='eth0']/etiquettes[.='e1']",
+                Some("e2"),
+            ),
+            (
+                "/t-unite:racine/interface[nom='eth0']/etiquettes[.='e1']",
+                Some("e1"),
+            ),
+            ("/t-unite:racine/libres[.='10']", Some("20")),
+            ("/t-unite:racine/libres[.='10']", Some("+10")),
+            // 10. instance-identifier (canonique, à normaliser, et invalides)
+            (
+                "/t-unite:racine/ref",
+                Some("/t-unite:autre/paire[a='1'][b='2']"),
+            ),
+            (
+                "/t-unite:racine/ref",
+                Some("/t-unite:autre/paire[b='002'][a='+1']"),
+            ),
+            ("/t-unite:racine/ref", Some("/t-unite:autre/paire[a='1']")),
+            ("/t-unite:racine/ref", Some("/t-unite:autre/inconnu")),
+        ];
+
+        // A. Vérification pas à pas en séquence continue (avec réutilisation du préfixe actif)
+        let mut seq_norm = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        let mut seq_rap = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        {
+            let mut constructeur = seq_rap.constructeur();
+            for &(chemin_txt, val_opt) in &cas {
+                let res_norm = appliquer_chemin_normal(&mut seq_norm, chemin_txt, val_opt);
+                let res_rap = constructeur.inserer(chemin_txt, val_opt);
+                assert_eq!(
+                    res_rap, res_norm,
+                    "écart en séquence sur ({chemin_txt:?}, {val_opt:?})"
+                );
+            }
+        }
+        coherent(&seq_norm);
+        coherent(&seq_rap);
+        assert_eq!(seq_rap, seq_norm);
+
+        // B. Vérification isolée de chaque opération (état d'arbre et erreur après chaque cas)
+        for &(chemin_txt, val_opt) in &cas {
+            let mut iso_norm = seq_norm.clone();
+            let mut iso_rap = seq_rap.clone();
+            let res_norm = appliquer_chemin_normal(&mut iso_norm, chemin_txt, val_opt);
+            let res_rap = {
+                let mut c = iso_rap.constructeur();
+                // Préchauffe le préfixe actif si possible
+                let _ = c.inserer("/t-unite:racine/interface[nom='eth0']", None);
+                let _ = appliquer_chemin_normal(
+                    &mut iso_norm,
+                    "/t-unite:racine/interface[nom='eth0']",
+                    None,
+                );
+                c.inserer(chemin_txt, val_opt)
+            };
+            assert_eq!(
+                res_rap, res_norm,
+                "écart isolé sur ({chemin_txt:?}, {val_opt:?})"
+            );
+            coherent(&iso_rap);
+            assert_eq!(
+                iso_rap, iso_norm,
+                "arbre différent après ({chemin_txt:?}, {val_opt:?})"
+            );
+        }
     }
 }

@@ -2169,4 +2169,327 @@ mod tests {
         let err = decoder_changements_equipement(&octets, &eq, &ctx).unwrap_err();
         assert!(matches!(err, ErreurStockage::Corrompu { .. }));
     }
+
+    fn decoder_arbre_reference(
+        octets: &[u8],
+        schema: &Arc<ContexteYang>,
+    ) -> Result<ArbreDonnees, ErreurStockage> {
+        let mut lecteur = Lecteur::nouveau(octets, "arbre", String::new());
+        let count = lecteur.lire_u32()? as usize;
+        if count > lecteur.restant() {
+            return Err(lecteur.corrompu("nombre de nœuds supérieur aux octets restants"));
+        }
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(schema));
+        for _ in 0..count {
+            let chem_txt = lecteur.lire_texte()?;
+            let chemin = CheminDonnees::analyser(chem_txt).map_err(ErreurStockage::Donnees)?;
+            let val_opt = lecteur.lire_option(|l| l.lire_texte())?;
+            if let Some(val_txt) = val_opt {
+                arbre
+                    .definir_texte(&chemin, val_txt)
+                    .map_err(ErreurStockage::Donnees)?;
+            } else {
+                arbre.creer(&chemin).map_err(ErreurStockage::Donnees)?;
+            }
+        }
+        if lecteur.restant() != 0 {
+            return Err(lecteur.corrompu("octets résiduels en fin d'arbre"));
+        }
+        Ok(arbre)
+    }
+
+    fn memes_erreurs_stockage(a: &ErreurStockage, b: &ErreurStockage) -> bool {
+        match (a, b) {
+            (
+                ErreurStockage::Corrompu {
+                    table: ta,
+                    cle: ca,
+                    raison: ra,
+                },
+                ErreurStockage::Corrompu {
+                    table: tb,
+                    cle: cb,
+                    raison: rb,
+                },
+            ) => ta == tb && ca == cb && ra == rb,
+            (ErreurStockage::Donnees(da), ErreurStockage::Donnees(db)) => da == db,
+            _ => false,
+        }
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_decoder_arbre_octets_corrompus_equivalence_erreurs() {
+        use nos_data::erreurs::ErreurDonnees;
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+        let yang = r#"module test-corrupt {
+            yang-version 1.1;
+            namespace "urn:test:corrupt";
+            prefix tc;
+            container racine {
+                presence "racine";
+                leaf mtu {
+                    type uint16 { range "68..9216"; }
+                }
+                leaf nom { type string; }
+            }
+        }"#;
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let construire_noeud = |chemin: &str, opt_tag: u8, valeur: Option<&str>| -> Vec<u8> {
+            let mut buf = Vec::new();
+            ecrire_u32(&mut buf, 1);
+            ecrire_texte(&mut buf, chemin).unwrap();
+            ecrire_u8(&mut buf, opt_tag);
+            if let Some(v) = valeur {
+                ecrire_texte(&mut buf, v).unwrap();
+            }
+            buf
+        };
+
+        // 1. Type faux (chaîne non numérique sur uint16, et valeur absente sur feuille non-empty)
+        let octets_type_faux = construire_noeud("/test-corrupt:racine/mtu", 1, Some("pas-un-int"));
+        let err_actuel = decoder_arbre(&octets_type_faux, &ctx).unwrap_err();
+        let err_ref = decoder_arbre_reference(&octets_type_faux, &ctx).unwrap_err();
+        assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+        assert!(matches!(
+            err_actuel,
+            ErreurStockage::Donnees(ErreurDonnees::ValeurInvalide { .. })
+        ));
+
+        let octets_genre_faux = construire_noeud("/test-corrupt:racine/nom", 0, None);
+        let err_actuel = decoder_arbre(&octets_genre_faux, &ctx).unwrap_err();
+        let err_ref = decoder_arbre_reference(&octets_genre_faux, &ctx).unwrap_err();
+        assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+        assert!(matches!(
+            err_actuel,
+            ErreurStockage::Donnees(ErreurDonnees::GenreIncompatible { .. })
+        ));
+
+        // 2. Valeur hors plage (50 < 68 et 9999 > 9216)
+        for hors_plage in ["50", "9999", "99999"] {
+            let octets = construire_noeud("/test-corrupt:racine/mtu", 1, Some(hors_plage));
+            let err_actuel = decoder_arbre(&octets, &ctx).unwrap_err();
+            let err_ref = decoder_arbre_reference(&octets, &ctx).unwrap_err();
+            assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+            assert!(matches!(
+                err_actuel,
+                ErreurStockage::Donnees(ErreurDonnees::ValeurInvalide { .. })
+            ));
+        }
+
+        // 3. Chemin inconnu
+        for inconnu in ["/test-corrupt:racine/inconnu", "/inconnu:racine"] {
+            let octets = construire_noeud(inconnu, 1, Some("x"));
+            let err_actuel = decoder_arbre(&octets, &ctx).unwrap_err();
+            let err_ref = decoder_arbre_reference(&octets, &ctx).unwrap_err();
+            assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+            assert!(matches!(
+                err_actuel,
+                ErreurStockage::Donnees(ErreurDonnees::CheminInconnu { .. })
+            ));
+        }
+
+        // 4. Indicateur d'option invalide (balise != 0 et != 1)
+        for tag_invalide in [2u8, 0xFFu8] {
+            let octets = construire_noeud("/test-corrupt:racine/nom", tag_invalide, None);
+            let err_actuel = decoder_arbre(&octets, &ctx).unwrap_err();
+            let err_ref = decoder_arbre_reference(&octets, &ctx).unwrap_err();
+            assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+            assert!(matches!(err_actuel, ErreurStockage::Corrompu { .. }));
+        }
+
+        // 5. Nombre de nœuds trop grand (annonce u32::MAX ou 100 avec quelques octets seulement)
+        for nb_trop_grand in [100u32, u32::MAX] {
+            let mut octets = Vec::new();
+            ecrire_u32(&mut octets, nb_trop_grand);
+            octets.extend_from_slice(&[0x01, 0x02, 0x03, 0x04]);
+            let err_actuel = decoder_arbre(&octets, &ctx).unwrap_err();
+            let err_ref = decoder_arbre_reference(&octets, &ctx).unwrap_err();
+            assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+            assert!(matches!(err_actuel, ErreurStockage::Corrompu { .. }));
+        }
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_somme_controle_longueurs_0_a_33_contre_octet_par_octet() {
+        fn somme_controle_octet_par_octet(octets: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in octets {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    if crc & 1 != 0 {
+                        crc = 0xEDB8_8320 ^ (crc >> 1);
+                    } else {
+                        crc >>= 1;
+                    }
+                }
+            }
+            crc ^ 0xFFFF_FFFF
+        }
+
+        let mut donnees = [0u8; 33];
+        for (i, b) in donnees.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(73).wrapping_add(19);
+        }
+
+        for len in 0..=33 {
+            let tranche = &donnees[..len];
+            assert_eq!(
+                somme_controle(tranche),
+                somme_controle_octet_par_octet(tranche),
+                "écart de CRC-32 pour la longueur {len}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_encoder_arbre_et_sous_arbre_plusieurs_modules_augment_octets_fixes() {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+        let yang_base = r#"module mod-base {
+            yang-version 1.1;
+            namespace "urn:test:base";
+            prefix mb;
+            container reseau {
+                list interface {
+                    key "nom";
+                    leaf nom { type string; }
+                    leaf mtu { type uint16; }
+                }
+            }
+        }"#;
+
+        let yang_aug = r#"module mod-aug {
+            yang-version 1.1;
+            namespace "urn:test:aug";
+            prefix ma;
+            import mod-base { prefix mb; }
+            augment "/mb:reseau/mb:interface" {
+                container qos {
+                    presence "qos";
+                    leaf profil { type string; }
+                    leaf debit { type uint32; }
+                }
+                leaf etiquette { type string; }
+            }
+        }"#;
+
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang_base, FormatSource::Yang)
+                .unwrap()
+                .ajouter_module_texte(yang_aug, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser("/mod-base:reseau/interface[nom='eth0']/mtu").unwrap(),
+                "1500",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser(
+                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/profil",
+                )
+                .unwrap(),
+                "or",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser(
+                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/debit",
+                )
+                .unwrap(),
+                "1000",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser(
+                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:etiquette",
+                )
+                .unwrap(),
+                "wan",
+            )
+            .unwrap();
+
+        let encoder_attendu = |lignes: &[(&str, Option<&str>)]| -> Vec<u8> {
+            let mut attendu = Vec::new();
+            ecrire_u32(&mut attendu, lignes.len() as u32);
+            for &(ch, val) in lignes {
+                ecrire_texte(&mut attendu, ch).unwrap();
+                match val {
+                    Some(v) => {
+                        ecrire_u8(&mut attendu, 1);
+                        ecrire_texte(&mut attendu, v).unwrap();
+                    }
+                    None => ecrire_u8(&mut attendu, 0),
+                }
+            }
+            attendu
+        };
+
+        let lignes_attendues: [(&str, Option<&str>); 6] = [
+            ("/mod-base:reseau/interface[nom='eth0']", None),
+            ("/mod-base:reseau/interface[nom='eth0']/mtu", Some("1500")),
+            ("/mod-base:reseau/interface[nom='eth0']/mod-aug:qos", None),
+            (
+                "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/profil",
+                Some("or"),
+            ),
+            (
+                "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/debit",
+                Some("1000"),
+            ),
+            (
+                "/mod-base:reseau/interface[nom='eth0']/mod-aug:etiquette",
+                Some("wan"),
+            ),
+        ];
+        let octets_attendus = encoder_attendu(&lignes_attendues);
+
+        // 1. encoder_arbre + decoder_arbre sur l'arbre multi-modules
+        let octets_arbre = encoder_arbre(&arbre).unwrap();
+        assert_eq!(octets_arbre, octets_attendus);
+        let arbre_relu = decoder_arbre(&octets_arbre, &ctx).unwrap();
+        assert_eq!(arbre_relu, arbre);
+
+        // 2. Sous-arbre multi-modules (/mod-base:reseau/interface[nom='eth0']) et sous-arbre
+        //    augmenté (/mod-base:reseau/interface[nom='eth0']/mod-aug:qos)
+        let ch_if = CheminDonnees::analyser("/mod-base:reseau/interface[nom='eth0']").unwrap();
+        let sa_if = arbre.sous_arbre(&ch_if).unwrap();
+        let mut octets_sa_if = Vec::new();
+        encoder_sous_arbre_corps(&sa_if, &mut octets_sa_if).unwrap();
+        assert_eq!(octets_sa_if, octets_attendus);
+        let mut lecteur_if = Lecteur::nouveau(&octets_sa_if, "test", "if".to_owned());
+        let sa_if_relu = lecteur_if.lire_sous_arbre(&ch_if, &ctx).unwrap();
+        assert_eq!(sa_if_relu, sa_if);
+
+        let ch_qos =
+            CheminDonnees::analyser("/mod-base:reseau/interface[nom='eth0']/mod-aug:qos").unwrap();
+        let sa_qos = arbre.sous_arbre(&ch_qos).unwrap();
+        let mut octets_sa_qos = Vec::new();
+        encoder_sous_arbre_corps(&sa_qos, &mut octets_sa_qos).unwrap();
+        let octets_qos_attendus = encoder_attendu(&lignes_attendues[2..5]);
+        assert_eq!(octets_sa_qos, octets_qos_attendus);
+        let mut lecteur_qos = Lecteur::nouveau(&octets_sa_qos, "test", "qos".to_owned());
+        let sa_qos_relu = lecteur_qos.lire_sous_arbre(&ch_qos, &ctx).unwrap();
+        assert_eq!(sa_qos_relu, sa_qos);
+    }
 }
