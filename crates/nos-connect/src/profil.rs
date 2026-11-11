@@ -52,7 +52,7 @@
 //!   reponse_s: 60
 //! ```
 //!
-//! Le profil Nokia SR OS lui-même (`profils/nokia-sros/`) est écrit par WP120.
+//! Le profil Nokia SR OS lui-même (`profils/nokia-sros/`) est fourni par ce paquet.
 //!
 //! ```no_run
 //! use std::path::Path;
@@ -69,7 +69,8 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
@@ -282,6 +283,20 @@ impl ProfilEquipement {
         let marque = requis(brut.marque, "marque")?;
         let modele = requis(brut.modele, "modele")?;
         let famille = requis(brut.famille, "famille")?;
+        for (champ, valeur) in [
+            ("marque", &marque),
+            ("modele", &modele),
+            ("famille", &famille),
+        ] {
+            if valeur.trim().is_empty() {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some(champ),
+                    format!("le champ {champ} ne peut pas être vide"),
+                ));
+            }
+        }
         let niveau_support = match requis(brut.niveau_support, "niveau_support")?.as_str() {
             "certifie" => NiveauSupport::Certifie,
             "simulateur" => NiveauSupport::Simulateur,
@@ -450,9 +465,29 @@ impl ProfilEquipement {
         } else {
             chemin.to_path_buf()
         };
-        let contenu = fs::read_to_string(&fichier).map_err(|e| ErreurConnexion::Io {
-            chemin: fichier.clone(),
-            message: e.to_string(),
+        const TAILLE_MAX: u64 = 1024 * 1024;
+        let mut contenu = Vec::new();
+        File::open(&fichier)
+            .and_then(|f| f.take(TAILLE_MAX + 1).read_to_end(&mut contenu))
+            .map_err(|e| ErreurConnexion::Io {
+                chemin: fichier.clone(),
+                message: e.to_string(),
+            })?;
+        if contenu.len() as u64 > TAILLE_MAX {
+            return Err(invalide(
+                fichier.display().to_string(),
+                None,
+                Some("fichier"),
+                "taille maximale dépassée : 1 Mio",
+            ));
+        }
+        let contenu = String::from_utf8(contenu).map_err(|e| {
+            invalide(
+                fichier.display().to_string(),
+                None,
+                Some("fichier"),
+                format!("le profil n'est pas un texte UTF-8 valide : {e}"),
+            )
         })?;
         Self::depuis_yaml(&contenu).map_err(|e| match e {
             ErreurConnexion::ProfilInvalide {
@@ -924,6 +959,7 @@ mod tests {
         )
     }
 
+    // exigence: RFC6243-2-MUST-1
     #[test]
     fn capacite_defauts_lit_mode_base_et_modes_acceptes() {
         let uri = "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode=trim&also-supported=explicit,report-all".to_owned();
@@ -934,19 +970,28 @@ mod tests {
         assert!(defauts.aussi.contains(&ModeDefauts::RapporterTout));
     }
 
+    // exigence: BRIEF-PROD-3
     #[test]
     fn motif_de_reconnaissance_accepte_uri_avec_parametres() {
         assert!(correspond_motif(
             "urn:nokia:sros:conf*",
             "urn:nokia:sros:conf?module=nokia-conf"
         ));
+        assert!(!correspond_motif(
+            "urn:nokia:sros:conf",
+            "urn:nokia:sros:conf?module=nokia-conf"
+        ));
         assert!(correspond_motif(
             "urn:nokia:sros:conf",
             "urn:nokia:sros:conf"
         ));
-        assert!(CAP_CANDIDATE.starts_with("urn:ietf"));
+        assert!(!correspond_motif(
+            "urn:nokia:sros:conf?module=nokia-conf",
+            "urn:nokia:sros:conf"
+        ));
     }
 
+    // exigence: NSO-DEVICE-DEFAUTS-06
     #[test]
     fn mode_defauts_non_precise_prend_la_capacite_du_hello() {
         let profil = ProfilEquipement::depuis_yaml(&yaml("")).expect("profil valide");
@@ -960,6 +1005,7 @@ mod tests {
         assert_eq!(reglages.mode_defauts, ModeDefauts::Reduire);
     }
 
+    // exigence: BRIEF-PROD-3
     #[test]
     fn schema_yaml_refuse_champs_inconnus_et_valeurs_invalides() {
         let cas = [
@@ -1009,6 +1055,7 @@ mod tests {
         }
     }
 
+    // exigence: BRIEF-PROD-3
     #[test]
     fn valeurs_yaml_optionnelles_hors_ensemble_sont_expliquees() {
         for (texte, valeur, permise) in [
@@ -1056,6 +1103,7 @@ mod tests {
         }
     }
 
+    // exigence: NSO-DEVICE-SCHEMAS-01
     #[test]
     fn selection_reduit_les_modules_et_remplace_les_fonctionnalites() {
         let texte = yaml("").replace("depart: [x]", "depart: [x-conf]").replace(
@@ -1077,6 +1125,7 @@ mod tests {
         assert_eq!(jeu.entrees()[0].fonctionnalites, vec!["ipv6"]);
     }
 
+    // exigence: NSO-DEVICE-SCHEMAS-04
     #[test]
     fn selection_incompatible_ne_modifie_pas_le_jeu() {
         let texte = yaml("").replace("depart: [x]", "depart: [absent]");
@@ -1092,9 +1141,41 @@ mod tests {
         assert_eq!(jeu.entrees(), avant.entrees());
     }
 
+    // exigence: BRIEF-PROD-3
     #[test]
     fn filtre_xml_refuse_un_document_a_plusieurs_racines() {
         assert!(valider_filtre("<a/><b/>").is_err());
         assert!(valider_filtre("<a/> ").is_ok());
+    }
+
+    // exigence: BRIEF-PROD-3
+    #[test]
+    fn fichier_profil_superieur_a_un_mio_est_refuse() {
+        let dossier =
+            std::env::temp_dir().join(format!("profil-trop-grand-{}", std::process::id()));
+        fs::create_dir_all(&dossier).expect("création du dossier temporaire");
+        let chemin = dossier.join("profil.yaml");
+        fs::write(&chemin, vec![b' '; 1024 * 1024 + 1]).expect("écriture du profil temporaire");
+        let resultat = ProfilEquipement::charger(&chemin);
+        assert!(
+            resultat
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("1 Mio"))
+        );
+        fs::remove_dir_all(dossier).expect("suppression du dossier temporaire");
+    }
+
+    // exigence: BRIEF-PROD-3
+    #[test]
+    fn identite_profil_refuse_champs_vides() {
+        for champ in ["marque", "modele", "famille"] {
+            let texte = yaml("").replace(&format!("{champ}: x"), &format!("{champ}: ''"));
+            let resultat = ProfilEquipement::depuis_yaml(&texte);
+            assert!(
+                resultat
+                    .as_ref()
+                    .is_err_and(|e| e.to_string().contains(champ))
+            );
+        }
     }
 }
