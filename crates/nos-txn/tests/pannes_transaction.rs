@@ -2102,7 +2102,13 @@ async fn panne_coupure_pendant_la_confirmation_appliquee() {
             Spec::nouveau("r1", Genre::A),
             // la confirmation de r2 est appliquée, la réponse est perdue
             Spec::nouveau("r2", Genre::A).avec_pannes(vec![
-                ignorer_premier_commit(),
+                // le commit provisoire consomme ce déclencheur « Applique » : la panne suivante
+                // frappe bien la confirmation (chaque déclencheur ne regarde que son étape)
+                panne_etape(
+                    "commit",
+                    EtapeOperation::Applique,
+                    Effet::Delai(Duration::ZERO),
+                ),
                 panne_etape("commit", EtapeOperation::Applique, Effet::CouperConnexion),
             ]),
         ],
@@ -2394,7 +2400,13 @@ async fn panne_arret_brutal_avant_commit_final_puis_reprise() {
     // avant d'avoir pu écrire le commit final
     let tard = || {
         vec![
-            ignorer_premier_commit(),
+            // le commit provisoire consomme ce déclencheur « AvantReponse » : la panne suivante
+            // frappe bien la confirmation
+            panne_etape(
+                "commit",
+                EtapeOperation::AvantReponse,
+                Effet::Delai(Duration::ZERO),
+            ),
             panne_etape("commit", EtapeOperation::AvantReponse, Effet::Muet),
         ]
     };
