@@ -324,7 +324,12 @@ mod tests {
             .await
             .expect("lecture de modules-state");
         let entrees = jeu.entrees();
-        assert_eq!(entrees.len(), 2);
+        // Contrat nos-connect §2.4 : modules-state est complété par les modules annoncés dans le
+        // <hello> ; le simulateur y annonce ietf-netconf-monitoring (RFC 6022) dès qu'il sert des
+        // modules. Trois entrées exactement, connues par leur nom.
+        let mut noms: Vec<&str> = entrees.iter().map(|e| e.nom.as_str()).collect();
+        noms.sort_unstable();
+        assert_eq!(noms, vec!["ex-conf", "ex-types", "ietf-netconf-monitoring"]);
         let conf = entrees
             .iter()
             .find(|e| e.nom == "ex-conf")
