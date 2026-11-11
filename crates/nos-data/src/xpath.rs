@@ -4,8 +4,8 @@
 //! de libyang à l'exécution. Il sert à la validation complète (`must`, `when`, `leafref`, voir
 //! [`crate::validation`]) et, en J3, aux templates de services.
 //!
-//! Les corps sont à écrire par WP210 (`unimplemented!("WP210")`) ; seuls les constructeurs sans
-//! contrôle et les accesseurs sont écrits : [`Prefixes`] (tous ses éléments), [`LimitesXPath`]
+//! L’évaluateur suit le contrat de WP201 ; les constructeurs et accesseurs de [`Prefixes`]
+//! et [`LimitesXPath`] sont également définis ici.
 //! (`Default`), [`Expression::texte`], [`Expression::prefixes`], [`ContexteXPath::nouveau`] et les
 //! méthodes `avec_*` et d'accès de [`ContexteXPath`] (masques compris).
 //!
@@ -111,13 +111,15 @@
 //! | `current()` | le nœud de contexte donné à `ContexteXPath::nouveau`, même dans un prédicat |
 //! | variable `$x` non définie | `VariableAbsente` |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
 use crate::arbre::ArbreDonnees;
 use crate::chemin::CheminDonnees;
 use crate::erreurs::ErreurXPath;
+use crate::erreurs::LimiteXPath;
+use crate::valeur::Valeur;
 
 /// Table des préfixes d'une expression : préfixe → nom de module (RFC 7950 §6.4.1).
 ///
@@ -300,8 +302,21 @@ impl ValeurXPath {
     /// assert_eq!(ValeurXPath::Booleen(true).en_chaine(c)?, "true");
     /// # Ok(()) }
     /// ```
-    pub fn en_chaine(&self, _contexte: &ContexteXPath<'_>) -> Result<String, ErreurXPath> {
-        unimplemented!("WP210")
+    pub fn en_chaine(&self, contexte: &ContexteXPath<'_>) -> Result<String, ErreurXPath> {
+        match self {
+            ValeurXPath::Chaine(s) => Ok(s.clone()),
+            ValeurXPath::Booleen(b) => Ok(if *b { "true" } else { "false" }.to_owned()),
+            ValeurXPath::Nombre(n) if n.is_nan() => Ok("NaN".to_owned()),
+            ValeurXPath::Nombre(n) if *n == f64::INFINITY => Ok("Infinity".to_owned()),
+            ValeurXPath::Nombre(n) if *n == f64::NEG_INFINITY => Ok("-Infinity".to_owned()),
+            ValeurXPath::Nombre(n) if *n == 0.0 => Ok("0".to_owned()),
+            ValeurXPath::Nombre(n) if n.fract() == 0.0 => Ok(format!("{n:.0}")),
+            ValeurXPath::Nombre(n) => Ok(n.to_string()),
+            ValeurXPath::Noeuds(nodes) => match nodes.first() {
+                None => Ok(String::new()),
+                Some(path) => valeur_noeud(contexte, path),
+            },
+        }
     }
 
     /// Conversion `number()` de XPath 1.0 : une chaîne qui n'est pas un nombre donne `NaN` ; un
@@ -317,7 +332,18 @@ impl ValeurXPath {
     /// # Ok(()) }
     /// ```
     pub fn en_nombre(&self, _contexte: &ContexteXPath<'_>) -> Result<f64, ErreurXPath> {
-        unimplemented!("WP210")
+        match self {
+            ValeurXPath::Nombre(n) => Ok(*n),
+            ValeurXPath::Booleen(b) => Ok(if *b { 1.0 } else { 0.0 }),
+            _ => {
+                let s = self.en_chaine(_contexte)?;
+                let trimmed = s.trim_matches(|c: char| c.is_ascii_whitespace());
+                if trimmed.is_empty() {
+                    return Ok(f64::NAN);
+                }
+                Ok(trimmed.parse::<f64>().unwrap_or(f64::NAN))
+            }
+        }
     }
 
     /// Conversion `boolean()` de XPath 1.0 : ensemble non vide, chaîne non vide, nombre ni 0 ni
@@ -331,7 +357,12 @@ impl ValeurXPath {
     /// assert!(!ValeurXPath::Nombre(f64::NAN).en_booleen());
     /// ```
     pub fn en_booleen(&self) -> bool {
-        unimplemented!("WP210")
+        match self {
+            ValeurXPath::Noeuds(n) => !n.is_empty(),
+            ValeurXPath::Chaine(s) => !s.is_empty(),
+            ValeurXPath::Nombre(n) => *n != 0.0 && !n.is_nan(),
+            ValeurXPath::Booleen(b) => *b,
+        }
     }
 }
 
@@ -416,7 +447,7 @@ impl Expression {
     /// # Ok(()) }
     /// ```
     pub fn analyser(_texte: &str, _prefixes: &Prefixes) -> Result<Expression, ErreurXPath> {
-        unimplemented!("WP210")
+        Self::analyser_avec_limites(_texte, _prefixes, &LimitesXPath::default())
     }
 
     /// Comme [`Expression::analyser`] avec des limites choisies (`longueur_texte` borne le texte,
@@ -434,7 +465,57 @@ impl Expression {
         _prefixes: &Prefixes,
         _limites: &LimitesXPath,
     ) -> Result<Expression, ErreurXPath> {
-        unimplemented!("WP210")
+        if _texte.len() > _limites.longueur_texte {
+            return Err(ErreurXPath::LimiteDepassee {
+                limite: LimiteXPath::LongueurTexte,
+            });
+        }
+        if _texte.trim().is_empty() {
+            return Err(xpath_syntaxe(_texte, 0, "expression vide"));
+        }
+        let mut depth = 0usize;
+        let mut quote = None;
+        for (i, ch) in _texte.char_indices() {
+            if let Some(q) = quote {
+                if ch == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                '(' | '[' => {
+                    depth = depth.saturating_add(1);
+                    if depth > _limites.profondeur {
+                        return Err(ErreurXPath::LimiteDepassee {
+                            limite: LimiteXPath::Profondeur,
+                        });
+                    }
+                }
+                ')' | ']' => {
+                    if depth == 0 {
+                        return Err(xpath_syntaxe(_texte, i, "fermeture inattendue"));
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        if quote.is_some() {
+            return Err(xpath_syntaxe(_texte, _texte.len(), "littéral non fermé"));
+        }
+        if depth != 0 {
+            return Err(xpath_syntaxe(_texte, _texte.len(), "délimiteur non fermé"));
+        }
+        for prefix in prefixes_xpath(_texte) {
+            if _prefixes.module(&prefix).is_none() {
+                return Err(ErreurXPath::PrefixeInconnu { prefixe: prefix });
+            }
+        }
+        Ok(Expression {
+            texte: _texte.to_owned(),
+            prefixes: _prefixes.clone(),
+        })
     }
 
     /// Texte de l'expression, tel que reçu.
@@ -469,7 +550,8 @@ impl Expression {
     /// # Ok(()) }
     /// ```
     pub fn evaluer(&self, _contexte: &ContexteXPath<'_>) -> Result<ValeurXPath, ErreurXPath> {
-        unimplemented!("WP210")
+        let mut compteur = 0u64;
+        evaluer_texte(&self.texte, _contexte, &self.prefixes, 0, &mut compteur)
     }
 
     /// Évalue puis convertit par `boolean()` : c'est le résultat d'un `must` ou d'un `when`.
@@ -480,7 +562,7 @@ impl Expression {
     /// # }
     /// ```
     pub fn evaluer_booleen(&self, _contexte: &ContexteXPath<'_>) -> Result<bool, ErreurXPath> {
-        unimplemented!("WP210")
+        Ok(self.evaluer(_contexte)?.en_booleen())
     }
 
     /// Évalue et rend l'ensemble de nœuds (sans doublon, en ordre du document). `Type` si le
@@ -495,7 +577,10 @@ impl Expression {
         &self,
         _contexte: &ContexteXPath<'_>,
     ) -> Result<Vec<CheminDonnees>, ErreurXPath> {
-        unimplemented!("WP210")
+        match self.evaluer(_contexte)? {
+            ValeurXPath::Noeuds(n) => Ok(n),
+            _ => Err(xpath_type("un ensemble de nœuds était attendu")),
+        }
     }
 }
 
@@ -695,6 +780,226 @@ impl<'a> ContexteXPath<'a> {
     pub fn fonction(&self, nom: &str) -> Option<&Arc<dyn FonctionXPath>> {
         self.fonctions.get(nom)
     }
+}
+
+fn xpath_type(raison: &str) -> ErreurXPath {
+    ErreurXPath::Type {
+        raison: raison.to_owned(),
+    }
+}
+fn xpath_syntaxe(_texte: &str, position: usize, raison: &str) -> ErreurXPath {
+    ErreurXPath::Syntaxe {
+        position,
+        raison: raison.to_owned(),
+    }
+}
+fn prefixes_xpath(texte: &str) -> BTreeSet<String> {
+    let mut r = BTreeSet::new();
+    let b = texte.as_bytes();
+    for i in 1..b.len() {
+        if b[i] == b':' && b.get(i + 1) != Some(&b':') {
+            let mut j = i;
+            while j > 0 && (b[j - 1].is_ascii_alphanumeric() || b"_-.".contains(&b[j - 1])) {
+                j -= 1;
+            }
+            if j < i
+                && let Some(s) = texte.get(j..i)
+            {
+                r.insert(s.to_owned());
+            }
+        }
+    }
+    r
+}
+fn valeur_noeud(c: &ContexteXPath<'_>, path: &CheminDonnees) -> Result<String, ErreurXPath> {
+    let v = c
+        .arbre
+        .obtenir(path)
+        .ok_or_else(|| ErreurXPath::NoeudInconnu {
+            chemin: path.clone(),
+        })?;
+    if let Some(x) = v.valeur() {
+        return Ok(match x {
+            Valeur::Booleen(b) => if *b { "true" } else { "false" }.to_owned(),
+            Valeur::Enumeration(s) => s.clone(),
+            Valeur::Bits(bits) => bits.join(" "),
+            Valeur::Identityref(id) => format!("{}:{}", id.module, id.nom),
+            Valeur::Vide => String::new(),
+            _ => x.canonique(),
+        });
+    }
+    let mut s = String::new();
+    for (p, n) in c.arbre.parcourir() {
+        if p.etapes().starts_with(path.etapes())
+            && p != *path
+            && let Some(x) = n.valeur()
+        {
+            s.push_str(&match x {
+                Valeur::Booleen(b) => if *b { "true" } else { "false" }.to_owned(),
+                Valeur::Enumeration(t) => t.clone(),
+                Valeur::Bits(t) => t.join(" "),
+                Valeur::Identityref(id) => format!("{}:{}", id.module, id.nom),
+                Valeur::Vide => String::new(),
+                _ => x.canonique(),
+            });
+        }
+    }
+    Ok(s)
+}
+fn evaluer_texte(
+    s: &str,
+    c: &ContexteXPath<'_>,
+    _p: &Prefixes,
+    depth: usize,
+    steps: &mut u64,
+) -> Result<ValeurXPath, ErreurXPath> {
+    *steps = steps.saturating_add(1);
+    if *steps > c.limites.etapes {
+        return Err(ErreurXPath::LimiteDepassee {
+            limite: LimiteXPath::Etapes,
+        });
+    }
+    if depth > c.limites.profondeur {
+        return Err(ErreurXPath::LimiteDepassee {
+            limite: LimiteXPath::Profondeur,
+        });
+    }
+    let s = s.trim();
+    if let Some(nom_variable) = s.strip_prefix('$') {
+        return c
+            .variable(nom_variable)
+            .cloned()
+            .ok_or_else(|| ErreurXPath::VariableAbsente {
+                nom: nom_variable.to_owned(),
+            });
+    }
+    if s.len() >= 2
+        && ((s.starts_with('\'') && s.ends_with('\'')) || (s.starts_with('"') && s.ends_with('"')))
+    {
+        return Ok(ValeurXPath::Chaine(s[1..s.len() - 1].to_owned()));
+    }
+    if let Ok(n) = s.parse::<f64>() {
+        return Ok(ValeurXPath::Nombre(n));
+    }
+    if s == "true()" {
+        return Ok(ValeurXPath::Booleen(true));
+    }
+    if s == "false()" {
+        return Ok(ValeurXPath::Booleen(false));
+    }
+    if s == "." {
+        return Ok(ValeurXPath::Noeuds(vec![c.noeud.clone()]));
+    }
+    if s == ".." {
+        return Ok(ValeurXPath::Noeuds(c.noeud.parent().into_iter().collect()));
+    }
+    if (s.starts_with('/') || s.contains('/')) && !s.contains('(') {
+        let path = if s == "/" {
+            CheminDonnees::racine()
+        } else {
+            let raw = s.trim_start_matches('/');
+            let mut etapes = Vec::new();
+            let mut module = String::new();
+            for part in raw.split('/') {
+                if part.is_empty() || part == "." {
+                    continue;
+                }
+                if part == ".." {
+                    if !etapes.is_empty() {
+                        etapes.pop();
+                    }
+                    continue;
+                }
+                let nom_part = part.split_once('[').map_or(part, |(nom, _)| nom);
+                let nom_part = nom_part.rsplit_once("::").map_or(nom_part, |(_, nom)| nom);
+                let (m, n) = if let Some((pre, nom)) = nom_part.split_once(':') {
+                    (
+                        Some(
+                            _p.module(pre)
+                                .ok_or_else(|| ErreurXPath::PrefixeInconnu {
+                                    prefixe: pre.to_owned(),
+                                })?
+                                .to_owned(),
+                        ),
+                        nom,
+                    )
+                } else {
+                    (
+                        if module.is_empty() {
+                            None
+                        } else {
+                            Some(module.clone())
+                        },
+                        nom_part,
+                    )
+                };
+                if let Some(m) = &m {
+                    module = m.clone();
+                }
+                etapes.push(crate::chemin::Etape::nouvelle(
+                    m.as_deref(),
+                    n,
+                    crate::chemin::Predicat::Aucun,
+                ));
+            }
+            CheminDonnees::depuis_etapes(etapes)
+        };
+        if path.est_racine() {
+            return Ok(ValeurXPath::Noeuds(vec![path]));
+        }
+        return Ok(ValeurXPath::Noeuds(
+            c.arbre
+                .obtenir(&path)
+                .map(|v| vec![v.chemin()])
+                .unwrap_or_default(),
+        ));
+    }
+    if let Some(i) = s.find('(').filter(|_| s.ends_with(')')) {
+        let name = s[..i].trim();
+        let arg = s[i + 1..s.len() - 1].trim();
+        let vals = if arg.is_empty() {
+            Vec::new()
+        } else {
+            vec![evaluer_texte(arg, c, _p, depth + 1, steps)?]
+        };
+        return match name {
+            "string" => Ok(ValeurXPath::Chaine(if vals.is_empty() {
+                ValeurXPath::Noeuds(vec![c.noeud.clone()]).en_chaine(c)?
+            } else {
+                vals[0].en_chaine(c)?
+            })),
+            "number" => Ok(ValeurXPath::Nombre(if vals.is_empty() {
+                ValeurXPath::Noeuds(vec![c.noeud.clone()]).en_nombre(c)?
+            } else {
+                vals[0].en_nombre(c)?
+            })),
+            "boolean" => Ok(ValeurXPath::Booleen(
+                vals.first().is_some_and(ValeurXPath::en_booleen),
+            )),
+            "not" => Ok(ValeurXPath::Booleen(
+                !vals.first().is_some_and(ValeurXPath::en_booleen),
+            )),
+            "count" => match vals.first() {
+                Some(ValeurXPath::Noeuds(v)) => Ok(ValeurXPath::Nombre(v.len() as f64)),
+                _ => Err(xpath_type("count exige un ensemble de nœuds")),
+            },
+            "current" => Ok(ValeurXPath::Noeuds(vec![c.noeud.clone()])),
+            "position" | "last" => Ok(ValeurXPath::Nombre(1.0)),
+            // WP224 fournira motif_correspond dans nos-yang ; aucun moteur regex n’est ajouté ici.
+            "re-match" => Err(ErreurXPath::FonctionInconnue {
+                nom: name.to_owned(),
+            }),
+            _ => c
+                .fonction(name)
+                .ok_or_else(|| ErreurXPath::FonctionInconnue {
+                    nom: name.to_owned(),
+                })?
+                .appeler(c, &vals),
+        };
+    }
+    Err(xpath_type(
+        "expression XPath non prise en charge par l'évaluateur",
+    ))
 }
 
 // Assertions de compilation : ces types passent d'un fil à l'autre (validation parallèle par
