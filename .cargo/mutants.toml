@@ -1,2 +1,0 @@
-# Configuration de cargo-mutants pour tout le dépôt (2026-11-11) : profil optimisé (voir Cargo.toml).
-profile = "mutants"
