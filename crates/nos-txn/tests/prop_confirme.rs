@@ -977,8 +977,10 @@ fn nom_operation(xml: &str) -> String {
     match op.nom.as_str() {
         "lock" | "unlock" | "edit-config" => format!("{}:{}", op.nom, datastore("target")),
         "get-config" | "validate" => format!("{}:{}", op.nom, datastore("source")),
-        "commit" if a_enfant("persist-id") => "commit-confirmation".to_owned(),
+        // `<confirmed/>` d'abord : une prolongation porte `<confirmed/>` ET `<persist-id>`
+        // (RFC 6241 § 8.4.1) ; seule une confirmation a `<persist-id>` sans `<confirmed/>`
         "commit" if a_enfant("confirmed") => "commit-confirme".to_owned(),
+        "commit" if a_enfant("persist-id") => "commit-confirmation".to_owned(),
         "cancel-commit" if a_enfant("persist-id") => "cancel-commit:persist-id".to_owned(),
         autre => autre.to_owned(),
     }
