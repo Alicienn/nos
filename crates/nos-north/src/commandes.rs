@@ -94,7 +94,7 @@ use crate::erreurs::ErreurNord;
 /// | 6 | `Stockage` | erreur de stockage |
 /// | 7 | `ValidationRefusee` | validation refusée (données) |
 /// | 8 | `Modeles` | erreur de modèles YANG |
-/// | 9 | `EquipementInconnu` | équipement inconnu, doublon, profil inconnu, copie absente |
+/// | 9 | `EquipementInconnu` | équipement inconnu, doublon, profil inconnu, copie absente, confirmation inconnue |
 /// | 10 | `EffetInconnu` | effet inconnu sur l'équipement : lancer `check-sync` |
 ///
 /// ```
@@ -125,7 +125,7 @@ pub enum CodeSortie {
     ValidationRefusee = 7,
     /// 8 : erreur de modèles YANG.
     Modeles = 8,
-    /// 9 : équipement inconnu, doublon, profil inconnu, équipement sans copie.
+    /// 9 : équipement inconnu, doublon, profil inconnu, équipement sans copie, confirmation inconnue.
     EquipementInconnu = 9,
     /// 10 : effet sur l'équipement inconnu (`commit` sans réponse) : lancer `check-sync`.
     EffetInconnu = 10,
@@ -2476,7 +2476,7 @@ pub fn ligne_transaction(transaction: &TransactionInachevee) -> String {
 // nos-server [globales] transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]
 // nos-server [globales] transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]
 // nos-server [globales] transaction etat [<id>]
-// nos-server [globales] transaction reprendre [--auteur <nom>]
+// nos-server [globales] transaction reprendre [--auteur <nom>] [--ecraser]
 // nos-server [globales] equipement <id> modifier [--hote <a>] [--port <n>] [--profil <p>] [--empreinte-hote <e>] [--auteur <nom>]
 // nos-server [globales] equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR> [--auteur <nom>]
 // nos-server [globales] equipement <id> show-config [<chemin>] [--a <instant>] [--version <n>]
@@ -2629,10 +2629,12 @@ pub enum CommandeJ2 {
         /// Filtre sur une transaction.
         id: Option<nos_txn::suivi::IdTransaction>,
     },
-    /// `transaction reprendre [--auteur <nom>]`.
+    /// `transaction reprendre [--auteur <nom>] [--ecraser]`.
     TransactionReprendre {
         /// `--auteur`.
         auteur: Option<String>,
+        /// `--ecraser` : revenir à la copie même si un changement manuel est détecté.
+        ecraser: bool,
     },
     /// `equipement <id> modifier [...]` : au moins une option.
     EquipementModifier {
@@ -2746,8 +2748,9 @@ pub struct LigneChemin {
 pub struct RetourPrepare {
     /// Version visée.
     pub cible: NumeroCommit,
-    /// Config à la version visée, par équipement (triés) : devient `CibleModification::Voulue`.
-    pub blocs: Vec<(IdEquipement, ArbreDonnees)>,
+    /// Config à la version visée et version vue, par équipement (triés) : entre dans
+    /// `Transaction::modifier_retour` ; `appliquer` vérifie la fraîcheur sous les verrous (WP202).
+    pub blocs: Vec<nos_txn::transaction::CibleRetour>,
     /// Équipements ignorés avec la raison (`pas de configuration à la version <n>`).
     pub ignores: Vec<(IdEquipement, String)>,
 }
@@ -2799,10 +2802,11 @@ pub trait MoteurTransactions: Moteur {
         &self,
     ) -> impl Future<Output = Result<Vec<nos_txn::confirme::ConfirmationEnCours>, ErreurNord>> + Send;
 
-    /// `reprendre_transactions`.
+    /// `reprendre_transactions` (`ecraser` : `--ecraser`).
     fn reprendre_transactions(
         &self,
         auteur: &str,
+        ecraser: bool,
     ) -> impl Future<Output = Result<nos_txn::transaction::RapportReprise, ErreurNord>> + Send;
 
     /// `Inventaire::modifier` (profils connus du registre, horloge du moteur) ; `Ok(None)` : rien

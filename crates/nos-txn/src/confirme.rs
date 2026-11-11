@@ -108,6 +108,59 @@ pub enum EtatConfirmation {
     EnAttente,
     /// L'échéance est passée, la clôture n'est pas écrite : `reprendre` constate et clôt.
     Expiree,
+    /// Le marqueur « confirmation en cours » est écrit : `confirmer` a commencé à confirmer les équipements
+    /// et n'a pas fini (arrêt brutal). Ce n'est **plus** une attente : `reprendre` la traite comme une
+    /// transaction interrompue (retour à la copie), et `confirmer` peut être **rejoué**.
+    EnConfirmation,
+}
+
+/// Marqueur « confirmation en cours », écrit (commit sans changement) **avant** la première confirmation
+/// d'un équipement par `confirmer` :
+///
+/// ```text
+/// transaction <id> : confirmation en cours (jeton <jeton>)
+/// ```
+///
+/// `analyser_message` de J1 ne le reconnaît pas. Rejouer `confirmer` est permis : un équipement déjà
+/// confirmé (pas de commit en attente) est accepté **si** sa relecture a le hachage `cible` du marqueur de
+/// début.
+///
+/// ```no_run
+/// # fn exemple(id: nos_txn::suivi::IdTransaction) {
+/// let m = nos_txn::confirme::message_confirmation_en_cours(id, "nos-0000000000000001");
+/// assert!(nos_txn::confirme::analyser_message_confirmation_en_cours(&m).is_some());
+/// # }
+/// ```
+pub fn message_confirmation_en_cours(_id: IdTransaction, _jeton: &str) -> String {
+    unimplemented!("WP217")
+}
+
+/// Relit le marqueur « confirmation en cours » : rend l'identifiant et le jeton ; `None` pour tout autre
+/// texte.
+///
+/// ```no_run
+/// assert!(nos_txn::confirme::analyser_message_confirmation_en_cours("rien").is_none());
+/// ```
+pub fn analyser_message_confirmation_en_cours(_message: &str) -> Option<(IdTransaction, String)> {
+    unimplemented!("WP217")
+}
+
+/// Hachage (SHA-256, `EmpreintePlan`) d'une config voulue : `"nos-txn-cible-v1"`, puis le XML canonique
+/// (`encoder_xml` de `nos-data`, compact) de la forme normalisée (`forme_reduite`, ou `forme_explicite` en
+/// mode `Explicite`, comme `calculer_plan`). Écrit dans la première ligne du marqueur de début de J2
+/// (`cible`) ; `confirmer` et `reprendre` le recalculent depuis la **relecture** pour savoir si
+/// l'équipement porte bien la config de la transaction.
+///
+/// ```no_run
+/// # fn exemple(a: &nos_data::arbre::ArbreDonnees, m: nos_data::defauts::ModeDefauts) {
+/// let _h = nos_txn::confirme::empreinte_configuration(a, m);
+/// # }
+/// ```
+pub fn empreinte_configuration(
+    _arbre: &nos_data::arbre::ArbreDonnees,
+    _mode: nos_data::defauts::ModeDefauts,
+) -> crate::plan::EmpreintePlan {
+    unimplemented!("WP217")
 }
 
 /// Une confirmation qui n'est pas terminée.
@@ -165,6 +218,8 @@ pub struct OptionsConfirmation {
     /// Jeton donné par l'utilisateur (`--persist-id`) ; `None` : celui du marqueur. Différent de celui du
     /// marqueur : `JetonInvalide`, rien n'est envoyé.
     pub persist_id: Option<String>,
+    /// `annuler` seulement : écraser un changement manuel détecté (`--ecraser`, voir `reprendre_transactions`).
+    pub ecraser: bool,
 }
 
 impl OptionsConfirmation {
@@ -178,6 +233,7 @@ impl OptionsConfirmation {
             auteur: auteur.to_owned(),
             message: None,
             persist_id: None,
+            ecraser: false,
         }
     }
 }
@@ -196,11 +252,14 @@ pub struct RapportConfirmation {
     pub clotures: Vec<NumeroCommit>,
 }
 
-/// Confirme une transaction en attente : pour chaque équipement, verrou fin, connexion, confirmation
-/// (`commit` avec `persist-id`), relecture, comparaison avec la config voulue (`diff(copie)` du
-/// marqueur est recalculée depuis la copie), déverrouillage ; puis **un** commit final du magasin
-/// (message de lancement ou `options.message`, auteur de la **confirmation**). Mêmes règles d'abandon
-/// que `Transaction::appliquer` (retour à la copie, `AbandonIncomplet`).
+/// Confirme une transaction en attente : contrôles sans connexion, verrous fins, **marqueur « confirmation
+/// en cours »** (écrit avant la première confirmation), puis par équipement : connexion, `lock`, confirmation
+/// (`commit` avec `persist-id`), relecture, **vérification de ce qui est confirmé** (le hachage de la
+/// relecture, `empreinte_configuration`, doit égaler le hachage `cible` du marqueur de début ; sinon retour à
+/// la copie de **tous** les équipements et `VerificationEchouee`), déverrouillage ; puis **un** commit final
+/// du magasin (message de lancement ou `options.message`, auteur de la **confirmation**). Mêmes règles
+/// d'abandon que `Transaction::appliquer` (retour à la copie, `AbandonIncomplet`). **Rejouable** après un
+/// arrêt : un équipement déjà confirmé est accepté si sa relecture a le bon hachage.
 ///
 /// `id` absent : la seule confirmation en attente (`ConfirmationAmbigue` s'il y en a plusieurs,
 /// `ConfirmationInconnue` s'il n'y en a aucune).
@@ -248,7 +307,9 @@ pub async fn annuler<C: Connecteur>(
 
 /// Prolonge une attente : un **nouveau commit confirmé** avec `persist-id` (jeton inchangé) et le
 /// délai `delai` est envoyé à chaque équipement (demande à M6 : `commit_confirme_prolonge`), puis un
-/// nouveau marqueur d'attente (même jeton, nouvelle échéance = maintenant + `delai`) est écrit.
+/// nouveau marqueur d'attente (même jeton) est écrit. « Maintenant » est relevé **une fois, avant le
+/// premier nouveau commit confirmé** ; la nouvelle échéance est ce `maintenant + delai` (borne basse de
+/// l'échéance réelle de chaque équipement, comme au lancement).
 /// Si un équipement échoue : `EchecEquipement`, **aucun** nouveau marqueur n'est écrit ; le marqueur
 /// reste celui de l'ancienne échéance (borne basse sûre : les équipements déjà prolongés reviennent
 /// plus tard que prévu, jamais plus tôt) ; `annuler` ou `reprendre` ramènent tout à la copie.

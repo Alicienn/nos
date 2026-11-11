@@ -489,6 +489,22 @@ pub enum ErreurTxn {
         /// Règle non respectée.
         raison: String,
     },
+
+    /// J2 (reprise) : après le retour automatique, la config relue de l'équipement diffère **à la fois**
+    /// de la copie et de la cible de la transaction (hachage `cible` du marqueur de début) : un changement
+    /// **manuel** a eu lieu après l'arrêt. La reprise **refuse de l'écraser** sauf option explicite
+    /// (`--ecraser`). `difference` va de la copie vers la relecture ; le marqueur reste ouvert. Effet :
+    /// `Incertain`.
+    #[error(
+        "équipement {equipement} : changement manuel détecté après l'arrêt ({} changement(s) par rapport à la copie) ; rien n'a été écrasé, relancer transaction reprendre --ecraser pour revenir à la copie",
+        .difference.changements().len()
+    )]
+    ChangementManuelDetecte {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Écart entre la copie et la relecture.
+        difference: Difference,
+    },
 }
 
 impl std::fmt::Debug for ErreurTxn {
@@ -672,6 +688,14 @@ impl std::fmt::Debug for ErreurTxn {
                 .field("champ", champ)
                 .field("raison", raison)
                 .finish(),
+            ErreurTxn::ChangementManuelDetecte {
+                equipement,
+                difference,
+            } => f
+                .debug_struct("ChangementManuelDetecte")
+                .field("equipement", equipement)
+                .field("changements", &difference.changements().len())
+                .finish(),
         }
     }
 }
@@ -764,7 +788,9 @@ impl ErreurTxn {
             | ErreurTxn::EquipementDejaModifie { .. }
             | ErreurTxn::TransactionVide
             | ErreurTxn::ReglagesInvalides { .. } => EffetSurEquipement::Inchange,
-            ErreurTxn::AbandonIncomplet { .. } => EffetSurEquipement::Incertain,
+            ErreurTxn::AbandonIncomplet { .. } | ErreurTxn::ChangementManuelDetecte { .. } => {
+                EffetSurEquipement::Incertain
+            }
             ErreurTxn::EchecEquipement { effet, .. } => *effet,
             ErreurTxn::VerificationEchouee { .. }
             | ErreurTxn::ApplicationNonVerifiee { .. }

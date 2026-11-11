@@ -1577,10 +1577,12 @@ pub async fn confirmer_equipement<S: SessionEquipement>(
 }
 
 /// **Annulation** d'un équipement selon `etat` (fonction par table, proposition §2.6) : `Intact` : rien ;
-/// `CandidateEditee` : `discard-changes` ; `CommitProvisoire` : `cancel-commit` (avec `persist-id` si
-/// `1.1`), puis relecture de vérification ; `Applique` ou `Confirme` : relecture puis
-/// [`restaurer_copie`]. Termine par `unlock` si le verrou est tenu. Met `etat` à `Intact` si le retour
-/// est vérifié.
+/// `CandidateEditee` : `discard-changes` ; `CommitProvisoire` : **1.1** : `cancel-commit` avec `persist-id`,
+/// puis relecture de vérification ; **1.0 (repli)** : **fermeture de la session** (retour immédiat de
+/// l'équipement, `RFC6241-8.4.1-MUST-4`), réouverture, relecture, [`restaurer_copie`] si `running` ≠ copie
+/// (**jamais** de `cancel-commit` vers un équipement sans `1.1` : M6 le refuse par `CapaciteAbsente`) ;
+/// `Applique` ou `Confirme` : relecture puis [`restaurer_copie`]. Termine par `unlock` (`running` puis
+/// `candidate`) si les verrous sont tenus. Met `etat` à `Intact` si le retour est vérifié.
 ///
 /// # Erreurs
 ///
@@ -1650,6 +1652,14 @@ pub struct ParametresReprise<'a> {
     pub reglages: &'a ReglagesEffectifs,
     /// Jeton `persist-id` de la transaction (`nos-<id>` ou celui de l'utilisateur).
     pub jeton: &'a str,
+    /// Mode de protection de l'équipement (`transaction::mode_protection`) : décide si `cancel-commit` est
+    /// permis (**seulement** avec `avec_persist`, jamais vers un équipement sans `1.1`).
+    pub mode: crate::transaction::ModeProtection,
+    /// Hachage `cible` du marqueur de début (`transaction::cible_du_message`) ; `None` pour un début de J1 :
+    /// aucune détection de changement manuel possible, seule la comparaison à la copie compte.
+    pub cible_hachage: Option<EmpreintePlan>,
+    /// `--ecraser` : revenir à la copie même si la config relue diffère de la copie **et** de la cible.
+    pub ecraser: bool,
     /// Délai maximal de l'opération entière (connexion comprise).
     pub delai: std::time::Duration,
 }
@@ -1669,14 +1679,19 @@ pub enum IssueEquipement {
     Prolongee,
 }
 
-/// **Retour à la copie** par un nouveau processus : connexion, `lock` (échec : `EchecEquipement`),
-/// `cancel-commit` avec `persist-id` (erreur « aucune opération en attente » ignorée), `discard-changes`
-/// si `candidate`, relecture, [`restaurer_copie`] si `running` ≠ copie, `unlock`, fermeture. Idempotente.
-/// Sert à `annuler`, à `reprendre` et à l'abandon après reconnexion.
+/// **Retour à la copie** par un nouveau processus : connexion, `lock candidate` puis `lock running` (échec :
+/// `EchecEquipement`), `cancel-commit` avec `persist-id` (erreur « aucune opération en attente » ignorée)
+/// **seulement si `mode.garde_apres_session()`** (équipement `1.0` ou sans commit confirmé : rien à
+/// annuler, une session fermée l'a déjà fait), `discard-changes` si `candidate`, relecture, puis :
+/// égale à la copie → `DejaALaCopie` ou `Annulee` ; égale à la cible (hachage `cible`) →
+/// [`restaurer_copie`] ; **ni l'une ni l'autre** (changement manuel) → `ChangementManuelDetecte` avec la
+/// différence, **sauf** `ecraser` (alors restauration) ; puis `unlock`, fermeture. Idempotente. Sert à
+/// `annuler`, à `reprendre` et à l'abandon après reconnexion.
 ///
 /// # Erreurs
 ///
-/// `EchecEquipement` (connexion, verrou…), `ApplicationNonVerifiee`, `VerificationEchouee`.
+/// `EchecEquipement`, `ApplicationNonVerifiee`, `VerificationEchouee`, `ChangementManuelDetecte`.
+///
 ///
 /// ```no_run
 /// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresReprise<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
@@ -1691,8 +1706,10 @@ pub async fn retour_a_la_copie<C: Connecteur>(
     unimplemented!("WP217")
 }
 
-/// **Confirmation** par un nouveau processus : connexion, `lock`, `commit` avec `persist-id`, relecture
-/// (rendue pour le commit final), `unlock`, fermeture. Équipement qui a oublié le commit (redémarré,
+/// **Confirmation** par un nouveau processus : connexion, `lock candidate` puis `lock running`, `commit`
+/// avec `persist-id` (équipement déjà confirmé : « aucune opération en attente » accepté **si** la
+/// relecture a le hachage `cible`), relecture (rendue pour le commit final, qui vérifie le hachage),
+/// `unlock`, fermeture. Équipement qui a oublié le commit (redémarré,
 /// expiré) : l'erreur `<rpc-error>` du `commit` ou la relecture ≠ voulue (`VerificationEchouee`) le
 /// disent.
 ///

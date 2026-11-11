@@ -26,7 +26,7 @@
 //! `Connexion`, `ProfilIncompatible`, `Donnees` → 3 ; `Modeles` → 8 ; `Stockage`,
 //! `StockageInventaire`, `FicheCorrompue` → 6.
 //!
-//! `ErreurTxn` (17 variantes de J1, WP106 §6, plus 12 de J2, WP203 §9) : voir [`code_sortie_transaction`].
+//! `ErreurTxn` (17 variantes de J1, WP106 §6, plus 13 de J2, WP203 §9) : voir [`code_sortie_transaction`].
 //!
 //! # Aucun secret
 //!
@@ -149,8 +149,8 @@ impl ErreurNord {
     }
 }
 
-/// Code de sortie d'une [`ErreurTxn`] : la table complète des 29 variantes (17 de J1, §6 de la
-/// proposition WP106, et 12 de J2, §9 de WP203). `match` exhaustif.
+/// Code de sortie d'une [`ErreurTxn`] : la table complète des 30 variantes (17 de J1, §6 de la
+/// proposition WP106, et 13 de J2, §9 de WP203). `match` exhaustif.
 ///
 /// | Variante | Code | Sens |
 /// |---|---|---|
@@ -166,7 +166,7 @@ impl ErreurNord {
 /// | `EquipementInconnu`, `EquipementNonSynchronise` | 9 | |
 /// | `EquipementDifferent`, `EmpreinteInvalide`, `IdentifiantInvalide` | 2 | erreur d'utilisation |
 /// | **J2** `ConflitTransaction`, `VerrouNonObtenu`, `ConfirmationExpiree` | 5 | recalculer le plan, relancer, ou `transaction reprendre` |
-/// | **J2** `AbandonIncomplet` | 10 | effet inconnu sur au moins un équipement : `transaction reprendre` |
+/// | **J2** `AbandonIncomplet`, `ChangementManuelDetecte` | 10 | effet inconnu sur au moins un équipement : `transaction reprendre` (avec `--ecraser` pour le second) |
 /// | **J2** `ConfirmationInconnue` | 9 | aucune confirmation de cet identifiant |
 /// | **J2** `VerrouDejaTenu`, `ConfirmationNonSupportee`, `ConfirmationAmbigue`, `JetonInvalide`, `EquipementDejaModifie`, `TransactionVide`, `ReglagesInvalides` | 2 | erreur d'utilisation |
 ///
@@ -214,7 +214,9 @@ pub fn code_sortie_transaction(erreur: &ErreurTxn) -> CodeSortie {
         ErreurTxn::ConflitTransaction { .. }
         | ErreurTxn::VerrouNonObtenu { .. }
         | ErreurTxn::ConfirmationExpiree { .. } => CodeSortie::PlanPerime,
-        ErreurTxn::AbandonIncomplet { .. } => CodeSortie::EffetInconnu,
+        ErreurTxn::AbandonIncomplet { .. } | ErreurTxn::ChangementManuelDetecte { .. } => {
+            CodeSortie::EffetInconnu
+        }
         ErreurTxn::ConfirmationInconnue { .. } => CodeSortie::EquipementInconnu,
         ErreurTxn::VerrouDejaTenu { .. }
         | ErreurTxn::ConfirmationNonSupportee { .. }

@@ -65,7 +65,11 @@ pub const ETENDUE_RESTAURATION: &str = "restauration";
 /// Réglages d'une transaction. Valeurs par défaut (`Default`) : voir chaque champ.
 ///
 /// `verifier` contrôle les bornes (tous les délais ≥ 1 ms et ≤ 24 h, `parallelisme` de 1 à 1024,
-/// `delai_decision` ≥ 2 × `delai_preparation`) ; sinon [`ErreurTxn::ReglagesInvalides`].
+/// `delai_decision` ≥ 2 × `delai_preparation` + `delai_etape_decision`) ; sinon
+/// [`ErreurTxn::ReglagesInvalides`]. Pour N équipements, `planifier` **calcule** le délai de décision
+/// effectif : `max(delai_decision, (⌈N / parallelisme⌉ + 1) × delai_preparation + ⌈N / parallelisme⌉ ×
+/// delai_etape_decision)` (le dernier lot prêt attend toute la préparation, puis chaque lot de décision) ; il est
+/// figé dans [`PlanTransaction::delai_decision`] et dans l'empreinte.
 ///
 /// ```
 /// use std::time::Duration;
@@ -89,6 +93,9 @@ pub struct ReglagesTransaction {
     /// Délai de confirmation quand `--confirme` est donné sans valeur. Défaut 600 s
     /// (`RFC6241-8.4.1-MUST-1`).
     pub delai_confirmation: Duration,
+    /// Délai maximal d'**une étape de décision** (`commit` simple, confirmation, relecture) d'un équipement.
+    /// Défaut 10 s. Entre dans le calcul du délai de décision effectif (voir `planifier`).
+    pub delai_etape_decision: Duration,
 }
 
 impl Default for ReglagesTransaction {
@@ -99,6 +106,7 @@ impl Default for ReglagesTransaction {
             delai_verrou: Some(Duration::from_secs(30)),
             parallelisme: 16,
             delai_confirmation: Duration::from_secs(600),
+            delai_etape_decision: Duration::from_secs(10),
         }
     }
 }
@@ -171,6 +179,8 @@ pub struct ContexteTransaction<'a, C: Connecteur> {
     pub horloge: &'a dyn Horloge,
     /// Clé maîtresse pour les identifiants chiffrés (`None` : variables d'environnement seulement).
     pub cle_maitresse: Option<&'a CleMaitresse>,
+    /// Vérificateur de fraîcheur des retours (`None` : `modifier_retour` refusé à l'application).
+    pub retour: Option<&'a dyn VerificateurRetour>,
     /// Réglages (délais, parallélisme).
     pub reglages: ReglagesTransaction,
 }
@@ -202,6 +212,7 @@ impl<'a, C: Connecteur> ContexteTransaction<'a, C> {
             fournisseur,
             horloge,
             cle_maitresse: None,
+            retour: None,
             reglages: ReglagesTransaction::default(),
         }
     }
@@ -215,6 +226,18 @@ impl<'a, C: Connecteur> ContexteTransaction<'a, C> {
     /// ```
     pub fn avec_reglages(mut self, reglages: ReglagesTransaction) -> Self {
         self.reglages = reglages;
+        self
+    }
+
+    /// Fournit le vérificateur de fraîcheur des retours.
+    ///
+    /// ```no_run
+    /// # fn exemple<C: nos_connect::netconf_client::Connecteur>(ctx: nos_txn::transaction::ContexteTransaction<'_, C>, v: &dyn nos_txn::transaction::VerificateurRetour) {
+    /// let _ctx = ctx.avec_verificateur_retour(v);
+    /// # }
+    /// ```
+    pub fn avec_verificateur_retour(mut self, verificateur: &'a dyn VerificateurRetour) -> Self {
+        self.retour = Some(verificateur);
         self
     }
 
@@ -354,11 +377,13 @@ impl EtapeTransaction {
 
 /// Séquence J2 d'un équipement, en trois phases (voir la proposition §2.3 pour les trois types).
 ///
-/// - `preparation` : jusqu'à « prêt » (verrou, contrôle de synchro, édition, validation, commit
-///   confirmé provisoire et relecture quand il y en a un) ;
+/// - `preparation` : jusqu'à « prêt » (types A et B : `Verrouiller(Candidate)`, `Verrouiller(Running)`, puis
+///   `Abandonner` (`discard-changes`) tout de suite après les verrous ; type C : `Verrouiller(Running)` ;
+///   puis contrôle de synchro, édition, validation, commit confirmé provisoire et relecture quand il y
+///   en a un) ;
 /// - `decision` : après que **tous** les équipements sont prêts (`CommitSimple` puis `Relire` pour
 ///   `CandidateSimple` ; `Confirmer` pour `CandidateConfirme`) ; suspendue avec `--confirme` ;
-/// - `fin` : déverrouillage.
+/// - `fin` : déverrouillage (`running` puis `candidate`).
 ///
 /// ```
 /// use nos_txn::transaction::SequenceEquipement;
@@ -457,6 +482,9 @@ pub struct PlanTransaction {
     /// Jeton `persist` des commits confirmés : `nos-<id en 16 chiffres hexadécimaux>` ou celui de
     /// l'utilisateur.
     pub jeton: String,
+    /// Délai de décision **effectif** (`<confirm-timeout>` du commit confirmé de sécurité) calculé par
+    /// `planifier` d'après le nombre d'équipements (voir `ReglagesTransaction`).
+    pub delai_decision: Duration,
 }
 
 impl fmt::Debug for PlanTransaction {
@@ -594,6 +622,47 @@ pub enum ResultatTransaction {
     },
 }
 
+/// Une cible de **retour** (WP202) : la config d'un équipement à la version visée et la version que le
+/// retour a **vue** (`base`) quand il a été préparé. Au moment de l'application, **sous les verrous**,
+/// `appliquer` appelle [`VerificateurRetour::verifier_fraicheur`] (`verifier_fraicheur` de WP202 : accepte
+/// si les empreintes de toutes les branches touchées sont inchangées, sinon `ConflitTransaction`) puis
+/// **recalcule le plan** avec `cible` contre la copie actuelle, version attendue = `base`.
+///
+/// ```
+/// # fn exemple(c: &nos_txn::transaction::CibleRetour) {
+/// let _ = (&c.equipement, c.base);
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct CibleRetour {
+    /// Équipement.
+    pub equipement: IdEquipement,
+    /// Config à la version visée.
+    pub cible: nos_data::arbre::ArbreDonnees,
+    /// Version de la copie vue au moment de la préparation du retour.
+    pub base: NumeroCommit,
+}
+
+impl fmt::Debug for CibleRetour {
+    /// Taille seulement.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CibleRetour")
+            .field("equipement", &self.equipement)
+            .field("base", &self.base)
+            .field("noeuds", &self.cible.taille())
+            .finish()
+    }
+}
+
+/// Vérifie la fraîcheur d'un retour **sous les verrous** (implémenté par le serveur au-dessus de
+/// `PreparationRetour::verifier_fraicheur` de WP202).
+pub trait VerificateurRetour: Send + Sync {
+    /// `Ok(())` si, pour chaque cible, la version de la copie est `base` ou si les empreintes de toutes les
+    /// branches touchées sont inchangées ; sinon `ErreurTxn::ConflitTransaction` qui nomme l'équipement et
+    /// les branches.
+    fn verifier_fraicheur(&self, retours: &[CibleRetour]) -> Result<(), ErreurTxn>;
+}
+
 /// Rapport d'une transaction réussie. `Debug` : tailles seulement.
 #[derive(Clone)]
 pub struct RapportTransaction {
@@ -680,6 +749,23 @@ impl Transaction {
         _equipement: IdEquipement,
         _cible: CibleModification,
     ) -> Result<(), ErreurTxn> {
+        unimplemented!("WP216")
+    }
+
+    /// Ajoute la cible d'un **retour** (WP202) pour un équipement : comme [`Transaction::modifier`] avec
+    /// `CibleModification::Voulue(cible.cible)`, et garde `base` pour la vérification de fraîcheur de
+    /// `appliquer` (sous les verrous, avec `VerificateurRetour`, puis recalcul du plan).
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurTxn::EquipementDejaModifie`].
+    ///
+    /// ```no_run
+    /// # fn exemple(t: &mut nos_txn::transaction::Transaction, c: nos_txn::transaction::CibleRetour) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+    /// t.modifier_retour(c)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn modifier_retour(&mut self, _cible: CibleRetour) -> Result<(), ErreurTxn> {
         unimplemented!("WP216")
     }
 
@@ -874,12 +960,60 @@ pub struct TransactionReprise {
 }
 
 /// Rapport de [`reprendre_transactions`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RapportReprise {
     /// Transactions traitées, de la plus récente à la plus ancienne.
     pub transactions: Vec<TransactionReprise>,
     /// Transactions en attente dont l'échéance n'est pas passée : **non reprises**.
     pub en_attente: Vec<IdTransaction>,
+    /// Équipements dont la reprise a **refusé d'écraser** un changement manuel : transaction, équipement et
+    /// différence (copie → relecture).
+    pub changements_manuels: Vec<(IdTransaction, IdEquipement, nos_data::diff::Difference)>,
+}
+
+/// Mode de protection d'un équipement d'après ses capacités mémorisées (`Equipement::capacites`) et ses
+/// réglages : `CandidateConfirme { avec_persist: true }` si `candidate` et `confirmed-commit:1.1` ;
+/// `{ avec_persist: false }` si `candidate` et `confirmed-commit:1.0` seul ; `CandidateSimple` si
+/// `candidate` sans commit confirmé ; sinon `RunningSeul`. Sert à `planifier`, à l'abandon et à la reprise
+/// (jamais de `cancel-commit` vers un équipement sans `1.1`).
+///
+/// ```no_run
+/// # fn exemple(e: &nos_devices::inventaire::Equipement, r: &nos_connect::profil::ReglagesEffectifs) {
+/// let _mode = nos_txn::transaction::mode_protection(e, r);
+/// # }
+/// ```
+pub fn mode_protection(_equipement: &Equipement, _reglages: &ReglagesEffectifs) -> ModeProtection {
+    unimplemented!("WP216")
+}
+
+/// Message du commit de **début** de J2 : une première ligne `cible <64 hex>` (hachage de la config
+/// voulue de l'équipement, voir `confirme::empreinte_configuration`) puis, en **dernière** ligne, le
+/// marqueur de début de J1 (`message_debut`), que `analyser_message` de J1 lit inchangé. Aucun commit de
+/// plus.
+///
+/// ```no_run
+/// # fn exemple(id: nos_txn::suivi::IdTransaction, e: &nos_store::moteur::IdEquipement, p: &nos_txn::plan::EmpreintePlan, c: &nos_txn::plan::EmpreintePlan) {
+/// let m = nos_txn::transaction::message_debut_cible(id, e, p, c);
+/// assert!(m.starts_with("cible "));
+/// # }
+/// ```
+pub fn message_debut_cible(
+    _id: IdTransaction,
+    _equipement: &IdEquipement,
+    _empreinte_plan: &EmpreintePlan,
+    _cible: &EmpreintePlan,
+) -> String {
+    unimplemented!("WP216")
+}
+
+/// Relit le hachage `cible` de la première ligne d'un message de début de J2 ; `None` pour un message de
+/// début de J1 (sans cette ligne) ou tout autre texte.
+///
+/// ```no_run
+/// assert!(nos_txn::transaction::cible_du_message("transaction 0000000000000001").is_none());
+/// ```
+pub fn cible_du_message(_message: &str) -> Option<EmpreintePlan> {
+    unimplemented!("WP216")
 }
 
 /// Reprend les transactions interrompues ou expirées : **toujours revenir à la copie, jamais finir**
@@ -890,19 +1024,27 @@ pub struct RapportReprise {
 /// `running` ≠ copie, `unlock`, puis clôture par équipement. Idempotente : sans transaction à
 /// reprendre, aucun message, aucun commit.
 ///
+/// **Changement manuel** : si, après `cancel-commit` (ou le retour automatique), la config relue diffère
+/// de la copie **et** n'est pas la cible de la transaction (hachage `cible` du marqueur de début), la
+/// reprise **refuse de l'écraser** : l'équipement reste `AResoudre` et figure dans
+/// `RapportReprise::changements_manuels` avec sa différence, sauf si `ecraser` est vrai (`--ecraser`) :
+/// alors retour à la copie.
+///
 /// # Erreurs
 ///
-/// [`ErreurTxn::Stockage`] ; un équipement injoignable n'est **pas** une erreur (issue `AResoudre`).
+/// [`ErreurTxn::Stockage`] ; un équipement injoignable ou à changement manuel n'est **pas** une erreur
+/// (issue `AResoudre`).
 ///
 /// ```no_run
 /// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(ctx: &nos_txn::transaction::ContexteTransaction<'_, C>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
-/// let rapport = nos_txn::transaction::reprendre_transactions(ctx, "alice").await?;
+/// let rapport = nos_txn::transaction::reprendre_transactions(ctx, "alice", false).await?;
 /// println!("{} transaction(s) reprise(s)", rapport.transactions.len());
 /// # Ok(()) }
 /// ```
 pub async fn reprendre_transactions<C: Connecteur>(
     _ctx: &ContexteTransaction<'_, C>,
     _auteur: &str,
+    _ecraser: bool,
 ) -> Result<RapportReprise, ErreurTxn> {
     unimplemented!("WP216")
 }
