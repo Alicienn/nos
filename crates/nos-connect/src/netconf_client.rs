@@ -1157,10 +1157,51 @@ impl ClientNetconf {
     /// ```
     pub async fn commit_confirme(
         &mut self,
-        _delai: Duration,
-        _persist: Option<&str>,
+        delai: Duration,
+        persist: Option<&str>,
     ) -> Result<(), ErreurConnexion> {
-        unimplemented!("WP225")
+        if !self.capacites.confirmed_commit {
+            return Err(erreur_capacite_confirmee(
+                &self.nom_equipement,
+                "commit",
+                "confirmed-commit",
+            ));
+        }
+        if delai < Duration::from_secs(1) {
+            return Err(erreur_operation_refusee(
+                &self.nom_equipement,
+                "commit",
+                "le délai de confirmation doit être d'au moins une seconde",
+            ));
+        }
+        if persist.is_some_and(str::is_empty) {
+            return Err(erreur_operation_refusee(
+                &self.nom_equipement,
+                "commit",
+                "le jeton persist ne peut pas être vide",
+            ));
+        }
+        if persist.is_some() && !self.capacites.annonce(CAP_CONFIRMED_COMMIT) {
+            return Err(erreur_operation_refusee(
+                &self.nom_equipement,
+                "commit",
+                "persist exige la capacité confirmed-commit:1.1",
+            ));
+        }
+
+        let secondes = delai
+            .as_secs()
+            .saturating_add(u64::from(delai.subsec_nanos() > 0));
+        let mut corps =
+            format!("<commit><confirmed/><confirm-timeout>{secondes}</confirm-timeout>");
+        if let Some(jeton) = persist {
+            corps.push_str("<persist>");
+            corps.push_str(&echapper_texte(jeton));
+            corps.push_str("</persist>");
+        }
+        corps.push_str("</commit>");
+        let reponse = self.executer_rpc("commit", corps.as_bytes()).await?;
+        verifier_reponse_ok(&reponse, &self.nom_equipement, "commit")
     }
 
     /// Confirme un commit confirmé : `<commit/>` sans `persist_id` (même session), sinon
@@ -1173,9 +1214,39 @@ impl ClientNetconf {
     /// ```
     pub async fn confirmer_commit(
         &mut self,
-        _persist_id: Option<&str>,
+        persist_id: Option<&str>,
     ) -> Result<(), ErreurConnexion> {
-        unimplemented!("WP225")
+        if !self.capacites.confirmed_commit {
+            return Err(erreur_capacite_confirmee(
+                &self.nom_equipement,
+                "commit",
+                "confirmed-commit",
+            ));
+        }
+        if persist_id.is_some_and(str::is_empty) {
+            return Err(erreur_operation_refusee(
+                &self.nom_equipement,
+                "commit",
+                "le jeton persist-id ne peut pas être vide",
+            ));
+        }
+        if persist_id.is_some() && !self.capacites.annonce(CAP_CONFIRMED_COMMIT) {
+            return Err(erreur_operation_refusee(
+                &self.nom_equipement,
+                "commit",
+                "persist-id exige la capacité confirmed-commit:1.1",
+            ));
+        }
+
+        let corps = match persist_id {
+            Some(jeton) => format!(
+                "<commit><persist-id>{}</persist-id></commit>",
+                echapper_texte(jeton)
+            ),
+            None => "<commit/>".to_owned(),
+        };
+        let reponse = self.executer_rpc("commit", corps.as_bytes()).await?;
+        verifier_reponse_ok(&reponse, &self.nom_equipement, "commit")
     }
 
     /// Annule un commit confirmé : `<cancel-commit/>` ou
@@ -1189,9 +1260,31 @@ impl ClientNetconf {
     /// ```
     pub async fn annuler_commit(
         &mut self,
-        _persist_id: Option<&str>,
+        persist_id: Option<&str>,
     ) -> Result<(), ErreurConnexion> {
-        unimplemented!("WP225")
+        if !self.capacites.annonce(CAP_CONFIRMED_COMMIT) {
+            return Err(erreur_capacite_confirmee(
+                &self.nom_equipement,
+                "cancel-commit",
+                "confirmed-commit:1.1",
+            ));
+        }
+        if persist_id.is_some_and(str::is_empty) {
+            return Err(erreur_operation_refusee(
+                &self.nom_equipement,
+                "cancel-commit",
+                "le jeton persist-id ne peut pas être vide",
+            ));
+        }
+        let corps = match persist_id {
+            Some(jeton) => format!(
+                "<cancel-commit><persist-id>{}</persist-id></cancel-commit>",
+                echapper_texte(jeton)
+            ),
+            None => "<cancel-commit/>".to_owned(),
+        };
+        let reponse = self.executer_rpc("cancel-commit", corps.as_bytes()).await?;
+        verifier_reponse_ok(&reponse, &self.nom_equipement, "cancel-commit")
     }
 
     /// Prolonge une attente : commit confirmé de suite qui identifie l'attente existante par son
@@ -1207,11 +1300,47 @@ impl ClientNetconf {
     /// ```
     pub async fn commit_confirme_prolonge(
         &mut self,
-        _delai: Duration,
-        _persist_id: &str,
-        _nouveau_jeton: Option<&str>,
+        delai: Duration,
+        persist_id: &str,
+        nouveau_jeton: Option<&str>,
     ) -> Result<(), ErreurConnexion> {
-        unimplemented!("WP225")
+        if !self.capacites.annonce(CAP_CONFIRMED_COMMIT) {
+            return Err(erreur_capacite_confirmee(
+                &self.nom_equipement,
+                "commit",
+                "confirmed-commit:1.1",
+            ));
+        }
+        if delai < Duration::from_secs(1) {
+            return Err(erreur_operation_refusee(
+                &self.nom_equipement,
+                "commit",
+                "le délai de confirmation doit être d'au moins une seconde",
+            ));
+        }
+        if persist_id.is_empty() || nouveau_jeton.is_some_and(str::is_empty) {
+            return Err(erreur_operation_refusee(
+                &self.nom_equipement,
+                "commit",
+                "les jetons persist-id et persist éventuel ne peuvent pas être vides",
+            ));
+        }
+
+        let secondes = delai
+            .as_secs()
+            .saturating_add(u64::from(delai.subsec_nanos() > 0));
+        let mut corps = format!(
+            "<commit><confirmed/><confirm-timeout>{secondes}</confirm-timeout><persist-id>{}</persist-id>",
+            echapper_texte(persist_id),
+        );
+        if let Some(jeton) = nouveau_jeton {
+            corps.push_str("<persist>");
+            corps.push_str(&echapper_texte(jeton));
+            corps.push_str("</persist>");
+        }
+        corps.push_str("</commit>");
+        let reponse = self.executer_rpc("commit", corps.as_bytes()).await?;
+        verifier_reponse_ok(&reponse, &self.nom_equipement, "commit")
     }
 
     /// `<discard-changes/>` (RFC 6241 §8.3.4.2).
@@ -1386,6 +1515,26 @@ fn echapper_texte(s: &str) -> String {
         }
     }
     out
+}
+
+fn erreur_capacite_confirmee(equipement: &str, operation: &str, capacite: &str) -> ErreurConnexion {
+    ErreurConnexion::Operation {
+        equipement: equipement.to_owned(),
+        operation: operation.to_owned(),
+        source: Box::new(ErreurConnexion::CapaciteAbsente {
+            capacite: capacite.to_owned(),
+        }),
+    }
+}
+
+fn erreur_operation_refusee(equipement: &str, operation: &str, raison: &str) -> ErreurConnexion {
+    ErreurConnexion::Operation {
+        equipement: equipement.to_owned(),
+        operation: operation.to_owned(),
+        source: Box::new(ErreurConnexion::OperationRefusee {
+            raison: raison.to_owned(),
+        }),
+    }
 }
 
 fn echapper_attribut(s: &str) -> String {
