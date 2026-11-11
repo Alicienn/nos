@@ -2584,31 +2584,45 @@ impl MagasinSimule {
     /// use std::time::Duration;
     /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
     /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
-    /// assert!(m.commit_confirme(1, Duration::from_secs(60), Some("jeton"), Duration::ZERO).is_ok());
+    /// assert!(m.commit_confirme(1, Duration::from_secs(60), Some("jeton"), None, Duration::ZERO).is_ok());
     /// ```
     pub fn commit_confirme(
         &mut self,
         session: u32,
         delai: std::time::Duration,
         persist: Option<&str>,
+        persist_id: Option<&str>,
         maintenant: std::time::Duration,
     ) -> Result<(), ErreurRpc> {
         let premiere_confirmation = self.confirmation.is_none();
         if let Some(attente) = &self.confirmation {
-            if attente.persist.is_none() && attente.session != session {
-                return Err(erreur_protocole(
-                    TagErreur::InvalidValue,
-                    "une confirmation sans persist doit rester sur la session d'origine",
-                ));
+            match (&attente.persist, persist_id) {
+                (Some(ancien), Some(recu)) if ancien == recu => {}
+                (Some(_), _) => {
+                    return Err(erreur_protocole(
+                        TagErreur::InvalidValue,
+                        "persist-id absent ou incorrect pour prolonger la confirmation",
+                    ));
+                }
+                (None, None) if attente.session == session => {}
+                (None, None) => {
+                    return Err(erreur_protocole(
+                        TagErreur::OperationFailed,
+                        "une confirmation sans persist doit rester sur la session d'origine",
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(erreur_protocole(
+                        TagErreur::InvalidValue,
+                        "persist-id fourni sans persist en attente",
+                    ));
+                }
             }
-            if let (Some(ancien), Some(nouveau)) = (attente.persist.as_deref(), persist)
-                && ancien != nouveau
-            {
-                return Err(erreur_protocole(
-                    TagErreur::InvalidValue,
-                    "le jeton persist ne correspond pas à la confirmation en attente",
-                ));
-            }
+        } else if persist_id.is_some() {
+            return Err(erreur_protocole(
+                TagErreur::InvalidValue,
+                "persist-id fourni sans confirmation en attente",
+            ));
         }
         let avant = self
             .avant_confirmation
@@ -3566,6 +3580,7 @@ mod tests {
                 9,
                 std::time::Duration::from_secs(5),
                 Some("jeton"),
+                None,
                 std::time::Duration::ZERO
             )
             .is_ok()
