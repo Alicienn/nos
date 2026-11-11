@@ -657,7 +657,7 @@ fn retour_ecriture_ailleurs_acceptee() {
     // exigence: NSO-TXN-CONCURRENCE-04
     let mut b = trois_versions();
     let p = b.preparer(1, &equipements(&["r1"]));
-    // Autre branche du même équipement : eth7 (le retour touche eth0, eth1 et eth2).
+    // Autre branche du même équipement : eth7 (le retour touche eth0 et eth1).
     let v4 = b.ecrire(&[(
         "r1",
         modele(&[
@@ -888,12 +888,42 @@ fn retour_schema_incompatible() {
 #[test]
 fn retour_schema_absent() {
     // exigence: BRIEF-SIG-3
-    let b = trois_versions();
+    let mut b = trois_versions();
     let r = b.magasin.preparer_retour(n(1), &tout(), &SansSchema);
     assert!(matches!(r, Err(ErreurStockage::SchemaAbsent { .. })));
     let p = b.preparer(1, &tout());
+    // Écriture ailleurs sur r1 (branche non touchée par le retour) : la version a bougé, le contrôle
+    // doit donc relire la config, ce qui demande le schéma. Sans écriture, il accepterait sans schéma.
+    b.ecrire(&[(
+        "r1",
+        modele(&[
+            ("eth0", &[("description", "a3")]),
+            ("eth1", &[("mtu", "1400")]),
+            ("eth9", &[("description", "x")]),
+        ]),
+    )]);
     let r = p.verifier_fraicheur(&b.magasin, &SansSchema);
-    assert!(matches!(r, Err(ErreurStockage::SchemaAbsent { .. })));
+    assert!(
+        matches!(r, Err(ErreurStockage::SchemaAbsent { .. })),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn retour_version_actuelle_est_celle_de_l_equipement() {
+    // exigence: NSO-TXN-CONCURRENCE-02
+    let mut b = trois_versions();
+    b.ecrire(&[("r2", modele(&[("eth0", &[("description", "b4")])]))]);
+    assert_eq!(b.dernier_commit(), Some(n(4)));
+    let p = b.preparer(1, &tout());
+    assert_eq!(p.equipements[0].equipement, id("r1"));
+    assert_eq!(
+        p.equipements[0].version_actuelle,
+        n(3),
+        "r1 n'a pas bougé en v4"
+    );
+    assert_eq!(p.equipements[1].equipement, id("r2"));
+    assert_eq!(p.equipements[1].version_actuelle, n(4));
 }
 
 #[test]
