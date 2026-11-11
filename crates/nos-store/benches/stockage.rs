@@ -109,15 +109,6 @@ fn random_value(seed: u64, item: usize, size: usize) -> Vec<u8> {
         })
         .collect()
 }
-fn put_redb(db: &Database, key: &str, val: &[u8]) -> R<()> {
-    let tx = db.begin_write()?;
-    {
-        let mut t = tx.open_table(TABLE)?;
-        t.insert(key, val)?;
-    }
-    tx.commit()?;
-    Ok(())
-}
 trait MoteurCleValeur {
     fn longueur_cle(&self, key: &str) -> R<usize>;
     fn total_prefixe(&self, prefix: &str) -> R<usize>;
@@ -220,27 +211,23 @@ fn s2_redb(cache: usize) -> R<()> {
 }
 fn seed_history_redb(p: &Path, count: usize, cache: usize) -> R<Database> {
     let db = redb_new(p, cache)?;
-    for v in 0..count {
-        put_redb(
-            &db,
-            &format!("instant/{:013}/version", 1_700_000_000_000u64 + v as u64),
-            &value(v, 16),
-        )?;
-        for leaf in ["description", "enabled", "mtu", "speed", "admin-status"] {
-            put_redb(
-                &db,
-                &format!(
+    let tx = db.begin_write()?;
+    {
+        let mut table = tx.open_table(TABLE)?;
+        for v in 0..count {
+            let instant_key = format!("instant/{:013}/version", 1_700_000_000_000u64 + v as u64);
+            table.insert(instant_key.as_str(), value(v, 16).as_slice())?;
+            for leaf in ["description", "enabled", "mtu", "speed", "admin-status"] {
+                let key = format!(
                     "version/{v:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/{leaf}"
-                ),
-                &value(v, 128),
-            )?;
+                );
+                table.insert(key.as_str(), value(v, 128).as_slice())?;
+            }
+            let key = format!("version/{v:010}/equipement/00001/chemin/system/hostname");
+            table.insert(key.as_str(), value(v + 1, 128).as_slice())?;
         }
-        put_redb(
-            &db,
-            &format!("version/{v:010}/equipement/00001/chemin/system/hostname"),
-            &value(v + 1, 128),
-        )?;
     }
+    tx.commit()?;
     Ok(db)
 }
 fn read_history<M: MoteurCleValeur>(db: &M, age: usize, count: usize) -> R<usize> {
@@ -443,34 +430,32 @@ fn rocks_put(db: &rocksdb::DB, key: &str, value: &[u8]) -> R<()> {
 #[cfg(feature = "rocksdb")]
 fn seed_history_rocks(p: &Path, count: usize, cache: usize) -> R<rocksdb::DB> {
     let db = rocksdb::DB::open(&rocks_options(cache), p)?;
+    let mut batch = rocksdb::WriteBatch::default();
     for v in 0..count {
-        rocks_put(
-            &db,
+        batch.put(
             &format!("instant/{:013}/version", 1_700_000_000_000u64 + v as u64),
-            &value(v, 16),
-        )?;
-        rocks_put(
-            &db,
+            value(v, 16),
+        );
+        batch.put(
             &format!(
                 "version/{v:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/description"
             ),
-            &value(v, 128),
-        )?;
+            value(v, 128),
+        );
         for leaf in ["enabled", "mtu", "speed", "admin-status"] {
-            rocks_put(
-                &db,
+            batch.put(
                 &format!(
                     "version/{v:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/{leaf}"
                 ),
-                &value(v, 128),
-            )?;
+                value(v, 128),
+            );
         }
-        rocks_put(
-            &db,
+        batch.put(
             &format!("version/{v:010}/equipement/00001/chemin/system/hostname"),
-            &value(v + 1, 128),
-        )?;
+            value(v + 1, 128),
+        );
     }
+    db.write(batch)?;
     Ok(db)
 }
 #[cfg(feature = "rocksdb")]
