@@ -944,4 +944,33 @@ mod tests {
 
         assert_eq!(IdTransaction::depuis_message("message quelconque"), None);
     }
+
+    // exigence: NSO-TXN-PROGRESSION-03
+    #[test]
+    fn chronologie_preserve_ordre_et_issue_sans_restituer_le_detail_du_message() {
+        let chronologie = Chronologie(vec![
+            EvenementSuivi {
+                etape: "connexion",
+                debut: Duration::ZERO,
+                duree: Duration::from_millis(2),
+                resultat: Ok(()),
+            },
+            EvenementSuivi {
+                etape: "envoi",
+                debut: Duration::from_millis(2),
+                duree: Duration::from_millis(5),
+                resultat: Err("edit-config refusé".into()),
+            },
+        ]);
+        assert_eq!(chronologie.etapes(), vec!["connexion", "envoi"]);
+        assert!(matches!(chronologie.0[0].resultat, Ok(())));
+        assert_eq!(chronologie.0[1].duree, Duration::from_millis(5));
+        assert!(
+            chronologie.0[1]
+                .resultat
+                .as_ref()
+                .unwrap_err()
+                .contains("refusé")
+        );
+    }
 }

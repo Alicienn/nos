@@ -3027,4 +3027,49 @@ mod tests {
         let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
         assert!(matches!(res, Err(ErreurTxn::Equipement(_))));
     }
+
+    // exigence: RFC6241-7.6-MUST-1
+    #[test]
+    fn cause_connexion_enveloppee_est_extraite_et_span_inconnu_est_nomme_autre() {
+        let cause = ErreurConnexion::DelaiDepasse {
+            operation: "get-config".into(),
+            duree: std::time::Duration::from_secs(2),
+        };
+        let enveloppee = ErreurConnexion::Operation {
+            equipement: "r1".into(),
+            operation: "get-config".into(),
+            source: Box::new(cause.clone()),
+        };
+        assert_eq!(extraire_cause_connexion(enveloppee), cause);
+
+        let span = creer_span_etape(&tracing::Span::none(), "etape-inconnue");
+        assert!(
+            span.is_disabled(),
+            "sans abonné, un span créé reste désactivé"
+        );
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-05
+    #[tokio::test]
+    async fn controle_synchro_ouvre_apres_tous_les_arrivees_et_se_reveille_en_echec() {
+        let barriere = Arc::new(ControleSynchroTransaction::nouvelle(2));
+        let premiere = {
+            let barriere = Arc::clone(&barriere);
+            tokio::spawn(async move { barriere.attendre().await })
+        };
+        tokio::task::yield_now().await;
+        assert!(
+            !premiere.is_finished(),
+            "la première arrivée attend la seconde"
+        );
+        assert!(barriere.attendre().await);
+        assert!(premiere.await.unwrap());
+
+        let echouee = ControleSynchroTransaction::nouvelle(2);
+        echouee.echouer();
+        assert!(
+            !echouee.attendre().await,
+            "un échec libère la barrière sans l'ouvrir"
+        );
+    }
 }

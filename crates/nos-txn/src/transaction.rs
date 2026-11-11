@@ -1134,10 +1134,9 @@ impl Transaction {
             ) {
                 Ok(p) => p,
                 Err(ErreurTxn::ValidationRefusee(_)) => {
-                    // WP124's single-device validator treats an absent optional non-presence
-                    // container as if its mandatory descendants were configured. The complete
-                    // J2 validation above distinguishes that case; compute the equivalent plan
-                    // directly so an untouched optional subtree does not block every transaction.
+                    // J1 et la validation complète de J2 n'interprètent pas de la même façon
+                    // les obligations sous un conteneur optionnel absent. Recalculer le plan sans
+                    // réexécuter cette validation partielle, déjà faite ci-dessus.
                     use nos_data::defauts::{ModeDefauts, forme_explicite, forme_reduite};
                     let (a, b) = if reglages.mode_defauts == ModeDefauts::Explicite {
                         (forme_explicite(&copie.arbre), forme_explicite(&voulue))
@@ -2477,4 +2476,343 @@ pub async fn reprendre_transactions<C: Connecteur>(
         });
     }
     Ok(rapport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_connect::erreurs::ErreurConnexion;
+    use nos_connect::profil::ReglagesEffectifs;
+    use nos_store::moteur::NouveauCommit;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    struct FournisseurTest {
+        schema: Arc<nos_yang::contexte::ContexteYang>,
+    }
+
+    impl FournisseurEquipement for FournisseurTest {
+        fn schema(
+            &self,
+            _equipement: &nos_devices::inventaire::Equipement,
+        ) -> Result<Arc<nos_yang::contexte::ContexteYang>, ErreurTxn> {
+            Ok(Arc::clone(&self.schema))
+        }
+
+        fn reglages(
+            &self,
+            _equipement: &nos_devices::inventaire::Equipement,
+        ) -> Result<ReglagesEffectifs, ErreurTxn> {
+            Ok(ReglagesEffectifs {
+                cible: IdDatastore::Running,
+                verrouiller: false,
+                valider: false,
+                suppression: nos_data::fusion::Suppression::Delete,
+                operation_par_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+                mode_defauts: nos_data::defauts::ModeDefauts::Explicite,
+                filtres_lecture: vec![],
+            })
+        }
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-06
+    #[test]
+    fn effet_apres_echec_distingue_running_et_etapes_sans_effet() {
+        let rpc = ErreurConnexion::Rpc {
+            equipement: "r1".into(),
+            erreurs: vec![nos_connect::erreurs::ErreurRpc {
+                type_erreur: nos_connect::erreurs::TypeErreurRpc::Application,
+                etiquette: nos_connect::erreurs::EtiquetteRpc::OperationFailed,
+                severite: nos_connect::erreurs::SeveriteRpc::Error,
+                etiquette_app: None,
+                chemin: None,
+                message: Some("refusé".into()),
+                info: vec![],
+            }],
+        };
+        let delai = ErreurConnexion::DelaiDepasse {
+            operation: "edit-config".into(),
+            duree: Duration::from_secs(1),
+        };
+
+        assert_eq!(
+            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&rpc, true),
+            EffetSurEquipement::Inchange
+        );
+        assert_eq!(
+            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&rpc, false),
+            EffetSurEquipement::Incertain
+        );
+        assert_eq!(
+            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&delai, true),
+            EffetSurEquipement::Incertain
+        );
+        assert_eq!(
+            EtapeTransaction::ControlerSynchro.effet_apres_echec(&delai, false),
+            EffetSurEquipement::Inchange
+        );
+
+        let reglages = ReglagesTransaction {
+            delai_verrou: Some(Duration::ZERO),
+            ..ReglagesTransaction::default()
+        };
+        assert!(matches!(
+            reglages.verifier(),
+            Err(ErreurTxn::ReglagesInvalides { champ, .. }) if champ == "delai_verrou"
+        ));
+        assert!(HorlogeSysteme.maintenant().0 > 0);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn affichages_des_cibles_etapes_et_rapport_ne_divulguent_pas_la_configuration() {
+        let equipement = IdEquipement::nouveau("routeur-test").unwrap();
+        let schema = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .compiler()
+                .unwrap(),
+        );
+        let difference =
+            nos_data::diff::Difference::depuis_changements(schema.clone(), vec![]).unwrap();
+        let cible = CibleRetour {
+            equipement: equipement.clone(),
+            cible: nos_data::arbre::ArbreDonnees::nouveau(schema.clone()),
+            base: NumeroCommit(2),
+        };
+        assert!(format!("{cible:?}").contains("noeuds"));
+        assert!(
+            EtapeTransaction::CommitConfirme {
+                delai: Duration::from_secs(30),
+                avec_persist: true
+            }
+            .to_string()
+            .contains("persist")
+        );
+        let affichages = [
+            (
+                EtapeTransaction::Verrouiller(IdDatastore::Running),
+                "lock running",
+            ),
+            (EtapeTransaction::ControlerSynchro, "get-config running"),
+            (
+                EtapeTransaction::Editer(IdDatastore::Candidate),
+                "edit-config candidate",
+            ),
+            (
+                EtapeTransaction::Valider(IdDatastore::Candidate),
+                "validate candidate",
+            ),
+            (EtapeTransaction::CommitSimple, "commit"),
+            (
+                EtapeTransaction::Confirmer {
+                    avec_persist: false,
+                },
+                "commit",
+            ),
+            (
+                EtapeTransaction::Annuler { avec_persist: true },
+                "persist-id",
+            ),
+            (
+                EtapeTransaction::Annuler {
+                    avec_persist: false,
+                },
+                "fermer la session",
+            ),
+            (EtapeTransaction::Relire, "get-config running"),
+            (
+                EtapeTransaction::Deverrouiller(IdDatastore::Running),
+                "unlock running",
+            ),
+            (EtapeTransaction::Abandonner, "discard-changes"),
+            (EtapeTransaction::Restaurer, "plan inverse"),
+        ];
+        for (etape, attendu) in affichages {
+            assert!(etape.to_string().contains(attendu));
+        }
+
+        let plan = Plan {
+            id: IdTransaction::depuis_valeur(1),
+            equipement: equipement.clone(),
+            version_base: NumeroCommit(2),
+            cible: IdDatastore::Running,
+            difference,
+            voulue: nos_data::arbre::ArbreDonnees::nouveau(schema.clone()),
+            edition_envoyee: nos_data::fusion::Edition::nouvelle(schema.clone()),
+            charge: vec![],
+            etapes: vec![],
+            empreinte: EmpreintePlan::depuis_octets([3; 32]),
+            operation_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+            empreinte_schema: schema.empreinte(),
+            mode_defauts: nos_data::defauts::ModeDefauts::Explicite,
+        };
+        let equipement_plan = PlanEquipement {
+            plan,
+            sequence: SequenceEquipement {
+                equipement: equipement.clone(),
+                mode: ModeProtection::CandidateSimple,
+                preparation: vec![],
+                decision: vec![],
+                fin: vec![],
+            },
+        };
+        assert!(format!("{equipement_plan:?}").contains("PlanEquipement"));
+        assert!(equipement_plan.afficher().contains("étapes : aucune"));
+        let plan_transaction = PlanTransaction {
+            id: IdTransaction::depuis_valeur(1),
+            equipements: vec![equipement_plan],
+            empreinte: EmpreintePlan::depuis_octets([3; 32]),
+            confirme: None,
+            jeton: "nos-test".into(),
+            delai_decision: Duration::from_secs(60),
+        };
+        assert!(plan_transaction.est_vide());
+        assert!(plan_transaction.plan_de(&equipement).is_some());
+        assert!(
+            plan_transaction
+                .resume()
+                .contains("routeur-test : aucun changement")
+        );
+        assert!(
+            plan_transaction
+                .afficher()
+                .contains("transaction : 1 équipement(s)")
+        );
+        assert!(format!("{plan_transaction:?}").contains("equipements: 1"));
+
+        let rapport = RapportTransaction {
+            id: IdTransaction::depuis_valeur(1),
+            resultat: ResultatTransaction::Appliquee {
+                version: NumeroCommit(4),
+            },
+            equipements: vec![equipement],
+            envoye: BTreeMap::new(),
+            chronologie: Chronologie::default(),
+            chronologies: BTreeMap::new(),
+            avertissements: vec![],
+        };
+        let debug = format!("{rapport:?}");
+        assert!(debug.contains("RapportTransaction"));
+        assert!(!debug.contains("secret"));
+    }
+
+    // exigence: NSO-TXN-VALIDATION-01, RFC7950-8.3.3-MUST-1
+    #[test]
+    fn planification_ne_refuse_pas_un_sous_conteneur_optionnel_absent() {
+        use std::str::FromStr;
+
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    r#"module test-plan-fallback {
+                      yang-version 1.1;
+                      namespace "urn:test-plan-fallback";
+                      prefix t;
+                      container conf {
+                        leaf nom { type string; }
+                        container optionnel {
+                          leaf obligatoire { type string; mandatory true; }
+                        }
+                      }
+                    }"#,
+                    FormatSource::Yang,
+                )
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let arbre_voulu = nos_data::codec_xml::decoder_xml(
+            &schema,
+            br#"<conf xmlns="urn:test-plan-fallback"><nom>routeur</nom></conf>"#,
+            &nos_data::codec_xml::OptionsDecodage::default(),
+        )
+        .unwrap();
+        let equipement = IdEquipement::from_str("routeur-fallback").unwrap();
+        let fiche = nos_devices::inventaire::Equipement::nouveau(
+            "routeur-fallback",
+            "127.0.0.1",
+            "profil-test",
+            nos_devices::inventaire::SourceIdentifiants::Environnement {
+                utilisateur: "TEST_USER".into(),
+                mot_de_passe: "TEST_PASSWORD".into(),
+            },
+            "SHA256:test",
+        )
+        .unwrap();
+        let magasin = Magasin::en_memoire().unwrap();
+        nos_devices::inventaire::Inventaire::sur(&magasin)
+            .ajouter(fiche, &["profil-test".into()], "alice", Horodatage(1))
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: "initialisation de la copie".into(),
+                horodatage: Horodatage(2),
+                changements: vec![nos_store::moteur::ChangementEquipement::Config {
+                    equipement: equipement.clone(),
+                    base: None,
+                    difference: nos_data::diff::Difference::depuis_changements(
+                        schema.clone(),
+                        vec![],
+                    )
+                    .unwrap(),
+                }],
+            })
+            .unwrap();
+
+        let profil = nos_connect::profil::ProfilEquipement::depuis_yaml(
+            "nom: profil-test\nmarque: test\nmodele: test\nfamille: test\n\
+             niveau_support: simulateur\nreconnaissance: [\"urn:ietf:params:netconf:base:1.0\"]\n\
+             modules: {source: get-schema, depart: [\"test-plan-fallback\"]}\n\
+             datastore_cible: running\nverrouiller: false\nvalider_avant_commit: false\n\
+             filtres_lecture: [\"<conf xmlns=\\\"urn:test-plan-fallback\\\"/>\"]\n\
+             delais: {connexion_s: 1, reponse_s: 1}\n",
+        )
+        .unwrap();
+        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::pour_profil(profil);
+        let fournisseur = FournisseurTest {
+            schema: schema.clone(),
+        };
+        let verrous = crate::verrous::GestionnaireVerrous::nouveau();
+        let horloge = HorlogeSysteme;
+        let ctx =
+            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
+        let mut transaction = Transaction::nouvelle();
+        transaction
+            .modifier(equipement, CibleModification::Voulue(arbre_voulu))
+            .unwrap();
+        let plan = transaction
+            .planifier(&ctx, &OptionsTransaction::nouvelles("alice", "test"))
+            .unwrap();
+
+        assert_eq!(plan.equipements.len(), 1);
+        assert!(!plan.equipements[0].plan.charge.is_empty());
+        assert!(
+            plan.equipements[0]
+                .sequence
+                .etapes()
+                .contains(&EtapeTransaction::ControlerSynchro)
+        );
+
+        let mut edition = Transaction::nouvelle();
+        edition
+            .modifier(
+                IdEquipement::from_str("routeur-fallback").unwrap(),
+                CibleModification::Edition(nos_data::fusion::Edition::nouvelle(schema.clone())),
+            )
+            .unwrap();
+        let plan_edition = edition
+            .planifier(
+                &ctx,
+                &OptionsTransaction::nouvelles("alice", "édition vide"),
+            )
+            .unwrap();
+        assert!(plan_edition.est_vide());
+
+        let mut jeton_invalide = OptionsTransaction::nouvelles("alice", "jeton invalide");
+        jeton_invalide.persist = Some("jeton invalide!".into());
+        assert!(matches!(
+            transaction.planifier(&ctx, &jeton_invalide),
+            Err(ErreurTxn::JetonInvalide { .. })
+        ));
+    }
 }
