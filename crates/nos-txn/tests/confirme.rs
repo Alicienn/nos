@@ -2292,8 +2292,8 @@ async fn confirme_prolonger_nouveau_delai() {
         );
     }
     assert_eq!(etat(banc)[0].etat, EtatConfirmation::EnAttente);
-    // à la nouvelle (170 s) tout revient
-    banc.avancer(secondes(20));
+    // à la nouvelle (170 s) tout revient : 101 s + 70 s = 171 s
+    banc.avancer(secondes(70));
     for nom in ["r1", "r2"] {
         assert!(
             banc.running(nom) == banc.depart(),
