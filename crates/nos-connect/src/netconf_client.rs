@@ -52,6 +52,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use nos_data::arbre::IdDatastore;
 use nos_data::defauts::CapaciteAvecDefauts;
@@ -1141,6 +1142,78 @@ impl ClientNetconf {
         verifier_reponse_ok(&reponse, &self.nom_equipement, "commit")
     }
 
+    /// Commit confirmé (RFC 6241 §8.4.1) : `<commit><confirmed/><confirm-timeout>N</confirm-timeout>`
+    /// suivi de `<persist>J</persist>` si `persist` est donné ; `N` est le délai en secondes entières.
+    ///
+    /// Contrôles locaux, sans rien envoyer : capacité `:confirmed-commit` annoncée (sinon
+    /// `CapaciteAbsente`), délai d'au moins une seconde et jeton non vide (sinon `OperationRefusee`).
+    /// Le jeton est échappé en XML.
+    ///
+    /// ```no_run
+    /// # async fn f(mut client: nos_connect::netconf_client::ClientNetconf) {
+    /// use std::time::Duration;
+    /// let _ = client.commit_confirme(Duration::from_secs(90), Some("mon-jeton")).await;
+    /// # }
+    /// ```
+    pub async fn commit_confirme(
+        &mut self,
+        _delai: Duration,
+        _persist: Option<&str>,
+    ) -> Result<(), ErreurConnexion> {
+        unimplemented!("WP225")
+    }
+
+    /// Confirme un commit confirmé : `<commit/>` sans `persist_id` (même session), sinon
+    /// `<commit><persist-id>J</persist-id></commit>` (RFC 6241 §8.4.1). Mêmes contrôles locaux.
+    ///
+    /// ```no_run
+    /// # async fn f(mut client: nos_connect::netconf_client::ClientNetconf) {
+    /// let _ = client.confirmer_commit(Some("mon-jeton")).await;
+    /// # }
+    /// ```
+    pub async fn confirmer_commit(
+        &mut self,
+        _persist_id: Option<&str>,
+    ) -> Result<(), ErreurConnexion> {
+        unimplemented!("WP225")
+    }
+
+    /// Annule un commit confirmé : `<cancel-commit/>` ou
+    /// `<cancel-commit><persist-id>J</persist-id></cancel-commit>` (RFC 6241 §8.4.4.1). Exige
+    /// `:confirmed-commit:1.1` (sinon `CapaciteAbsente`).
+    ///
+    /// ```no_run
+    /// # async fn f(mut client: nos_connect::netconf_client::ClientNetconf) {
+    /// let _ = client.annuler_commit(None).await;
+    /// # }
+    /// ```
+    pub async fn annuler_commit(
+        &mut self,
+        _persist_id: Option<&str>,
+    ) -> Result<(), ErreurConnexion> {
+        unimplemented!("WP225")
+    }
+
+    /// Prolonge une attente : commit confirmé de suite qui identifie l'attente existante par son
+    /// `persist-id` (RFC 6241 §8.4.1) :
+    /// `<commit><confirmed/><confirm-timeout>N</confirm-timeout><persist-id>J</persist-id>[<persist>NJ</persist>]</commit>`.
+    /// Mêmes contrôles locaux que `commit_confirme` ; `persist_id` vide : `OperationRefusee`.
+    ///
+    /// ```no_run
+    /// # async fn f(mut client: nos_connect::netconf_client::ClientNetconf) {
+    /// use std::time::Duration;
+    /// let _ = client.commit_confirme_prolonge(Duration::from_secs(120), "mon-jeton", None).await;
+    /// # }
+    /// ```
+    pub async fn commit_confirme_prolonge(
+        &mut self,
+        _delai: Duration,
+        _persist_id: &str,
+        _nouveau_jeton: Option<&str>,
+    ) -> Result<(), ErreurConnexion> {
+        unimplemented!("WP225")
+    }
+
     /// `<discard-changes/>` (RFC 6241 §8.3.4.2).
     pub async fn discard_changes(&mut self) -> Result<(), ErreurConnexion> {
         if !self.capacites.candidate {
@@ -2107,6 +2180,69 @@ pub trait SessionEquipement: Send {
     /// `commit`.
     fn valider_candidat(&mut self) -> impl Future<Output = Result<(), ErreurConnexion>> + Send;
 
+    /// `commit` confirmé (RFC 6241 §8.4.1).
+    ///
+    /// Corps par défaut : `CapaciteAbsente { capacite: "confirmed-commit" }` (les doublures qui
+    /// n'implémentent pas le commit confirmé compilent sans changement).
+    fn commit_confirme(
+        &mut self,
+        _delai: Duration,
+        _persist: Option<&str>,
+    ) -> impl Future<Output = Result<(), ErreurConnexion>> + Send {
+        async {
+            Err(ErreurConnexion::CapaciteAbsente {
+                capacite: "confirmed-commit".to_owned(),
+            })
+        }
+    }
+
+    /// Confirmation d'un commit confirmé (`<commit/>` ou avec `<persist-id>`).
+    ///
+    /// Corps par défaut : `CapaciteAbsente { capacite: "confirmed-commit" }` (les doublures qui
+    /// n'implémentent pas le commit confirmé compilent sans changement).
+    fn confirmer_commit(
+        &mut self,
+        _persist_id: Option<&str>,
+    ) -> impl Future<Output = Result<(), ErreurConnexion>> + Send {
+        async {
+            Err(ErreurConnexion::CapaciteAbsente {
+                capacite: "confirmed-commit".to_owned(),
+            })
+        }
+    }
+
+    /// `cancel-commit` (RFC 6241 §8.4.4.1).
+    ///
+    /// Corps par défaut : `CapaciteAbsente { capacite: "confirmed-commit" }` (les doublures qui
+    /// n'implémentent pas le commit confirmé compilent sans changement).
+    fn annuler_commit(
+        &mut self,
+        _persist_id: Option<&str>,
+    ) -> impl Future<Output = Result<(), ErreurConnexion>> + Send {
+        async {
+            Err(ErreurConnexion::CapaciteAbsente {
+                capacite: "confirmed-commit".to_owned(),
+            })
+        }
+    }
+
+    /// Commit confirmé de suite qui identifie l'attente par son `persist-id` (prolongation).
+    ///
+    /// Corps par défaut : `CapaciteAbsente { capacite: "confirmed-commit" }` (les doublures qui
+    /// n'implémentent pas le commit confirmé compilent sans changement).
+    fn commit_confirme_prolonge(
+        &mut self,
+        _delai: Duration,
+        _persist_id: &str,
+        _nouveau_jeton: Option<&str>,
+    ) -> impl Future<Output = Result<(), ErreurConnexion>> + Send {
+        async {
+            Err(ErreurConnexion::CapaciteAbsente {
+                capacite: "confirmed-commit".to_owned(),
+            })
+        }
+    }
+
     /// `discard-changes`.
     fn abandonner(&mut self) -> impl Future<Output = Result<(), ErreurConnexion>> + Send;
 
@@ -2177,6 +2313,31 @@ impl SessionEquipement for ClientNetconf {
 
     async fn valider_candidat(&mut self) -> Result<(), ErreurConnexion> {
         self.commit().await
+    }
+
+    async fn commit_confirme(
+        &mut self,
+        delai: Duration,
+        persist: Option<&str>,
+    ) -> Result<(), ErreurConnexion> {
+        ClientNetconf::commit_confirme(self, delai, persist).await
+    }
+
+    async fn confirmer_commit(&mut self, persist_id: Option<&str>) -> Result<(), ErreurConnexion> {
+        ClientNetconf::confirmer_commit(self, persist_id).await
+    }
+
+    async fn annuler_commit(&mut self, persist_id: Option<&str>) -> Result<(), ErreurConnexion> {
+        ClientNetconf::annuler_commit(self, persist_id).await
+    }
+
+    async fn commit_confirme_prolonge(
+        &mut self,
+        delai: Duration,
+        persist_id: &str,
+        nouveau_jeton: Option<&str>,
+    ) -> Result<(), ErreurConnexion> {
+        ClientNetconf::commit_confirme_prolonge(self, delai, persist_id, nouveau_jeton).await
     }
 
     async fn abandonner(&mut self) -> Result<(), ErreurConnexion> {
