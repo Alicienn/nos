@@ -243,10 +243,10 @@ pub struct EntreeJournal {
 /// assert_eq!(somme_controle(b"123456789"), 0xCBF4_3926);
 /// ```
 pub fn somme_controle(octets: &[u8]) -> u32 {
-    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
+    static TABLE: OnceLock<[[u32; 256]; 8]> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, item) in t.iter_mut().enumerate() {
+        let mut t = [[0u32; 256]; 8];
+        for (i, item) in t[0].iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
                 if c & 1 != 0 {
@@ -257,13 +257,31 @@ pub fn somme_controle(octets: &[u8]) -> u32 {
             }
             *item = c;
         }
+        for k in 1..8 {
+            for i in 0..256 {
+                let prec = t[k - 1][i];
+                t[k][i] = t[0][(prec & 0xFF) as usize] ^ (prec >> 8);
+            }
+        }
         t
     });
 
     let mut crc = 0xFFFF_FFFFu32;
-    for &b in octets {
+    let (blocs, reste) = octets.as_chunks::<8>();
+    for bloc in blocs {
+        let bas = u32::from_le_bytes([bloc[0], bloc[1], bloc[2], bloc[3]]) ^ crc;
+        crc = table[7][(bas & 0xFF) as usize]
+            ^ table[6][((bas >> 8) & 0xFF) as usize]
+            ^ table[5][((bas >> 16) & 0xFF) as usize]
+            ^ table[4][(bas >> 24) as usize]
+            ^ table[3][bloc[4] as usize]
+            ^ table[2][bloc[5] as usize]
+            ^ table[1][bloc[6] as usize]
+            ^ table[0][bloc[7] as usize];
+    }
+    for &b in reste {
         let idx = ((crc ^ (b as u32)) & 0xFF) as usize;
-        crc = table[idx] ^ (crc >> 8);
+        crc = table[0][idx] ^ (crc >> 8);
     }
     crc ^ 0xFFFF_FFFF
 }
@@ -347,7 +365,65 @@ fn ecrire_predicat(buf: &mut Vec<u8>, pred: &Predicat) -> Result<(), ErreurStock
     Ok(())
 }
 
-fn collecter_noeuds_vue(vue: VueNoeud<'_>, out: &mut Vec<(String, Option<String>)>) {
+fn ajouter_litteral_predicat(sortie: &mut String, valeur: &str) {
+    if valeur.contains('\'') {
+        sortie.push('"');
+        for c in valeur.chars() {
+            if c == '\\' || c == '"' {
+                sortie.push('\\');
+            }
+            sortie.push(c);
+        }
+        sortie.push('"');
+    } else {
+        sortie.push('\'');
+        sortie.push_str(valeur);
+        sortie.push('\'');
+    }
+}
+
+fn ajouter_etape_chemin(sortie: &mut String, vue: VueNoeud<'_>, module_parent: Option<&str>) {
+    sortie.push('/');
+    let module = vue.module();
+    if module_parent != Some(module) {
+        sortie.push_str(module);
+        sortie.push(':');
+    }
+    sortie.push_str(vue.nom());
+    if matches!(
+        vue.schema().genre(),
+        GenreNoeud::Liste | GenreNoeud::ListeFeuilles
+    ) {
+        match vue.etape().predicat {
+            Predicat::Aucun => {}
+            Predicat::Valeur(v) => {
+                sortie.push_str("[.=");
+                ajouter_litteral_predicat(sortie, &v);
+                sortie.push(']');
+            }
+            Predicat::Cles(couples) => {
+                for (cle, v) in &couples {
+                    sortie.push('[');
+                    sortie.push_str(cle);
+                    sortie.push('=');
+                    ajouter_litteral_predicat(sortie, v);
+                    sortie.push(']');
+                }
+            }
+        }
+    }
+}
+
+fn encoder_noeuds_vue(
+    vue: VueNoeud<'_>,
+    module_parent: Option<&str>,
+    chemin: &mut String,
+    buf: &mut Vec<u8>,
+    compteur: &mut u64,
+) -> Result<(), ErreurStockage> {
+    let taille_avant = chemin.len();
+    ajouter_etape_chemin(chemin, vue, module_parent);
+
     let genre = vue.schema().genre();
     let skip = match genre {
         GenreNoeud::Conteneur { presence } => !presence,
@@ -356,47 +432,58 @@ fn collecter_noeuds_vue(vue: VueNoeud<'_>, out: &mut Vec<(String, Option<String>
     };
 
     if !skip {
-        let valeur = if matches!(genre, GenreNoeud::Feuille) {
+        *compteur += 1;
+        ecrire_texte(buf, chemin)?;
+        if matches!(genre, GenreNoeud::Feuille) {
             let is_empty = vue
                 .schema()
                 .type_feuille()
                 .is_some_and(|t| t.genre() == GenreType::Vide);
             if is_empty {
-                None
+                ecrire_u8(buf, 0);
+            } else if let Some(val) = vue.valeur() {
+                ecrire_u8(buf, 1);
+                ecrire_texte(buf, &val.canonique())?;
             } else {
-                vue.valeur().map(Valeur::canonique)
+                ecrire_u8(buf, 0);
             }
         } else {
-            None
-        };
-        out.push((vue.chemin().to_string(), valeur));
+            ecrire_u8(buf, 0);
+        }
     }
 
+    let mod_courant = Some(vue.module());
     for enfant in vue.enfants() {
-        collecter_noeuds_vue(enfant, out);
+        encoder_noeuds_vue(enfant, mod_courant, chemin, buf, compteur)?;
     }
+
+    chemin.truncate(taille_avant);
+    Ok(())
 }
 
 fn encoder_sous_arbre_corps(sa: &SousArbre, buf: &mut Vec<u8>) -> Result<(), ErreurStockage> {
-    let mut noeuds = Vec::new();
-    collecter_noeuds_vue(sa.vue(), &mut noeuds);
-    if noeuds.len() > u32::MAX as usize {
+    let pos_compteur = buf.len();
+    ecrire_u32(buf, 0);
+    let origine = sa.chemin();
+    let parent_opt = origine.parent().filter(|p| !p.est_racine());
+    let mut chemin = parent_opt
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let module_parent = parent_opt
+        .as_ref()
+        .and_then(|p| p.derniere_etape())
+        .and_then(|e| e.module.as_deref());
+    let mut compteur = 0u64;
+    encoder_noeuds_vue(sa.vue(), module_parent, &mut chemin, buf, &mut compteur)?;
+    if compteur > u32::MAX as u64 {
         return Err(ErreurStockage::EspaceInsuffisant {
             message: "sous-arbre contenant plus de u32::MAX nœuds".to_owned(),
         });
     }
-    ecrire_u32(buf, noeuds.len() as u32);
-    for (chemin, val) in noeuds {
-        ecrire_texte(buf, &chemin)?;
-        match val {
-            Some(v) => {
-                ecrire_u8(buf, 1);
-                ecrire_texte(buf, &v)?;
-            }
-            None => {
-                ecrire_u8(buf, 0);
-            }
-        }
+    let octets_nb = (compteur as u32).to_le_bytes();
+    if let Some(tranche) = buf.get_mut(pos_compteur..pos_compteur + 4) {
+        tranche.copy_from_slice(&octets_nb);
     }
     Ok(())
 }
@@ -569,20 +656,14 @@ impl<'a> Lecteur<'a> {
             return Err(self.corrompu("nombre de nœuds supérieur aux octets restants"));
         }
         let mut arbre_temp = ArbreDonnees::nouveau(Arc::clone(schema));
+        arbre_temp.reserver(count.min(self.restant() / 8));
+        let mut constructeur = arbre_temp.constructeur();
         for _ in 0..count {
             let chem_txt = self.lire_texte()?;
-            let val_opt = self.lire_option(|l| Ok(l.lire_texte()?.to_owned()))?;
-            let c = CheminDonnees::analyser(chem_txt).map_err(ErreurStockage::Donnees)?;
-            match val_opt {
-                Some(v) => {
-                    arbre_temp
-                        .definir_texte(&c, &v)
-                        .map_err(ErreurStockage::Donnees)?;
-                }
-                None => {
-                    let _ = arbre_temp.creer(&c).map_err(ErreurStockage::Donnees)?;
-                }
-            }
+            let val_opt = self.lire_option(|l| l.lire_texte())?;
+            constructeur
+                .inserer(chem_txt, val_opt)
+                .map_err(ErreurStockage::Donnees)?;
         }
         arbre_temp
             .sous_arbre(chemin_attendu)
@@ -1205,30 +1286,23 @@ pub fn decoder_resume(octets: &[u8]) -> Result<ResumeCommit, ErreurStockage> {
 /// # Ok(()) }
 /// ```
 pub fn encoder_arbre(arbre: &ArbreDonnees) -> Result<Vec<u8>, ErreurStockage> {
-    let mut noeuds = Vec::new();
+    let mut buf = Vec::with_capacity(arbre.taille().saturating_mul(48).saturating_add(4));
+    ecrire_u32(&mut buf, 0);
+    let mut chemin = String::with_capacity(128);
+    let mut compteur = 0u64;
     for racine in arbre.racines() {
-        collecter_noeuds_vue(racine, &mut noeuds);
+        encoder_noeuds_vue(racine, None, &mut chemin, &mut buf, &mut compteur)?;
     }
 
-    if noeuds.len() > u32::MAX as usize {
+    if compteur > u32::MAX as u64 {
         return Err(ErreurStockage::EspaceInsuffisant {
             message: "arbre contenant plus de u32::MAX nœuds".to_owned(),
         });
     }
 
-    let mut buf = Vec::new();
-    ecrire_u32(&mut buf, noeuds.len() as u32);
-    for (chemin, val) in noeuds {
-        ecrire_texte(&mut buf, &chemin)?;
-        match val {
-            Some(v) => {
-                ecrire_u8(&mut buf, 1);
-                ecrire_texte(&mut buf, &v)?;
-            }
-            None => {
-                ecrire_u8(&mut buf, 0);
-            }
-        }
+    let octets_nb = (compteur as u32).to_le_bytes();
+    if let Some(tranche) = buf.get_mut(0..4) {
+        tranche.copy_from_slice(&octets_nb);
     }
     Ok(buf)
 }
@@ -1261,20 +1335,14 @@ pub fn decoder_arbre(
     }
 
     let mut arbre = ArbreDonnees::nouveau(Arc::clone(schema));
+    arbre.reserver(count.min(lecteur.restant() / 8));
+    let mut constructeur = arbre.constructeur();
     for _ in 0..count {
         let chem_txt = lecteur.lire_texte()?;
-        let val_opt = lecteur.lire_option(|l| Ok(l.lire_texte()?.to_owned()))?;
-        let c = CheminDonnees::analyser(chem_txt).map_err(ErreurStockage::Donnees)?;
-        match val_opt {
-            Some(v) => {
-                arbre
-                    .definir_texte(&c, &v)
-                    .map_err(ErreurStockage::Donnees)?;
-            }
-            None => {
-                let _ = arbre.creer(&c).map_err(ErreurStockage::Donnees)?;
-            }
-        }
+        let val_opt = lecteur.lire_option(|l| l.lire_texte())?;
+        constructeur
+            .inserer(chem_txt, val_opt)
+            .map_err(ErreurStockage::Donnees)?;
     }
 
     if lecteur.restant() != 0 {
@@ -2100,5 +2168,359 @@ mod tests {
 
         let err = decoder_changements_equipement(&octets, &eq, &ctx).unwrap_err();
         assert!(matches!(err, ErreurStockage::Corrompu { .. }));
+    }
+
+    fn decoder_arbre_reference(
+        octets: &[u8],
+        schema: &Arc<ContexteYang>,
+    ) -> Result<ArbreDonnees, ErreurStockage> {
+        let mut lecteur = Lecteur::nouveau(octets, "arbre", String::new());
+        let count = lecteur.lire_u32()? as usize;
+        if count > lecteur.restant() {
+            return Err(lecteur.corrompu("nombre de nœuds supérieur aux octets restants"));
+        }
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(schema));
+        for _ in 0..count {
+            let chem_txt = lecteur.lire_texte()?;
+            let chemin = CheminDonnees::analyser(chem_txt).map_err(ErreurStockage::Donnees)?;
+            let val_opt = lecteur.lire_option(|l| l.lire_texte())?;
+            if let Some(val_txt) = val_opt {
+                arbre
+                    .definir_texte(&chemin, val_txt)
+                    .map_err(ErreurStockage::Donnees)?;
+            } else {
+                arbre.creer(&chemin).map_err(ErreurStockage::Donnees)?;
+            }
+        }
+        if lecteur.restant() != 0 {
+            return Err(lecteur.corrompu("octets résiduels en fin d'arbre"));
+        }
+        Ok(arbre)
+    }
+
+    fn memes_erreurs_stockage(a: &ErreurStockage, b: &ErreurStockage) -> bool {
+        match (a, b) {
+            (
+                ErreurStockage::Corrompu {
+                    table: ta,
+                    cle: ca,
+                    raison: ra,
+                },
+                ErreurStockage::Corrompu {
+                    table: tb,
+                    cle: cb,
+                    raison: rb,
+                },
+            ) => ta == tb && ca == cb && ra == rb,
+            (ErreurStockage::Donnees(da), ErreurStockage::Donnees(db)) => da == db,
+            _ => false,
+        }
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_decoder_arbre_octets_corrompus_equivalence_erreurs() {
+        use nos_data::erreurs::ErreurDonnees;
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+        let yang = r#"module test-corrupt {
+            yang-version 1.1;
+            namespace "urn:test:corrupt";
+            prefix tc;
+            container racine {
+                presence "racine";
+                leaf mtu {
+                    type uint16 { range "68..9216"; }
+                }
+                leaf nom { type string; }
+            }
+        }"#;
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let construire_noeud = |chemin: &str, opt_tag: u8, valeur: Option<&str>| -> Vec<u8> {
+            let mut buf = Vec::new();
+            ecrire_u32(&mut buf, 1);
+            ecrire_texte(&mut buf, chemin).unwrap();
+            ecrire_u8(&mut buf, opt_tag);
+            if let Some(v) = valeur {
+                ecrire_texte(&mut buf, v).unwrap();
+            }
+            buf
+        };
+
+        // 1. Type faux (chaîne non numérique sur uint16, et valeur absente sur feuille non-empty)
+        let octets_type_faux = construire_noeud("/test-corrupt:racine/mtu", 1, Some("pas-un-int"));
+        let err_actuel = decoder_arbre(&octets_type_faux, &ctx).unwrap_err();
+        let err_ref = decoder_arbre_reference(&octets_type_faux, &ctx).unwrap_err();
+        assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+        assert!(matches!(
+            err_actuel,
+            ErreurStockage::Donnees(ErreurDonnees::ValeurInvalide { .. })
+        ));
+
+        let octets_genre_faux = construire_noeud("/test-corrupt:racine/nom", 0, None);
+        let err_actuel = decoder_arbre(&octets_genre_faux, &ctx).unwrap_err();
+        let err_ref = decoder_arbre_reference(&octets_genre_faux, &ctx).unwrap_err();
+        assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+        assert!(matches!(
+            err_actuel,
+            ErreurStockage::Donnees(ErreurDonnees::GenreIncompatible { .. })
+        ));
+
+        // 2. Valeur hors plage (50 < 68 et 9999 > 9216)
+        for hors_plage in ["50", "9999", "99999"] {
+            let octets = construire_noeud("/test-corrupt:racine/mtu", 1, Some(hors_plage));
+            let err_actuel = decoder_arbre(&octets, &ctx).unwrap_err();
+            let err_ref = decoder_arbre_reference(&octets, &ctx).unwrap_err();
+            assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+            assert!(matches!(
+                err_actuel,
+                ErreurStockage::Donnees(ErreurDonnees::ValeurInvalide { .. })
+            ));
+        }
+
+        // 3. Chemin inconnu
+        for inconnu in ["/test-corrupt:racine/inconnu", "/inconnu:racine"] {
+            let octets = construire_noeud(inconnu, 1, Some("x"));
+            let err_actuel = decoder_arbre(&octets, &ctx).unwrap_err();
+            let err_ref = decoder_arbre_reference(&octets, &ctx).unwrap_err();
+            assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+            assert!(matches!(
+                err_actuel,
+                ErreurStockage::Donnees(ErreurDonnees::CheminInconnu { .. })
+            ));
+        }
+
+        // 4. Indicateur d'option invalide (balise != 0 et != 1)
+        for tag_invalide in [2u8, 0xFFu8] {
+            let octets = construire_noeud("/test-corrupt:racine/nom", tag_invalide, None);
+            let err_actuel = decoder_arbre(&octets, &ctx).unwrap_err();
+            let err_ref = decoder_arbre_reference(&octets, &ctx).unwrap_err();
+            assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+            assert!(matches!(err_actuel, ErreurStockage::Corrompu { .. }));
+        }
+
+        // 5. Nombre de nœuds trop grand (annonce u32::MAX ou 100 avec quelques octets seulement)
+        for nb_trop_grand in [100u32, u32::MAX] {
+            let mut octets = Vec::new();
+            ecrire_u32(&mut octets, nb_trop_grand);
+            octets.extend_from_slice(&[0x01, 0x02, 0x03, 0x04]);
+            let err_actuel = decoder_arbre(&octets, &ctx).unwrap_err();
+            let err_ref = decoder_arbre_reference(&octets, &ctx).unwrap_err();
+            assert!(memes_erreurs_stockage(&err_actuel, &err_ref));
+            assert!(matches!(err_actuel, ErreurStockage::Corrompu { .. }));
+        }
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_somme_controle_longueurs_0_a_33_contre_octet_par_octet() {
+        fn somme_controle_octet_par_octet(octets: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in octets {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    if crc & 1 != 0 {
+                        crc = 0xEDB8_8320 ^ (crc >> 1);
+                    } else {
+                        crc >>= 1;
+                    }
+                }
+            }
+            crc ^ 0xFFFF_FFFF
+        }
+
+        let mut donnees = [0u8; 33];
+        for (i, b) in donnees.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(73).wrapping_add(19);
+        }
+
+        for len in 0..=33 {
+            let tranche = &donnees[..len];
+            assert_eq!(
+                somme_controle(tranche),
+                somme_controle_octet_par_octet(tranche),
+                "écart de CRC-32 pour la longueur {len}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn test_encoder_arbre_et_sous_arbre_plusieurs_modules_augment_octets_fixes() {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+        let yang_base = r#"module mod-base {
+            yang-version 1.1;
+            namespace "urn:test:base";
+            prefix mb;
+            container reseau {
+                list interface {
+                    key "nom";
+                    leaf nom { type string; }
+                    leaf mtu { type uint16; }
+                }
+            }
+        }"#;
+
+        let yang_aug = r#"module mod-aug {
+            yang-version 1.1;
+            namespace "urn:test:aug";
+            prefix ma;
+            import mod-base { prefix mb; }
+            augment "/mb:reseau/mb:interface" {
+                container qos {
+                    presence "qos";
+                    leaf profil { type string; }
+                    leaf debit { type uint32; }
+                }
+                leaf etiquette { type string; }
+            }
+        }"#;
+
+        let ctx = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang_base, FormatSource::Yang)
+                .unwrap()
+                .ajouter_module_texte(yang_aug, FormatSource::Yang)
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser("/mod-base:reseau/interface[nom='eth0']/mtu").unwrap(),
+                "1500",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser(
+                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/profil",
+                )
+                .unwrap(),
+                "or",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser(
+                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/debit",
+                )
+                .unwrap(),
+                "1000",
+            )
+            .unwrap();
+        arbre
+            .definir_texte(
+                &CheminDonnees::analyser(
+                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:etiquette",
+                )
+                .unwrap(),
+                "wan",
+            )
+            .unwrap();
+
+        let encoder_attendu = |lignes: &[(&str, Option<&str>)]| -> Vec<u8> {
+            let mut attendu = Vec::new();
+            ecrire_u32(&mut attendu, lignes.len() as u32);
+            for &(ch, val) in lignes {
+                ecrire_texte(&mut attendu, ch).unwrap();
+                match val {
+                    Some(v) => {
+                        ecrire_u8(&mut attendu, 1);
+                        ecrire_texte(&mut attendu, v).unwrap();
+                    }
+                    None => ecrire_u8(&mut attendu, 0),
+                }
+            }
+            attendu
+        };
+
+        let lignes_attendues: [(&str, Option<&str>); 6] = [
+            ("/mod-base:reseau/interface[nom='eth0']", None),
+            ("/mod-base:reseau/interface[nom='eth0']/mtu", Some("1500")),
+            ("/mod-base:reseau/interface[nom='eth0']/mod-aug:qos", None),
+            (
+                "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/profil",
+                Some("or"),
+            ),
+            (
+                "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/debit",
+                Some("1000"),
+            ),
+            (
+                "/mod-base:reseau/interface[nom='eth0']/mod-aug:etiquette",
+                Some("wan"),
+            ),
+        ];
+        let octets_attendus = encoder_attendu(&lignes_attendues);
+
+        // 1. encoder_arbre + decoder_arbre sur l'arbre multi-modules
+        let octets_arbre = encoder_arbre(&arbre).unwrap();
+        assert_eq!(octets_arbre, octets_attendus);
+        let arbre_relu = decoder_arbre(&octets_arbre, &ctx).unwrap();
+        assert_eq!(arbre_relu, arbre);
+
+        // Boucle de troncature 0..n : toute troncature doit donner une erreur typée
+        // (jamais de panique, jamais de succès partiel).
+        for len in 0..octets_arbre.len() {
+            let tronque = &octets_arbre[..len];
+            let err = decoder_arbre(tronque, &ctx)
+                .expect_err(&format!("la troncature à {len} octets devait échouer"));
+            assert!(
+                matches!(
+                    err,
+                    ErreurStockage::Corrompu { .. } | ErreurStockage::Donnees(_)
+                ),
+                "erreur inattendue à la longueur {len} : {err:?}"
+            );
+        }
+
+        // 2. Sous-arbre multi-modules (/mod-base:reseau/interface[nom='eth0']) et sous-arbre
+        //    augmenté (/mod-base:reseau/interface[nom='eth0']/mod-aug:qos)
+        let ch_if = CheminDonnees::analyser("/mod-base:reseau/interface[nom='eth0']").unwrap();
+        let sa_if = arbre.sous_arbre(&ch_if).unwrap();
+        let mut octets_sa_if = Vec::new();
+        encoder_sous_arbre_corps(&sa_if, &mut octets_sa_if).unwrap();
+        assert_eq!(octets_sa_if, octets_attendus);
+        let mut lecteur_if = Lecteur::nouveau(&octets_sa_if, "test", "if".to_owned());
+        let sa_if_relu = lecteur_if.lire_sous_arbre(&ch_if, &ctx).unwrap();
+        assert_eq!(sa_if_relu, sa_if);
+        for len in 0..octets_sa_if.len() {
+            let mut lecteur_tronque =
+                Lecteur::nouveau(&octets_sa_if[..len], "test", "if".to_owned());
+            let err = lecteur_tronque
+                .lire_sous_arbre(&ch_if, &ctx)
+                .expect_err(&format!(
+                    "la troncature de sous-arbre à {len} octets devait échouer"
+                ));
+            assert!(
+                matches!(
+                    err,
+                    ErreurStockage::Corrompu { .. } | ErreurStockage::Donnees(_)
+                ),
+                "erreur inattendue sur sous-arbre à la longueur {len} : {err:?}"
+            );
+        }
+
+        let ch_qos =
+            CheminDonnees::analyser("/mod-base:reseau/interface[nom='eth0']/mod-aug:qos").unwrap();
+        let sa_qos = arbre.sous_arbre(&ch_qos).unwrap();
+        let mut octets_sa_qos = Vec::new();
+        encoder_sous_arbre_corps(&sa_qos, &mut octets_sa_qos).unwrap();
+        let octets_qos_attendus = encoder_attendu(&lignes_attendues[2..5]);
+        assert_eq!(octets_sa_qos, octets_qos_attendus);
+        let mut lecteur_qos = Lecteur::nouveau(&octets_sa_qos, "test", "qos".to_owned());
+        let sa_qos_relu = lecteur_qos.lire_sous_arbre(&ch_qos, &ctx).unwrap();
+        assert_eq!(sa_qos_relu, sa_qos);
     }
 }
