@@ -6,8 +6,11 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use nos_connect::profil::ReglagesEffectifs;
 use nos_data::arbre::{ArbreDonnees, IdDatastore};
 use nos_data::chemin::CheminDonnees;
-use nos_data::defauts::ModeDefauts;
+use nos_data::codec_xml::{OptionsEncodage, encoder_edition_xml};
+use nos_data::defauts::{ModeDefauts, forme_reduite};
+use nos_data::diff::diff;
 use nos_data::fusion::{OperationParDefaut, Suppression};
+use nos_data::validation::{OptionsValidation, Portee, valider};
 use nos_store::moteur::{ConfigStockee, IdEquipement, NumeroCommit};
 use nos_txn::plan::calculer_plan;
 use nos_yang::contexte::{ConstructeurContexte, FormatSource};
@@ -88,6 +91,7 @@ fn preparer(
 
 fn bench_plan(c: &mut Criterion) {
     let cas = [
+        ("plan_petite_transaction", preparer(3, 0)),
         ("plan_une_description_50k", preparer(25_000, 0)),
         ("plan_cent_interfaces_50k", preparer(24_950, 100)),
     ];
@@ -102,6 +106,51 @@ fn bench_plan(c: &mut Criterion) {
                 std::hint::black_box(resultat)
             });
         });
+    }
+
+    if let Some((_, base, voulue, _)) = preparer(25_000, 0) {
+        let mut groupe = c.benchmark_group("plan_50k_etapes");
+        groupe.sample_size(10);
+        groupe.bench_function("validation_cible", |b| {
+            b.iter(|| {
+                std::hint::black_box(valider(
+                    std::hint::black_box(&voulue),
+                    &OptionsValidation {
+                        portee: Portee::Config,
+                    },
+                ))
+            });
+        });
+        groupe.bench_function("normalisation_deux_arbres", |b| {
+            b.iter(|| {
+                std::hint::black_box((
+                    forme_reduite(std::hint::black_box(&base.arbre)),
+                    forme_reduite(std::hint::black_box(&voulue)),
+                ))
+            });
+        });
+        let a = forme_reduite(&base.arbre);
+        let b_cible = forme_reduite(&voulue);
+        groupe.bench_function("diff", |b| {
+            b.iter(|| {
+                std::hint::black_box(diff(
+                    std::hint::black_box(&a),
+                    std::hint::black_box(&b_cible),
+                ))
+            });
+        });
+        if let Ok(difference) = diff(&a, &b_cible) {
+            let edition = difference.en_edition(Suppression::Delete);
+            groupe.bench_function("encodage_xml", |b| {
+                b.iter(|| {
+                    std::hint::black_box(encoder_edition_xml(
+                        std::hint::black_box(&edition),
+                        &OptionsEncodage::default(),
+                    ))
+                });
+            });
+        }
+        groupe.finish();
     }
 }
 

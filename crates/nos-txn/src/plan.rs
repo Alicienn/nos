@@ -506,7 +506,7 @@ impl Plan {
                 .join(", ")
         };
         let mut texte = format!(
-            "équipement : {}\nversion de base : {}\nempreinte : {}\nétapes : {}\n\nchangements :\n{}\n",
+            "équipement : {}\nversion de base : {}\nempreinte : {}\nétapes : {}\n\nchangements :\n{}",
             self.equipement,
             self.version_base,
             self.empreinte,
@@ -514,6 +514,7 @@ impl Plan {
             self.resume()
         );
         if !self.charge.is_empty() {
+            texte.push('\n');
             texte.push_str("natif :\n");
             // Le codec produit toujours du UTF-8 valide.
             texte.push_str(&String::from_utf8_lossy(&self.charge));
@@ -818,6 +819,7 @@ mod tests {
     use super::*;
     use nos_yang::contexte::{ConstructeurContexte, FormatSource};
 
+    // exigence: BRIEF-SIG-1
     #[test]
     fn empreinte_accepte_les_majuscules_et_refuse_les_formats_invalides() {
         let texte = "AB".repeat(32);
@@ -833,6 +835,7 @@ mod tests {
         ));
     }
 
+    // exigence: NSO-TXN-DRYRUN-02
     #[test]
     fn resume_position_affiche_les_predicats_de_liste() {
         use nos_data::chemin::Predicat;
@@ -843,10 +846,16 @@ mod tests {
         assert_eq!(texte_position(&Position::Dernier), "dernier");
     }
 
+    // exigence: RFC7950-7.8.6-MUST-1
     #[test]
     fn insertion_de_liste_encode_une_cle_avec_apostrophe() {
         let yang = r#"module quote-key { yang-version 1.1; namespace "urn:test:quote-key"; prefix qk;
-            list entree { key nom; ordered-by user; leaf nom { type string; } }
+            list entree {
+                key "k1 k2"; ordered-by user;
+                leaf k1 { type string; }
+                leaf k2 { type string; }
+                leaf valeur { type string; }
+            }
         }"#;
         let schema = ConstructeurContexte::nouveau()
             .ajouter_module_texte(yang, FormatSource::Yang)
@@ -854,28 +863,50 @@ mod tests {
             .compiler()
             .expect("schéma YANG valide");
         let schema = Arc::new(schema);
+        let schema = Arc::clone(&schema);
         let mut base = ArbreDonnees::nouveau(Arc::clone(&schema));
-        let chemin_base =
-            nos_data::chemin::CheminDonnees::analyser("/quote-key:entree[nom=\"O'Brien\"]/nom")
-                .expect("chemin de clé initiale valide");
-        base.definir_texte(&chemin_base, "O'Brien")
-            .expect("clé initiale valide");
-        let mut cible = ArbreDonnees::nouveau(schema);
-        for nom in ["nouvelle", "O'Brien"] {
-            let chemin = nos_data::chemin::CheminDonnees::analyser(&format!(
-                "/quote-key:entree[nom=\"{nom}\"]/nom"
-            ))
-            .expect("chemin de clé valide");
-            cible
-                .definir_texte(&chemin, nom)
-                .expect("valeur de clé valide");
+        for (k1, k2, valeur) in [("a'b", "second", "stable")] {
+            for (feuille, contenu) in [("k1", k1), ("k2", k2), ("valeur", valeur)] {
+                let chemin = nos_data::chemin::CheminDonnees::analyser(&format!(
+                    "/quote-key:entree[k1=\"{k1}\"][k2='{k2}']/{feuille}"
+                ))
+                .expect("chemin de base valide");
+                base.definir_texte(&chemin, contenu)
+                    .expect("valeur de base valide");
+            }
         }
-        let difference = diff(&base, &cible).expect("différence de schéma identique");
-        let edition = difference.en_edition(nos_data::fusion::Suppression::Delete);
-        let xml = encoder_edition_xml(&edition, &OptionsEncodage::default())
-            .expect("édition XML encodable");
+        let mut cible = ArbreDonnees::nouveau(Arc::clone(&schema));
+        for (k1, k2, valeur) in [("nouvelle", "cle", "nouveau"), ("a'b", "second", "stable")] {
+            for (feuille, contenu) in [("k1", k1), ("k2", k2), ("valeur", valeur)] {
+                let chemin = nos_data::chemin::CheminDonnees::analyser(&format!(
+                    "/quote-key:entree[k1=\"{k1}\"][k2='{k2}']/{feuille}"
+                ))
+                .expect("chemin de cible valide");
+                cible
+                    .definir_texte(&chemin, contenu)
+                    .expect("valeur de cible valide");
+            }
+        }
+        let reglages = ReglagesEffectifs {
+            cible: IdDatastore::Running,
+            verrouiller: false,
+            valider: false,
+            suppression: nos_data::fusion::Suppression::Delete,
+            operation_par_defaut: OperationParDefaut::Fusion,
+            mode_defauts: ModeDefauts::Reduire,
+            filtres_lecture: Vec::new(),
+        };
+        let stockee = ConfigStockee {
+            empreinte_schema: schema.empreinte(),
+            arbre: base,
+            version: NumeroCommit(1),
+        };
+        let id = IdEquipement::nouveau("quote").expect("identifiant valide");
+        let plan = calculer_plan(&id, &stockee, &cible, &reglages)
+            .expect("le plan encode les clés contenant une apostrophe");
+        let xml = std::str::from_utf8(&plan.charge).expect("XML UTF-8 valide");
         assert!(
-            xml.contains("yang:key=\"[nom=&quot;O'Brien&quot;]\""),
+            xml.contains("yang:key=\"[k1=&quot;a'b&quot;][k2='second']\""),
             "{xml}"
         );
     }
