@@ -86,6 +86,7 @@ const MODULE_YANG: &str = r#"module nos-wp216t {
     }
   }
   container sonde {
+    presence "sonde active";
     leaf seuil { type uint32; mandatory true; }
   }
 }
