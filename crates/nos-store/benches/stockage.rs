@@ -333,8 +333,9 @@ fn vmhwm_kib() -> R<u64> {
 fn rocks_options(cache: usize) -> rocksdb::Options {
     let mut options = rocksdb::Options::default();
     options.create_if_missing(true);
-    // Budget comparable à redb : la moitié au write buffer, la moitié au block cache.
-    options.set_write_buffer_size((cache / 2) * 1024 * 1024);
+    // Budget comparable à redb : deux buffers max, chacun à un quart, plus 50 % de cache.
+    options.set_max_write_buffer_number(2);
+    options.set_write_buffer_size((cache / 4) * 1024 * 1024);
     let mut block = rocksdb::BlockBasedOptions::default();
     block.set_block_cache(&rocksdb::Cache::new_lru_cache((cache / 2) * 1024 * 1024));
     options.set_block_based_table_factory(&block);
