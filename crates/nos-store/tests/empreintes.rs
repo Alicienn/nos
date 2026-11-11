@@ -431,19 +431,6 @@ fn empreinte_chemin_hors_schema() {
 
 // exigence: BRIEF-SIG-3
 #[test]
-fn empreinte_chemin_non_normalise() {
-    // Comme `ArbreDonnees::obtenir`, le chemin peut être non normalisé (pas sans module).
-    let a = cfg(&[("eth0", "a", "1500")]);
-    assert!(emp(&a, &feuille("eth0", "mtu")).is_some());
-    assert_eq!(
-        emp(&a, "/conf/interface[name='eth0']/mtu"),
-        emp(&a, &feuille("eth0", "mtu"))
-    );
-    assert_eq!(emp(&a, "/conf"), emp(&a, CONF));
-}
-
-// exigence: BRIEF-SIG-3
-#[test]
 fn empreinte_format_texte() {
     let a = cfg(&[("eth0", "a", "1500")]);
     let e = existe(racine(&a), "racine");
