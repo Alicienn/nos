@@ -678,7 +678,8 @@ impl Default for OptionsValidationComplete {
 ///    cycle. **Évaluation d'un `when` (RFC 7950 §7.21.5)** : l'arbre accessible exclut les nœuds
 ///    dont le `when` est faux (`ContexteXPath::avec_noeuds_masques`, d'où l'ordre de
 ///    dépendance). Pour un `when` du nœud lui-même, le nœud de contexte est un nœud factice (sans
-///    valeur ni enfant : `avec_noeuds_factices` ; créé si l'instance n'existe pas). Pour un `when`
+///    valeur ni enfant : `avec_noeuds_factices` ; un nœud absent n'est jamais évalué : rien n'est créé).
+///    Pour un `when`
 ///    venu d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` (`ConditionWhen::contexte_parent`
 ///    vrai), le contexte est le plus proche ancêtre qui est un nœud de données (la racine à défaut) et
 ///    les instances des nœuds ajoutés par l'énoncé sont masquées ;

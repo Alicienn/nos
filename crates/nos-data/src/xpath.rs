@@ -225,15 +225,25 @@ impl Prefixes {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LimitesXPath {
-    /// Imbrication maximale des sous-expressions (parenthèses, prédicats, appels de fonction) ;
-    /// contrôlée à l'analyse et à l'évaluation.
+    /// Imbrication maximale des sous-expressions, contrôlée à l'analyse et à l'évaluation. Chaque
+    /// parenthèse de groupe `( ... )`, chaque prédicat `[ ... ]` et chaque liste d'arguments d'un
+    /// appel de fonction ouvre **un niveau** ; une expression sans imbrication est au niveau 0 ; une
+    /// suite à plat (`a/b/c`, `1 + 2 + 3`) ne compte pas. Frontière : la limite N accepte la
+    /// profondeur N et refuse N + 1 (avec 64 : 64 parenthèses imbriquées passent, 65 donnent
+    /// `LimiteDepassee`). La même frontière vaut pour les trois autres limites.
     pub profondeur: usize,
     /// Nombre maximal d'étapes d'évaluation (un nœud examiné par un pas, une opération, un appel
-    /// de fonction comptent chacun pour une étape).
+    /// de fonction comptent chacun pour une étape) : N étapes passent, la N + 1-ième donne
+    /// `LimiteDepassee`.
     pub etapes: u64,
-    /// Nombre maximal de nœuds dans un ensemble de nœuds, résultat intermédiaire compris.
+    /// Nombre maximal de nœuds dans un ensemble de nœuds, résultat intermédiaire compris : un
+    /// ensemble de N nœuds passe, N + 1 donne `LimiteDepassee`.
     pub taille_ensemble: usize,
-    /// Longueur maximale, en octets, du texte d'une expression et de toute chaîne calculée.
+    /// Longueur maximale, en octets : N octets passent, N + 1 donnent `LimiteDepassee`. **À
+    /// l'analyse** (`Expression::analyser_avec_limites`, ou `analyser` avec les limites par défaut),
+    /// elle borne le texte de l'expression. **À l'évaluation**, elle borne seulement les chaînes
+    /// calculées (résultats de `concat`, `substring`, `string`, etc.) et jamais le texte de
+    /// l'expression déjà analysée, même si le contexte d'évaluation a des limites plus basses.
     pub longueur_texte: usize,
 }
 
@@ -769,8 +779,9 @@ impl<'a> ContexteXPath<'a> {
 
     /// Remplace dans l'arbre accessible chaque nœud de `chemins` par un **nœud factice** : même nom,
     /// sans valeur ni enfant. Règle de RFC 7950 §7.21.5 pour le `when` d'un nœud de données :
-    /// le nœud de contexte est un nœud factice (créé si aucune instance n'existe, ce qui est
-    /// le cas de `WP211` pour un nœud absent). Un masque l'emporte sur un nœud factice.
+    /// le nœud de contexte est un nœud factice. Un chemin **absent** de l'arbre est **ignoré** (rien
+    /// n'est créé) : la validation de J2 n'évalue que des nœuds présents. Un masque l'emporte sur un
+    /// nœud factice.
     ///
     /// ```no_run
     /// use nos_data::chemin::CheminDonnees;
