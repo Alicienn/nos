@@ -1,0 +1,3 @@
+<racine xmlns="urn:nos:test:donnees">
+  <nom-hote>r1</nom-hote>
+  <actif>true</actif>

@@ -1,0 +1,22 @@
+module ex-option {
+  yang-version 1.1;
+  namespace "urn:exemple:option";
+  prefix opt;
+
+  description "Module de test avec une fonctionnalité (contenu inventé).";
+
+  revision 2024-03-01 {
+    description "Révision de test.";
+  }
+
+  feature chiffrement {
+    description "Chiffrement disponible.";
+  }
+
+  container securite {
+    leaf cle {
+      if-feature chiffrement;
+      type string;
+    }
+  }
+}
