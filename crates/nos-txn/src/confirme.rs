@@ -988,7 +988,7 @@ async fn rollback_confirmation<C: Connecteur>(
     echoues
 }
 
-async fn vider_candidate<C: Connecteur>(
+pub(crate) async fn vider_candidate<C: Connecteur>(
     ctx: &ContexteTransaction<'_, C>,
     equipement: &nos_devices::inventaire::Equipement,
 ) -> bool {
