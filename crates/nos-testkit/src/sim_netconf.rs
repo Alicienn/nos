@@ -1187,15 +1187,15 @@ impl ProcesseurNetconf {
                 "persist nécessite :confirmed-commit:1.1",
             ));
         }
-        if confirmed && persist_id.is_some() {
-            return Sortie::erreur(valeur_invalide(
-                "persist-id",
-                "interdit dans le commit confirmé initial",
-            ));
-        }
         let mut magasin = verrou(&self.magasin);
         if confirmed {
-            Sortie::depuis(magasin.commit_confirme(session, timeout, persist, self.maintenant()))
+            Sortie::depuis(magasin.commit_confirme(
+                session,
+                timeout,
+                persist,
+                persist_id,
+                self.maintenant(),
+            ))
         } else {
             Sortie::depuis(magasin.confirmer(session, persist_id, self.maintenant()))
         }
