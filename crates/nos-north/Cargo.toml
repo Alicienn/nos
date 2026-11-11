@@ -32,4 +32,5 @@ serde_json.workspace = true
 proptest.workspace = true
 tracing-subscriber.workspace = true
 nos-testkit = { path = "../nos-testkit" }
+nos-connect = { path = "../nos-connect" }
 rcgen.workspace = true
