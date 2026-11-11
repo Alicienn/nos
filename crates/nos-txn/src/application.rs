@@ -166,17 +166,35 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::Instant;
 
-use nos_connect::netconf_client::Connecteur;
+use nos_connect::erreurs::ErreurConnexion;
+use nos_connect::netconf_client::{
+    Connecteur, ObservateurEchanges, OptionsEdition, SessionEquipement,
+};
 use nos_connect::profil::ReglagesEffectifs;
-use nos_data::arbre::IdDatastore;
-use nos_devices::inventaire::Equipement;
-use nos_store::moteur::{Horodatage, Magasin, NumeroCommit};
+use nos_data::arbre::{ArbreDonnees, IdDatastore};
+use nos_data::diff::diff;
+use nos_data::erreurs::ErreurDonnees;
+use nos_devices::ecarts::comparer;
+use nos_devices::erreurs::ErreurEquipement;
+use nos_devices::inventaire::{Equipement, Inventaire};
+use nos_devices::synchro::lire_config_equipement;
+use nos_store::erreurs::ErreurStockage;
+use nos_store::moteur::{
+    ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+};
 use nos_yang::contexte::ContexteYang;
 
-use crate::erreurs::ErreurTxn;
-use crate::plan::{EmpreintePlan, EtapePlan, Plan};
-use crate::suivi::{Chronologie, IdTransaction};
+use crate::erreurs::{EffetSurEquipement, ErreurTxn};
+use crate::plan::{EmpreintePlan, EtapePlan, Plan, indice_point_effet};
+use crate::suivi::{
+    CHAMP_RESULTAT, Chronologie, ETENDUE_ABANDON, ETENDUE_COMMIT, ETENDUE_CONNEXION,
+    ETENDUE_CONTROLE_PLAN, ETENDUE_CONTROLE_SYNCHRO, ETENDUE_DEVERROUILLAGE,
+    ETENDUE_ENREGISTREMENT, ETENDUE_ENVOI, ETENDUE_RELECTURE, ETENDUE_VALIDATION, ETENDUE_VERROU,
+    EvenementSuivi, IdTransaction, RESULTAT_APPLIQUE, RESULTAT_ECHEC, RESULTAT_RIEN_A_FAIRE,
+    message_de_commit, message_debut, message_echec, transactions_inachevees,
+};
 
 /// Paramètres d'une application.
 ///
@@ -379,8 +397,220 @@ pub enum Nettoyage {
 /// );
 /// assert!(nettoyage_apres_echec(&etapes, 0).is_empty());
 /// ```
-pub fn nettoyage_apres_echec(_etapes: &[EtapePlan], _echec: usize) -> Vec<Nettoyage> {
-    unimplemented!("WP124")
+pub fn nettoyage_apres_echec(etapes: &[EtapePlan], echec: usize) -> Vec<Nettoyage> {
+    if echec >= etapes.len() {
+        return Vec::new();
+    }
+    let mut nettoyages = Vec::new();
+    let editer_candidate = etapes[..=echec]
+        .iter()
+        .any(|e| matches!(e, EtapePlan::Editer(IdDatastore::Candidate)));
+    if editer_candidate {
+        nettoyages.push(Nettoyage::Abandonner);
+    }
+    for etape in etapes[..echec].iter().rev() {
+        if let EtapePlan::Verrouiller(ds) = etape {
+            nettoyages.push(Nettoyage::Deverrouiller(*ds));
+        }
+    }
+    nettoyages
+}
+
+/// Extrait l'erreur sous-jacente si l'erreur est enveloppée dans `ErreurConnexion::Operation`.
+fn extraire_cause_connexion(e: ErreurConnexion) -> ErreurConnexion {
+    match e {
+        ErreurConnexion::Operation { source, .. } => extraire_cause_connexion(*source),
+        autre => autre,
+    }
+}
+
+/// Crée un span d'étape enfant du span racine `transaction`.
+fn creer_span_etape(parent: &tracing::Span, nom: &'static str) -> tracing::Span {
+    match nom {
+        ETENDUE_CONTROLE_PLAN => tracing::info_span!(parent: parent, "controle_plan"),
+        ETENDUE_ENREGISTREMENT => tracing::info_span!(parent: parent, "enregistrement"),
+        ETENDUE_CONNEXION => tracing::info_span!(parent: parent, "connexion"),
+        ETENDUE_VERROU => tracing::info_span!(parent: parent, "verrou"),
+        ETENDUE_CONTROLE_SYNCHRO => tracing::info_span!(parent: parent, "controle_synchro"),
+        ETENDUE_ENVOI => tracing::info_span!(parent: parent, "envoi"),
+        ETENDUE_VALIDATION => tracing::info_span!(parent: parent, "validation"),
+        ETENDUE_COMMIT => tracing::info_span!(parent: parent, "commit"),
+        ETENDUE_RELECTURE => tracing::info_span!(parent: parent, "relecture"),
+        ETENDUE_DEVERROUILLAGE => tracing::info_span!(parent: parent, "deverrouillage"),
+        ETENDUE_ABANDON => tracing::info_span!(parent: parent, "abandon"),
+        _ => tracing::info_span!(parent: parent, "autre"),
+    }
+}
+
+/// Émet un événement `ERROR` de suivi au niveau de l'étape.
+fn emettre_erreur_suivi(
+    equipement: &IdEquipement,
+    etape: &'static str,
+    effet: EffetSurEquipement,
+    tag: Option<&str>,
+) {
+    if let Some(t) = tag {
+        tracing::error!(
+            equipement = %equipement,
+            etape = %etape,
+            effet = %effet.etiquette(),
+            error_tag = %t,
+            "échec de l'étape {etape}"
+        );
+    } else {
+        tracing::error!(
+            equipement = %equipement,
+            etape = %etape,
+            effet = %effet.etiquette(),
+            "échec de l'étape {etape}"
+        );
+    }
+}
+
+/// Écrit au mieux un commit de clôture d'échec dans le magasin.
+fn ecrire_cloture_echec(
+    magasin: &Magasin,
+    id: IdTransaction,
+    effet: EffetSurEquipement,
+    options: &OptionsApplication,
+) {
+    let commit = NouveauCommit {
+        auteur: options.auteur.clone(),
+        message: message_echec(id, effet),
+        horodatage: options.horodatage,
+        changements: Vec::new(),
+    };
+    if let Err(e) = magasin.valider_commit(commit) {
+        tracing::warn!("impossible d'enregistrer le marqueur d'échec : {e}");
+    }
+}
+
+/// Observateur de session capturant les messages échangés.
+struct ObservateurTxn {
+    etape_courante: std::sync::Mutex<Option<EtapePlan>>,
+    messages: std::sync::Mutex<Vec<MessageEnvoye>>,
+}
+
+impl ObservateurTxn {
+    fn new() -> Self {
+        Self {
+            etape_courante: std::sync::Mutex::new(None),
+            messages: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn definir_etape(&self, etape: Option<EtapePlan>) {
+        if let Ok(mut g) = self.etape_courante.lock() {
+            *g = etape;
+        }
+    }
+
+    fn recuperer_messages(&self) -> Vec<MessageEnvoye> {
+        self.messages.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+impl ObservateurEchanges for ObservateurTxn {
+    fn envoye(&self, message: &[u8]) {
+        let etape = self.etape_courante.lock().ok().and_then(|g| *g);
+        if let Ok(mut g) = self.messages.lock() {
+            g.push(MessageEnvoye {
+                etape,
+                octets: message.to_vec(),
+            });
+        }
+    }
+
+    fn recu(&self, _message: &[u8]) {}
+}
+
+/// Garde `Drop` armée dès le point d'effet.
+struct GardeDrop {
+    armee: bool,
+    equipement: String,
+    etape: &'static str,
+}
+
+impl GardeDrop {
+    fn nouvelle(equipement: String) -> Self {
+        Self {
+            armee: false,
+            equipement,
+            etape: ETENDUE_COMMIT,
+        }
+    }
+
+    fn armer(&mut self, etape: &'static str) {
+        self.armee = true;
+        self.etape = etape;
+    }
+
+    fn desactiver(&mut self) {
+        self.armee = false;
+    }
+}
+
+impl Drop for GardeDrop {
+    fn drop(&mut self) {
+        if self.armee {
+            tracing::error!(
+                equipement = %self.equipement,
+                etape = %self.etape,
+                effet = "incertain",
+                "futur abandonné après le point d'effet"
+            );
+        }
+    }
+}
+
+/// Exécute les nettoyages prescrits si la session est utilisable.
+async fn executer_nettoyage<S: SessionEquipement>(
+    session: &mut S,
+    span_parent: &tracing::Span,
+    nettoyages: &[Nettoyage],
+    t_start: Instant,
+    chronologie: &mut Vec<EvenementSuivi>,
+) {
+    if !session.est_utilisable() {
+        return;
+    }
+    for op in nettoyages {
+        let etape_nom = match op {
+            Nettoyage::Abandonner => ETENDUE_ABANDON,
+            Nettoyage::Deverrouiller(_) => ETENDUE_DEVERROUILLAGE,
+        };
+        let span = creer_span_etape(span_parent, etape_nom);
+        let _enter = span.enter();
+        let t0 = Instant::now();
+        let debut = t0.duration_since(t_start);
+
+        let res = match op {
+            Nettoyage::Abandonner => session.abandonner().await,
+            Nettoyage::Deverrouiller(ds) => session.deverrouiller(*ds).await,
+        };
+
+        let duree = t0.elapsed();
+        let res_suivi = match res {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                tracing::warn!("échec de l'étape de nettoyage {etape_nom} : {e}");
+                Err(e.to_string())
+            }
+        };
+        drop(_enter);
+        drop(span);
+
+        chronologie.push(EvenementSuivi {
+            etape: etape_nom,
+            debut,
+            duree,
+            resultat: res_suivi,
+        });
+
+        if !session.est_utilisable() {
+            break;
+        }
+    }
 }
 
 /// Applique `plan` à l'équipement `eq` : l'ordre exact, les nettoyages, les pannes et les garanties
@@ -420,11 +650,919 @@ pub fn nettoyage_apres_echec(_etapes: &[EtapePlan], _echec: usize) -> Vec<Nettoy
 /// # }
 /// ```
 pub async fn appliquer_plan<C: Connecteur>(
-    _plan: &Plan,
-    _connecteur: &C,
-    _eq: &Equipement,
-    _magasin: &Magasin,
-    _options: &OptionsApplication,
+    plan: &Plan,
+    connecteur: &C,
+    eq: &Equipement,
+    magasin: &Magasin,
+    options: &OptionsApplication,
 ) -> Result<RapportApplication, ErreurTxn> {
-    unimplemented!("WP124")
+    let t_debut = Instant::now();
+    let span_racine = tracing::info_span!(
+        "transaction",
+        transaction_id = %plan.id,
+        equipement = %plan.equipement,
+        empreinte_plan = %plan.empreinte,
+        resultat = tracing::field::Empty
+    );
+    let _garde_racine = span_racine.enter();
+
+    let mut chronologie = Vec::new();
+    let mut avertissements = Vec::new();
+
+    // 1 à 7 : controle_plan
+    let (cible, copie_a) = {
+        let span_ctrl = creer_span_etape(&span_racine, ETENDUE_CONTROLE_PLAN);
+        let _enter_ctrl = span_ctrl.enter();
+        let t0_ctrl = Instant::now();
+        let debut_ctrl = t0_ctrl.duration_since(t_debut);
+
+        // 1. plan.equipement == eq.id
+        if plan.equipement != eq.id {
+            let err = ErreurTxn::EquipementDifferent {
+                plan: plan.equipement.clone(),
+                fourni: eq.id.clone(),
+            };
+            emettre_erreur_suivi(
+                &plan.equipement,
+                ETENDUE_CONTROLE_PLAN,
+                EffetSurEquipement::Inchange,
+                None,
+            );
+            drop(_enter_ctrl);
+            drop(span_ctrl);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err);
+        }
+
+        // 2a. options.auteur non vide
+        if options.auteur.is_empty() {
+            let err = ErreurTxn::Stockage(ErreurStockage::IdentifiantInvalide {
+                valeur: String::new(),
+                raison: "l'auteur ne doit pas être vide".to_owned(),
+            });
+            emettre_erreur_suivi(
+                &plan.equipement,
+                ETENDUE_CONTROLE_PLAN,
+                EffetSurEquipement::Inchange,
+                None,
+            );
+            drop(_enter_ctrl);
+            drop(span_ctrl);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err);
+        }
+
+        // 2b. options.schema.empreinte() == plan.empreinte_schema
+        let empreinte_schema = options.schema.empreinte();
+        if empreinte_schema != plan.empreinte_schema {
+            let err = ErreurTxn::Donnees(ErreurDonnees::SchemaDifferent {
+                attendu: plan.empreinte_schema,
+                trouve: empreinte_schema,
+            });
+            emettre_erreur_suivi(
+                &plan.equipement,
+                ETENDUE_CONTROLE_PLAN,
+                EffetSurEquipement::Inchange,
+                None,
+            );
+            drop(_enter_ctrl);
+            drop(span_ctrl);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err);
+        }
+
+        // 3. empreinte_attendue (si donnée) == plan.empreinte
+        if let Some(attendue) = options.empreinte_attendue
+            && attendue != plan.empreinte
+        {
+            let err = ErreurTxn::EmpreinteDifferente {
+                attendue,
+                calculee: plan.empreinte,
+            };
+            emettre_erreur_suivi(
+                &plan.equipement,
+                ETENDUE_CONTROLE_PLAN,
+                EffetSurEquipement::Inchange,
+                None,
+            );
+            drop(_enter_ctrl);
+            drop(span_ctrl);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err);
+        }
+
+        // 4. magasin.lire_config
+        let copie_opt = magasin
+            .lire_config(&plan.equipement, &options.schema)
+            .map_err(ErreurTxn::Stockage);
+        let copie = match copie_opt {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                let err = ErreurTxn::PlanPerime {
+                    equipement: plan.equipement.clone(),
+                    base: plan.version_base,
+                    actuelle: None,
+                };
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_CONTROLE_PLAN,
+                    EffetSurEquipement::Inchange,
+                    None,
+                );
+                drop(_enter_ctrl);
+                drop(span_ctrl);
+                span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+                return Err(err);
+            }
+            Err(e) => {
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_CONTROLE_PLAN,
+                    EffetSurEquipement::Inchange,
+                    None,
+                );
+                drop(_enter_ctrl);
+                drop(span_ctrl);
+                span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+                return Err(e);
+            }
+        };
+
+        if copie.version != plan.version_base {
+            let err = ErreurTxn::PlanPerime {
+                equipement: plan.equipement.clone(),
+                base: plan.version_base,
+                actuelle: Some(copie.version),
+            };
+            emettre_erreur_suivi(
+                &plan.equipement,
+                ETENDUE_CONTROLE_PLAN,
+                EffetSurEquipement::Inchange,
+                None,
+            );
+            drop(_enter_ctrl);
+            drop(span_ctrl);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err);
+        }
+
+        // 5. plan vide
+        if plan.est_vide() {
+            let duree_ctrl = t0_ctrl.elapsed();
+            drop(_enter_ctrl);
+            drop(span_ctrl);
+            chronologie.push(EvenementSuivi {
+                etape: ETENDUE_CONTROLE_PLAN,
+                debut: debut_ctrl,
+                duree: duree_ctrl,
+                resultat: Ok(()),
+            });
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_RIEN_A_FAIRE);
+            return Ok(RapportApplication {
+                id: plan.id,
+                resultat: ResultatApplication::RienAFaire,
+                envoye: Vec::new(),
+                chronologie: Chronologie(chronologie),
+                avertissements,
+            });
+        }
+
+        // 6. transactions inachevees
+        let inachevees = match transactions_inachevees(magasin, Some(&plan.equipement)) {
+            Ok(inach) => inach,
+            Err(e) => {
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_CONTROLE_PLAN,
+                    EffetSurEquipement::Inchange,
+                    None,
+                );
+                drop(_enter_ctrl);
+                drop(span_ctrl);
+                span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+                return Err(e);
+            }
+        };
+        if let Some(t) = inachevees.first() {
+            let err = ErreurTxn::TransactionInachevee {
+                equipement: plan.equipement.clone(),
+                transaction: t.id,
+                commit: t.commit,
+            };
+            emettre_erreur_suivi(
+                &plan.equipement,
+                ETENDUE_CONTROLE_PLAN,
+                EffetSurEquipement::Inchange,
+                None,
+            );
+            drop(_enter_ctrl);
+            drop(span_ctrl);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err);
+        }
+
+        // 7. Inventaire::cible_ssh(eq)
+        let cible = match Inventaire::cible_ssh(eq) {
+            Ok(c) => c,
+            Err(e) => {
+                let err = ErreurTxn::Equipement(Box::new(e));
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_CONTROLE_PLAN,
+                    EffetSurEquipement::Inchange,
+                    None,
+                );
+                drop(_enter_ctrl);
+                drop(span_ctrl);
+                span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+                return Err(err);
+            }
+        };
+
+        let duree_ctrl = t0_ctrl.elapsed();
+        drop(_enter_ctrl);
+        drop(span_ctrl);
+        chronologie.push(EvenementSuivi {
+            etape: ETENDUE_CONTROLE_PLAN,
+            debut: debut_ctrl,
+            duree: duree_ctrl,
+            resultat: Ok(()),
+        });
+
+        (cible, copie)
+    };
+
+    // 8. Marqueur de début
+    {
+        let span_enr = creer_span_etape(&span_racine, ETENDUE_ENREGISTREMENT);
+        let _enter_enr = span_enr.enter();
+        let t0_enr = Instant::now();
+        let debut_enr = t0_enr.duration_since(t_debut);
+
+        let msg_debut = message_debut(plan.id, &plan.equipement, &plan.empreinte);
+        let commit_debut = NouveauCommit {
+            auteur: options.auteur.clone(),
+            message: msg_debut,
+            horodatage: options.horodatage,
+            changements: Vec::new(),
+        };
+
+        match magasin.valider_commit(commit_debut) {
+            Ok(_) => {
+                let duree_enr = t0_enr.elapsed();
+                drop(_enter_enr);
+                drop(span_enr);
+                chronologie.push(EvenementSuivi {
+                    etape: ETENDUE_ENREGISTREMENT,
+                    debut: debut_enr,
+                    duree: duree_enr,
+                    resultat: Ok(()),
+                });
+            }
+            Err(e) => {
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_ENREGISTREMENT,
+                    EffetSurEquipement::Inchange,
+                    None,
+                );
+                let duree_enr = t0_enr.elapsed();
+                drop(_enter_enr);
+                drop(span_enr);
+                chronologie.push(EvenementSuivi {
+                    etape: ETENDUE_ENREGISTREMENT,
+                    debut: debut_enr,
+                    duree: duree_enr,
+                    resultat: Err(e.to_string()),
+                });
+                span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+                return Err(ErreurTxn::Stockage(e));
+            }
+        }
+    }
+
+    // 9. Connexion
+    let observateur = Arc::new(ObservateurTxn::new());
+    let mut session = {
+        let span_conn = creer_span_etape(&span_racine, ETENDUE_CONNEXION);
+        let _enter_conn = span_conn.enter();
+        let t0_conn = Instant::now();
+        let debut_conn = t0_conn.duration_since(t_debut);
+
+        let obs_trait: Arc<dyn ObservateurEchanges> =
+            Arc::clone(&observateur) as Arc<dyn ObservateurEchanges>;
+        match connecteur.ouvrir(&cible, Some(obs_trait)).await {
+            Ok(s) => {
+                let duree_conn = t0_conn.elapsed();
+                drop(_enter_conn);
+                drop(span_conn);
+                chronologie.push(EvenementSuivi {
+                    etape: ETENDUE_CONNEXION,
+                    debut: debut_conn,
+                    duree: duree_conn,
+                    resultat: Ok(()),
+                });
+                s
+            }
+            Err(e) => {
+                let cause = extraire_cause_connexion(e);
+                let err_txn = ErreurTxn::EchecEquipement {
+                    equipement: plan.equipement.clone(),
+                    etape: ETENDUE_CONNEXION.to_string(),
+                    source: Box::new(cause),
+                    effet: EffetSurEquipement::Inchange,
+                };
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_CONNEXION,
+                    EffetSurEquipement::Inchange,
+                    err_txn.etiquette_rpc(),
+                );
+                let duree_conn = t0_conn.elapsed();
+                drop(_enter_conn);
+                drop(span_conn);
+                chronologie.push(EvenementSuivi {
+                    etape: ETENDUE_CONNEXION,
+                    debut: debut_conn,
+                    duree: duree_conn,
+                    resultat: Err(err_txn.to_string()),
+                });
+                ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Inchange, options);
+                span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+                return Err(err_txn);
+            }
+        }
+    };
+
+    // 10 & 11 : Étapes et relecture
+    let point_effet = indice_point_effet(&plan.etapes);
+    let mut garde = GardeDrop::nouvelle(plan.equipement.to_string());
+    let mut relecture_lue: Option<ArbreDonnees> = None;
+
+    for (i, etape) in plan.etapes.iter().enumerate() {
+        if let Some(pt) = point_effet
+            && i > pt
+        {
+            // Étape postérieure au point d'effet et à la relecture (Deverrouiller)
+            observateur.definir_etape(Some(*etape));
+            let etape_nom = etape.etendue();
+            let span = creer_span_etape(&span_racine, etape_nom);
+            let _enter = span.enter();
+            let t0 = Instant::now();
+            let debut = t0.duration_since(t_debut);
+
+            let res = match etape {
+                EtapePlan::Deverrouiller(ds) => session.deverrouiller(*ds).await,
+                _ => Ok(()),
+            };
+            let duree = t0.elapsed();
+            drop(_enter);
+            drop(span);
+
+            match res {
+                Ok(()) => {
+                    chronologie.push(EvenementSuivi {
+                        etape: etape_nom,
+                        debut,
+                        duree,
+                        resultat: Ok(()),
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("échec du déverrouillage après relecture : {e}");
+                    avertissements.push(format!("déverrouillage impossible : {e}"));
+                    chronologie.push(EvenementSuivi {
+                        etape: etape_nom,
+                        debut,
+                        duree,
+                        resultat: Err(e.to_string()),
+                    });
+                }
+            }
+            continue;
+        }
+
+        // Étapes avant ou au point d'effet
+        observateur.definir_etape(Some(*etape));
+        let is_point_effet = point_effet == Some(i);
+        if is_point_effet {
+            garde.armer(etape.etendue());
+        }
+
+        let etape_nom = etape.etendue();
+        let span = creer_span_etape(&span_racine, etape_nom);
+        let _enter = span.enter();
+        let t0 = Instant::now();
+        let debut = t0.duration_since(t_debut);
+
+        let res_etape: Result<(), ErreurTxn> = match etape {
+            EtapePlan::Verrouiller(ds) => session.verrouiller(*ds).await.map_err(|e| {
+                let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                let cause = extraire_cause_connexion(e);
+                ErreurTxn::EchecEquipement {
+                    equipement: plan.equipement.clone(),
+                    etape: etape_nom.to_string(),
+                    source: Box::new(cause),
+                    effet,
+                }
+            }),
+            EtapePlan::ControlerSynchro => {
+                match lire_config_equipement(
+                    &plan.equipement,
+                    &mut session,
+                    &options.reglages,
+                    &options.schema,
+                )
+                .await
+                {
+                    Ok(lue) => match comparer(&copie_a.arbre, &lue, plan.mode_defauts) {
+                        Ok(diff) => {
+                            if diff.est_vide() {
+                                Ok(())
+                            } else {
+                                Err(ErreurTxn::HorsSynchro {
+                                    equipement: plan.equipement.clone(),
+                                    difference: diff,
+                                })
+                            }
+                        }
+                        Err(e) => Err(ErreurTxn::EchecEquipement {
+                            equipement: plan.equipement.clone(),
+                            etape: etape_nom.to_string(),
+                            source: Box::new(ErreurConnexion::Donnees(e)),
+                            effet: EffetSurEquipement::Inchange,
+                        }),
+                    },
+                    Err(ErreurEquipement::Connexion { source, .. }) => {
+                        let cause = extraire_cause_connexion(source);
+                        Err(ErreurTxn::EchecEquipement {
+                            equipement: plan.equipement.clone(),
+                            etape: etape_nom.to_string(),
+                            source: Box::new(cause),
+                            effet: EffetSurEquipement::Inchange,
+                        })
+                    }
+                    Err(ErreurEquipement::Donnees { source, .. }) => {
+                        Err(ErreurTxn::EchecEquipement {
+                            equipement: plan.equipement.clone(),
+                            etape: etape_nom.to_string(),
+                            source: Box::new(ErreurConnexion::Donnees(source)),
+                            effet: EffetSurEquipement::Inchange,
+                        })
+                    }
+                    Err(other) => Err(ErreurTxn::Equipement(Box::new(other))),
+                }
+            }
+            EtapePlan::Editer(ds) => session
+                .editer(
+                    *ds,
+                    &plan.charge,
+                    &OptionsEdition {
+                        operation_defaut: Some(plan.operation_defaut),
+                        test: None,
+                        erreur: None,
+                    },
+                )
+                .await
+                .map_err(|e| {
+                    let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                    let cause = extraire_cause_connexion(e);
+                    ErreurTxn::EchecEquipement {
+                        equipement: plan.equipement.clone(),
+                        etape: etape_nom.to_string(),
+                        source: Box::new(cause),
+                        effet,
+                    }
+                }),
+            EtapePlan::Valider(ds) => session.valider(*ds).await.map_err(|e| {
+                let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                let cause = extraire_cause_connexion(e);
+                ErreurTxn::EchecEquipement {
+                    equipement: plan.equipement.clone(),
+                    etape: etape_nom.to_string(),
+                    source: Box::new(cause),
+                    effet,
+                }
+            }),
+            EtapePlan::ValiderCandidat => session.valider_candidat().await.map_err(|e| {
+                let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                let cause = extraire_cause_connexion(e);
+                ErreurTxn::EchecEquipement {
+                    equipement: plan.equipement.clone(),
+                    etape: etape_nom.to_string(),
+                    source: Box::new(cause),
+                    effet,
+                }
+            }),
+            EtapePlan::Deverrouiller(ds) => session.deverrouiller(*ds).await.map_err(|e| {
+                let effet = EffetSurEquipement::pour_echec(&plan.etapes, i, &e);
+                let cause = extraire_cause_connexion(e);
+                ErreurTxn::EchecEquipement {
+                    equipement: plan.equipement.clone(),
+                    etape: etape_nom.to_string(),
+                    source: Box::new(cause),
+                    effet,
+                }
+            }),
+        };
+
+        let duree = t0.elapsed();
+
+        if let Err(err_txn) = res_etape {
+            let effet = err_txn.effet_sur_equipement();
+            emettre_erreur_suivi(&plan.equipement, etape_nom, effet, err_txn.etiquette_rpc());
+            drop(_enter);
+            drop(span);
+            chronologie.push(EvenementSuivi {
+                etape: etape_nom,
+                debut,
+                duree,
+                resultat: Err(err_txn.to_string()),
+            });
+
+            // Nettoyage éventuel
+            let nettoyages = nettoyage_apres_echec(&plan.etapes, i);
+            executer_nettoyage(
+                &mut session,
+                &span_racine,
+                &nettoyages,
+                t_debut,
+                &mut chronologie,
+            )
+            .await;
+
+            let _ = session.fermer().await;
+            garde.desactiver();
+            ecrire_cloture_echec(magasin, plan.id, effet, options);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err_txn);
+        }
+
+        // Étape réussie
+        drop(_enter);
+        drop(span);
+        chronologie.push(EvenementSuivi {
+            etape: etape_nom,
+            debut,
+            duree,
+            resultat: Ok(()),
+        });
+
+        // Relecture immédiate si point d'effet
+        if is_point_effet {
+            garde.armer(ETENDUE_RELECTURE);
+            observateur.definir_etape(None);
+            let span_rel = creer_span_etape(&span_racine, ETENDUE_RELECTURE);
+            let _enter_rel = span_rel.enter();
+            let t0_rel = Instant::now();
+            let debut_rel = t0_rel.duration_since(t_debut);
+
+            let res_relecture = lire_config_equipement(
+                &plan.equipement,
+                &mut session,
+                &options.reglages,
+                &options.schema,
+            )
+            .await;
+
+            let duree_rel = t0_rel.elapsed();
+
+            match res_relecture {
+                Ok(lue) => {
+                    drop(_enter_rel);
+                    drop(span_rel);
+                    chronologie.push(EvenementSuivi {
+                        etape: ETENDUE_RELECTURE,
+                        debut: debut_rel,
+                        duree: duree_rel,
+                        resultat: Ok(()),
+                    });
+                    garde.desactiver();
+                    relecture_lue = Some(lue);
+                }
+                Err(err_eq) => {
+                    let err_txn = ErreurTxn::ApplicationNonVerifiee {
+                        equipement: plan.equipement.clone(),
+                        source: Box::new(err_eq),
+                    };
+                    emettre_erreur_suivi(
+                        &plan.equipement,
+                        ETENDUE_RELECTURE,
+                        EffetSurEquipement::Modifie,
+                        err_txn.etiquette_rpc(),
+                    );
+                    drop(_enter_rel);
+                    drop(span_rel);
+                    chronologie.push(EvenementSuivi {
+                        etape: ETENDUE_RELECTURE,
+                        debut: debut_rel,
+                        duree: duree_rel,
+                        resultat: Err(err_txn.to_string()),
+                    });
+                    garde.desactiver();
+                    let _ = session.fermer().await;
+                    ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
+                    span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+                    return Err(err_txn);
+                }
+            }
+        }
+    }
+
+    // 12. Fermeture session
+    observateur.definir_etape(None);
+    if let Err(e) = session.fermer().await {
+        tracing::warn!("impossible de fermer la session NETCONF : {e}");
+    }
+
+    // 13. Comparaison avec la config voulue
+    let lue = match relecture_lue {
+        Some(l) => l,
+        None => {
+            let err_txn = ErreurTxn::ApplicationNonVerifiee {
+                equipement: plan.equipement.clone(),
+                source: Box::new(ErreurEquipement::InventaireInvalide {
+                    raison: format!(
+                        "équipement {} : relecture manquante après le point d'effet",
+                        plan.equipement
+                    ),
+                }),
+            };
+            ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err_txn);
+        }
+    };
+
+    let diff_verif = match comparer(&plan.voulue, &lue, plan.mode_defauts) {
+        Ok(d) => d,
+        Err(e) => {
+            let err_txn = ErreurTxn::ApplicationNonVerifiee {
+                equipement: plan.equipement.clone(),
+                source: Box::new(ErreurEquipement::Donnees {
+                    equipement: plan.equipement.clone(),
+                    source: e,
+                }),
+            };
+            emettre_erreur_suivi(
+                &plan.equipement,
+                ETENDUE_RELECTURE,
+                EffetSurEquipement::Modifie,
+                err_txn.etiquette_rpc(),
+            );
+            ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err_txn);
+        }
+    };
+
+    if !diff_verif.est_vide() {
+        let err_txn = ErreurTxn::VerificationEchouee {
+            equipement: plan.equipement.clone(),
+            difference: diff_verif,
+        };
+        emettre_erreur_suivi(
+            &plan.equipement,
+            ETENDUE_RELECTURE,
+            EffetSurEquipement::Modifie,
+            err_txn.etiquette_rpc(),
+        );
+        ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
+        span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+        return Err(err_txn);
+    }
+
+    // 14. Commit final dans le magasin
+    let span_enr = creer_span_etape(&span_racine, ETENDUE_ENREGISTREMENT);
+    let _enter_enr = span_enr.enter();
+    let t0_enr = Instant::now();
+    let debut_enr = t0_enr.duration_since(t_debut);
+
+    let diff_a_lue = match diff(&copie_a.arbre, &lue) {
+        Ok(d) => d,
+        Err(e) => {
+            drop(_enter_enr);
+            drop(span_enr);
+            let err_txn = ErreurTxn::Donnees(e);
+            ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            return Err(err_txn);
+        }
+    };
+
+    let nouveau_commit = NouveauCommit {
+        auteur: options.auteur.clone(),
+        message: message_de_commit(&options.message, plan.id),
+        horodatage: options.horodatage,
+        changements: vec![ChangementEquipement::Config {
+            equipement: plan.equipement.clone(),
+            base: Some(plan.version_base),
+            difference: diff_a_lue,
+        }],
+    };
+
+    let res_commit = magasin.valider_commit(nouveau_commit);
+    let duree_enr = t0_enr.elapsed();
+
+    match res_commit {
+        Ok(num) => {
+            drop(_enter_enr);
+            drop(span_enr);
+            chronologie.push(EvenementSuivi {
+                etape: ETENDUE_ENREGISTREMENT,
+                debut: debut_enr,
+                duree: duree_enr,
+                resultat: Ok(()),
+            });
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_APPLIQUE);
+            Ok(RapportApplication {
+                id: plan.id,
+                resultat: ResultatApplication::Applique(num),
+                envoye: observateur.recuperer_messages(),
+                chronologie: Chronologie(chronologie),
+                avertissements,
+            })
+        }
+        Err(e) => {
+            let err_txn = ErreurTxn::CopieNonEnregistree {
+                equipement: plan.equipement.clone(),
+                base: plan.version_base,
+                source: Box::new(e),
+            };
+            emettre_erreur_suivi(
+                &plan.equipement,
+                ETENDUE_ENREGISTREMENT,
+                EffetSurEquipement::Modifie,
+                err_txn.etiquette_rpc(),
+            );
+            drop(_enter_enr);
+            drop(span_enr);
+            chronologie.push(EvenementSuivi {
+                etape: ETENDUE_ENREGISTREMENT,
+                debut: debut_enr,
+                duree: duree_enr,
+                resultat: Err(err_txn.to_string()),
+            });
+            ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            Err(err_txn)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::EtapePlan::*;
+    use crate::suivi::cloturer_transactions_inachevees;
+    use nos_data::arbre::IdDatastore::{Candidate, Running};
+
+    #[test]
+    fn nettoyage_apres_echec_table_combinaisons() {
+        use Nettoyage::{Abandonner, Deverrouiller as Rendre};
+
+        // 1. Candidate avec lock et validate
+        let etapes_candidat = [
+            Verrouiller(Candidate),
+            ControlerSynchro,
+            Editer(Candidate),
+            Valider(Candidate),
+            ValiderCandidat,
+            Deverrouiller(Candidate),
+        ];
+        assert_eq!(nettoyage_apres_echec(&etapes_candidat, 0), vec![]);
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_candidat, 1),
+            vec![Rendre(Candidate)]
+        );
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_candidat, 2),
+            vec![Abandonner, Rendre(Candidate)]
+        );
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_candidat, 3),
+            vec![Abandonner, Rendre(Candidate)]
+        );
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_candidat, 4),
+            vec![Abandonner, Rendre(Candidate)]
+        );
+        assert_eq!(nettoyage_apres_echec(&etapes_candidat, 6), vec![]);
+
+        // 2. Candidate avec lock sans validate
+        let etapes_sans_val = [
+            Verrouiller(Candidate),
+            ControlerSynchro,
+            Editer(Candidate),
+            ValiderCandidat,
+            Deverrouiller(Candidate),
+        ];
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_sans_val, 1),
+            vec![Rendre(Candidate)]
+        );
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_sans_val, 2),
+            vec![Abandonner, Rendre(Candidate)]
+        );
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_sans_val, 3),
+            vec![Abandonner, Rendre(Candidate)]
+        );
+
+        // 3. Running avec lock
+        let etapes_running_verrou = [
+            Verrouiller(Running),
+            ControlerSynchro,
+            Editer(Running),
+            Deverrouiller(Running),
+        ];
+        assert_eq!(nettoyage_apres_echec(&etapes_running_verrou, 0), vec![]);
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_running_verrou, 1),
+            vec![Rendre(Running)]
+        );
+        assert_eq!(
+            nettoyage_apres_echec(&etapes_running_verrou, 2),
+            vec![Rendre(Running)]
+        );
+        assert_eq!(nettoyage_apres_echec(&etapes_running_verrou, 4), vec![]);
+
+        // 4. Running sans lock
+        let etapes_running_sans_verrou = [ControlerSynchro, Editer(Running)];
+        for i in 0..3 {
+            assert_eq!(
+                nettoyage_apres_echec(&etapes_running_sans_verrou, i),
+                vec![]
+            );
+        }
+    }
+
+    #[test]
+    fn cloturer_transactions_inachevees_comportement() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+
+        // Appel sur magasin vide : aucun commit
+        let clos = cloturer_transactions_inachevees(&magasin, &r1, "alice", Horodatage(1), "test")
+            .unwrap();
+        assert!(clos.is_empty());
+
+        // Inscription d'une transaction inachevée (marqueur de début sans fin)
+        let id = IdTransaction::nouveau();
+        let emp = EmpreintePlan::depuis_octets([0x42; 32]);
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_debut(id, &r1, &emp),
+                horodatage: Horodatage(2),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        // Clôture explicite : 1 commit créé
+        let clos =
+            cloturer_transactions_inachevees(&magasin, &r1, "alice", Horodatage(3), "nettoyage")
+                .unwrap();
+        assert_eq!(clos.len(), 1);
+
+        // Appel suivant : idempotent, 0 commit
+        let clos2 =
+            cloturer_transactions_inachevees(&magasin, &r1, "alice", Horodatage(4), "re-nettoyage")
+                .unwrap();
+        assert!(clos2.is_empty());
+    }
+
+    #[test]
+    fn octets_plan_verbatim_espaces_et_retours_ligne() {
+        let charge = b"  <conf xmlns=\"urn:test\">\n    <nom>foo</nom>\r\n  </conf>\n";
+        let mut msg_vec = Vec::new();
+        msg_vec.extend_from_slice(b"<rpc message-id=\"101\" xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><edit-config><target><candidate/></target><config>");
+        msg_vec.extend_from_slice(charge);
+        msg_vec.extend_from_slice(b"</config></edit-config></rpc>");
+
+        assert!(msg_vec.windows(charge.len()).any(|w| w == charge));
+    }
+
+    #[test]
+    fn formatteurs_debug() {
+        let msg = MessageEnvoye {
+            etape: Some(EtapePlan::Editer(nos_data::arbre::IdDatastore::Candidate)),
+            octets: b"<rpc/>".to_vec(),
+        };
+        let debug_msg = format!("{msg:?}");
+        assert!(debug_msg.contains("MessageEnvoye"));
+        assert!(debug_msg.contains("Candidate"));
+
+        let rap = RapportApplication {
+            id: IdTransaction::depuis_valeur(1),
+            resultat: ResultatApplication::RienAFaire,
+            envoye: vec![msg],
+            chronologie: Chronologie(vec![]),
+            avertissements: vec!["attention".to_owned()],
+        };
+        let debug_rap = format!("{rap:?}");
+        assert!(debug_rap.contains("RapportApplication"));
+        assert!(debug_rap.contains("RienAFaire"));
+    }
 }

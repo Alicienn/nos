@@ -117,11 +117,31 @@ impl EffetSurEquipement {
     /// assert_eq!(EffetSurEquipement::pour_echec(&etapes, 4, &rpc), EffetSurEquipement::Modifie);
     /// ```
     pub fn pour_echec(
-        _etapes: &[EtapePlan],
-        _indice: usize,
-        _source: &ErreurConnexion,
+        etapes: &[EtapePlan],
+        indice: usize,
+        source: &ErreurConnexion,
     ) -> EffetSurEquipement {
-        unimplemented!("WP124")
+        let Some(point_effet) = crate::plan::indice_point_effet(etapes) else {
+            return EffetSurEquipement::Inchange;
+        };
+        if indice >= etapes.len() {
+            return EffetSurEquipement::Inchange;
+        }
+        if indice > point_effet {
+            return EffetSurEquipement::Modifie;
+        }
+        if indice < point_effet {
+            return EffetSurEquipement::Inchange;
+        }
+        match source.cause() {
+            ErreurConnexion::CapaciteAbsente { .. }
+            | ErreurConnexion::OperationRefusee { .. }
+            | ErreurConnexion::SessionFermee => EffetSurEquipement::Inchange,
+            ErreurConnexion::Rpc { .. } if etapes[point_effet] == EtapePlan::ValiderCandidat => {
+                EffetSurEquipement::Inchange
+            }
+            _ => EffetSurEquipement::Incertain,
+        }
     }
 }
 
@@ -449,7 +469,25 @@ impl ErreurTxn {
     /// # Ok(()) }
     /// ```
     pub fn effet_sur_equipement(&self) -> EffetSurEquipement {
-        unimplemented!("WP124")
+        match self {
+            ErreurTxn::ValidationRefusee(_)
+            | ErreurTxn::Donnees(_)
+            | ErreurTxn::EmpreinteDifferente { .. }
+            | ErreurTxn::PlanPerime { .. }
+            | ErreurTxn::Stockage(_)
+            | ErreurTxn::Equipement(_)
+            | ErreurTxn::HorsSynchro { .. }
+            | ErreurTxn::TransactionInachevee { .. }
+            | ErreurTxn::EquipementInconnu { .. }
+            | ErreurTxn::EquipementNonSynchronise { .. }
+            | ErreurTxn::EquipementDifferent { .. }
+            | ErreurTxn::EmpreinteInvalide { .. }
+            | ErreurTxn::IdentifiantInvalide { .. } => EffetSurEquipement::Inchange,
+            ErreurTxn::EchecEquipement { effet, .. } => *effet,
+            ErreurTxn::VerificationEchouee { .. }
+            | ErreurTxn::ApplicationNonVerifiee { .. }
+            | ErreurTxn::CopieNonEnregistree { .. } => EffetSurEquipement::Modifie,
+        }
     }
 
     /// `true` si la copie gardée est **certainement** celle d'avant la transaction : toutes les
@@ -469,7 +507,16 @@ impl ErreurTxn {
     /// # }
     /// ```
     pub fn copie_certainement_inchangee(&self) -> bool {
-        unimplemented!("WP124")
+        match self {
+            ErreurTxn::CopieNonEnregistree { source, .. } => !matches!(
+                source.as_ref(),
+                ErreurStockage::Io { .. }
+                    | ErreurStockage::Moteur { .. }
+                    | ErreurStockage::Corrompu { .. }
+                    | ErreurStockage::EspaceInsuffisant { .. }
+            ),
+            _ => true,
+        }
     }
 
     /// `error-tag` de la première `<rpc-error>` de sévérité `error` portée par l'erreur (cause d'un
@@ -484,6 +531,204 @@ impl ErreurTxn {
     /// # }
     /// ```
     pub fn etiquette_rpc(&self) -> Option<&str> {
-        unimplemented!("WP124")
+        match self {
+            ErreurTxn::EchecEquipement { source, .. } => match source.cause() {
+                ErreurConnexion::Rpc { erreurs, .. } => erreurs
+                    .iter()
+                    .find(|e| e.severite == nos_connect::erreurs::SeveriteRpc::Error)
+                    .map(|e| e.etiquette.comme_texte()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::EtapePlan::*;
+    use nos_connect::erreurs::{ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc};
+    use nos_data::arbre::IdDatastore::{Candidate, Running};
+    use std::time::Duration;
+
+    #[test]
+    fn pour_echec_table_complete() {
+        let rpc = ErreurConnexion::Rpc {
+            equipement: "r1".to_owned(),
+            erreurs: vec![ErreurRpc {
+                type_erreur: TypeErreurRpc::Protocol,
+                etiquette: EtiquetteRpc::InvalidValue,
+                severite: SeveriteRpc::Error,
+                etiquette_app: None,
+                chemin: None,
+                message: Some("erreur".to_owned()),
+                info: Vec::new(),
+            }],
+        };
+        let candidat = [
+            Verrouiller(Candidate),
+            ControlerSynchro,
+            Editer(Candidate),
+            Valider(Candidate),
+            ValiderCandidat,
+            Deverrouiller(Candidate),
+        ];
+        let sur_running = [Verrouiller(Running), ControlerSynchro, Editer(Running)];
+        let sans_effet = [ControlerSynchro];
+        let delai = ErreurConnexion::DelaiDepasse {
+            operation: "commit".to_owned(),
+            duree: Duration::from_secs(2),
+        };
+        let coupure = ErreurConnexion::Reseau {
+            hote: "r1".to_owned(),
+            message: "coupure".to_owned(),
+        };
+        let capacite = ErreurConnexion::CapaciteAbsente {
+            capacite: "candidate".to_owned(),
+        };
+        let refusee = ErreurConnexion::OperationRefusee {
+            raison: "refusee".to_owned(),
+        };
+        let fermee = ErreurConnexion::SessionFermee;
+
+        // 1. indice hors plan ou pas de point d'effet
+        assert_eq!(
+            EffetSurEquipement::pour_echec(&candidat, 99, &rpc),
+            EffetSurEquipement::Inchange
+        );
+        assert_eq!(
+            EffetSurEquipement::pour_echec(&sans_effet, 0, &coupure),
+            EffetSurEquipement::Inchange
+        );
+
+        // 2. avant le point d'effet
+        for i in 0..4 {
+            assert_eq!(
+                EffetSurEquipement::pour_echec(&candidat, i, &rpc),
+                EffetSurEquipement::Inchange
+            );
+        }
+
+        // 3. au point d'effet : rien n'est parti
+        for cause in [&capacite, &refusee, &fermee] {
+            assert_eq!(
+                EffetSurEquipement::pour_echec(&candidat, 4, cause),
+                EffetSurEquipement::Inchange
+            );
+        }
+
+        // 4. au point d'effet : commit avec rpc-error
+        assert_eq!(
+            EffetSurEquipement::pour_echec(&candidat, 4, &rpc),
+            EffetSurEquipement::Inchange
+        );
+
+        // 5. au point d'effet : délai/coupure
+        assert_eq!(
+            EffetSurEquipement::pour_echec(&candidat, 4, &delai),
+            EffetSurEquipement::Incertain
+        );
+
+        // 6. edit-config sur running au point d'effet
+        assert_eq!(
+            EffetSurEquipement::pour_echec(&sur_running, 2, &rpc),
+            EffetSurEquipement::Incertain
+        );
+
+        // 7. après le point d'effet
+        assert_eq!(
+            EffetSurEquipement::pour_echec(&candidat, 5, &rpc),
+            EffetSurEquipement::Modifie
+        );
+    }
+
+    #[test]
+    fn effet_sur_equipement_variantes() {
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let e1 = ErreurTxn::EquipementInconnu {
+            equipement: r1.clone(),
+        };
+        assert_eq!(e1.effet_sur_equipement(), EffetSurEquipement::Inchange);
+
+        let e2 = ErreurTxn::EchecEquipement {
+            equipement: r1.clone(),
+            etape: "commit".to_owned(),
+            source: Box::new(ErreurConnexion::SessionFermee),
+            effet: EffetSurEquipement::Incertain,
+        };
+        assert_eq!(e2.effet_sur_equipement(), EffetSurEquipement::Incertain);
+
+        let e3 = ErreurTxn::CopieNonEnregistree {
+            equipement: r1,
+            base: NumeroCommit(1),
+            source: Box::new(ErreurStockage::IdentifiantInvalide {
+                valeur: "".to_owned(),
+                raison: "".to_owned(),
+            }),
+        };
+        assert_eq!(e3.effet_sur_equipement(), EffetSurEquipement::Modifie);
+    }
+
+    #[test]
+    fn copie_certainement_inchangee_variantes() {
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let e_base_obs = ErreurTxn::CopieNonEnregistree {
+            equipement: r1.clone(),
+            base: NumeroCommit(1),
+            source: Box::new(ErreurStockage::BaseObsolete {
+                equipement: r1.clone(),
+                attendue: Some(NumeroCommit(1)),
+                actuelle: Some(NumeroCommit(2)),
+            }),
+        };
+        assert!(e_base_obs.copie_certainement_inchangee());
+
+        let e_moteur = ErreurTxn::CopieNonEnregistree {
+            equipement: r1.clone(),
+            base: NumeroCommit(1),
+            source: Box::new(ErreurStockage::Moteur {
+                message: "erreur".to_owned(),
+            }),
+        };
+        assert!(!e_moteur.copie_certainement_inchangee());
+
+        let e_autre = ErreurTxn::EquipementInconnu { equipement: r1 };
+        assert!(e_autre.copie_certainement_inchangee());
+    }
+
+    #[test]
+    fn etiquette_rpc_extraction() {
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let err_rpc = ErreurConnexion::Rpc {
+            equipement: "r1".to_owned(),
+            erreurs: vec![
+                ErreurRpc {
+                    type_erreur: TypeErreurRpc::Protocol,
+                    etiquette: EtiquetteRpc::InUse,
+                    severite: SeveriteRpc::Warning,
+                    etiquette_app: None,
+                    chemin: None,
+                    message: None,
+                    info: Vec::new(),
+                },
+                ErreurRpc {
+                    type_erreur: TypeErreurRpc::Protocol,
+                    etiquette: EtiquetteRpc::LockDenied,
+                    severite: SeveriteRpc::Error,
+                    etiquette_app: None,
+                    chemin: None,
+                    message: None,
+                    info: Vec::new(),
+                },
+            ],
+        };
+        let e = ErreurTxn::EchecEquipement {
+            equipement: r1,
+            etape: "verrou".to_owned(),
+            source: Box::new(err_rpc),
+            effet: EffetSurEquipement::Inchange,
+        };
+        assert_eq!(e.etiquette_rpc(), Some("lock-denied"));
     }
 }
