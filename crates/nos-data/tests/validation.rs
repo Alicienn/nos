@@ -258,6 +258,9 @@ fn code_obtenu(g: &GenreValidation) -> (String, Option<&'static str>) {
         GenreValidation::NoeudInconnu => ("inconnu".to_owned(), None),
         GenreValidation::ValeurInvalide { valeur, .. } => (format!("valeur:{valeur}"), None),
         GenreValidation::CleManquante { nom } => (format!("cle:{nom}"), None),
+        // Variantes ajoutées en J2 (WP201) : jamais attendues par ces tests ; un code distinct fait échouer
+        // la comparaison si l'une d'elles apparaît.
+        autre => (format!("autre:{autre:?}"), None),
     };
     (code, app)
 }
