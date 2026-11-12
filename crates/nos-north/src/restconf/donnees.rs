@@ -687,13 +687,7 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
         Ok(v) => v,
         Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete)),
     };
-    let etag = empreinte_http(
-        &version_http,
-        ressource.chemin(),
-        &ressource,
-        requete,
-        format_accept(requete),
-    );
+    let etag = empreinte_http(&version_http, ressource.chemin(), &ressource, requete);
     let schema_lecture = schema_equipement.as_deref().unwrap_or(&schema_serveur);
     let est_etat = !ressource.chemin().est_racine()
         && schema_lecture
@@ -1065,6 +1059,14 @@ pub async fn creer(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repo
         Ok(None) => return absent(requete),
         Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format),
     };
+    if !chemin.est_racine() && running.obtenir(&chemin).is_none() {
+        return absent(requete);
+    }
+    if a_preconditions(requete)
+        && let Some(rep) = verifier_preconditions(contexte, requete, &cible, &chemin).await
+    {
+        return rep;
+    }
     let decoded_json = json_post_depuis_arbre(&decoded, &chemin);
     let location = location_post_arbre(&requete.uri, &chemin, &decoded).or_else(|| {
         decoded_json
@@ -1450,10 +1452,10 @@ fn protocole(etiquette: EtiquetteErreur, message: &str) -> ErreurNord {
 fn erreur_donnees(e: nos_data::erreurs::ErreurDonnees, uri: bool) -> ErreurNord {
     let tag = EtiquetteErreur::depuis_texte(e.etiquette_netconf())
         .unwrap_or(EtiquetteErreur::OperationFailed);
-    let message = if matches!(&e, nos_data::erreurs::ErreurDonnees::Validation(_)) {
-        e.to_string()
-    } else {
-        "données RESTCONF invalides".to_owned()
+    let message = match &e {
+        nos_data::erreurs::ErreurDonnees::Validation(_) => e.to_string(),
+        nos_data::erreurs::ErreurDonnees::GenreIncompatible { raison, .. } => raison.clone(),
+        _ => "données RESTCONF invalides".to_owned(),
     };
     let message = if uri
         && matches!(
@@ -2059,11 +2061,23 @@ fn decoder_corps(
                     }
                 }
                 ContexteDecodageJson::Enfant(parent) => {
+                    let cles_parent = schema
+                        .noeud(&chemin_schema_sans_predicats(parent))
+                        .ok()
+                        .filter(|node| matches!(node.genre(), nos_yang::schema::GenreNoeud::Liste))
+                        .map(|node| {
+                            node.cles()
+                                .iter()
+                                .map(|key| key.nom().to_owned())
+                                .collect::<std::collections::BTreeSet<_>>()
+                        })
+                        .unwrap_or_default();
                     let enfants = arbre
                         .parcourir()
-                        .filter(|(path, _)| {
+                        .filter(|(path, node)| {
                             path.etapes().len() == parent.etapes().len() + 1
                                 && path.etapes()[..parent.etapes().len()] == *parent.etapes()
+                                && !cles_parent.contains(node.nom())
                         })
                         .count();
                     if enfants == 1 {
@@ -2249,7 +2263,9 @@ fn nombre_instances(
             .enfants()
             .into_iter()
             .filter(|child| {
-                child.nom() == last.nom && Some(child.module()) == last.module.as_deref()
+                child.nom() == last.nom
+                    && Some(child.module()) == last.module.as_deref()
+                    && matches!(last.predicat, Predicat::Aucun)
             })
             .count(),
     )
@@ -2547,15 +2563,13 @@ fn empreinte_http(
     chemin: &CheminDonnees,
     cible: &CibleNord,
     req: &RequeteRestconf,
-    format: FormatCorps,
 ) -> String {
     let scope = format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}",
         cible
             .equipement()
             .map(ToString::to_string)
             .unwrap_or_default(),
-        format.type_media(),
         parametre_uri(&req.uri, "content").unwrap_or_default(),
         parametre_uri(&req.uri, "with-defaults").unwrap_or_default(),
         chemin
@@ -2566,7 +2580,7 @@ fn empreinte_http(
         use std::fmt::Write;
         let _ = write!(hex, "{byte:02x}");
     }
-    format!("W/\"{hex}\"")
+    format!("\"{hex}\"")
 }
 
 fn etag_condition_correspond(condition: &str, etag: &str, faible: bool) -> bool {
@@ -2682,7 +2696,7 @@ async fn verifier_preconditions(
             ));
         }
     };
-    let etag = existe.then(|| empreinte_http(&version, chemin, cible, req, format_accept(req)));
+    let etag = existe.then(|| empreinte_http(&version, chemin, cible, req));
     let invalide = req.en_tete("If-Match").is_some_and(|condition| {
         !existe
             || !etag
@@ -2695,12 +2709,6 @@ async fn verifier_preconditions(
                 .is_some_and(|tag| etag_condition_correspond(condition, tag, true))
     }) || (req.en_tete("If-Match").is_none()
         && req.en_tete("If-Unmodified-Since").is_some_and(|condition| {
-            match (date_en_secondes(condition), date_en_secondes(&modifie)) {
-                (Some(condition), Some(modifie)) => modifie > condition,
-                _ => false,
-            }
-        }))
-        || (req.en_tete("If-Modified-Since").is_some_and(|condition| {
             match (date_en_secondes(condition), date_en_secondes(&modifie)) {
                 (Some(condition), Some(modifie)) => modifie > condition,
                 _ => false,
@@ -3074,6 +3082,8 @@ mod tests {
         equipement: std::sync::Arc<nos_yang::contexte::ContexteYang>,
         running: std::sync::Mutex<nos_data::arbre::ArbreDonnees>,
         lecture_interdite: Option<String>,
+        appels_plan: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        appels_application: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
     fn erreur_coeur_test() -> crate::erreurs::ErreurNord {
@@ -3127,6 +3137,8 @@ mod tests {
             _identite: &crate::tls::Identite,
             _modifications: Vec<crate::tls::ModificationNord>,
         ) -> crate::tls::FuturCoeur<'_, crate::tls::PlanNord> {
+            self.appels_plan
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(std::future::ready(Err(erreur_coeur_test())))
         }
 
@@ -3134,6 +3146,8 @@ mod tests {
             &self,
             _identite: &crate::tls::Identite,
         ) -> crate::tls::FuturCoeur<'_, crate::tls::PlanNord> {
+            self.appels_plan
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(std::future::ready(Err(erreur_coeur_test())))
         }
 
@@ -3143,6 +3157,8 @@ mod tests {
             _plan: &crate::tls::PlanNord,
             _options: &crate::tls::OptionsCommitNord,
         ) -> crate::tls::FuturCoeur<'_, crate::tls::ResultatCommitNord> {
+            self.appels_application
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(std::future::ready(Err(erreur_coeur_test())))
         }
 
@@ -3305,12 +3321,32 @@ mod tests {
         running: nos_data::arbre::ArbreDonnees,
         lecture_interdite: Option<&str>,
     ) -> crate::tls::ContextePortes {
+        contexte_requete_avec_compteurs(
+            schema_serveur,
+            schema_equipement,
+            running,
+            lecture_interdite,
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        )
+    }
+
+    fn contexte_requete_avec_compteurs(
+        schema_serveur: std::sync::Arc<nos_yang::contexte::ContexteYang>,
+        schema_equipement: std::sync::Arc<nos_yang::contexte::ContexteYang>,
+        running: nos_data::arbre::ArbreDonnees,
+        lecture_interdite: Option<&str>,
+        appels_plan: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        appels_application: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> crate::tls::ContextePortes {
         crate::tls::ContextePortes::nouveau(
             std::sync::Arc::new(CoeurRequete {
                 serveur: schema_serveur,
                 equipement: schema_equipement,
                 running: std::sync::Mutex::new(running),
                 lecture_interdite: lecture_interdite.map(str::to_owned),
+                appels_plan,
+                appels_application,
             }),
             std::sync::Arc::new(AuthentificateurTest),
             crate::tls::LimitesPortes::default(),
@@ -3538,14 +3574,12 @@ mod tests {
             &path,
             &server,
             &request("/restconf/data", "application/yang-data+json"),
-            FormatCorps::Json,
         );
         let xml = empreinte_http(
             "8",
             &path,
             &server,
-            &request("/restconf/data?content=config", "application/yang-data+xml"),
-            FormatCorps::Xml,
+            &request("/restconf/data", "application/yang-data+xml"),
         );
         let scoped = empreinte_http(
             "8",
@@ -3555,9 +3589,8 @@ mod tests {
                 "/restconf/data?content=config",
                 "application/yang-data+json",
             ),
-            FormatCorps::Json,
         );
-        assert_ne!(base, xml);
+        assert_eq!(base, xml);
         assert_ne!(base, scoped);
     }
 
@@ -3633,7 +3666,16 @@ mod tests {
     async fn requete_put_xml_refuse_les_ressources_soeurs_injectees() {
         let schema = schema_test();
         let tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
-        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let appels_plan = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let appels_application = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let context = contexte_requete_avec_compteurs(
+            schema.clone(),
+            schema,
+            tree,
+            None,
+            appels_plan.clone(),
+            appels_application.clone(),
+        );
         let response = traiter(
             &context,
             &requete_test(
@@ -3645,7 +3687,179 @@ mod tests {
         )
         .await;
         assert_eq!(response.statut, 400);
-        assert!(!response.corps.is_empty());
+        assert!(
+            String::from_utf8_lossy(&response.corps)
+                .contains("le corps XML doit se limiter à la ressource URI")
+        );
+        assert_eq!(appels_plan.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            appels_application.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    // Les clés parentales ajoutées par l'enveloppe XML ne comptent pas comme enfants POST.
+    // exigence: WP412-REVUE-T16
+    #[tokio::test]
+    async fn requete_post_xml_compte_les_enfants_hors_cles_parentales() {
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/item[id='42']/id")
+                .expect("chemin de clé valide"),
+            "42",
+        )
+        .expect("instance parentale valide");
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Post,
+                "/restconf/data/ex-rest:top/item=42",
+                Some("application/yang-data+xml"),
+                br#"<secret xmlns="urn:ex:rest">x</secret>"#,
+            ),
+        )
+        .await;
+        assert_ne!(
+            response.statut,
+            400,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
+        );
+        assert!(
+            !String::from_utf8_lossy(&response.corps).contains("un seul enfant direct est attendu")
+        );
+    }
+
+    // Un POST ne crée pas implicitement un parent absent.
+    // exigence: WP412-REVUE-T19
+    #[tokio::test]
+    async fn requete_post_renvoie_404_si_le_parent_nexiste_pas() {
+        let schema = schema_test();
+        let tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Post,
+                "/restconf/data/ex-rest:top/item=99",
+                Some("application/yang-data+xml"),
+                br#"<secret xmlns="urn:ex:rest">x</secret>"#,
+            ),
+        )
+        .await;
+        assert_eq!(
+            response.statut,
+            404,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
+        );
+    }
+
+    // Un GET XML d'une instance de liste ne compte pas ses frères hors prédicat URI.
+    // exigence: WP412-REVUE-T17
+    #[tokio::test]
+    async fn requete_get_xml_instance_ne_compte_pas_les_freres() {
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        for (id, secret) in [("41", "frere"), ("42", "cible")] {
+            tree.definir_texte(
+                &CheminDonnees::analyser(&format!("/ex-rest:top/item[id='{id}']/id"))
+                    .expect("chemin de clé valide"),
+                id,
+            )
+            .expect("clé d'instance valide");
+            tree.definir_texte(
+                &CheminDonnees::analyser(&format!("/ex-rest:top/item[id='{id}']/secret"))
+                    .expect("chemin de feuille valide"),
+                secret,
+            )
+            .expect("feuille valide");
+        }
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top/item=42",
+                Some("application/yang-data+xml"),
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(
+            response.statut,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
+        );
+        assert!(String::from_utf8_lossy(&response.corps).contains("cible"));
+        assert!(!String::from_utf8_lossy(&response.corps).contains("frere"));
+    }
+
+    // POST respecte If-None-Match, ignore If-Modified-Since et accepte l'ETag GET en If-Match fort.
+    // exigence: WP412-REVUE-T20
+    #[tokio::test]
+    async fn requete_post_et_put_evaluent_les_preconditions_selon_http() {
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/keep").expect("chemin valide"),
+            "v",
+        )
+        .expect("feuille valide");
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+
+        let get = traiter(
+            &context,
+            &requete_test(MethodeHttp::Get, "/restconf/data/ex-rest:top", None, &[]),
+        )
+        .await;
+        assert_eq!(get.statut, 200);
+        let etag = get
+            .en_tetes
+            .iter()
+            .find(|(name, _)| name == "ETag")
+            .map(|(_, value)| value.clone())
+            .expect("ETag GET présent");
+        assert!(!etag.starts_with("W/"));
+
+        let mut put = requete_test(
+            MethodeHttp::Put,
+            "/restconf/data/ex-rest:top",
+            Some("application/yang-data+json"),
+            br#"{"ex-rest:top":{"keep":"nouveau"}}"#,
+        );
+        put.en_tetes.push(("If-Match".into(), etag.clone()));
+        let matching_put = traiter(&context, &put).await;
+        assert_ne!(matching_put.statut, 412);
+
+        put.en_tetes
+            .iter_mut()
+            .find(|(name, _)| name == "If-Match")
+            .expect("If-Match présent")
+            .1 = format!("W/{etag}");
+        let weak_put = traiter(&context, &put).await;
+        assert_eq!(weak_put.statut, 412);
+
+        let mut post = requete_test(
+            MethodeHttp::Post,
+            "/restconf/data/ex-rest:top",
+            Some("application/yang-data+json"),
+            br#"{"ex-rest:item":[{"id":43,"secret":"nouveau"}]}"#,
+        );
+        post.en_tetes.push(("If-None-Match".into(), "*".into()));
+        assert_eq!(traiter(&context, &post).await.statut, 412);
+
+        post.en_tetes.clear();
+        post.en_tetes
+            .push(("Content-Type".into(), "application/yang-data+json".into()));
+        post.en_tetes.push((
+            "If-Modified-Since".into(),
+            "Fri, 31 Dec 9999 23:59:59 GMT".into(),
+        ));
+        assert_ne!(traiter(&context, &post).await.statut, 412);
     }
 
     // Le contrôle data-exists POST utilise le chemin d'instance porté par l'arbre décodé.
