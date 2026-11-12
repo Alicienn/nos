@@ -516,10 +516,72 @@ pub struct TransactionInachevee {
 /// # Ok(()) }
 /// ```
 pub fn transactions_inachevees(
-    _magasin: &Magasin,
-    _equipement: Option<&IdEquipement>,
+    magasin: &Magasin,
+    equipement: Option<&IdEquipement>,
 ) -> Result<Vec<TransactionInachevee>, ErreurTxn> {
-    unimplemented!("WP124")
+    let journal = magasin
+        .journal(&nos_store::historique::FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
+
+    let mut etats: std::collections::HashMap<IdTransaction, Option<EtatTransaction>> =
+        std::collections::HashMap::new();
+    let mut inachevees = Vec::new();
+
+    for commit in journal {
+        let Some(marque) = analyser_message(&commit.message) else {
+            continue;
+        };
+        let id = marque.id;
+        match marque.genre {
+            GenreMarque::Succes | GenreMarque::Cloture { .. } => {
+                etats.entry(id).or_insert(None);
+            }
+            GenreMarque::Echec { ref effet } => {
+                if effet == "inchange" {
+                    etats.entry(id).or_insert(None);
+                } else if effet == "incertain" {
+                    etats
+                        .entry(id)
+                        .or_insert(Some(EtatTransaction::EchecIncertain));
+                } else if effet == "modifie" {
+                    etats
+                        .entry(id)
+                        .or_insert(Some(EtatTransaction::EchecModifie));
+                }
+            }
+            GenreMarque::Debut {
+                equipement: ref eq_nom,
+                empreinte: ref emp_str,
+            } => {
+                let statut = etats.entry(id).or_insert(Some(EtatTransaction::Ouverte));
+                let etat_opt = *statut;
+                *statut = None;
+
+                if let Some(etat) = etat_opt {
+                    let Ok(eq_id) = IdEquipement::nouveau(eq_nom) else {
+                        continue;
+                    };
+                    let Ok(empreinte) = emp_str.parse::<EmpreintePlan>() else {
+                        continue;
+                    };
+
+                    if equipement.is_none() || equipement == Some(&eq_id) {
+                        inachevees.push(TransactionInachevee {
+                            id,
+                            equipement: eq_id,
+                            empreinte,
+                            commit: commit.numero,
+                            auteur: commit.auteur,
+                            horodatage: commit.horodatage,
+                            etat,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(inachevees)
 }
 
 /// Clôture **explicitement** toutes les transactions à résoudre de `equipement` : un commit sans
@@ -546,13 +608,33 @@ pub fn transactions_inachevees(
 /// # Ok(()) }
 /// ```
 pub fn cloturer_transactions_inachevees(
-    _magasin: &Magasin,
-    _equipement: &IdEquipement,
-    _auteur: &str,
-    _horodatage: Horodatage,
-    _raison: &str,
+    magasin: &Magasin,
+    equipement: &IdEquipement,
+    auteur: &str,
+    horodatage: Horodatage,
+    raison: &str,
 ) -> Result<Vec<NumeroCommit>, ErreurTxn> {
-    unimplemented!("WP124")
+    let inachevees = transactions_inachevees(magasin, Some(equipement))?;
+    if inachevees.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut numeros = Vec::with_capacity(inachevees.len());
+    for t in inachevees {
+        let msg = message_cloture(t.id, raison);
+        let commit = nos_store::moteur::NouveauCommit {
+            auteur: auteur.to_owned(),
+            message: msg,
+            horodatage,
+            changements: Vec::new(),
+        };
+        let num = magasin
+            .valider_commit(commit)
+            .map_err(ErreurTxn::Stockage)?;
+        numeros.push(num);
+    }
+
+    Ok(numeros)
 }
 
 /// Une étape de la chronologie.
@@ -618,5 +700,190 @@ impl Chronologie {
     /// ```
     pub fn etapes(&self) -> Vec<&'static str> {
         self.0.iter().map(|e| e.etape).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_store::moteur::NouveauCommit;
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn unicite_dix_mille_tirages() {
+        use std::collections::HashSet;
+        let mut vus = HashSet::with_capacity(10_000);
+        for _ in 0..10_000 {
+            let id = IdTransaction::nouveau();
+            assert!(vus.insert(id));
+        }
+        assert_eq!(vus.len(), 10_000);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-02, NSO-TXN-PROGRESSION-03
+    #[test]
+    fn suivi_transactions_inachevees_etats_et_ordre() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let emp = EmpreintePlan::depuis_octets([0u8; 32]);
+
+        // 1. Transaction 1: Debut + Echec(Incertain)
+        let id1 = IdTransaction::nouveau();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_debut(id1, &r1, &emp),
+                horodatage: Horodatage(1),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_echec(id1, EffetSurEquipement::Incertain),
+                horodatage: Horodatage(2),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        // 2. Transaction 2: Debut seul (Ouverte)
+        let id2 = IdTransaction::nouveau();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "bob".to_owned(),
+                message: message_debut(id2, &r1, &emp),
+                horodatage: Horodatage(3),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        // 3. Transaction 3: Debut + Echec(Modifie)
+        let id3 = IdTransaction::nouveau();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "charlie".to_owned(),
+                message: message_debut(id3, &r1, &emp),
+                horodatage: Horodatage(4),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "charlie".to_owned(),
+                message: message_echec(id3, EffetSurEquipement::Modifie),
+                horodatage: Horodatage(5),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        // 4. Transaction 4: Debut + Echec(Inchange) -> Terminée
+        let id4 = IdTransaction::nouveau();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "dave".to_owned(),
+                message: message_debut(id4, &r1, &emp),
+                horodatage: Horodatage(6),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "dave".to_owned(),
+                message: message_echec(id4, EffetSurEquipement::Inchange),
+                horodatage: Horodatage(7),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        // 5. Transaction 5: Debut + Succes -> Terminée
+        let id5 = IdTransaction::nouveau();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "eve".to_owned(),
+                message: message_debut(id5, &r1, &emp),
+                horodatage: Horodatage(8),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "eve".to_owned(),
+                message: message_de_commit("ok", id5),
+                horodatage: Horodatage(9),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        let inachevees = transactions_inachevees(&magasin, Some(&r1)).unwrap();
+        // Doit contenir id3 (EchecModifie), id2 (Ouverte), id1 (EchecIncertain) dans cet ordre
+        assert_eq!(inachevees.len(), 3);
+        assert_eq!(inachevees[0].id, id3);
+        assert_eq!(inachevees[0].etat, EtatTransaction::EchecModifie);
+        assert_eq!(inachevees[1].id, id2);
+        assert_eq!(inachevees[1].etat, EtatTransaction::Ouverte);
+        assert_eq!(inachevees[2].id, id1);
+        assert_eq!(inachevees[2].etat, EtatTransaction::EchecIncertain);
+
+        // Clôture des transactions
+        let clos = cloturer_transactions_inachevees(
+            &magasin,
+            &r1,
+            "admin",
+            Horodatage(10),
+            "cloture test",
+        )
+        .unwrap();
+        assert_eq!(clos.len(), 3);
+
+        // Deuxième appel idempotent
+        let clos2 = cloturer_transactions_inachevees(
+            &magasin,
+            &r1,
+            "admin",
+            Horodatage(11),
+            "cloture test",
+        )
+        .unwrap();
+        assert!(clos2.is_empty());
+        assert!(
+            transactions_inachevees(&magasin, Some(&r1))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    // exigence: BRIEF-SIG-3, BRIEF-SIG-4
+    #[test]
+    fn test_id_transaction_methodes_et_messages() {
+        use std::str::FromStr;
+
+        let id = IdTransaction::depuis_valeur(42);
+        assert_eq!(id.valeur(), 42);
+        assert_eq!(id.to_string(), "000000000000002a");
+
+        let id_str = IdTransaction::from_str("000000000000002a").unwrap();
+        assert_eq!(id_str, id);
+        assert!(IdTransaction::from_str("invalide").is_err());
+
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let emp = EmpreintePlan::depuis_octets([1u8; 32]);
+
+        let msg_deb = message_debut(id, &r1, &emp);
+        assert_eq!(IdTransaction::depuis_message(&msg_deb), None);
+
+        let msg_com = message_de_commit("ok", id);
+        assert_eq!(IdTransaction::depuis_message(&msg_com), Some(id));
+
+        let msg_com_vide = message_de_commit("", id);
+        assert_eq!(msg_com_vide, "transaction 000000000000002a");
+        assert_eq!(IdTransaction::depuis_message(&msg_com_vide), Some(id));
+
+        let msg_ech = message_echec(id, EffetSurEquipement::Inchange);
+        assert_eq!(IdTransaction::depuis_message(&msg_ech), None);
+
+        let msg_clo = message_cloture(id, "resolu");
+        assert_eq!(IdTransaction::depuis_message(&msg_clo), None);
+
+        assert_eq!(IdTransaction::depuis_message("message quelconque"), None);
     }
 }
