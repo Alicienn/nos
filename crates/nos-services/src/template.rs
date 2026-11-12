@@ -363,7 +363,9 @@ impl Template {
     }
 
     /// Textes de **toutes** les expressions XPath, dans l'ordre du document, sans doublon exact
-    /// (la première occurrence reste). Sert au recalcul (WP318). Fonction écrite.
+    /// (la première occurrence reste). Si le template contient `set-root-node`, `set-context-node` ou
+    /// `switch-context`, la liste contient aussi le texte `/` (dépendance « tout », décision B3). Sert au
+    /// recalcul (WP318). Fonction écrite.
     pub fn dependances(&self) -> Vec<String> {
         self.dependances.clone()
     }

@@ -244,7 +244,8 @@ pub enum ErreurTemplate {
         /// Chemin textuel du nœud fautif, relatif à la config de l'équipement.
         chemin: String,
     },
-    /// Valeur refusée pour son type YANG.
+    /// Valeur refusée pour son type YANG. La raison ne recopie **jamais** la valeur refusée
+    /// (elle peut être une valeur de config sensible) : elle dit le type attendu et la règle violée.
     #[error("{position} : valeur refusée pour {chemin} : {raison}")]
     ValeurInvalide {
         /// Où (l'élément feuille).
@@ -482,6 +483,13 @@ pub enum ErreurService {
         /// Pourquoi.
         raison: String,
     },
+    /// Fraîcheur : sous les verrous, une copie d'équipement ou une annexe de mémoire lue par `calculer`
+    /// a changé depuis ; rien n'est écrit (code 5, comme `ConflitTransaction`).
+    #[error("conflit : {element} a changé depuis le calcul du plan")]
+    ConflitService {
+        /// Ce qui a changé : `equipement <nom>` ou `annexe <clé>`.
+        element: String,
+    },
 }
 
 impl ErreurService {
@@ -510,6 +518,7 @@ impl ErreurService {
             ErreurService::StockageMemoire { .. } => "StockageMemoire",
             ErreurService::LimiteDepassee { .. } => "LimiteDepassee",
             ErreurService::EquipementInvalide { .. } => "EquipementInvalide",
+            ErreurService::ConflitService { .. } => "ConflitService",
         }
     }
 }

@@ -34,9 +34,13 @@ pub enum FormatPrevisualisation {
 }
 
 impl fmt::Display for FormatPrevisualisation {
-    /// `natif`, `xml` ou `diff`.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("WP317")
+    /// `natif`, `xml` ou `diff` (fonction écrite : `FormatIndisponible` s'en sert).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FormatPrevisualisation::Natif => "natif",
+            FormatPrevisualisation::Xml => "xml",
+            FormatPrevisualisation::Diff => "diff",
+        })
     }
 }
 
@@ -66,9 +70,12 @@ pub enum FormatModifications {
 }
 
 impl fmt::Display for FormatModifications {
-    /// `cli` ou `xml`.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("WP317")
+    /// `cli` ou `xml` (fonction écrite).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FormatModifications::Cli => "cli",
+            FormatModifications::Xml => "xml",
+        })
     }
 }
 

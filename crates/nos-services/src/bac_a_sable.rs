@@ -59,7 +59,7 @@ impl BacASable {
     }
 
     /// Ajoute un équipement virtuel. Erreurs, dans l'ordre : `EquipementInvalide` si l'identifiant est
-    /// vide ou déjà ajouté, si le profil est vide, ou si `config` n'est pas bâtie sur `schema`. Le bac
+    /// vide ou déjà ajouté, si le profil est vide, ou si `config` n'est pas bâtie sur `schema` (`Arc::ptr_eq` entre `config.schema()` et `schema`). Le bac
     /// n'est pas modifié en cas d'erreur.
     ///
     /// ```no_run

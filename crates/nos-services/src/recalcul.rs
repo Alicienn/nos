@@ -40,6 +40,20 @@ impl MoteurRecalcul {
         unimplemented!("WP318")
     }
 
+    /// Retire une instance de l'index (après `Supprimer` appliqué). Instance inconnue : rien. Appelé par
+    /// `nos-server` (WP323), qui appelle aussi `indexer` : au démarrage pour **chaque** instance de la
+    /// mémoire (dépendances de son implémentation : `Template::dependances()` ou
+    /// `RappelService::dependances()`), puis après chaque `Creer` ou `Modifier` appliqué.
+    ///
+    /// ```no_run
+    /// # fn exemple(m: &mut nos_services::recalcul::MoteurRecalcul, i: &nos_services::memoire::IdInstance) {
+    /// m.retirer(i);
+    /// # }
+    /// ```
+    pub fn retirer(&mut self, _instance: &IdInstance) {
+        unimplemented!("WP318")
+    }
+
     /// Instances à réévaluer après un changement des **données** (`difference` : la différence de la
     /// vue de données avant / après). **Conservatrice** (invariant `R1`) : jamais d'oubli, parfois un
     /// faux recalcul. Résultat trié ; seules les instances de `memoire` sont rendues.

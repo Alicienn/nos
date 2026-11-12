@@ -106,7 +106,7 @@ pub enum PositionInsertion {
 /// assert_eq!(e.equipement, "r1");
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EffetEquipement {
     /// Équipement.
     pub equipement: String,
@@ -149,10 +149,33 @@ pub struct LigneTrace {
 /// let e = Effets::nouveau(Vec::new());
 /// assert!(e.est_vide() && e.trace().is_empty());
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Effets {
     effets: Vec<EffetEquipement>,
     trace: Vec<LigneTrace>,
+}
+
+impl std::fmt::Debug for EffetEquipement {
+    /// Équipement, chemin, opération ; la valeur est seulement signalée (`BRIEF-SIG-4`, `BRIEF-SEC-5`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EffetEquipement")
+            .field("equipement", &self.equipement)
+            .field("chemin", &self.chemin.to_string())
+            .field("operation", &self.operation)
+            .field("valeur", &self.valeur.as_ref().map(|_| "<valeur>"))
+            .field("insertion", &self.insertion.is_some())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Effets {
+    /// Tailles seulement (jamais de valeur de config).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Effets")
+            .field("effets", &self.effets.len())
+            .field("trace", &self.trace.len())
+            .finish()
+    }
 }
 
 impl Effets {
@@ -340,8 +363,9 @@ impl Template {
     /// Applique le template à une instance : les effets par équipement, dans l'ordre du parcours du
     /// document (puis des itérations). **Pure** : mêmes entrées, mêmes `Effets` dans le même ordre
     /// (invariant `T1`). Contrôle d'abord, avant tout effet, les espaces de noms
-    /// (`EspaceDeNomsInconnu`), le `cbtype` (`InstructionNonSupportee`) et les blocs `if-ned-id*`
-    /// (`InstructionNonSupportee`).
+    /// (`EspaceDeNomsInconnu`), le `cbtype` (`InstructionNonSupportee`), les blocs `if-ned-id*`
+    /// (`InstructionNonSupportee`) et tout élément hors de `devices/device/config`
+    /// (`NoeudInconnu`, proposition §3.6).
     ///
     /// # Erreurs
     ///

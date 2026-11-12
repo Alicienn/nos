@@ -12,17 +12,16 @@ use nos_data::arbre::ArbreDonnees;
 use nos_data::chemin::CheminDonnees;
 use nos_data::diff::Difference;
 use nos_data::valeur::Valeur;
+use nos_store::moteur::NumeroCommit;
 use nos_txn::suivi::IdTransaction;
 
+use crate::cycle::PlanService;
 use crate::erreurs::ErreurService;
 use crate::template::OperationTemplate;
-use crate::template::evaluation::Effets;
+use crate::template::evaluation::{Effets, PositionInsertion};
 
 /// Config de chaque équipement concerné, par nom d'équipement (ordre alphabétique).
 pub type EtatEquipements = BTreeMap<String, ArbreDonnees>;
-
-/// Nom de l'annexe de transaction qui porte la mémoire de service (clé stable).
-pub const CLE_ANNEXE_MEMOIRE: &str = "service_memoire";
 
 /// Identifiant d'une instance de service : le texte canonique de son chemin, par exemple
 /// `/l3vpn:vpn[name='v1']`. `Ord` = ordre des octets du texte (c'est l'ordre d'évaluation de FASTMAP).
@@ -77,7 +76,8 @@ impl std::fmt::Display for IdInstance {
     }
 }
 
-/// Une modification d'une instance (`get-modifications`).
+/// Une modification d'une instance (`get-modifications`). `Debug` est manuel : équipement, chemin et
+/// opération, jamais les valeurs (`BRIEF-SEC-5`).
 ///
 /// `operation` est `Creation` (nœud créé par l'instance), `Fusion` (nœud ou valeur modifié, nœud
 /// préexistant), `Remplacement` ou `Suppression`. `valeur_origine` : valeur de la feuille avant toute
@@ -94,11 +94,12 @@ impl std::fmt::Display for IdInstance {
 ///     operation: OperationTemplate::Creation,
 ///     valeur: None,
 ///     valeur_origine: None,
+///     position: None,
 /// };
 /// assert_eq!(m.equipement, "r1");
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ModificationInstance {
     /// Équipement.
     pub equipement: String,
@@ -110,6 +111,22 @@ pub struct ModificationInstance {
     pub valeur: Option<Valeur>,
     /// Valeur d'origine.
     pub valeur_origine: Option<Valeur>,
+    /// Liste `ordered-by user` : position demandée par l'instance (vue directe) ou position
+    /// d'origine à restituer (vue inverse) ; `None` ailleurs.
+    pub position: Option<PositionInsertion>,
+}
+
+impl std::fmt::Debug for ModificationInstance {
+    /// Équipement, chemin, opération ; valeurs seulement signalées.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModificationInstance")
+            .field("equipement", &self.equipement)
+            .field("chemin", &self.chemin.to_string())
+            .field("operation", &self.operation)
+            .field("valeur", &self.valeur.is_some())
+            .field("valeur_origine", &self.valeur_origine.is_some())
+            .finish()
+    }
 }
 
 /// Différence nette produite par `enregistrer` ou `inverse`, par équipement.
@@ -148,9 +165,18 @@ impl ModificationsNettes {
 /// let m = MemoireService::nouvelle();
 /// let _copie = m.clone();
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MemoireService {
     _instances: BTreeSet<IdInstance>,
+}
+
+impl std::fmt::Debug for MemoireService {
+    /// Nombre d'instances seulement.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoireService")
+            .field("instances", &self._instances.len())
+            .finish()
+    }
 }
 
 impl MemoireService {
@@ -163,7 +189,7 @@ impl MemoireService {
 
     /// Applique les effets de `instance` à `configs`, note ce qui est nécessaire pour les défaire, et
     /// rend la différence nette. Erreurs dans l'ordre : `InstanceDejaExistante`, `SchemaEquipementAbsent`
-    /// (équipement de l'effet absent de `configs`), `Donnees` (chemin ou valeur refusés). En cas
+    /// (équipement de l'effet absent de `configs` : `enregistrer` est **strict** ; c'est `CycleServices::calculer` qui ajoute une config vide pour un équipement que `FournisseurSchemas` connaît), `Donnees` (chemin ou valeur refusés). En cas
     /// d'erreur `self` et `configs` sont **inchangés**.
     ///
     /// ```no_run
@@ -310,6 +336,42 @@ impl MemoireService {
     }
 }
 
+impl MemoireService {
+    /// Octets de l'annexe **d'une** instance : en-tête `NOSI` + version `u16` gros-boutiste (1), puis
+    /// une charge libre qui contient le journal de l'instance et, pour chacun de ses nœuds, ce qu'il faut
+    /// pour reconstruire le nœud (`preexistant`, valeur et position d'origine, sous-arbre supprimé).
+    /// Chaque annexe est **autonome** : aucune annexe d'une autre instance n'est lue ni réécrite quand
+    /// une instance change. Déterministe. Erreurs : `InstanceInconnue`, `LimiteDepassee { TailleMemoire }`
+    /// (plus de 16 Mio).
+    ///
+    /// ```no_run
+    /// # fn exemple(m: &nos_services::memoire::MemoireService, i: &nos_services::memoire::IdInstance) -> Result<(), nos_services::erreurs::ErreurService> {
+    /// let octets = m.octets_instance(i)?;
+    /// assert_eq!(&octets[..4], b"NOSI");
+    /// # Ok(()) }
+    /// ```
+    pub fn octets_instance(&self, _instance: &IdInstance) -> Result<Vec<u8>, ErreurService> {
+        unimplemented!("WP315")
+    }
+
+    /// Reconstruit la mémoire à partir des annexes de **toutes** les instances (au démarrage). Les
+    /// compteurs et pointeurs arrière sont recalculés : pointeurs d'un nœud = instances dont l'annexe le
+    /// cite ; `preexistant` et valeur d'origine = ceux que les annexes donnent (identiques par
+    /// construction). Erreur : `MemoireCorrompue` (en-tête, version, troncature, annexes
+    /// contradictoires, clé qui n'est pas l'instance de l'annexe). Jamais de panique.
+    ///
+    /// ```no_run
+    /// # fn exemple(annexes: &[(nos_services::memoire::IdInstance, Vec<u8>)]) -> Result<(), nos_services::erreurs::ErreurService> {
+    /// let _m = nos_services::memoire::MemoireService::depuis_annexes(annexes)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn depuis_annexes(
+        _annexes: &[(IdInstance, Vec<u8>)],
+    ) -> Result<MemoireService, ErreurService> {
+        unimplemented!("WP315")
+    }
+}
+
 impl Default for MemoireService {
     /// Mémoire vide.
     fn default() -> MemoireService {
@@ -317,24 +379,119 @@ impl Default for MemoireService {
     }
 }
 
-/// Ce que `CycleServices::appliquer` fait écrire dans le commit final du magasin (annexe de
-/// transaction, WP325) : une clé et des octets opaques.
+/// Préfixe de la clé de l'annexe de **mémoire** d'une instance : la clé est ce préfixe suivi du texte
+/// de l'`IdInstance`. La validité de la clé est contrôlée par le magasin (`valider_cle_annexe`, WP325).
+pub const PREFIXE_ANNEXE_MEMOIRE: &str = "service_memoire/";
+
+/// Préfixe de la clé de l'annexe de **données de service** d'une instance (le XML de ses données).
+pub const PREFIXE_ANNEXE_DONNEES: &str = "service_donnees/";
+
+/// Une annexe de transaction : une clé et des octets opaques (WP325).
 ///
 /// ```
-/// use nos_services::memoire::{AnnexeMemoire, CLE_ANNEXE_MEMOIRE};
+/// use nos_services::memoire::AnnexeMemoire;
 ///
-/// let a = AnnexeMemoire { cle: CLE_ANNEXE_MEMOIRE.to_owned(), octets: vec![1, 2] };
+/// let a = AnnexeMemoire { cle: "service_memoire/x".to_owned(), octets: vec![1, 2] };
 /// assert_eq!(a.octets.len(), 2);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AnnexeMemoire {
-    /// Clé de l'annexe (`CLE_ANNEXE_MEMOIRE` pour la production).
+    /// Clé de l'annexe.
     pub cle: String,
-    /// Octets (`MemoireService::vers_octets`).
+    /// Octets.
     pub octets: Vec<u8>,
 }
 
-/// Où vit la mémoire de service. Réalisé par `nos-server` (WP323) au-dessus du magasin.
+impl std::fmt::Debug for AnnexeMemoire {
+    /// Clé et taille.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "AnnexeMemoire({}, {} octets)",
+            self.cle,
+            self.octets.len()
+        )
+    }
+}
+
+/// Ce que `CycleServices::appliquer` fait écrire dans le commit final : pour **chaque instance touchée
+/// par l'opération** (et elles seules), deux annexes (mémoire, données de service) ; pour chaque
+/// instance supprimée, deux retraits. Le coût d'une opération ne dépend donc ni du nombre d'instances
+/// ni du nombre d'équipements.
+///
+/// ```
+/// use nos_services::memoire::AnnexesService;
+///
+/// assert!(AnnexesService::default().est_vide());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AnnexesService {
+    /// Annexes à écrire, triées par clé.
+    pub ecritures: Vec<AnnexeMemoire>,
+    /// Clés à retirer, triées.
+    pub retraits: Vec<String>,
+}
+
+impl AnnexesService {
+    /// `true` si rien à écrire ni à retirer. Fonction écrite.
+    pub fn est_vide(&self) -> bool {
+        self.ecritures.is_empty() && self.retraits.is_empty()
+    }
+}
+
+/// Annexes d'un plan : pour chaque instance `Creer` ou `Modifier` de `plan.operations()` l'annexe de
+/// mémoire (`PREFIXE_ANNEXE_MEMOIRE` + instance, `octets_instance`) et l'annexe de données
+/// (`PREFIXE_ANNEXE_DONNEES` + instance, le XML de `plan.donnees_instances()`) ; pour chaque
+/// `Supprimer`, les deux retraits. Les deux annexes d'une instance sont écrites dans le **même**
+/// commit atomique. Erreurs : `LimiteDepassee { TailleMemoire }`, `InstanceInconnue`.
+///
+/// ```no_run
+/// # fn exemple(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::erreurs::ErreurService> {
+/// let annexes = nos_services::memoire::annexes_du_plan(plan)?;
+/// println!("{}", annexes.ecritures.len());
+/// # Ok(()) }
+/// ```
+pub fn annexes_du_plan(_plan: &PlanService) -> Result<AnnexesService, ErreurService> {
+    unimplemented!("WP316")
+}
+
+/// Versions vues par `calculer` : numéro du commit du magasin qui a écrit la copie de chaque équipement
+/// lu, et celui de chaque annexe de mémoire lue (`None` : annexe absente). `appliquer` les fait vérifier
+/// sous les verrous (décision B2).
+///
+/// ```
+/// use nos_services::memoire::FraicheurService;
+///
+/// assert!(FraicheurService::default().copies.is_empty());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FraicheurService {
+    /// Équipement -> numéro du commit de sa copie gardée.
+    pub copies: BTreeMap<String, NumeroCommit>,
+    /// Clé d'annexe de mémoire -> numéro du commit qui l'a écrite (`None` : absente).
+    pub annexes: BTreeMap<String, Option<NumeroCommit>>,
+}
+
+/// Ce que `StockageMemoire::charger` rend au démarrage.
+///
+/// ```
+/// use nos_services::memoire::ChargementService;
+///
+/// let c = ChargementService::default();
+/// assert!(c.donnees.is_empty());
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct ChargementService {
+    /// Mémoire reconstruite par `MemoireService::depuis_annexes`.
+    pub memoire: MemoireService,
+    /// XML des données de chaque instance (annexes de données), pour reconstruire la vue de données
+    /// `donnees` après un redémarrage (règle du §5.3).
+    pub donnees: BTreeMap<IdInstance, String>,
+    /// Versions des annexes lues.
+    pub fraicheur: FraicheurService,
+}
+
+/// Où vivent la mémoire et les données de service. Réalisé par `nos-server` (WP323) au-dessus du magasin.
 ///
 /// Les futures sont `Send` (même règle que `Moteur`).
 ///
@@ -342,21 +499,21 @@ pub struct AnnexeMemoire {
 /// use nos_services::memoire::StockageMemoire;
 ///
 /// # async fn exemple<S: StockageMemoire>(s: &S) -> Result<(), nos_services::erreurs::ErreurService> {
-/// let memoire = s.charger().await?;
-/// println!("{}", memoire.instances().len());
+/// let chargement = s.charger().await?;
+/// println!("{}", chargement.memoire.instances().len());
 /// # Ok(()) }
 /// ```
 pub trait StockageMemoire: Send + Sync {
-    /// Charge la mémoire au démarrage (vide si le magasin n'a pas d'annexe). Erreurs : `StockageMemoire`,
-    /// `MemoireCorrompue`.
-    fn charger(&self) -> impl Future<Output = Result<MemoireService, ErreurService>> + Send;
+    /// Charge au démarrage toutes les annexes (`service_memoire/*`, `service_donnees/*`) ; vide si
+    /// aucune. Erreurs : `StockageMemoire`, `MemoireCorrompue`.
+    fn charger(&self) -> impl Future<Output = Result<ChargementService, ErreurService>> + Send;
 
-    /// Prépare l'annexe de la transaction `transaction` à partir de la mémoire voulue. **N'écrit rien
-    /// de durable** : l'écriture est celle du commit final de la transaction. Un refus
+    /// Prépare les annexes de la transaction `transaction` pour `plan` (en pratique `annexes_du_plan`).
+    /// **N'écrit rien de durable** : l'écriture est celle du commit final de la transaction. Un refus
     /// (`StockageMemoire`) est rendu **avant** toute connexion, donc rien n'est touché.
     fn enregistrer(
         &self,
-        memoire: &MemoireService,
+        plan: &PlanService,
         transaction: &IdTransaction,
-    ) -> impl Future<Output = Result<AnnexeMemoire, ErreurService>> + Send;
+    ) -> impl Future<Output = Result<AnnexesService, ErreurService>> + Send;
 }

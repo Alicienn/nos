@@ -295,6 +295,7 @@ pub fn code_sortie_equipement(erreur: &ErreurEquipement) -> CodeSortie {
 /// | `StockageMemoire`, `MemoireCorrompue` | 6 |
 /// | `Template`, `Donnees`, `RappelEchoue`, `LimiteDepassee` | 7 |
 /// | `SchemaEquipementAbsent` | 8 |
+/// | `ConflitService` | 5 (recalculer le plan) |
 /// | `Transaction(e)` | [`code_sortie_transaction`] |
 ///
 /// ```
@@ -322,6 +323,7 @@ pub fn code_sortie_service(erreur: &ErreurService) -> CodeSortie {
         | ErreurService::RappelEchoue { .. }
         | ErreurService::LimiteDepassee { .. } => CodeSortie::ValidationRefusee,
         ErreurService::SchemaEquipementAbsent { .. } => CodeSortie::Modeles,
+        ErreurService::ConflitService { .. } => CodeSortie::PlanPerime,
         ErreurService::Transaction(e) => code_sortie_transaction(e),
     }
 }

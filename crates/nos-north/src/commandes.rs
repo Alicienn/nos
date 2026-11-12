@@ -4436,7 +4436,7 @@ pub struct ListeServices {
 /// let p = ProjetService { texte: "aucun changement\n".to_owned(), empreinte: None, vide: true, memoire_modifiee: false };
 /// assert!(p.vide);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProjetService {
     /// Texte de la prévisualisation.
     pub texte: String,
@@ -4446,6 +4446,18 @@ pub struct ProjetService {
     pub vide: bool,
     /// La mémoire changerait.
     pub memoire_modifiee: bool,
+}
+
+impl std::fmt::Debug for ProjetService {
+    /// Tailles et drapeaux seulement (le texte peut contenir de la config).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjetService")
+            .field("texte", &self.texte.len())
+            .field("empreinte", &self.empreinte.is_some())
+            .field("vide", &self.vide)
+            .field("memoire_modifiee", &self.memoire_modifiee)
+            .finish()
+    }
 }
 
 /// Résultat d'une application de service.
@@ -4631,8 +4643,9 @@ pub trait MoteurServices: Moteur {
     ) -> impl Future<Output = Result<String, ErreurNord>> + Send;
 }
 
-/// `true` si, après les options globales de J2, la première commande est `service`. Sert au
-/// branchement de `nos-server` (`service` → [`executer_services`], le reste → `executer_j2`).
+/// `true` si, après les options globales de J2, la première commande est `service`, **ou** `aide`,
+/// `--help`, `-h` (l'aide de J3 est un sur-ensemble de celle de J2 : `aide_services`). Sert au
+/// branchement de `nos-server` (vrai → [`executer_services`], le reste → `executer_j2`).
 /// Fonction écrite.
 ///
 /// ```
@@ -4640,10 +4653,15 @@ pub trait MoteurServices: Moteur {
 ///
 /// let args: Vec<String> = ["service", "lister"].map(String::from).to_vec();
 /// assert!(est_commande_service(&args));
+/// let aide: Vec<String> = ["aide"].map(String::from).to_vec();
+/// assert!(est_commande_service(&aide));
 /// ```
 pub fn est_commande_service(args: &[String]) -> bool {
     match separer_globales_j2(args) {
-        Ok((_, reste)) => reste.first().map(String::as_str) == Some("service"),
+        Ok((_, reste)) => matches!(
+            reste.first().map(String::as_str),
+            Some("service" | "aide" | "--help" | "-h")
+        ),
         Err(_) => false,
     }
 }
