@@ -13,6 +13,7 @@ use nos_connect::netconf_client::{Connecteur, ConnecteurNetconf, SessionEquipeme
 use nos_connect::profil::{ProfilEquipement, RegistreProfils, SourceModeles};
 use nos_connect::schemas::CacheSchemas;
 use nos_data::arbre::ArbreDonnees;
+use nos_data::xpath::{ContexteXPath, Expression, Prefixes};
 use nos_devices::ecarts::RapportEcarts;
 use nos_devices::erreurs::ErreurEquipement;
 use nos_devices::identifiants::CleMaitresse;
@@ -23,8 +24,18 @@ use nos_north::commandes::{
     MoteurTransactions, NatureChangement,
 };
 use nos_north::erreurs::ErreurNord;
+use nos_services::cycle::{CycleServices, EntreeCycle, OperationService};
+use nos_services::memoire::EtatEquipements;
+use nos_services::memoire::{IdInstance, MemoireService, PREFIXE_ANNEXE_MEMOIRE};
+use nos_services::previsualisation::{
+    OptionsPrevisualisation, previsualiser, rendre_modifications,
+};
 use nos_services::servicepoint::RegistreServicePoint;
+use nos_services::servicepoint::{Implementation, RappelService};
 use nos_services::template::Template;
+use nos_services::template::evaluation::{
+    ContexteTemplate, Effets, FournisseurSchemas as FournisseurSchemasService,
+};
 use nos_store::format::FournisseurSchemas;
 use nos_store::historique::FiltreTemps;
 use nos_store::historique::{DetailCommit, FiltreJournal, ResumeCommit};
@@ -65,6 +76,39 @@ pub struct Serveur {
     retour_prepare: Mutex<Option<PreparationRetour>>,
     registre_services: Arc<RegistreServicePoint>,
     paquets: Vec<EtatPaquet>,
+    schemas_services: Arc<SchemaServices>,
+    memoire_services: Mutex<MemoireService>,
+}
+
+#[derive(Default)]
+struct SchemaServices {
+    par_nom: Mutex<HashMap<String, Arc<ContexteYang>>>,
+    profils: Mutex<HashMap<String, String>>,
+}
+
+impl FournisseurSchemasService for SchemaServices {
+    fn schema(&self, equipement: &str) -> Option<Arc<ContexteYang>> {
+        self.par_nom
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(equipement)
+            .cloned()
+    }
+    fn profil(&self, equipement: &str) -> Option<String> {
+        self.profils
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(equipement)
+            .cloned()
+    }
+    fn equipements(&self) -> Vec<String> {
+        self.par_nom
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
 }
 
 impl Serveur {
@@ -115,7 +159,19 @@ impl Serveur {
         let cache = CacheSchemas::nouveau(configuration.cache_schemas.clone())
             .context("initialisation du cache des modèles")?;
         let registre_services = Arc::new(RegistreServicePoint::nouveau());
-        let paquets = charger_services(configuration, &registre_services);
+        let schemas_services = Arc::new(SchemaServices::default());
+        if let Ok(equipements) = Inventaire::sur(&magasin).lister() {
+            let mut profils_services = schemas_services
+                .profils
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for equipement in equipements {
+                profils_services.insert(equipement.id.to_string(), equipement.profil);
+            }
+        }
+        let paquets = charger_services(configuration, &registre_services, &schemas_services);
+        let memoire_services =
+            charger_memoire_magasin(&magasin).context("chargement de la mémoire de service")?;
         Ok(Self {
             donnees: configuration.donnees.clone(),
             magasin,
@@ -135,6 +191,8 @@ impl Serveur {
             retour_prepare: Mutex::new(None),
             registre_services,
             paquets,
+            schemas_services,
+            memoire_services: Mutex::new(memoire_services),
         })
     }
 
@@ -173,6 +231,18 @@ impl Serveur {
                 .insert(id.clone(), (capacites.clone(), Arc::clone(&ctx)));
             ctx
         };
+        self.schemas_services
+            .par_nom
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_string(), Arc::clone(&canonique));
+        if let Ok(Some(equipement)) = Inventaire::sur(&self.magasin).obtenir(id) {
+            self.schemas_services
+                .profils
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.to_string(), equipement.profil);
+        }
 
         let dossier = self.dossier_bibliotheques();
         match std::fs::create_dir_all(&dossier) {
@@ -623,9 +693,400 @@ impl Serveur {
         }
         None
     }
+
+    fn memoire_service(&self) -> Result<MemoireService, nos_services::erreurs::ErreurService> {
+        Ok(self
+            .memoire_services
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
+    }
+
+    fn schema_service(&self, point: &str) -> Option<Arc<ContexteYang>> {
+        let schemas = self
+            .schemas_services
+            .par_nom
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        schemas.values().find_map(|schema| {
+            fn chercher(noeud: nos_yang::schema::NoeudSchema<'_>, point: &str) -> bool {
+                if noeud.point_de_service().as_deref() == Some(point) {
+                    return true;
+                }
+                noeud
+                    .enfants_donnees()
+                    .into_iter()
+                    .any(|enfant| chercher(enfant, point))
+            }
+            schema
+                .racines()
+                .into_iter()
+                .any(|racine| chercher(racine, point))
+                .then(|| Arc::clone(schema))
+        })
+    }
+
+    fn charger_donnees_service(
+        &self,
+        xml: &str,
+        schema: &Arc<ContexteYang>,
+    ) -> Result<ArbreDonnees, nos_services::erreurs::ErreurService> {
+        let xml_nettoye = xml.trim_start();
+        let enveloppe = if xml_nettoye.starts_with("<data") || xml_nettoye.starts_with("<config") {
+            xml.to_owned()
+        } else {
+            format!("<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{xml}</data>")
+        };
+        nos_data::codec_xml::decoder_xml(
+            schema,
+            enveloppe.as_bytes(),
+            &nos_data::codec_xml::OptionsDecodage::default(),
+        )
+        .map_err(|e| nos_services::erreurs::ErreurService::Donnees(Box::new(e)))
+    }
+
+    async fn calculer_plan_service(
+        &self,
+        demande: &nos_north::commandes::DemandeService,
+    ) -> Result<
+        (
+            nos_services::cycle::PlanService,
+            Option<nos_txn::transaction::PlanTransaction>,
+            Arc<ContexteYang>,
+        ),
+        ErreurNord,
+    > {
+        let (point, donnees_xml, cle, genre) = match demande {
+            nos_north::commandes::DemandeService::Creer { point, donnees_xml } => {
+                (point.as_str(), Some(donnees_xml.as_str()), None, 0)
+            }
+            nos_north::commandes::DemandeService::Modifier {
+                point,
+                cle,
+                donnees_xml,
+            } => (
+                point.as_str(),
+                Some(donnees_xml.as_str()),
+                Some(cle.as_str()),
+                1,
+            ),
+            nos_north::commandes::DemandeService::Supprimer { point, cle } => {
+                (point.as_str(), None, Some(cle.as_str()), 2)
+            }
+            nos_north::commandes::DemandeService::Redeployer { point, cle } => {
+                (point.as_str(), None, Some(cle.as_str()), 3)
+            }
+        };
+        let schema = self
+            .schema_service(point)
+            .ok_or_else(|| ErreurNord::Usage {
+                message: format!("aucun schéma chargé pour le point de service {point}"),
+            })?;
+        let memoire = self
+            .memoire_service()
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let donnees = if let Some(xml) = donnees_xml {
+            self.charger_donnees_service(xml, &schema)
+                .map_err(|e| ErreurNord::Service(Box::new(e)))?
+        } else {
+            let suffixe = cle.unwrap_or_default();
+            let annexes = self
+                .magasin
+                .cles_annexes("service_donnees/")
+                .map_err(|e| ErreurNord::Stockage(Box::new(e)))?;
+            let mut trouve = None;
+            for annexe in annexes {
+                let Some(texte_id) = annexe.strip_prefix("service_donnees/") else {
+                    continue;
+                };
+                let Ok(chemin_id) = nos_data::chemin::CheminDonnees::analyser(texte_id) else {
+                    continue;
+                };
+                if cle_instance(&chemin_id).as_deref() != Some(suffixe) {
+                    continue;
+                }
+                let octets = self
+                    .magasin
+                    .lire_annexe(&annexe)
+                    .map_err(|e| ErreurNord::Stockage(Box::new(e)))?
+                    .ok_or_else(|| ErreurNord::Usage {
+                        message: "annexe de données de service absente".to_owned(),
+                    })?;
+                trouve = Some(String::from_utf8(octets).map_err(|e| ErreurNord::Usage {
+                    message: e.to_string(),
+                })?);
+                break;
+            }
+            let xml = trouve.ok_or_else(|| ErreurNord::Usage {
+                message: "instance de service inconnue".to_owned(),
+            })?;
+            self.charger_donnees_service(&xml, &schema)
+                .map_err(|e| ErreurNord::Service(Box::new(e)))?
+        };
+        let chemin = donnees
+            .racines()
+            .first()
+            .map(|v| v.chemin())
+            .ok_or_else(|| ErreurNord::Usage {
+                message: "le XML ne contient aucune instance de service".to_owned(),
+            })?;
+        let instance_xml = IdInstance::depuis_chemin(&chemin);
+        if let Some(cle) = cle
+            && cle_instance(&chemin).as_deref() != Some(cle)
+        {
+            return Err(ErreurNord::Usage {
+                message: "la clé XML ne correspond pas à la clé demandée".to_owned(),
+            });
+        }
+        let instance = if let Some(cle) = cle {
+            trouver_instance_par_cle(&memoire, cle).ok_or_else(|| {
+                ErreurNord::Service(Box::new(
+                    nos_services::erreurs::ErreurService::InstanceInconnue {
+                        instance: instance_xml.clone(),
+                    },
+                ))
+            })?
+        } else {
+            instance_xml
+        };
+        let operation = match genre {
+            0 => OperationService::Creer {
+                instance: instance.clone(),
+                point: point.to_owned(),
+            },
+            1 | 3 => OperationService::Modifier {
+                instance: instance.clone(),
+                point: point.to_owned(),
+            },
+            _ => OperationService::Supprimer {
+                instance: instance.clone(),
+            },
+        };
+        let mut configs = EtatEquipements::new();
+        for fiche in Inventaire::sur(&self.magasin)
+            .lister()
+            .map_err(|e| ErreurNord::Equipement(Box::new(e)))?
+        {
+            let equipement = fiche.id.to_string();
+            let Some(profil) = self.profils.obtenir(&fiche.profil) else {
+                continue;
+            };
+            let Ok(schema_equipement) = self.obtenir_ou_reconstruire_schema(&fiche, profil) else {
+                continue;
+            };
+            let config = self
+                .lire_config_interne(&fiche.id, None)?
+                .unwrap_or_else(|| ArbreDonnees::nouveau(schema_equipement));
+            configs.insert(equipement, config);
+        }
+        let cycle = CycleServices::nouveau(
+            Arc::clone(&self.registre_services),
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        let operations = [operation];
+        let entree = EntreeCycle {
+            donnees: &donnees,
+            configs: &configs,
+            memoire: &memoire,
+            operations: &operations,
+        };
+        let plan = cycle
+            .calculer(&entree)
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let transaction = if plan.est_vide() {
+            None
+        } else {
+            let cibles = plan
+                .cibles()
+                .iter()
+                .map(|(nom, cible)| {
+                    IdEquipement::nouveau(nom)
+                        .map(|id| (id, CibleModification::Voulue(cible.clone())))
+                        .map_err(|e| ErreurNord::Usage {
+                            message: e.to_string(),
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(self.planifier_transaction(cibles, None, None).await?)
+        };
+        Ok((plan, transaction, schema))
+    }
+
+    async fn appliquer_plan_service(
+        &self,
+        demande: &nos_north::commandes::DemandeService,
+        empreinte: Option<EmpreintePlan>,
+        message: &str,
+        auteur: &str,
+    ) -> Result<nos_north::commandes::RapportService, ErreurNord> {
+        let (plan_service, _, _) = self.calculer_plan_service(demande).await?;
+        if plan_service.est_vide() && !plan_service.memoire_modifiee() {
+            return Ok(nos_north::commandes::RapportService {
+                version: None,
+                equipements: Vec::new(),
+            });
+        }
+        let annexes = nos_services::memoire::annexes_du_plan(&plan_service)
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let mut transaction = Transaction::nouvelle();
+        for (nom, cible) in plan_service.cibles() {
+            let equipement = IdEquipement::nouveau(nom).map_err(|e| ErreurNord::Usage {
+                message: e.to_string(),
+            })?;
+            transaction
+                .modifier(equipement, CibleModification::Voulue(cible.clone()))
+                .map_err(|e| ErreurNord::Transaction(Box::new(e)))?;
+        }
+        for annexe in annexes.ecritures {
+            transaction.ecrire_annexe(&annexe.cle, annexe.octets);
+        }
+        for cle in annexes.retraits {
+            transaction.retirer_annexe(&cle);
+        }
+        let options = OptionsTransaction {
+            empreinte_attendue: empreinte,
+            ..OptionsTransaction::nouvelles(auteur, message)
+        };
+        let connecteur = ConnecteurNetconf::nouveau();
+        let horloge = HorlogeSysteme;
+        let mut contexte =
+            ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_reglages(self.reglages.clone());
+        let cle = CleMaitresse::depuis_environnement().ok();
+        if let Some(cle) = cle.as_ref() {
+            contexte = contexte.avec_cle_maitresse(cle);
+        }
+        let plan = transaction
+            .planifier(&contexte, &options)
+            .map_err(|e| ErreurNord::Transaction(Box::new(e)))?;
+        self.transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plan.id, transaction);
+        let rapport = self
+            .appliquer_transaction(&plan, empreinte, message, auteur)
+            .await?;
+        *self
+            .memoire_services
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = plan_service.memoire_apres().clone();
+        let version = match rapport.resultat {
+            nos_txn::transaction::ResultatTransaction::Appliquee { version } => Some(version),
+            nos_txn::transaction::ResultatTransaction::RienAFaire => None,
+            nos_txn::transaction::ResultatTransaction::EnAttente { .. } => None,
+        };
+        Ok(nos_north::commandes::RapportService {
+            version,
+            equipements: rapport.equipements,
+        })
+    }
+
+    fn verifier_synchro_service_interne(
+        &self,
+        point: &str,
+        cle: &str,
+    ) -> Result<nos_services::redeploiement::EtatSynchroService, ErreurNord> {
+        let _implementation = self
+            .registre_services
+            .obtenir(point)
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let memoire = self
+            .memoire_service()
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let instance = memoire
+            .instances()
+            .into_iter()
+            .find(|id| id.texte().contains(&format!("='{cle}'")))
+            .ok_or_else(|| ErreurNord::Usage {
+                message: "instance de service inconnue".to_owned(),
+            })?;
+        let chemin = instance
+            .chemin()
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let point_schema = chemin.etapes().first().and_then(|etape| {
+            let module = etape.module.as_deref()?;
+            let schemas = self
+                .schemas_services
+                .par_nom
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            schemas.values().find_map(|schema| {
+                schema
+                    .noeud(&format!("/{module}:{}", etape.nom))
+                    .ok()
+                    .and_then(|n| n.point_de_service())
+            })
+        });
+        if point_schema.as_deref() != Some(point) {
+            return Err(ErreurNord::Usage {
+                message: format!("le point de service de l'instance ne correspond pas à {point}"),
+            });
+        }
+        let schema = self
+            .schema_service(point)
+            .ok_or_else(|| ErreurNord::Usage {
+                message: format!("aucun schéma chargé pour le point de service {point}"),
+            })?;
+        let cle_donnees = format!("service_donnees/{}", instance.texte());
+        let xml = self
+            .magasin
+            .lire_annexe(&cle_donnees)
+            .map_err(|e| ErreurNord::Stockage(Box::new(e)))?
+            .ok_or_else(|| ErreurNord::Usage {
+                message: "données de l'instance absentes".to_owned(),
+            })?;
+        let xml = String::from_utf8(xml).map_err(|e| ErreurNord::Usage {
+            message: e.to_string(),
+        })?;
+        let donnees = self
+            .charger_donnees_service(&xml, &schema)
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let mut reelles = EtatEquipements::new();
+        for equipement in memoire
+            .equipements_instance(&instance)
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?
+        {
+            let id = IdEquipement::nouveau(&equipement).map_err(|e| ErreurNord::Usage {
+                message: e.to_string(),
+            })?;
+            if let Some(config) = self.lire_config_interne(&id, None)? {
+                reelles.insert(equipement, config);
+            }
+        }
+        let configs = reelles.clone();
+        let operations = [];
+        let entree = EntreeCycle {
+            donnees: &donnees,
+            configs: &configs,
+            memoire: &memoire,
+            operations: &operations,
+        };
+        let cycle = CycleServices::nouveau(
+            Arc::clone(&self.registre_services),
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        nos_services::redeploiement::verifier_synchro(&cycle, &entree, &reelles, &instance)
+            .map_err(|e| ErreurNord::Service(Box::new(e)))
+    }
 }
 
-#[derive(Debug, Deserialize)]
+fn charger_memoire_magasin(magasin: &Magasin) -> Result<MemoireService> {
+    let cles = magasin.cles_annexes(PREFIXE_ANNEXE_MEMOIRE)?;
+    let mut annexes = Vec::with_capacity(cles.len());
+    for cle in cles {
+        let Some(texte) = cle.strip_prefix(PREFIXE_ANNEXE_MEMOIRE) else {
+            continue;
+        };
+        let chemin = nos_data::chemin::CheminDonnees::analyser(texte)
+            .with_context(|| format!("identifiant d'annexe invalide {cle}"))?;
+        let id = IdInstance::depuis_chemin(&chemin);
+        let octets = magasin.lire_annexe(&cle)?.unwrap_or_default();
+        annexes.push((id, octets));
+    }
+    MemoireService::depuis_annexes(&annexes).map_err(anyhow::Error::msg)
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Substitut {
     version: u32,
@@ -633,7 +1094,7 @@ struct Substitut {
     regles: Vec<RegleSubstitut>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RegleSubstitut {
     profil: String,
@@ -646,13 +1107,15 @@ struct RegleSubstitut {
 fn charger_services(
     configuration: &Configuration,
     registre: &Arc<RegistreServicePoint>,
+    schemas: &Arc<SchemaServices>,
 ) -> Vec<EtatPaquet> {
     let mut etats = Vec::new();
+    let mut substitut_traite = false;
     if let Some(dossier) = configuration.paquets.as_deref() {
         match charger_dossier_tolerant(dossier) {
             Ok(resultat) => {
                 let source_ncs = SourceModelesNcs::depuis_environnement();
-                let mut modeles_valides = HashMap::new();
+                let mut templates_valides = HashMap::<String, Arc<Template>>::new();
                 for paquet in resultat.paquets {
                     let nom = paquet.nom().to_owned();
                     let mut constructeur = ConstructeurContexte::nouveau();
@@ -692,7 +1155,11 @@ fn charger_services(
                     if echec.is_none() && !paquet.modeles_yang().is_empty() {
                         match constructeur.compiler() {
                             Ok(schema) => {
-                                modeles_valides.insert(nom.clone(), Arc::new(schema));
+                                schemas
+                                    .par_nom
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .insert(nom.clone(), Arc::new(schema));
                             }
                             Err(erreur) => echec = Some(erreur.to_string()),
                         }
@@ -728,7 +1195,13 @@ fn charger_services(
                         continue;
                     }
                     for template in templates {
-                        if let Err(erreur) = registre.enregistrer_template(template) {
+                        let template = Arc::new(template);
+                        let template_nom = template.nom().to_owned();
+                        templates_valides.insert(template_nom, Arc::clone(&template));
+                        if template.servicepoint().is_none() {
+                            continue;
+                        }
+                        if let Err(erreur) = registre.enregistrer_template((*template).clone()) {
                             let raison = erreur.to_string();
                             eprintln!("avertissement : paquet {nom} : {raison}");
                             tracing::warn!(paquet = %nom, erreur = %raison, "échec d'enregistrement d'un template");
@@ -744,7 +1217,58 @@ fn charger_services(
                         erreur: Some(raison),
                     });
                 }
-                let _ = modeles_valides;
+                if let Some(fichier) = configuration.substitut.as_deref() {
+                    substitut_traite = true;
+                    match valider_substitut(fichier) {
+                        Ok(substitut) => {
+                            let references = substitut
+                                .regles
+                                .iter()
+                                .map(|r| {
+                                    (
+                                        r.template.clone(),
+                                        templates_valides.get(&r.template).cloned(),
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            if let Some((nom, _)) =
+                                references.iter().find(|(_, template)| template.is_none())
+                            {
+                                let raison = format!("template {nom} introuvable");
+                                eprintln!(
+                                    "avertissement : substitut {} : {raison}",
+                                    fichier.display()
+                                );
+                                tracing::warn!(erreur = %raison, "rappel de substitut non enregistré");
+                            } else {
+                                let templates = references
+                                    .into_iter()
+                                    .filter_map(|(nom, template)| template.map(|t| (nom, t)))
+                                    .collect();
+                                let rappel = Arc::new(RappelDepuisSubstitut {
+                                    substitut: substitut.clone(),
+                                    templates,
+                                    schemas: Arc::clone(schemas),
+                                });
+                                if let Err(erreur) = registre.enregistrer(
+                                    &substitut.point_de_service,
+                                    Implementation::Rappel(rappel),
+                                ) {
+                                    let raison = erreur.to_string();
+                                    eprintln!(
+                                        "avertissement : substitut {} : {raison}",
+                                        fichier.display()
+                                    );
+                                    tracing::warn!(erreur = %raison, "rappel de substitut non enregistré");
+                                }
+                            }
+                        }
+                        Err(raison) => {
+                            eprintln!("avertissement : substitut {raison}");
+                            tracing::warn!(erreur = %raison, "substitut de service ignoré");
+                        }
+                    }
+                }
             }
             Err(erreur) => {
                 let raison = erreur.to_string();
@@ -753,13 +1277,147 @@ fn charger_services(
             }
         }
     }
-    if let Some(fichier) = configuration.substitut.as_deref()
-        && let Err(raison) = valider_substitut(fichier)
-    {
-        eprintln!("avertissement : substitut {raison}");
-        tracing::warn!(erreur = %raison, "substitut de service ignoré");
+    if !substitut_traite && let Some(fichier) = configuration.substitut.as_deref() {
+        match valider_substitut(fichier) {
+            Err(raison) => {
+                eprintln!("avertissement : substitut {raison}");
+                tracing::warn!(erreur = %raison, "substitut de service ignoré");
+            }
+            Ok(substitut) => {
+                let raison = format!(
+                    "template {} introuvable car aucun paquet n'a été chargé",
+                    substitut.regles[0].template
+                );
+                eprintln!("avertissement : substitut {} : {raison}", fichier.display());
+                tracing::warn!(erreur = %raison, "rappel de substitut non enregistré");
+            }
+        }
     }
     etats
+}
+
+struct RappelDepuisSubstitut {
+    substitut: Substitut,
+    templates: HashMap<String, Arc<Template>>,
+    schemas: Arc<SchemaServices>,
+}
+
+impl RappelService for RappelDepuisSubstitut {
+    fn creer(
+        &self,
+        contexte: &ContexteTemplate<'_>,
+    ) -> Result<Effets, nos_services::erreurs::ErreurService> {
+        let prefixes = Prefixes::nouveau();
+        let chemin = contexte.instance().clone();
+        let arbre = contexte.donnees();
+        let xpath = ContexteXPath::nouveau(arbre, &chemin);
+        let mut effets = Vec::new();
+        let fournisseur: Arc<dyn FournisseurSchemasService> = self.schemas.clone();
+        let mut equipements_vus = std::collections::BTreeSet::new();
+        let mut equipements_correspondants = std::collections::BTreeSet::new();
+        for regle in &self.substitut.regles {
+            let expression = Expression::analyser(&regle.equipements, &prefixes).map_err(|e| {
+                nos_services::erreurs::ErreurService::RappelEchoue {
+                    point: self.substitut.point_de_service.clone(),
+                    raison: e.to_string(),
+                }
+            })?;
+            let candidats = expression.evaluer_noeuds(&xpath).map_err(|e| {
+                nos_services::erreurs::ErreurService::RappelEchoue {
+                    point: self.substitut.point_de_service.clone(),
+                    raison: e.to_string(),
+                }
+            })?;
+            for candidat in candidats {
+                let vue = arbre.obtenir(&candidat);
+                let equipement = vue
+                    .and_then(|v| v.valeur())
+                    .map(|v| v.canonique())
+                    .unwrap_or_else(|| {
+                        candidat
+                            .derniere_etape()
+                            .map(|e| e.nom.clone())
+                            .unwrap_or_default()
+                    });
+                equipements_vus.insert(equipement.clone());
+                if self.schemas.profil(&equipement).as_deref() == Some(regle.profil.as_str()) {
+                    equipements_correspondants.insert(equipement.clone());
+                } else {
+                    continue;
+                }
+                let mut contexte_template =
+                    ContexteTemplate::nouveau(arbre, chemin.clone(), Arc::clone(&fournisseur))
+                        .avec_variable("DEVICE", &equipement);
+                for (nom, valeur) in &regle.variables {
+                    let expr = Expression::analyser(valeur, &prefixes).map_err(|e| {
+                        nos_services::erreurs::ErreurService::RappelEchoue {
+                            point: self.substitut.point_de_service.clone(),
+                            raison: e.to_string(),
+                        }
+                    })?;
+                    let valeur = expr
+                        .evaluer(&xpath)
+                        .and_then(|v| v.en_chaine(&xpath))
+                        .map_err(|e| nos_services::erreurs::ErreurService::RappelEchoue {
+                            point: self.substitut.point_de_service.clone(),
+                            raison: e.to_string(),
+                        })?;
+                    contexte_template = contexte_template.avec_variable(nom, &valeur);
+                }
+                let template = self.templates.get(&regle.template).ok_or_else(|| {
+                    nos_services::erreurs::ErreurService::RappelEchoue {
+                        point: self.substitut.point_de_service.clone(),
+                        raison: format!("template {} introuvable", regle.template),
+                    }
+                })?;
+                let sortie = template.appliquer(&contexte_template).map_err(|e| {
+                    nos_services::erreurs::ErreurService::RappelEchoue {
+                        point: self.substitut.point_de_service.clone(),
+                        raison: e.to_string(),
+                    }
+                })?;
+                effets.extend_from_slice(sortie.effets());
+            }
+        }
+        if let Some(equipement) = equipements_vus
+            .difference(&equipements_correspondants)
+            .next()
+        {
+            return Err(nos_services::erreurs::ErreurService::RappelEchoue {
+                point: self.substitut.point_de_service.clone(),
+                raison: format!("l'équipement {equipement} ne correspond à aucun profil de règle"),
+            });
+        }
+        if effets.is_empty() {
+            return Err(nos_services::erreurs::ErreurService::RappelEchoue {
+                point: self.substitut.point_de_service.clone(),
+                raison: format!(
+                    "aucun équipement de profil correspondant ({})",
+                    self.substitut
+                        .regles
+                        .iter()
+                        .map(|r| r.profil.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            });
+        }
+        Ok(Effets::nouveau(effets))
+    }
+    fn dependances(&self) -> Vec<String> {
+        self.substitut
+            .regles
+            .iter()
+            .flat_map(|r| {
+                let mut dependances = vec![r.equipements.clone()];
+                dependances.extend(r.variables.values().cloned());
+                if let Some(template) = self.templates.get(&r.template) {
+                    dependances.extend(template.dependances());
+                }
+                dependances.into_iter()
+            })
+            .collect()
+    }
 }
 
 fn signaler_paquet(nom: &str, raison: &str) {
@@ -804,68 +1462,187 @@ impl MoteurServices for Serveur {
     fn lister_services(
         &self,
     ) -> impl std::future::Future<Output = Result<ListeServices, ErreurNord>> + Send {
-        let points = self
-            .registre_services
-            .points()
-            .into_iter()
-            .map(|point| nos_north::commandes::PointServiceListe {
-                point,
-                instances: Vec::new(),
+        let resultat = (|| {
+            let mut points: Vec<_> = self
+                .registre_services
+                .points()
+                .into_iter()
+                .map(|point| nos_north::commandes::PointServiceListe {
+                    point,
+                    instances: Vec::new(),
+                })
+                .collect();
+            let cles = self
+                .magasin
+                .cles_annexes("service_donnees/")
+                .map_err(|e| ErreurNord::Stockage(Box::new(e)))?;
+            for cle in cles {
+                if let Some(instance) = cle.strip_prefix("service_donnees/") {
+                    let chemin =
+                        nos_data::chemin::CheminDonnees::analyser(instance).map_err(|e| {
+                            ErreurNord::Usage {
+                                message: e.to_string(),
+                            }
+                        })?;
+                    let valeur_cle = cle_instance(&chemin).unwrap_or_else(|| instance.to_owned());
+                    let servicepoint = chemin.etapes().first().and_then(|etape| {
+                        let module = etape.module.as_deref()?;
+                        let nom = etape.nom.as_str();
+                        let schemas = self
+                            .schemas_services
+                            .par_nom
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        schemas.values().find_map(|schema| {
+                            schema
+                                .noeud(&format!("/{module}:{nom}"))
+                                .ok()
+                                .and_then(|noeud| noeud.point_de_service())
+                        })
+                    });
+                    if let Some(point) = servicepoint
+                        && let Some(entree) = points.iter_mut().find(|p| p.point == point)
+                    {
+                        entree.instances.push(valeur_cle.clone());
+                    }
+                }
+            }
+            for point in &mut points {
+                point.instances.sort();
+                point.instances.dedup();
+            }
+            Ok(ListeServices {
+                points,
+                paquets: self.paquets.clone(),
             })
-            .collect();
-        std::future::ready(Ok(ListeServices {
-            points,
-            paquets: self.paquets.clone(),
-        }))
+        })();
+        std::future::ready(resultat)
     }
 
-    fn calculer_service(
+    async fn calculer_service(
         &self,
-        _demande: &nos_north::commandes::DemandeService,
-        _format: nos_services::previsualisation::FormatPrevisualisation,
-        _meta_donnees: bool,
-    ) -> impl std::future::Future<Output = Result<nos_north::commandes::ProjetService, ErreurNord>> + Send
-    {
-        std::future::ready(Err(ErreurNord::Usage {
-            message: "les instances de service ne sont pas encore raccordées au magasin".to_owned(),
-        }))
+        demande: &nos_north::commandes::DemandeService,
+        format: nos_services::previsualisation::FormatPrevisualisation,
+        meta_donnees: bool,
+    ) -> Result<nos_north::commandes::ProjetService, ErreurNord> {
+        let (plan, transaction, _schema) = self.calculer_plan_service(demande).await?;
+        let texte = previsualiser(
+            &plan,
+            transaction.as_ref(),
+            format,
+            &OptionsPrevisualisation {
+                avec_meta_donnees: meta_donnees,
+            },
+        )
+        .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        Ok(nos_north::commandes::ProjetService {
+            texte,
+            empreinte: transaction.map(|t| t.empreinte),
+            vide: plan.est_vide(),
+            memoire_modifiee: plan.memoire_modifiee(),
+        })
     }
 
     fn appliquer_service(
         &self,
-        _demande: &nos_north::commandes::DemandeService,
-        _empreinte: Option<EmpreintePlan>,
-        _message: &str,
-        _auteur: &str,
+        demande: &nos_north::commandes::DemandeService,
+        empreinte: Option<EmpreintePlan>,
+        message: &str,
+        auteur: &str,
     ) -> impl std::future::Future<Output = Result<nos_north::commandes::RapportService, ErreurNord>> + Send
     {
-        std::future::ready(Err(ErreurNord::Usage {
-            message: "les instances de service ne sont pas encore raccordées au magasin".to_owned(),
-        }))
+        self.appliquer_plan_service(demande, empreinte, message, auteur)
     }
 
     fn verifier_synchro_service(
         &self,
-        _point: &str,
-        _cle: &str,
+        point: &str,
+        cle: &str,
     ) -> impl std::future::Future<
         Output = Result<nos_services::redeploiement::EtatSynchroService, ErreurNord>,
     > + Send {
-        std::future::ready(Err(ErreurNord::Usage {
-            message: "les instances de service ne sont pas encore raccordées au magasin".to_owned(),
-        }))
+        std::future::ready(self.verifier_synchro_service_interne(point, cle))
     }
 
     fn modifications_service(
         &self,
-        _point: &str,
-        _cle: &str,
-        _inverse: bool,
-        _format: nos_services::previsualisation::FormatModifications,
+        point: &str,
+        cle: &str,
+        inverse: bool,
+        format: nos_services::previsualisation::FormatModifications,
     ) -> impl std::future::Future<Output = Result<String, ErreurNord>> + Send {
-        std::future::ready(Err(ErreurNord::Usage {
-            message: "les instances de service ne sont pas encore raccordées au magasin".to_owned(),
-        }))
+        let resultat = (|| {
+            let implementation = self
+                .registre_services
+                .obtenir(point)
+                .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+            let _ = implementation;
+            let memoire = self
+                .memoire_service()
+                .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+            let instance =
+                trouver_instance_par_cle(&memoire, cle).ok_or_else(|| ErreurNord::Usage {
+                    message: "instance de service inconnue".to_owned(),
+                })?;
+            let modifications = if inverse {
+                memoire.modifications_inverses(&instance)
+            } else {
+                memoire.modifications(&instance)
+            }
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+            let schemas = SchemasDepuisServeur { serveur: self };
+            rendre_modifications(&modifications, format, &schemas)
+                .map_err(|e| ErreurNord::Service(Box::new(e)))
+        })();
+        std::future::ready(resultat)
+    }
+}
+
+struct SchemasDepuisServeur<'a> {
+    serveur: &'a Serveur,
+}
+
+fn cle_instance(chemin: &nos_data::chemin::CheminDonnees) -> Option<String> {
+    match &chemin.etapes().last()?.predicat {
+        nos_data::chemin::Predicat::Cles(cles) => cles.first().map(|(_, valeur)| valeur.clone()),
+        nos_data::chemin::Predicat::Valeur(valeur) => Some(valeur.clone()),
+        nos_data::chemin::Predicat::Aucun => None,
+    }
+}
+
+fn trouver_instance_par_cle(memoire: &MemoireService, cle: &str) -> Option<IdInstance> {
+    memoire.instances().into_iter().find(|instance| {
+        instance
+            .chemin()
+            .ok()
+            .and_then(|chemin| cle_instance(&chemin))
+            .as_deref()
+            == Some(cle)
+    })
+}
+
+impl FournisseurSchemasService for SchemasDepuisServeur<'_> {
+    fn schema(&self, equipement: &str) -> Option<Arc<ContexteYang>> {
+        let id = IdEquipement::nouveau(equipement).ok()?;
+        let (eq, profil) = self.serveur.equipement_et_profil(&id).ok()?;
+        self.serveur
+            .obtenir_ou_reconstruire_schema(&eq, profil)
+            .ok()
+    }
+    fn profil(&self, equipement: &str) -> Option<String> {
+        let id = IdEquipement::nouveau(equipement).ok()?;
+        self.serveur
+            .equipement_et_profil(&id)
+            .ok()
+            .map(|(eq, _)| eq.profil)
+    }
+    fn equipements(&self) -> Vec<String> {
+        Inventaire::sur(&self.serveur.magasin)
+            .lister()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|eq| eq.id.to_string())
+            .collect()
     }
 }
 
@@ -1668,7 +2445,11 @@ mod tests {
             ..Configuration::default()
         };
         let registre = Arc::new(RegistreServicePoint::nouveau());
-        let etats = charger_services(&configuration, &registre);
+        let etats = charger_services(
+            &configuration,
+            &registre,
+            &Arc::new(SchemaServices::default()),
+        );
         assert_eq!(etats.len(), 3);
         assert!(
             etats
@@ -1686,6 +2467,107 @@ mod tests {
                 .any(|etat| etat.nom == "bon-b" && etat.erreur.is_none())
         );
         let _ = std::fs::remove_dir_all(racine);
+    }
+
+    #[test]
+    fn substitut_enregistre_un_rappel_seulement_sur_son_point() {
+        let racine = dossier_test("substitut-rappel");
+        let paquet = racine.join("paquets").join("vpn");
+        std::fs::create_dir_all(paquet.join("templates")).expect("dossier créé");
+        std::fs::write(
+            paquet.join("package-meta-data.xml"),
+            "<ncs-package><name>vpn</name></ncs-package>",
+        )
+        .expect("descripteur écrit");
+        std::fs::write(paquet.join("templates/t.xml"), "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"><configure/></config-template>").expect("template écrit");
+        let substitut = racine.join("substitut.yaml");
+        std::fs::write(&substitut, "version: 1\npoint_de_service: vpn-service\nregles: [{profil: p, template: t, equipements: '/device'}]\n").expect("substitut écrit");
+        let configuration = Configuration {
+            paquets: Some(racine.join("paquets")),
+            substitut: Some(substitut),
+            ..Configuration::default()
+        };
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        let schemas = Arc::new(SchemaServices::default());
+        let paquets = charger_services(&configuration, &registre, &schemas);
+        assert_eq!(paquets.len(), 1);
+        assert_eq!(paquets[0].erreur, None);
+        assert_eq!(registre.points(), vec!["vpn-service"]);
+        assert!(matches!(
+            registre.obtenir("vpn-service"),
+            Ok(Implementation::Rappel(_))
+        ));
+        assert!(matches!(
+            registre.obtenir("autre"),
+            Err(nos_services::erreurs::ErreurService::PointServiceInconnu { .. })
+        ));
+        let _ = std::fs::remove_dir_all(racine);
+    }
+
+    #[test]
+    fn rappel_substitut_signale_lequipement_dont_le_profil_est_sans_regle() {
+        let yang = r#"module rappel-test { yang-version 1.1; namespace "urn:rappel:test"; prefix rt;
+            list service { key name; leaf name { type string; } leaf device { type string; } }
+        }"#;
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .and_then(ConstructeurContexte::compiler)
+                .expect("schéma compilé"),
+        );
+        let donnees = nos_data::codec_xml::decoder_xml(
+            &schema,
+            b"<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><service xmlns=\"urn:rappel:test\"><name>x</name><device>r1</device></service></data>",
+            &nos_data::codec_xml::OptionsDecodage::default(),
+        ).expect("données décodées");
+        let instance = donnees.racines()[0].chemin();
+        let fournisseur = Arc::new(SchemaServices::default());
+        fournisseur
+            .profils
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("r1".to_owned(), "autre".to_owned());
+        let template = Arc::new(
+            Template::analyser(
+                "vide",
+                "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"/>",
+            )
+            .expect("template analysé"),
+        );
+        let rappel = RappelDepuisSubstitut {
+            substitut: Substitut {
+                version: 1,
+                point_de_service: "vpn-service".to_owned(),
+                regles: vec![RegleSubstitut {
+                    profil: "nokia".to_owned(),
+                    template: "vide".to_owned(),
+                    equipements: "device".to_owned(),
+                    variables: HashMap::new(),
+                }],
+            },
+            templates: HashMap::from([("vide".to_owned(), template)]),
+            schemas: fournisseur,
+        };
+        let schema_fournisseur: Arc<dyn FournisseurSchemasService> = rappel.schemas.clone();
+        let contexte = ContexteTemplate::nouveau(&donnees, instance, schema_fournisseur);
+        let erreur = rappel
+            .creer(&contexte)
+            .expect_err("profil sans règle refusé");
+        assert!(
+            matches!(erreur, nos_services::erreurs::ErreurService::RappelEchoue { raison, .. } if raison.contains("r1"))
+        );
+        rappel
+            .schemas
+            .profils
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("r1".to_owned(), "nokia".to_owned());
+        let erreur = rappel
+            .creer(&contexte)
+            .expect_err("template sans effet signalé");
+        assert!(
+            matches!(erreur, nos_services::erreurs::ErreurService::RappelEchoue { raison, .. } if raison.contains("aucun équipement"))
+        );
     }
 
     async fn demarrer_simulateur_nokia(
@@ -1752,6 +2634,251 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dossier);
         let _ = std::fs::remove_dir_all(cache);
+    }
+
+    #[tokio::test]
+    async fn raccordement_services_lit_le_magasin_et_rend_les_erreurs_de_point() {
+        let dossier = dossier_test("services-moteur");
+        let cache = dossier.join("cache");
+        let config = Configuration {
+            donnees: dossier.join("donnees"),
+            cache_schemas: cache,
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            paquets: None,
+            substitut: None,
+            ..Configuration::default()
+        };
+        let serveur = Serveur::ouvrir(&config).expect("magasin neuf ouvert");
+        assert!(
+            serveur
+                .memoire_service()
+                .expect("mémoire vide")
+                .instances()
+                .is_empty()
+        );
+        let liste = serveur
+            .lister_services()
+            .await
+            .expect("liste lue depuis le magasin");
+        assert!(liste.points.is_empty());
+        assert!(liste.paquets.is_empty());
+        let demande = nos_north::commandes::DemandeService::Creer {
+            point: "absent".to_owned(),
+            donnees_xml: "<objet/>".to_owned(),
+        };
+        assert!(
+            serveur
+                .calculer_service(
+                    &demande,
+                    nos_services::previsualisation::FormatPrevisualisation::Diff,
+                    false
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            serveur
+                .appliquer_service(&demande, None, "", "alice")
+                .await
+                .is_err()
+        );
+        assert!(
+            serveur
+                .verifier_synchro_service("absent", "x")
+                .await
+                .is_err()
+        );
+        assert!(
+            serveur
+                .modifications_service(
+                    "absent",
+                    "x",
+                    false,
+                    nos_services::previsualisation::FormatModifications::Cli
+                )
+                .await
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    #[test]
+    fn decode_service_accepte_un_xml_enveloppe_et_refuse_un_xml_invalide() {
+        let yang = r#"module service-fixture { yang-version 1.1; namespace "urn:service:fixture"; prefix sf;
+            list service { key name; leaf name { type string; } leaf value { type string; } }
+        }"#;
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+                .and_then(ConstructeurContexte::compiler)
+                .expect("schéma compilé"),
+        );
+        let dossier = dossier_test("decode-service");
+        let serveur = Serveur::ouvrir(&Configuration {
+            donnees: dossier.join("data"),
+            cache_schemas: dossier.join("cache"),
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            paquets: None,
+            substitut: None,
+            ..Configuration::default()
+        })
+        .expect("serveur ouvert");
+        let arbre = serveur
+            .charger_donnees_service(
+                "<service xmlns=\"urn:service:fixture\"><name>x</name><value>y</value></service>",
+                &schema,
+            )
+            .expect("instance décodée");
+        assert_eq!(arbre.racines().len(), 1);
+        assert!(
+            serveur
+                .charger_donnees_service("<service", &schema)
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    #[tokio::test]
+    async fn creation_service_persistante_sans_equipement_passe_par_les_annexes_j2() {
+        let yang_tailf = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs; extension servicepoint { argument name; } }"#;
+        let yang_service = r#"module service-fixture { yang-version 1.1; namespace "urn:service:fixture"; prefix sf;
+            import tailf-ncs { prefix ncs; }
+            list service { key name; ncs:servicepoint "vpn-service"; leaf name { type string; } }
+        }"#;
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang_tailf, nos_yang::contexte::FormatSource::Yang)
+                .and_then(|c| {
+                    c.ajouter_module_texte(yang_service, nos_yang::contexte::FormatSource::Yang)
+                })
+                .and_then(ConstructeurContexte::compiler)
+                .expect("schéma de service compilé"),
+        );
+        let dossier = dossier_test("service-persistant");
+        let config = Configuration {
+            donnees: dossier.join("data"),
+            cache_schemas: dossier.join("cache"),
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            paquets: None,
+            substitut: None,
+            ..Configuration::default()
+        };
+        let serveur = Serveur::ouvrir(&config).expect("serveur ouvert");
+        serveur
+            .schemas_services
+            .par_nom
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("service-fixture".to_owned(), Arc::clone(&schema));
+        let template = Template::analyser("empty", "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"/>").expect("template analysé");
+        serveur
+            .registre_services
+            .enregistrer_template(template)
+            .expect("template enregistré");
+        let demande = nos_north::commandes::DemandeService::Creer {
+            point: "vpn-service".to_owned(),
+            donnees_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>"
+                .to_owned(),
+        };
+        let projet = serveur
+            .calculer_service(
+                &demande,
+                nos_services::previsualisation::FormatPrevisualisation::Xml,
+                false,
+            )
+            .await
+            .expect("dry-run calculé");
+        assert!(projet.vide);
+        assert!(projet.memoire_modifiee);
+        let rapport = serveur
+            .appliquer_service(&demande, projet.empreinte, "creation de service", "alice")
+            .await
+            .expect("application annexe seule");
+        assert!(rapport.version.is_some());
+        assert_eq!(
+            serveur
+                .magasin
+                .cles_annexes("service_memoire/")
+                .expect("annexe créée")
+                .len(),
+            1
+        );
+        let liste = serveur.lister_services().await.expect("instances listées");
+        assert_eq!(liste.points[0].instances, vec!["x"]);
+        assert!(
+            serveur
+                .modifications_service(
+                    "vpn-service",
+                    "x",
+                    false,
+                    nos_services::previsualisation::FormatModifications::Cli
+                )
+                .await
+                .expect("modifications lues")
+                .is_empty()
+        );
+        assert!(matches!(
+            serveur
+                .verifier_synchro_service("vpn-service", "x")
+                .await
+                .expect("synchro vérifiée"),
+            nos_services::redeploiement::EtatSynchroService::Synchronise
+        ));
+        let modification = nos_north::commandes::DemandeService::Modifier {
+            point: "vpn-service".to_owned(),
+            cle: "x".to_owned(),
+            donnees_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>"
+                .to_owned(),
+        };
+        let projet_modif = serveur
+            .calculer_service(
+                &modification,
+                nos_services::previsualisation::FormatPrevisualisation::Diff,
+                false,
+            )
+            .await
+            .expect("modification calculée");
+        assert!(projet_modif.vide);
+        let redeploiement = nos_north::commandes::DemandeService::Redeployer {
+            point: "vpn-service".to_owned(),
+            cle: "x".to_owned(),
+        };
+        assert!(
+            serveur
+                .calculer_service(
+                    &redeploiement,
+                    nos_services::previsualisation::FormatPrevisualisation::Diff,
+                    false
+                )
+                .await
+                .expect("re-deploy calculé")
+                .vide
+        );
+        let suppression = nos_north::commandes::DemandeService::Supprimer {
+            point: "vpn-service".to_owned(),
+            cle: "x".to_owned(),
+        };
+        let rapport_suppr = serveur
+            .appliquer_service(&suppression, None, "suppression de service", "alice")
+            .await
+            .expect("suppression appliquée");
+        assert!(rapport_suppr.version.is_some());
+        let cles = serveur
+            .magasin
+            .cles_annexes("service_memoire/")
+            .expect("annexe mémoire écrite");
+        assert!(cles.is_empty());
+        drop(serveur);
+        let service = Serveur::ouvrir(&config).expect("redémarrage réussi");
+        assert_eq!(
+            service
+                .memoire_service()
+                .expect("mémoire rechargée")
+                .instances()
+                .len(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(dossier);
     }
 
     // exigence: BRIEF-SEC-2, BRIEF-SEC-5

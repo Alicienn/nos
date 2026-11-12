@@ -520,4 +520,81 @@ mod tests {
         let erreur = verifier_url_otlp("pas-une-url").expect_err("URL invalide refusée");
         assert!(erreur.to_string().contains("pas-une-url"));
     }
+
+    #[test]
+    fn options_paquets_substitut_et_erreurs_de_reglages_sont_couvertes() {
+        let args = [
+            "--paquets",
+            "pkgs",
+            "--substitut",
+            "s.yaml",
+            "--donnees",
+            "db",
+            "service",
+            "lister",
+        ]
+        .map(str::to_owned);
+        let (config, commande) = charger_j2(&args).expect("options J3 analysées");
+        assert_eq!(config.paquets, Some(PathBuf::from("pkgs")));
+        assert_eq!(config.substitut, Some(PathBuf::from("s.yaml")));
+        assert_eq!(config.donnees, PathBuf::from("db"));
+        assert_eq!(commande, vec!["service", "lister"]);
+        for args in [
+            vec!["--paquets".to_owned()],
+            vec![
+                "--paquets".to_owned(),
+                "a".to_owned(),
+                "--paquets".to_owned(),
+                "b".to_owned(),
+            ],
+            vec![
+                "--substitut".to_owned(),
+                "a".to_owned(),
+                "--substitut".to_owned(),
+                "b".to_owned(),
+            ],
+            vec!["--donnees".to_owned(), "--profils".to_owned()],
+            vec![
+                "--metriques".to_owned(),
+                "127.0.0.1:0".to_owned(),
+                "--metriques".to_owned(),
+                "127.0.0.1:1".to_owned(),
+            ],
+            vec!["--metriques".to_owned(), "0.0.0.0:9464".to_owned()],
+        ] {
+            assert!(charger_j2(&args).is_err());
+        }
+        let globales = OptionsGlobalesJ2::default();
+        for (nom, valeur) in [
+            ("NOS_DELAI_PREPARATION", "0"),
+            ("NOS_DELAI_DECISION", "x"),
+            ("NOS_DELAI_CONFIRMATION", "-1"),
+            ("NOS_DELAI_VERROU", "0"),
+            ("NOS_PARALLELISME", "1025"),
+        ] {
+            assert!(
+                depuis_globales(&globales, env_map(&[(nom, valeur), ("HOME", "/tmp/home")]))
+                    .is_err()
+            );
+        }
+        assert!(cache_par_defaut(&mut env_map(&[])).is_err());
+        assert_eq!(
+            cache_par_defaut(&mut env_map(&[("XDG_CACHE_HOME", "/cache")])).expect("XDG accepté"),
+            PathBuf::from("/cache/nos/schemas")
+        );
+        assert!(otlp_endpoint(Some("file:///secret".into())).is_err());
+        assert_eq!(
+            otlp_endpoint(Some("https://collector.example".into()))
+                .expect("URL https acceptée")
+                .as_deref(),
+            Some("https://collector.example")
+        );
+        assert!(
+            depuis_globales(
+                &globales,
+                env_map(&[("NOS_METRIQUES", "host:9464"), ("HOME", "/tmp/home")])
+            )
+            .is_err()
+        );
+    }
 }

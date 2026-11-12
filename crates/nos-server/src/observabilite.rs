@@ -231,6 +231,18 @@ mod tests {
         assert!(erreur.to_string().contains("["));
     }
 
+    #[test]
+    fn niveaux_valides_et_echec_ecriture_sont_couverts() {
+        for niveau in ["trace", "debug", "info", "warn", "error", "off"] {
+            assert!(valider_niveau(niveau).is_ok());
+        }
+        assert_eq!(evenements_span(LevelFilter::DEBUG), FmtSpan::CLOSE);
+        assert_eq!(evenements_span(LevelFilter::INFO), FmtSpan::NONE);
+        let chemin =
+            std::env::temp_dir().join(format!("nos-wp323-missing-{}/metrics", std::process::id()));
+        assert!(ecrire_metriques(&chemin).is_err());
+    }
+
     // exigence: BRIEF-SIG-4
     #[test]
     fn spans_transaction_et_etapes_visibles_en_debug() {
@@ -278,6 +290,36 @@ mod tests {
         assert!(texte.contains("nos_services_equipements_touches_total"));
         assert!(texte.contains("point=\"\""));
         assert!(!texte.contains("equipement="));
+    }
+
+    #[tokio::test]
+    async fn fichier_et_endpoint_exportent_les_mesures_de_services() {
+        let chemin = std::env::temp_dir().join(format!("nos-metrics-wp323-{}", std::process::id()));
+        ecrire_metriques(&chemin).expect("fichier de métriques écrit");
+        let texte = std::fs::read_to_string(&chemin).expect("fichier lisible");
+        assert!(texte.contains("nos_services_instances_actives"));
+        let _ = std::fs::remove_file(&chemin);
+
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("port local disponible");
+        let adresse = socket.local_addr().expect("adresse lue");
+        drop(socket);
+        let serveur = servir_metriques(adresse).await.expect("endpoint démarré");
+        let resultat = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut flux = tokio::net::TcpStream::connect(adresse).await?;
+            flux.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await?;
+            let mut reponse = Vec::new();
+            flux.read_to_end(&mut reponse).await?;
+            std::io::Result::Ok(reponse)
+        })
+        .await
+        .expect("requête réseau bornée")
+        .expect("réponse reçue");
+        serveur.abort();
+        let texte = String::from_utf8(resultat).expect("réponse UTF-8");
+        assert!(texte.contains("200 OK"));
+        assert!(texte.contains("nos_services_equipements_touches_total"));
     }
 
     // exigence: BRIEF-SIG-4
