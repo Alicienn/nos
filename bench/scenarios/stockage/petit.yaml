@@ -1,0 +1,33 @@
+# Référence J2 à chaque fusion. Le banc Criterion reste la source des mesures brutes.
+profil: stockage-petit
+graine: 218
+moteurs: [redb, rocksdb]
+mesures:
+  - id: S1_commit_petit
+    type: ecriture_durable
+    parametres: { equipements: 1, feuilles: 5, commits: 1000 }
+    repetitions: 10
+  - id: S2_synchronisation_grosse
+    type: ecriture_durable
+    parametres: { equipements: 100, lignes_par_equipement: 50000 }
+    repetitions: 10
+  - id: S3_lecture_historique
+    type: lecture_version
+    parametres: { versions_courtes: 10000, ages: [1, 100, 5000, 10000] }
+    repetitions: 10
+  - id: S4_recherche_temps_et_chemin
+    type: recherche_historique
+    parametres: { versions: 10000, horodatage_unix_ms: true, selection_version: derniere_au_plus_tard, cle_exacte: false, historique_chemin_versions: toutes, feuilles_par_equipement: 6 }
+    repetitions: 10
+  - id: S5_ouverture_inventaire
+    type: demarrage_magasin
+    parametres: { fiches: 10000 }
+    repetitions: 10
+  - id: S6_espace_disque
+    type: taille_stockage
+    parametres: { grosses_versions: 100, petites_versions: 10000, octets: 64, valeurs: pseudo_aleatoires_splitmix64, graines: [218, 219], construction: une_fois_hors_chronometrage, critere: lectures_taille_disque }
+    repetitions: 10
+  - id: S7_memoire_maximale
+    type: memoire_maximale
+    parametres: { budget_mio: [64, 256], redb_cache: budget_total, rocksdb_write_buffer_et_block_cache: [50_percent, 50_percent], rocksdb_max_write_buffers: 2, mesures: [S2, S5], source: /proc/self/status }
+    repetitions: 10

@@ -100,7 +100,7 @@ fn registre_metriques() -> Result<Registry> {
     let compteur = IntCounterVec::new(
         Opts::new(
             "nos_transactions_total",
-            "Transactions terminées par résultat",
+            "Non instrumentée : le moteur n'incrémente pas ce compteur; la valeur exportée ne décrit pas les transactions exécutées",
         ),
         &["resultat"],
     )?;
@@ -109,7 +109,7 @@ fn registre_metriques() -> Result<Registry> {
     let services_actives = GaugeVec::new(
         Opts::new(
             "nos_services_instances_actives",
-            "Nombre d'instances de service actives",
+            "Non instrumentée en J3 : reste à 0 et ne représente pas le nombre réel d'instances actives",
         ),
         &["point"],
     )?;
@@ -118,7 +118,7 @@ fn registre_metriques() -> Result<Registry> {
     let evaluation = HistogramVec::new(
         HistogramOpts::new(
             "nos_services_evaluation_template_secondes",
-            "Durée d'évaluation des templates de service",
+            "Non instrumentée en J3 : aucun temps d'évaluation n'est observé",
         ),
         &["point"],
     )?;
@@ -127,19 +127,25 @@ fn registre_metriques() -> Result<Registry> {
     let services_touches = IntCounterVec::new(
         Opts::new(
             "nos_services_equipements_touches_total",
-            "Nombre d'équipements touchés par les services",
+            "Non instrumentée en J3 : reste à 0 et ne représente pas le nombre réel d'équipements touchés",
         ),
         &["point"],
     )?;
     services_touches.with_label_values(&[""]);
     registre.register(Box::new(services_touches))?;
     for (nom, aide) in [
-        ("nos_transaction_duree_secondes", "Durée des transactions"),
+        (
+            "nos_transaction_duree_secondes",
+            "Non instrumentée : aucune durée de transaction n'est observée",
+        ),
         (
             "nos_etape_duree_secondes",
-            "Durée des étapes de transaction",
+            "Non instrumentée : aucune durée d'étape de transaction n'est observée",
         ),
-        ("nos_attente_verrou_secondes", "Attente des verrous"),
+        (
+            "nos_attente_verrou_secondes",
+            "Non instrumentée : aucune attente de verrou n'est observée",
+        ),
     ] {
         registre.register(Box::new(Histogram::with_opts(HistogramOpts::new(
             nom, aide,
@@ -148,9 +154,12 @@ fn registre_metriques() -> Result<Registry> {
     for (nom, aide) in [
         (
             "nos_commits_confirmes_en_attente",
-            "Commits confirmés en attente",
+            "Non instrumentée : le nombre de commits confirmés en attente n'est pas suivi",
         ),
-        ("nos_equipements_a_resoudre", "Équipements à résoudre"),
+        (
+            "nos_equipements_a_resoudre",
+            "Non instrumentée : le nombre d'équipements à résoudre n'est pas suivi",
+        ),
     ] {
         let jauge = Gauge::with_opts(Opts::new(nom, aide))?;
         registre.register(Box::new(jauge))?;
