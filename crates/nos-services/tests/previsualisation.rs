@@ -195,6 +195,7 @@ fn plan_transaction_de(plans: Vec<PlanEquipement>) -> PlanTransaction {
         confirme: None,
         jeton: "nos-test".to_owned(),
         delai_decision: Duration::from_secs(120),
+        annexes: BTreeMap::new(),
     }
 }
 
