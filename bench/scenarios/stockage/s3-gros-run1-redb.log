@@ -1,0 +1,43 @@
+   Compiling nos-store v0.0.0 (/home/user/gem/wp218/crates/nos-store)
+    Finished `bench` profile [optimized] target(s) in 8.00s
+     Running benches/stockage.rs (/home/user/nos-target/gem-wp218/release/deps/stockage-a7724c576ee0e51b)
+Gnuplot not found, using plotters backend
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1: Warming up for 1.0000 s
+STOCKAGE_DIR_ROOT /home/user/nos-target/gem-wp218/nos-stockage-wp218 fs=ext4
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1: Collecting 10 samples in estimated 3.0000 s (4.3M iterations)
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1: Analyzing
+stockage/gros/S3/redb_lecture_version_age_1
+                        time:   [651.76 ns 665.18 ns 696.03 ns]
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1000
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1000: Collecting 10 samples in estimated 3.0000 s (3.8M iterations)
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1000: Analyzing
+stockage/gros/S3/redb_lecture_version_age_1000
+                        time:   [724.47 ns 744.08 ns 772.56 ns]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high severe
+Benchmarking stockage/gros/S3/redb_lecture_version_age_50000
+Benchmarking stockage/gros/S3/redb_lecture_version_age_50000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/redb_lecture_version_age_50000: Collecting 10 samples in estimated 3.0000 s (4.1M iterations)
+Benchmarking stockage/gros/S3/redb_lecture_version_age_50000: Analyzing
+stockage/gros/S3/redb_lecture_version_age_50000
+                        time:   [661.29 ns 685.57 ns 742.02 ns]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+Benchmarking stockage/gros/S3/redb_lecture_version_age_100000
+Benchmarking stockage/gros/S3/redb_lecture_version_age_100000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/redb_lecture_version_age_100000: Collecting 10 samples in estimated 3.0000 s (4.4M iterations)
+Benchmarking stockage/gros/S3/redb_lecture_version_age_100000: Analyzing
+stockage/gros/S3/redb_lecture_version_age_100000
+                        time:   [673.60 ns 690.59 ns 713.43 ns]
+Found 2 outliers among 10 measurements (20.00%)
+  1 (10.00%) high mild
+  1 (10.00%) high severe
+Benchmarking stockage/gros/S3/redb_reouverture_froide
+Benchmarking stockage/gros/S3/redb_reouverture_froide: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/redb_reouverture_froide: Collecting 10 samples in estimated 3.1590 s (990 iterations)
+Benchmarking stockage/gros/S3/redb_reouverture_froide: Analyzing
+stockage/gros/S3/redb_reouverture_froide
+                        time:   [644.55 µs 695.47 µs 780.79 µs]
+

@@ -1,0 +1,20 @@
+module ex-ext-augment-a {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-augment-a";
+  prefix aua;
+
+  import ex-ext-cible {
+    prefix cib;
+  }
+  import ex-ext-def {
+    prefix def;
+  }
+
+  augment "/cib:cible" {
+    def:etiquette;
+    def:detail "a";
+    leaf extra-a {
+      type string;
+    }
+  }
+}

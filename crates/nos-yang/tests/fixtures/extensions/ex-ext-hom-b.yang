@@ -1,0 +1,9 @@
+module ex-ext-hom-b {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-hom-b";
+  prefix b;
+
+  extension marque {
+    argument texte;
+  }
+}

@@ -1,0 +1,15 @@
+module ex-ext-importeur {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-importeur";
+  prefix imp;
+
+  import ex-ext-importe-ko {
+    prefix ik;
+  }
+
+  container racine {
+    leaf n {
+      type ik:nom;
+    }
+  }
+}
