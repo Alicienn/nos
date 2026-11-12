@@ -5,6 +5,7 @@
 //! Les règles testées sont celles de la proposition de contrat WP301, section 2.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
 use nos_yang::erreurs::{ErreurYang, RaisonExtension};
@@ -29,26 +30,232 @@ fn lire(nom: &str) -> String {
     }
 }
 
-fn base() -> ConstructeurContexte {
-    ConstructeurContexte::nouveau().chemin_recherche(&fixtures())
+/// Modules de test qui déclarent ou importent `tailf-ncs`. Leur contenu est inventé pour ces tests :
+/// seuls le nom de module `tailf-ncs` et le mot-clé `servicepoint` sont repris, pour
+/// l'interopérabilité. Ils ne sont jamais
+/// versionnés comme fichiers `.yang` : chaque test les écrit dans un dossier temporaire nettoyé.
+const MODULES_GENERES: [(&str, &str); 4] = [
+    (
+        "tailf-ncs",
+        r#"module tailf-ncs {
+  yang-version 1.1;
+  namespace "urn:nos-test:tailf-ncs-minimal";
+  prefix ncs;
+
+  description
+    "Module minimal de test, écrit pour ces tests : il ne déclare que
+     l'extension servicepoint. Contenu inventé.";
+
+  extension servicepoint {
+    argument name;
+    description "Désigne un point de service (forme imitée, texte inventé).";
+  }
+}
+"#,
+    ),
+    (
+        "ex-ext-service",
+        r#"module ex-ext-service {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-service";
+  prefix svc;
+
+  import tailf-ncs {
+    prefix ncs;
+  }
+  import ex-ext-def {
+    prefix def;
+  }
+
+  description "Trois listes de service et deux conteneurs ordinaires (inventé).";
+
+  container zone-a {
+    def:marque "autre-extension";
+    leaf x {
+      type string;
+    }
+  }
+
+  list vpn {
+    key "nom";
+    ncs:servicepoint "mon-vpn";
+    leaf nom {
+      type string;
+    }
+  }
+
+  container zone-b {
+    leaf y {
+      type string;
+    }
+  }
+
+  list acces {
+    key "id";
+    ncs:servicepoint "mon-acces";
+    leaf id {
+      type string;
+    }
+  }
+
+  list reseau {
+    key "id";
+    ncs:servicepoint "mon-reseau";
+    leaf id {
+      type string;
+    }
+  }
+}
+"#,
+    ),
+    (
+        "ex-ext-doublon",
+        r#"module ex-ext-doublon {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-doublon";
+  prefix dbl;
+
+  import tailf-ncs {
+    prefix ncs;
+  }
+
+  description "Même point sur deux listes, deux points sur une liste (inventé).";
+
+  list p1 {
+    key "id";
+    ncs:servicepoint "commun";
+    leaf id {
+      type string;
+    }
+  }
+
+  list p2 {
+    key "id";
+    ncs:servicepoint "commun";
+    leaf id {
+      type string;
+    }
+  }
+
+  list double {
+    key "id";
+    ncs:servicepoint "premier";
+    ncs:servicepoint "second";
+    leaf id {
+      type string;
+    }
+  }
+}
+"#,
+    ),
+    (
+        "ex-ext-genres",
+        r#"module ex-ext-genres {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-genres";
+  prefix gen;
+
+  import tailf-ncs {
+    prefix ncs;
+  }
+
+  description "servicepoint posé sur plusieurs genres de nœuds (inventé).";
+
+  container conteneur {
+    ncs:servicepoint "c-point";
+    leaf a {
+      type string;
+    }
+  }
+
+  leaf feuille {
+    type string;
+    ncs:servicepoint "f-point";
+  }
+
+  leaf-list liste-feuilles {
+    type string;
+    ncs:servicepoint "lf-point";
+  }
+
+  container groupe {
+    choice choix {
+      ncs:servicepoint "ch-point";
+      leaf cx {
+        type string;
+      }
+    }
+  }
+
+  list simple {
+    key "id";
+    leaf id {
+      type string;
+    }
+  }
+}
+"#,
+    ),
+];
+
+static COMPTEUR: AtomicUsize = AtomicUsize::new(0);
+
+/// Dossier temporaire unique, supprimé à la fin du test.
+struct Temporaire {
+    chemin: PathBuf,
+}
+
+impl Temporaire {
+    /// Crée le dossier et y écrit les modules générés.
+    fn nouveau() -> Temporaire {
+        let n = COMPTEUR.fetch_add(1, Ordering::SeqCst);
+        let chemin =
+            std::env::temp_dir().join(format!("nos-yang-wp310t-{}-{n}", std::process::id()));
+        if let Err(e) = std::fs::create_dir_all(&chemin) {
+            panic!("création de {} impossible : {e}", chemin.display());
+        }
+        for (nom, texte) in MODULES_GENERES {
+            if let Err(e) = std::fs::write(chemin.join(format!("{nom}.yang")), texte) {
+                panic!("écriture de {nom} impossible : {e}");
+            }
+        }
+        Temporaire { chemin }
+    }
+}
+
+impl Drop for Temporaire {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.chemin);
+    }
+}
+
+/// Appelle `f` avec un constructeur dont les chemins de recherche sont les fixtures et les modules
+/// générés ; `f` doit compiler avant de rendre la main (le dossier temporaire est ensuite effacé).
+fn avec_base<T>(f: impl FnOnce(ConstructeurContexte) -> T) -> T {
+    let temp = Temporaire::nouveau();
+    f(ConstructeurContexte::nouveau()
+        .chemin_recherche(&fixtures())
+        .chemin_recherche(&temp.chemin))
 }
 
 /// Charge les modules dans cet ordre depuis le chemin de recherche des fixtures.
 fn charger(modules: &[&str]) -> Result<ContexteYang, ErreurYang> {
-    let mut c = base();
-    for m in modules {
-        c = c.charger_module(m, None)?;
-    }
-    c.compiler()
+    avec_base(|mut c| {
+        for m in modules {
+            c = c.charger_module(m, None)?;
+        }
+        c.compiler()
+    })
 }
 
 /// Ajoute des textes de module dans cet ordre (les `import` viennent des fixtures).
 fn compiler_textes(textes: &[String]) -> Result<ContexteYang, ErreurYang> {
-    let mut c = base();
-    for t in textes {
-        c = c.ajouter_module_texte(t, FormatSource::Yang)?;
-    }
-    c.compiler()
+    avec_base(|mut c| {
+        for t in textes {
+            c = c.ajouter_module_texte(t, FormatSource::Yang)?;
+        }
+        c.compiler()
+    })
 }
 
 fn contexte(r: Result<ContexteYang, ErreurYang>) -> ContexteYang {
@@ -406,11 +613,7 @@ fn extension_argument_manquant() {
         "  container zone {\n    def:marque;\n    leaf f { type string; }\n  }",
     );
     // Aucune méthode `ajouter_*` ne rend cette erreur : seul `compiler()` la rend.
-    assert!(
-        base()
-            .ajouter_module_texte(&texte, FormatSource::Yang)
-            .is_ok()
-    );
+    assert!(avec_base(|c| c.ajouter_module_texte(&texte, FormatSource::Yang)).is_ok());
     let e = erreur_texte(&texte);
     let (module, extension, raison, ligne) =
         forme(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
@@ -783,11 +986,16 @@ fn argument_vide_et_utf8() {
 #[test]
 fn point_de_service_absent_hors_liste_ou_conteneur() {
     let c = ctx(&["ex-ext-genres"]);
-    let racines = c.racines();
+    // Un `choice` de premier niveau est traversé par `racines()` (contrat de J1) : le choix est
+    // donc cherché sous son conteneur `groupe`, là où il est exposé.
+    let mut disponibles = c.racines();
+    if let Some(groupe) = disponibles.iter().find(|n| n.nom() == "groupe").copied() {
+        disponibles.extend(groupe.enfants());
+    }
     let par_nom = |nom: &str| -> NoeudSchema<'_> {
-        match racines.iter().find(|n| n.nom() == nom) {
+        match disponibles.iter().find(|n| n.nom() == nom) {
             Some(n) => *n,
-            None => panic!("racine {nom} absente"),
+            None => panic!("nœud {nom} absent"),
         }
     };
     let conteneur = par_nom("conteneur");
@@ -910,12 +1118,11 @@ fn extension_noeud_desactive_par_if_feature() {
         ["/ex-ext-feature:actif"]
     );
     // Fonctionnalité active : les deux, dans l'ordre du document.
-    let avec = contexte(
-        base()
-            .charger_module("ex-ext-feature", None)
+    let avec = contexte(avec_base(|c| {
+        c.charger_module("ex-ext-feature", None)
             .map(|c| c.toutes_fonctionnalites("ex-ext-feature"))
-            .and_then(ConstructeurContexte::compiler),
-    );
+            .and_then(ConstructeurContexte::compiler)
+    }));
     assert_eq!(
         chemins(&avec.noeuds_avec_extension("ex-ext-def", "etiquette")),
         ["/ex-ext-feature:actif", "/ex-ext-feature:option"]
