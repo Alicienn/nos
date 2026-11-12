@@ -213,7 +213,10 @@ pub enum CibleChemin {
         equipement: String,
         /// Le reste du chemin après `ncs:config`, en texte absolu (`CheminDonnees::to_string`
         /// des pas restants ; `/` s'il n'en reste aucun), à analyser par l'appelant sur le schéma
-        /// de l'équipement.
+        /// de l'équipement. Un pas dont le module est `tailf-ncs` ou `ncs` (module hérité de
+        /// `config`) est écrit sans module : `.../ncs:config/interfaces/interface[name='eth0']`
+        /// donne `/interfaces/interface[name='eth0']` ; un autre module écrit explicitement est
+        /// gardé (`/ex:interface[nom='eth0']`).
         chemin_natif: String,
     },
     /// Tout autre chemin : donnée du serveur lui-même.
@@ -224,6 +227,7 @@ pub enum CibleChemin {
 /// [`CibleChemin::Equipement`] ; tout autre chemin (racine, `…/ncs:address`, autre module) donne
 /// `Interne`. Les trois pas `devices`, `device`, `config` sont reconnus avec le module
 /// `tailf-ncs` ou le préfixe `ncs` (et, pour `device` et `config`, sans module).
+/// Dans `chemin_natif`, le module `tailf-ncs` ou `ncs` hérité par un pas restant est omis.
 ///
 /// Erreur `CheminInvalide` : un chemin qui atteint `ncs:config` sans prédicat `name` exact
 /// (`Aucun`, `Valeur`, ou clés différentes de `[name]`), ou avec un nom vide.

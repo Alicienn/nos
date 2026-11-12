@@ -390,6 +390,44 @@ pub fn charger_dossier(_dossier: &Path) -> Result<Vec<Paquet>, ErreurCompat> {
     unimplemented!("WP312")
 }
 
+/// Résultat de [`charger_dossier_tolerant`] : les paquets sains et ceux qui ont été écartés.
+///
+/// ```
+/// use nos_compat::chargeur::ResultatChargement;
+///
+/// let r = ResultatChargement { paquets: Vec::new(), ecartes: Vec::new() };
+/// assert!(r.ecartes.is_empty());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultatChargement {
+    /// Paquets chargés, ordonnés comme par [`ordonner`].
+    pub paquets: Vec<Paquet>,
+    /// Paquets écartés : (nom du dossier, erreur), dans l'ordre où ils ont été écartés.
+    pub ecartes: Vec<(String, ErreurCompat)>,
+}
+
+/// Comme [`charger_dossier`], mais un paquet défaillant est écarté et signalé au lieu d'arrêter le
+/// chargement. Procédure : sous-dossiers par ordre de nom ; [`Paquet::charger`] un par un (une
+/// erreur écarte ce paquet seul) ; [`ordonner`] ; sur `DependanceManquante` le paquet désigné est
+/// retiré, sur `CycleDependances` tous les paquets du cycle sont retirés, puis `ordonner` est
+/// rappelé jusqu'au succès. Seule `PaquetIntrouvable` (le dossier lui-même) est une erreur.
+///
+/// Corps : `unimplemented!("WP312")`.
+///
+/// ```no_run
+/// use std::path::Path;
+/// use nos_compat::chargeur::charger_dossier_tolerant;
+/// # fn main() -> Result<(), nos_compat::erreurs::ErreurCompat> {
+/// let r = charger_dossier_tolerant(Path::new("/var/ncs/packages"))?;
+/// for (nom, erreur) in &r.ecartes {
+///     eprintln!("paquet {nom} écarté : {erreur}");
+/// }
+/// # Ok(()) }
+/// ```
+pub fn charger_dossier_tolerant(_dossier: &Path) -> Result<ResultatChargement, ErreurCompat> {
+    unimplemented!("WP312")
+}
+
 /// Ordonne les paquets : un paquet vient après tous ceux qu'il requiert ; à chaque pas, parmi les
 /// paquets prêts, le plus petit nom (ordre des octets) passe en premier.
 ///
