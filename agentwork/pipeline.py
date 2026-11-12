@@ -1209,11 +1209,14 @@ def cmd_merge(args):
     touches = subprocess.run(["git", "diff", "--name-only", f"{effective_gate_base}...{candidate_sha}"],
                              cwd=REPO_ROOT, capture_output=True, text=True).stdout.split()
     racines = sorted({"/".join(p.split("/")[:2]) if p.startswith("crates/") else p.split("/")[0] for p in touches})
-    identiques = bool(racines) and subprocess.run(
-        ["git", "diff", "--quiet", candidate_sha, "HEAD", "--", *racines], cwd=REPO_ROOT).returncode == 0
+    # 2026-11-11 : la comparaison porte sur les fichiers du paquet (owns + tests verrouillés), pas sur la crate
+    # entière : la mutation et la couverture ne dépendent que de ce code et de ces tests.
+    fichiers = [f":(glob){p}" for p in (tasks.get(tid, {}).get("owns", []) + tasks.get(tid, {}).get("locked_tests", []))]
+    identiques = bool(fichiers) and subprocess.run(
+        ["git", "diff", "--quiet", candidate_sha, "HEAD", "--", *fichiers], cwd=REPO_ROOT).returncode == 0
     if identiques:
         os.environ["AW_APRES_FUSION_SANS_LOURD"] = "1"
-        print(f"Après fusion : {', '.join(racines)} identiques au commit contrôlé ; mutation et couverture non relancées.")
+        print(f"Après fusion : fichiers du paquet identiques au commit contrôlé ; mutation et couverture non relancées.")
     else:
         os.environ.pop("AW_APRES_FUSION_SANS_LOURD", None)
     try:
