@@ -311,6 +311,28 @@ fn equipement_depuis_jetons(
     ts: &[Jeton],
     contexte: &ContexteCli,
 ) -> Result<Option<IdEquipement>, ErreurAnalyse> {
+    // Le préfixe est aussi reconnu juste après `show` (et `do show`, source de configuration éventuelle).
+    let mut i = usize::from(ts.first().is_some_and(|t| t.texte == "do"));
+    if ts.get(i).is_some_and(|t| t.texte == "show") {
+        i += 1;
+        while ts.get(i).is_some_and(|t| {
+            resolve_prefix(
+                &t.texte,
+                &[
+                    "running-config",
+                    "configuration",
+                    "candidate",
+                    "full-configuration",
+                ],
+            )
+            .is_some()
+        }) {
+            i += 1;
+        }
+    } else {
+        i = 0;
+    }
+    let ts = ts.get(i..).unwrap_or(&[]);
     if let Some(debut) = debut_prefixe_equipement(ts) {
         return IdEquipement::nouveau(&ts[debut + 2].texte)
             .map(Some)
@@ -2169,6 +2191,13 @@ fn parse_show(
         filtres: f,
     })
 }
+/// Longueur maximale d'une borne d'intervalle (zéros de remplissage compris).
+const LARGEUR_MAX_BORNE: usize = 64;
+/// Total maximal d'octets des valeurs produites par un intervalle.
+const OCTETS_MAX_VALEURS: usize = 4 * 1024 * 1024;
+/// Total maximal d'octets recopiés (clés et mots restants) sur toutes les cibles d'un intervalle.
+const OCTETS_MAX_COPIES: usize = 64 * 1024 * 1024;
+
 struct CiblePlage<'a> {
     base: CibleNord,
     /// Chemin déjà accumulé avant la liste (position courante comprise).
@@ -2203,6 +2232,7 @@ fn parse_multi(
     }
     let mut valeurs = Vec::new();
     let mut total = 0usize;
+    let mut octets = 0usize;
     for part in parts {
         if part.is_empty() {
             return Err(erreur(pos, "intervalle mal formé", vec![]));
@@ -2210,6 +2240,9 @@ fn parse_multi(
         if let Some((a, b)) = part.split_once("..") {
             if b.contains("..") || a.is_empty() || b.is_empty() {
                 return Err(erreur(pos, "intervalle mal formé", vec![]));
+            }
+            if a.len() > LARGEUR_MAX_BORNE || b.len() > LARGEUR_MAX_BORNE {
+                return Err(erreur(pos, "borne d'intervalle trop longue", vec![]));
             }
             let (pa, na) = alpha_num(a);
             let (pb, nb) = alpha_num(b);
@@ -2229,6 +2262,11 @@ fn parse_multi(
             if total > 100000 {
                 return Err(erreur(pos, "intervalle supérieur à 100000 valeurs", vec![]));
             }
+            let largeur_valeur = a.len().max(pa.len().saturating_add(fin.to_string().len()));
+            octets = octets.saturating_add(count.saturating_mul(largeur_valeur));
+            if octets > OCTETS_MAX_VALEURS {
+                return Err(erreur(pos, "intervalle trop volumineux", vec![]));
+            }
             for n in debut..=fin {
                 let largeur = a.len().saturating_sub(pa.len());
                 valeurs.push(format!("{pa}{n:0largeur$}"));
@@ -2238,8 +2276,21 @@ fn parse_multi(
             if total > 100000 {
                 return Err(erreur(pos, "intervalle supérieur à 100000 valeurs", vec![]));
             }
+            octets = octets.saturating_add(part.len());
+            if octets > OCTETS_MAX_VALEURS {
+                return Err(erreur(pos, "intervalle trop volumineux", vec![]));
+            }
             valeurs.push(part.to_owned());
         }
+    }
+    // Chaque cible recopie les clés précédentes et les mots restants : borne ce coût par cible.
+    let par_cible = cles_precedentes
+        .iter()
+        .map(|(k, v)| k.len().saturating_add(v.len()))
+        .chain(reste.iter().map(|t| t.texte.len()))
+        .fold(0usize, usize::saturating_add);
+    if par_cible.saturating_mul(valeurs.len()) > OCTETS_MAX_COPIES {
+        return Err(erreur(pos, "intervalle trop volumineux", vec![]));
     }
     let mut cibles = Vec::with_capacity(valeurs.len());
     let mut valeur_feuille = None;
@@ -2679,6 +2730,58 @@ mod tests {
         assert_ne!(e.message, "schéma d'équipement requis");
         assert_eq!(e.message, "commande inconnue");
         assert_eq!(e.attendus, ["top", "zone"]);
+    }
+
+    #[test]
+    fn plage_refuse_bornes_trop_longues_rapidement() {
+        // exigence: NSO-CLI-INTERVALLE-04
+        let debut = std::time::Instant::now();
+        let ligne = format!("top port {}1..100000", "0".repeat(500_000));
+        let e = analyse(&ligne, &cfg()).expect_err("borne trop longue");
+        assert_eq!(e.message, "borne d'intervalle trop longue");
+        let ligne = format!("top port {}1..3", "0".repeat(500_000));
+        assert!(analyse(&ligne, &cfg()).is_err());
+        assert!(debut.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn plage_refuse_produit_nombre_fois_largeur_trop_grand() {
+        // exigence: NSO-CLI-INTERVALLE-04
+        let ligne = format!("top port {}1..100000", "0".repeat(59));
+        let e = analyse(&ligne, &cfg()).expect_err("trop volumineux");
+        assert_eq!(e.message, "intervalle trop volumineux");
+        assert!(analyse("top port 1..100000", &cfg()).is_ok());
+    }
+
+    #[test]
+    fn show_dun_equipement_ecrit_apres_show() {
+        // exigence: NSO-CLI-AFFICHAGE-04
+        for ligne in [
+            "show devices device r2 config top port 1",
+            "show running-config devices device r2 config top port 1",
+        ] {
+            assert_eq!(
+                equipement_vise(ligne, &op()).expect("équipement"),
+                Some(IdEquipement::nouveau("r2").expect("id")),
+                "{ligne}"
+            );
+            let CommandeCli::Show {
+                cible: Some(cible), ..
+            } = analyser_ligne(ligne, &op(), schema(), Some(schema())).expect(ligne)
+            else {
+                panic!("cible show attendue");
+            };
+            assert_eq!(
+                cible,
+                CibleNord::Equipement {
+                    id: IdEquipement::nouveau("r2").expect("id"),
+                    chemin: chemin_t(vec![
+                        ("top", Predicat::Aucun),
+                        ("port", cles(&[("id", "1")])),
+                    ]),
+                }
+            );
+        }
     }
 
     #[test]
