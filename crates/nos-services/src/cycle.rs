@@ -34,6 +34,9 @@ use crate::memoire::{
 use crate::servicepoint::{Implementation, RegistreServicePoint};
 use crate::template::evaluation::{ContexteTemplate, FournisseurSchemas};
 
+/// Limite d'opérations fixée par le contrat WP302 §5.2.
+const LIMITE_OPERATIONS_CYCLE: usize = 1_000_000;
+
 /// Une opération demandée sur une instance, avec son point de service.
 ///
 /// ```
@@ -316,9 +319,10 @@ pub trait ExecuteurTransaction: Send + Sync {
         cles: &[String],
     ) -> impl Future<Output = Result<Self::Garde, ErreurService>> + Send;
 
-    /// `Transaction::planifier` : aucune connexion. Les `options` portent **déjà** les `annexes`
-    /// (`avec_annexe`, `retirant_annexe`, WP325) : la validation des clés, le refus `AnnexeEtConfirmation`
-    /// et `PlanTransaction::annexes()` se font ici, avant toute connexion.
+    /// Planifie la transaction sans connexion. Les annexes sont ajoutées par
+    /// `Transaction::ecrire_annexe` et `Transaction::retirer_annexe` ; `options` conserve les options
+    /// ordinaires. La validation des clés et le refus `AnnexeEtConfirmation` se font ici, avant toute
+    /// connexion.
     fn planifier(
         &self,
         transaction: &Transaction,
@@ -326,7 +330,7 @@ pub trait ExecuteurTransaction: Send + Sync {
         annexes: &AnnexesService,
     ) -> Result<PlanTransaction, ErreurTxn>;
 
-    /// `Transaction::appliquer`. **Sous les verrous, avant d'écrire**, l'exécuteur vérifie la fraîcheur :
+    /// Applique la transaction. **Sous les verrous, avant d'écrire**, l'exécuteur vérifie la fraîcheur :
     /// la copie de chaque équipement et chaque annexe de mémoire lue par `calculer` doivent avoir le
     /// numéro de commit de `fraicheur` (à la manière de `verifier_fraicheur` de J2) ; sinon
     /// `ConflitService { element }` et **rien n'est écrit**. Les erreurs de `nos-txn` sont rangées en
@@ -385,7 +389,9 @@ impl CycleServices {
     /// `ExecuteurTransaction::verrouiller_instances`) **avant** `calculer`, triées, sans doublon. Le point
     /// est celui du **schéma** du nœud de l'instance (`point_de_service`, dans `donnees.schema()`), pas
     /// celui donné dans l'opération. Erreurs : `PointServiceInconnu` (le nœud n'a pas de point de
-    /// service ; un `point` d'opération différent de celui du schéma est refusé de même).
+    /// service ; un `point` d'opération différent de celui du schéma est refusé de même). Pour
+    /// `Supprimer`, si le nœud a disparu des données, le repli documenté est
+    /// `service:inconnu/<instance>` : le verrou reste fin à l'instance.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_services::cycle::CycleServices, d: &nos_data::arbre::ArbreDonnees, o: &[nos_services::cycle::OperationService]) -> Result<(), nos_services::erreurs::ErreurService> {
@@ -401,7 +407,14 @@ impl CycleServices {
         let mut cles = BTreeSet::new();
         for operation in operations {
             let instance = operation.instance();
-            let point = self.point_schema(donnees, instance)?;
+            let point = match operation {
+                OperationService::Supprimer { .. } => self
+                    .point_schema(donnees, instance)
+                    .unwrap_or_else(|_| "inconnu".to_owned()),
+                OperationService::Creer { .. } | OperationService::Modifier { .. } => {
+                    self.point_schema(donnees, instance)?
+                }
+            };
             if let OperationService::Creer { point: demande, .. }
             | OperationService::Modifier { point: demande, .. } = operation
                 && demande != &point
@@ -421,19 +434,30 @@ impl CycleServices {
         instance: &IdInstance,
     ) -> Result<String, ErreurService> {
         let chemin = instance.chemin()?;
-        let Some(etape) = chemin.etapes().first() else {
+        let Some(premiere) = chemin.etapes().first() else {
             return Err(ErreurService::PointServiceInconnu {
                 point: instance.texte().to_owned(),
             });
         };
-        let Some(module) = etape.module.as_deref() else {
+        let Some(mut module_precedent) = premiere.module.as_deref() else {
             return Err(ErreurService::PointServiceInconnu {
                 point: instance.texte().to_owned(),
             });
         };
+        let mut chemin_schema = String::new();
+        for (index, etape) in chemin.etapes().iter().enumerate() {
+            let module = etape.module.as_deref().unwrap_or(module_precedent);
+            chemin_schema.push('/');
+            if index == 0 || module != module_precedent {
+                chemin_schema.push_str(module);
+                chemin_schema.push(':');
+            }
+            chemin_schema.push_str(&etape.nom);
+            module_precedent = module;
+        }
         let schema = donnees
             .schema()
-            .noeud(&format!("/{module}:{}", etape.nom))
+            .noeud(&chemin_schema)
             .ok()
             .and_then(|noeud| noeud.point_de_service())
             .filter(|point| !point.is_empty())
@@ -468,7 +492,7 @@ impl CycleServices {
     /// # Ok(()) }
     /// ```
     pub fn calculer(&self, entree: &EntreeCycle<'_>) -> Result<PlanService, ErreurService> {
-        if entree.operations.len() > 1_000_000 {
+        if entree.operations.len() > LIMITE_OPERATIONS_CYCLE {
             return Err(ErreurService::LimiteDepassee {
                 limite: crate::erreurs::LimiteTemplate::Operations,
             });
@@ -525,15 +549,14 @@ impl CycleServices {
                         point: point.clone(),
                     });
                 }
-            } else {
-                let _ = self.point_schema(entree.donnees, instance)?;
             }
         }
 
-        let mut configs = entree.configs.clone();
+        let mut configs = EtatEquipements::new();
         let mut memoire = entree.memoire.clone();
         let mut donnees_instances = BTreeMap::new();
         let mut equipements_touches = BTreeSet::new();
+        let mut feuilles_ecrites = BTreeSet::new();
         for operation in &operations {
             let instance = operation.instance();
             match operation {
@@ -541,6 +564,7 @@ impl CycleServices {
                     preparer_configs_instance(
                         &memoire,
                         instance,
+                        entree.configs,
                         &mut configs,
                         &mut equipements_touches,
                         &self._schemas,
@@ -553,6 +577,7 @@ impl CycleServices {
                         preparer_configs_instance(
                             &memoire,
                             instance,
+                            entree.configs,
                             &mut configs,
                             &mut equipements_touches,
                             &self._schemas,
@@ -580,16 +605,18 @@ impl CycleServices {
                         Implementation::Rappel(rappel) => rappel.creer(&contexte)?,
                     };
                     for effet in effets.effets() {
+                        feuilles_ecrites.insert((
+                            instance.clone(),
+                            effet.equipement.clone(),
+                            effet.chemin.clone(),
+                        ));
                         equipements_touches.insert(effet.equipement.clone());
-                        if !configs.contains_key(&effet.equipement) {
-                            let schema =
-                                self._schemas.schema(&effet.equipement).ok_or_else(|| {
-                                    ErreurService::SchemaEquipementAbsent {
-                                        equipement: effet.equipement.clone(),
-                                    }
-                                })?;
-                            configs.insert(effet.equipement.clone(), ArbreDonnees::nouveau(schema));
-                        }
+                        initialiser_config(
+                            &effet.equipement,
+                            entree.configs,
+                            &mut configs,
+                            &self._schemas,
+                        )?;
                     }
                     memoire.enregistrer(instance, &mut configs, &effets)?;
                     let donnees = entree.donnees.extraire(&[chemin]);
@@ -607,30 +634,50 @@ impl CycleServices {
             let Some(apres) = configs.get(&equipement) else {
                 continue;
             };
+            let config_vide;
             let avant = if let Some(avant) = entree.configs.get(&equipement) {
-                avant.clone()
+                avant
             } else {
                 let schema = self._schemas.schema(&equipement).ok_or_else(|| {
                     ErreurService::SchemaEquipementAbsent {
                         equipement: equipement.clone(),
                     }
                 })?;
-                ArbreDonnees::nouveau(schema)
+                config_vide = ArbreDonnees::nouveau(schema);
+                &config_vide
             };
-            let difference =
-                diff(&avant, apres).map_err(|e| ErreurService::Donnees(Box::new(e)))?;
+            let difference = diff(avant, apres).map_err(|e| ErreurService::Donnees(Box::new(e)))?;
             if !difference.est_vide() {
                 differences.insert(equipement.clone(), difference);
-                cibles.insert(equipement, apres.clone());
+                if let Some(cible) = configs.remove(&equipement) {
+                    cibles.insert(equipement, cible);
+                }
             }
         }
-        let avertissements = avertissements_ecriture(&operations, &memoire);
+        let avertissements = avertissements_ecriture(&feuilles_ecrites, &memoire)?;
+        let mut memoire_modifiee = false;
+        for operation in &operations {
+            let instance = operation.instance();
+            let avant = entree
+                .memoire
+                .contient(instance)
+                .then(|| entree.memoire.octets_instance(instance))
+                .transpose()?;
+            let apres = memoire
+                .contient(instance)
+                .then(|| memoire.octets_instance(instance))
+                .transpose()?;
+            if avant != apres {
+                memoire_modifiee = true;
+                break;
+            }
+        }
         Ok(PlanService::depuis_parties(
             operations,
             differences,
             cibles,
-            memoire.clone(),
-            memoire != *entree.memoire,
+            memoire,
+            memoire_modifiee,
             avertissements,
             donnees_instances,
         ))
@@ -776,51 +823,78 @@ fn ajouter_annexes(transaction: &mut Transaction, annexes: &AnnexesService) {
 fn preparer_configs_instance(
     memoire: &MemoireService,
     instance: &IdInstance,
+    configs_source: &EtatEquipements,
     configs: &mut EtatEquipements,
     equipements: &mut BTreeSet<String>,
     schemas: &Arc<dyn FournisseurSchemas>,
 ) -> Result<(), ErreurService> {
-    if let Ok(modifications) = memoire.modifications(instance) {
-        for equipement in modifications.into_iter().map(|m| m.equipement) {
-            equipements.insert(equipement.clone());
-            if let std::collections::btree_map::Entry::Vacant(entree) =
-                configs.entry(equipement.clone())
-            {
-                let schema = schemas.schema(&equipement).ok_or_else(|| {
-                    ErreurService::SchemaEquipementAbsent {
-                        equipement: equipement.clone(),
-                    }
-                })?;
-                entree.insert(ArbreDonnees::nouveau(schema));
-            }
-        }
+    for equipement in memoire.equipements_instance(instance)? {
+        equipements.insert(equipement.clone());
+        initialiser_config(&equipement, configs_source, configs, schemas)?;
     }
     Ok(())
 }
 
+fn initialiser_config(
+    equipement: &str,
+    configs_source: &EtatEquipements,
+    configs: &mut EtatEquipements,
+    schemas: &Arc<dyn FournisseurSchemas>,
+) -> Result<(), ErreurService> {
+    if configs.contains_key(equipement) {
+        return Ok(());
+    }
+    let copie = if let Some(config) = configs_source.get(equipement) {
+        config.clone()
+    } else {
+        let schema =
+            schemas
+                .schema(equipement)
+                .ok_or_else(|| ErreurService::SchemaEquipementAbsent {
+                    equipement: equipement.to_owned(),
+                })?;
+        ArbreDonnees::nouveau(schema)
+    };
+    configs.insert(equipement.to_owned(), copie);
+    Ok(())
+}
+
 fn avertissements_ecriture(
-    operations: &[OperationService],
+    feuilles_ecrites: &BTreeSet<(IdInstance, String, nos_data::chemin::CheminDonnees)>,
     memoire: &MemoireService,
-) -> Vec<AvertissementService> {
+) -> Result<Vec<AvertissementService>, ErreurService> {
     let mut ecritures = BTreeMap::<
         (String, nos_data::chemin::CheminDonnees),
         BTreeMap<IdInstance, Option<nos_data::valeur::Valeur>>,
     >::new();
-    let operees = operations
-        .iter()
-        .map(|operation| operation.instance().clone())
-        .collect::<BTreeSet<_>>();
-    for instance in memoire.instances() {
-        if let Ok(modifications) = memoire.modifications(&instance) {
-            for modification in modifications {
+    let mut operees = BTreeSet::new();
+    for (instance, equipement, chemin) in feuilles_ecrites {
+        operees.insert(instance.clone());
+        for valeur in memoire.journal_valeurs_ecrites(instance, equipement, chemin)? {
+            ecritures
+                .entry((equipement.clone(), chemin.clone()))
+                .or_default()
+                .insert(instance.clone(), valeur);
+        }
+    }
+    let noeuds_ecrits = ecritures.keys().cloned().collect::<Vec<_>>();
+    for (equipement, chemin) in noeuds_ecrits {
+        for instance in memoire.instances_ecrivaines(&equipement, &chemin) {
+            if ecritures
+                .get(&(equipement.clone(), chemin.clone()))
+                .is_some_and(|valeurs| valeurs.contains_key(&instance))
+            {
+                continue;
+            }
+            for valeur in memoire.journal_valeurs_ecrites(&instance, &equipement, &chemin)? {
                 ecritures
-                    .entry((modification.equipement, modification.chemin))
+                    .entry((equipement.clone(), chemin.clone()))
                     .or_default()
-                    .insert(instance.clone(), modification.valeur);
+                    .insert(instance.clone(), valeur);
             }
         }
     }
-    ecritures
+    Ok(ecritures
         .into_iter()
         .filter_map(|((equipement, chemin), valeurs)| {
             let distinctes = valeurs.values().collect::<BTreeSet<_>>();
@@ -833,7 +907,7 @@ fn avertissements_ecriture(
                 }
             })
         })
-        .collect()
+        .collect())
 }
 
 /// Garde de compilation : `Send + Sync`.
@@ -922,6 +996,61 @@ mod tests {
     }
 
     #[test]
+    fn instance_sous_conteneur_est_resolue_pour_calcul_et_verrou() {
+        let schema_service = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module tailf-ncs { yang-version 1.1; namespace \"urn:tailf\"; prefix ncs; extension servicepoint { argument name; } }",
+                    nos_yang::contexte::FormatSource::Yang,
+                )
+                .and_then(|constructeur| {
+                    constructeur.ajouter_module_texte(
+                        "module service { yang-version 1.1; namespace \"urn:service\"; prefix s; import tailf-ncs { prefix ncs; } container services { list vpn { key name; ncs:servicepoint \"p\"; leaf name { type string; } } } }",
+                        nos_yang::contexte::FormatSource::Yang,
+                    )
+                })
+                .and_then(nos_yang::contexte::ConstructeurContexte::compiler)
+                .unwrap_or_else(|erreur| panic!("schéma imbriqué invalide : {erreur}")),
+        );
+        let donnees = decoder_xml(
+            &schema_service,
+            b"<services xmlns=\"urn:service\"><vpn><name>v1</name></vpn></services>",
+            &OptionsDecodage::default(),
+        )
+        .unwrap_or_else(|erreur| panic!("données imbriquées invalides : {erreur}"));
+        let instance = id("/service:services/service:vpn[name='v1']");
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        registre
+            .enregistrer("p", Implementation::Rappel(Arc::new(RappelMesure)))
+            .unwrap_or_else(|erreur| panic!("enregistrement du rappel : {erreur}"));
+        let schemas: Arc<dyn FournisseurSchemas> = Arc::new(SchemasUnEquipement(schema_config()));
+        let cycle = CycleServices::nouveau(registre, schemas);
+        let operations = [OperationService::Creer {
+            instance: instance.clone(),
+            point: "p".to_owned(),
+        }];
+
+        let cles = cycle
+            .cles_verrou(&donnees, &operations)
+            .unwrap_or_else(|erreur| panic!("clés de verrou : {erreur}"));
+        assert_eq!(cles, vec![format!("service:p/{}", instance.texte())]);
+        let entree = EntreeCycle {
+            donnees: &donnees,
+            configs: &EtatEquipements::new(),
+            memoire: &MemoireService::nouvelle(),
+            operations: &operations,
+        };
+        let plan = cycle
+            .calculer(&entree)
+            .unwrap_or_else(|erreur| panic!("calcul imbriqué : {erreur}"));
+        assert_eq!(
+            plan.equipements_touches(),
+            BTreeSet::from(["r1".to_owned()])
+        );
+        assert_eq!(plan.donnees_instances().len(), 1);
+    }
+
+    #[test]
     fn calcul_sans_operation_ne_touche_aucun_equipement() {
         let cycle = CycleServices::nouveau(
             Arc::new(RegistreServicePoint::nouveau()),
@@ -1007,24 +1136,69 @@ mod tests {
                 .enregistrer(&instance_b, &mut configs, &effets_b)
                 .is_ok()
         );
-        let avertissements = avertissements_ecriture(
-            &[
-                OperationService::Creer {
-                    instance: instance_a,
-                    point: "p".to_owned(),
-                },
-                OperationService::Creer {
-                    instance: instance_b,
-                    point: "p".to_owned(),
-                },
-            ],
-            &memoire,
-        );
+        let feuilles_ecrites = BTreeSet::from([
+            (
+                instance_a.clone(),
+                "r1".to_owned(),
+                chemin("/unit:config/unit:value"),
+            ),
+            (
+                instance_b.clone(),
+                "r1".to_owned(),
+                chemin("/unit:config/unit:value"),
+            ),
+        ]);
+        let avertissements = avertissements_ecriture(&feuilles_ecrites, &memoire)
+            .unwrap_or_else(|erreur| panic!("avertissements : {erreur}"));
         assert_eq!(avertissements.len(), 1);
         assert!(matches!(
             &avertissements[0],
             AvertissementService::EcritureConcurrente { equipement, instances, .. }
                 if equipement == "r1" && instances == &[id("/unit:service[name='a']"), id("/unit:service[name='b']")]
+        ));
+    }
+
+    #[test]
+    fn ecriture_egale_a_l_origine_est_journalisee_pour_l_avertissement() {
+        let instance_a = id("/unit:service[name='a']");
+        let instance_b = id("/unit:service[name='b']");
+        let cible = chemin("/unit:config/unit:value");
+        let mut configs = EtatEquipements::new();
+        let mut config = ArbreDonnees::nouveau(schema_config());
+        config
+            .definir_feuille(&cible, Valeur::Chaine("origine".to_owned()))
+            .unwrap_or_else(|erreur| panic!("config initiale : {erreur}"));
+        configs.insert("r1".to_owned(), config);
+        let mut memoire = MemoireService::nouvelle();
+        let meme_origine = Effets::nouveau(vec![EffetEquipement {
+            equipement: "r1".to_owned(),
+            chemin: cible.clone(),
+            operation: OperationTemplate::Fusion,
+            valeur: Some(Valeur::Chaine("origine".to_owned())),
+            insertion: None,
+        }]);
+        let autre_valeur = Effets::nouveau(vec![EffetEquipement {
+            equipement: "r1".to_owned(),
+            chemin: cible.clone(),
+            operation: OperationTemplate::Fusion,
+            valeur: Some(Valeur::Chaine("autre".to_owned())),
+            insertion: None,
+        }]);
+        memoire
+            .enregistrer(&instance_a, &mut configs, &meme_origine)
+            .unwrap_or_else(|erreur| panic!("écriture origine : {erreur}"));
+        memoire
+            .enregistrer(&instance_b, &mut configs, &autre_valeur)
+            .unwrap_or_else(|erreur| panic!("écriture concurrente : {erreur}"));
+
+        let candidats = BTreeSet::from([(instance_a.clone(), "r1".to_owned(), cible)]);
+        let avertissements = avertissements_ecriture(&candidats, &memoire)
+            .unwrap_or_else(|erreur| panic!("avertissement : {erreur}"));
+        assert_eq!(avertissements.len(), 1);
+        assert!(matches!(
+            &avertissements[0],
+            AvertissementService::EcritureConcurrente { instances, .. }
+                if instances == &[instance_a, instance_b]
         ));
     }
 
@@ -1124,6 +1298,7 @@ mod tests {
             preparer_configs_instance(
                 &memoire,
                 &instance,
+                &EtatEquipements::new(),
                 &mut configs,
                 &mut BTreeSet::new(),
                 &schemas,
