@@ -2944,6 +2944,135 @@ mod tests {
         }
     }
 
+    // exigence: NSO-TXN-RETOUR-01
+    #[test]
+    fn modifier_retour_conserve_equipement_base_et_cible() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let equipement = IdEquipement::nouveau("retour").unwrap();
+        let cible = nos_data::arbre::ArbreDonnees::nouveau(schema);
+        let mut transaction = Transaction::nouvelle();
+        transaction
+            .modifier_retour(CibleRetour {
+                equipement: equipement.clone(),
+                cible: cible.clone(),
+                base: NumeroCommit(8),
+            })
+            .unwrap();
+        assert_eq!(transaction._retours[&equipement].base, NumeroCommit(8));
+        assert_eq!(transaction._retours[&equipement].cible, cible);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[test]
+    fn reprise_garde_les_confirmations_en_attente_et_signale_les_equipements_absents() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let magasin = Magasin::en_memoire().unwrap();
+        let profil = nos_connect::profil::ProfilEquipement::depuis_yaml(
+            "nom: profil-reprise\nmarque: test\nmodele: test\nfamille: test\n\
+             niveau_support: simulateur\nreconnaissance: [\"urn:ietf:params:netconf:base:1.0\"]\n\
+             modules: {source: get-schema, depart: [test]}\ndatastore_cible: running\n\
+             verrouiller: false\nvalider_avant_commit: false\nfiltres_lecture: [\"<config/>\"]\n\
+             delais: {connexion_s: 1, reponse_s: 1}\n",
+        )
+        .unwrap();
+        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::pour_profil(profil);
+        let fournisseur = FournisseurTest {
+            schema: Arc::clone(&schema),
+        };
+        let verrous = crate::verrous::GestionnaireVerrous::nouveau();
+        let horloge = HorlogeSysteme;
+        let ctx =
+            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
+
+        let id_attente = IdTransaction::depuis_valeur(701);
+        let eq_attente = IdEquipement::nouveau("attente-absent").unwrap();
+        let empreinte = EmpreintePlan::depuis_octets([1; 32]);
+        let cible = EmpreintePlan::depuis_octets([2; 32]);
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: message_debut_cible(id_attente, &eq_attente, &empreinte, &cible),
+                horodatage: Horodatage(1),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: crate::confirme::message_attente(&crate::confirme::MarqueAttente {
+                    id: id_attente,
+                    jusqu_a: Horodatage(u64::MAX),
+                    jeton: "persist-701".into(),
+                    equipements: vec![eq_attente],
+                    message: "confirmation en attente".into(),
+                }),
+                horodatage: Horodatage(2),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        let id_absent = IdTransaction::depuis_valeur(702);
+        let eq_absent = IdEquipement::nouveau("equipement-absent").unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: message_debut_cible(id_absent, &eq_absent, &empreinte, &cible),
+                horodatage: Horodatage(3),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        let eq_sans_copie = IdEquipement::nouveau("reprise-sans-copie").unwrap();
+        let fiche_sans_copie = nos_devices::inventaire::Equipement::nouveau(
+            eq_sans_copie.as_str(),
+            "127.0.0.3",
+            "profil-reprise",
+            nos_devices::inventaire::SourceIdentifiants::Environnement {
+                utilisateur: "REPRISE_USER".into(),
+                mot_de_passe: "REPRISE_PASSWORD".into(),
+            },
+            "SHA256:test",
+        )
+        .unwrap();
+        nos_devices::inventaire::Inventaire::sur(&magasin)
+            .ajouter(
+                fiche_sans_copie,
+                &["profil-reprise".into()],
+                "alice",
+                Horodatage(4),
+            )
+            .unwrap();
+        let id_sans_copie = IdTransaction::depuis_valeur(703);
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: message_debut_cible(id_sans_copie, &eq_sans_copie, &empreinte, &cible),
+                horodatage: Horodatage(5),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let rapport = runtime
+            .block_on(reprendre_transactions(&ctx, "alice", false))
+            .unwrap();
+        assert_eq!(rapport.en_attente, vec![id_attente]);
+        assert_eq!(rapport.transactions.len(), 2);
+        assert_eq!(rapport.transactions[0].id, id_sans_copie);
+        assert!(matches!(
+            rapport.transactions[0].equipements[0].1,
+            IssueReprise::AResoudre
+        ));
+        assert_eq!(rapport.transactions[1].id, id_absent);
+        assert!(matches!(
+            rapport.transactions[1].equipements[0].1,
+            IssueReprise::AResoudre
+        ));
+    }
+
     // exigence: NSO-TXN-ATOMIQUE-06
     #[test]
     fn effet_apres_echec_distingue_running_et_etapes_sans_effet() {
@@ -3194,19 +3323,50 @@ mod tests {
             "nom: profil-test\nmarque: test\nmodele: test\nfamille: test\n\
              niveau_support: simulateur\nreconnaissance: [\"urn:ietf:params:netconf:base:1.0\"]\n\
              modules: {source: get-schema, depart: [\"test-plan-fallback\"]}\n\
-             datastore_cible: running\nverrouiller: false\nvalider_avant_commit: false\n\
+             datastore_cible: candidate\nverrouiller: true\nvalider_avant_commit: true\nmode_defauts: trim\n\
              filtres_lecture: [\"<conf xmlns=\\\"urn:test-plan-fallback\\\"/>\"]\n\
              delais: {connexion_s: 1, reponse_s: 1}\n",
         )
         .unwrap();
         let connecteur = nos_connect::netconf_client::ConnecteurNetconf::pour_profil(profil);
-        let fournisseur = FournisseurTest {
+        struct FournisseurFallback {
+            schema: Arc<nos_yang::contexte::ContexteYang>,
+        }
+        impl FournisseurEquipement for FournisseurFallback {
+            fn schema(
+                &self,
+                _equipement: &nos_devices::inventaire::Equipement,
+            ) -> Result<Arc<nos_yang::contexte::ContexteYang>, ErreurTxn> {
+                Ok(Arc::clone(&self.schema))
+            }
+
+            fn reglages(
+                &self,
+                _equipement: &nos_devices::inventaire::Equipement,
+            ) -> Result<ReglagesEffectifs, ErreurTxn> {
+                Ok(ReglagesEffectifs {
+                    cible: IdDatastore::Candidate,
+                    verrouiller: true,
+                    valider: true,
+                    suppression: nos_data::fusion::Suppression::Delete,
+                    operation_par_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+                    mode_defauts: nos_data::defauts::ModeDefauts::Reduire,
+                    filtres_lecture: Vec::new(),
+                })
+            }
+        }
+        let fournisseur = FournisseurFallback {
             schema: schema.clone(),
         };
         let verrous = crate::verrous::GestionnaireVerrous::nouveau();
         let horloge = HorlogeSysteme;
         let ctx =
             ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
+        let cle_maitresse = nos_devices::identifiants::CleMaitresse::depuis_octets([7; 32]);
+        let contexte_chiffre =
+            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge)
+                .avec_cle_maitresse(&cle_maitresse);
+        assert!(contexte_chiffre.cle_maitresse.is_some());
         let mut transaction = Transaction::nouvelle();
         transaction
             .modifier(equipement, CibleModification::Voulue(arbre_voulu))
@@ -3222,6 +3382,93 @@ mod tests {
                 .sequence
                 .etapes()
                 .contains(&EtapeTransaction::ControlerSynchro)
+        );
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut equipement_different = plan.clone();
+        equipement_different.equipements[0].sequence.equipement =
+            IdEquipement::nouveau("autre-routeur").unwrap();
+        assert!(matches!(
+            runtime.block_on(transaction.appliquer(
+                &ctx,
+                &equipement_different,
+                &OptionsTransaction::nouvelles("alice", "")
+            )),
+            Err(ErreurTxn::EquipementDifferent { .. })
+        ));
+
+        let mut schema_different = plan.clone();
+        schema_different.equipements[0].plan.empreinte_schema =
+            nos_yang::contexte::EmpreinteSchema::depuis_octets([0; 32]);
+        assert!(matches!(
+            runtime.block_on(transaction.appliquer(
+                &ctx,
+                &schema_different,
+                &OptionsTransaction::nouvelles("alice", "")
+            )),
+            Err(ErreurTxn::Donnees(
+                nos_data::erreurs::ErreurDonnees::SchemaDifferent { .. }
+            ))
+        ));
+
+        let id_absent = IdEquipement::nouveau("absent-inventaire").unwrap();
+        let mut transaction_absente = Transaction::nouvelle();
+        transaction_absente._modifications.insert(
+            id_absent.clone(),
+            CibleModification::Voulue(plan.equipements[0].plan.voulue.clone()),
+        );
+        let mut plan_absent = plan.clone();
+        plan_absent.id = transaction_absente.id;
+        plan_absent.equipements[0].plan.equipement = id_absent.clone();
+        plan_absent.equipements[0].sequence.equipement = id_absent;
+        assert!(matches!(
+            runtime.block_on(transaction_absente.appliquer(
+                &ctx,
+                &plan_absent,
+                &OptionsTransaction::nouvelles("alice", "")
+            )),
+            Err(ErreurTxn::EquipementInconnu { .. })
+        ));
+
+        let id_sans_copie = IdEquipement::from_str("routeur-sans-copie").unwrap();
+        let fiche_sans_copie = nos_devices::inventaire::Equipement::nouveau(
+            "routeur-sans-copie",
+            "127.0.0.2",
+            "profil-test",
+            nos_devices::inventaire::SourceIdentifiants::Environnement {
+                utilisateur: "TEST_USER".into(),
+                mot_de_passe: "TEST_PASSWORD".into(),
+            },
+            "SHA256:test",
+        )
+        .unwrap();
+        nos_devices::inventaire::Inventaire::sur(&magasin)
+            .ajouter(
+                fiche_sans_copie,
+                &["profil-test".into()],
+                "alice",
+                Horodatage(3),
+            )
+            .unwrap();
+        let mut transaction_sans_copie = Transaction::nouvelle();
+        transaction_sans_copie
+            .modifier(
+                id_sans_copie,
+                CibleModification::Voulue(plan.equipements[0].plan.voulue.clone()),
+            )
+            .unwrap();
+        assert!(matches!(
+            transaction_sans_copie.planifier(&ctx, &OptionsTransaction::nouvelles("alice", "")),
+            Err(ErreurTxn::EquipementNonSynchronise { .. })
+        ));
+        assert!(
+            plan.equipements[0]
+                .plan
+                .etapes
+                .contains(&crate::plan::EtapePlan::ValiderCandidat)
         );
 
         let mut edition = Transaction::nouvelle();
@@ -3244,6 +3491,14 @@ mod tests {
         assert!(matches!(
             transaction.planifier(&ctx, &jeton_invalide),
             Err(ErreurTxn::JetonInvalide { .. })
+        ));
+
+        let mut options_confirme =
+            OptionsTransaction::nouvelles("alice", "confirmation non supportée");
+        options_confirme.confirme = Some(Duration::from_secs(30));
+        assert!(matches!(
+            transaction.planifier(&ctx, &options_confirme),
+            Err(ErreurTxn::ConfirmationNonSupportee { equipements }) if equipements.len() == 1
         ));
     }
 

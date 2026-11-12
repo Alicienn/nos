@@ -2848,4 +2848,66 @@ mod tests {
         assert_eq!(annexes_relues, annexes);
         assert!(decoder_entree(&octets, &VideFournisseur).is_err());
     }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn annexe_format_refuse_une_liste_vide_ou_un_compteur_impossible() {
+        struct VideFournisseur;
+        impl FournisseurSchemas for VideFournisseur {
+            fn schema(&self, _: EmpreinteSchema) -> Option<Arc<ContexteYang>> {
+                None
+            }
+        }
+
+        let entree = EntreeJournal {
+            index: 1,
+            terme: 0,
+            commit: CommitEnregistre {
+                auteur: "alice".to_owned(),
+                message: "annexe mal formée".to_owned(),
+                horodatage: Horodatage(1),
+                changements: Vec::new(),
+            },
+        };
+        let codee = encoder_entree(&entree).expect("entrée de départ");
+        let corps_initial = &codee[6..codee.len() - 4];
+
+        let mut corps_compteur_zero = corps_initial.to_vec();
+        ecrire_u8(&mut corps_compteur_zero, 0xA1);
+        ecrire_u32(&mut corps_compteur_zero, 0);
+        let compteur_zero = encadrer_corps(&corps_compteur_zero).expect("encadrer compteur zéro");
+        assert!(matches!(
+            decoder_entree_avec_annexes(&compteur_zero, &VideFournisseur),
+            Err(ErreurStockage::Corrompu { raison, .. })
+                if raison.contains("liste vide")
+        ));
+
+        let mut corps_compteur_impossible = corps_initial.to_vec();
+        ecrire_u8(&mut corps_compteur_impossible, 0xA1);
+        ecrire_u32(&mut corps_compteur_impossible, 1);
+        let compteur_impossible =
+            encadrer_corps(&corps_compteur_impossible).expect("encadrer compteur impossible");
+        assert!(matches!(
+            decoder_entree_avec_annexes(&compteur_impossible, &VideFournisseur),
+            Err(ErreurStockage::Corrompu { raison, .. })
+                if raison.contains("nombre d'annexes supérieur")
+        ));
+
+        let valide = encoder_entree_avec_annexes(
+            &entree,
+            &[AnnexeEnregistree {
+                cle: "service/a".to_owned(),
+                octets: Some(vec![1, 2, 3]),
+            }],
+        )
+        .expect("entrée avec annexe valide");
+        let mut corps_residuel = valide[6..valide.len() - 4].to_vec();
+        ecrire_u8(&mut corps_residuel, 0xFF);
+        let residuel = encadrer_corps(&corps_residuel).expect("encadrer octet résiduel");
+        assert!(matches!(
+            decoder_entree_avec_annexes(&residuel, &VideFournisseur),
+            Err(ErreurStockage::Corrompu { raison, .. })
+                if raison.contains("octets résiduels en fin de corps")
+        ));
+    }
 }

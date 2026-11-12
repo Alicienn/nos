@@ -3763,4 +3763,105 @@ mod tests {
             Some(vec![7; 1_048_576])
         );
     }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn mesure_annexes_sur_disque_reel() {
+        use std::io::Write;
+        use std::time::Instant;
+
+        let dossier = Path::new("../../target/wp325-mesures-annexes");
+        std::fs::create_dir_all(dossier).expect("créer le dossier de mesures");
+        let chemin = dossier.join(format!("annexes-{}.nos", std::process::id()));
+        let _ = std::fs::remove_file(&chemin);
+        let magasin =
+            Magasin::ouvrir(&chemin, OptionsMagasin::default()).expect("magasin sur disque");
+
+        let mut changement = Vec::with_capacity(10_000);
+        for index in 0..10_000_u32 {
+            let mut octets = vec![0_u8; 200];
+            let mut etat = index.wrapping_add(0x9e37_79b9);
+            for octet in &mut octets {
+                etat ^= etat << 13;
+                etat ^= etat >> 17;
+                etat ^= etat << 5;
+                *octet = etat as u8;
+            }
+            changement.push(ChangementEquipement::Annexe {
+                cle: format!("service/{index:05}"),
+                octets: Some(octets),
+            });
+        }
+        let numero_journal = magasin
+            .valider_commit(NouveauCommit {
+                auteur: "mesure".to_owned(),
+                message: "10 000 annexes de 200 octets".to_owned(),
+                horodatage: Horodatage(1),
+                changements: changement,
+            })
+            .expect("commit des annexes de mesure");
+        let longueur_journal = {
+            let lecture = magasin.db.begin_read().expect("lecture du journal");
+            let journal = lecture.open_table(TABLE_JOURNAL).expect("table du journal");
+            journal
+                .get(numero_journal.0)
+                .expect("entrée du journal")
+                .expect("entrée présente")
+                .value()
+                .len()
+        };
+        assert_eq!(
+            magasin.cles_annexes("").expect("clés mesurées").len(),
+            10_000
+        );
+
+        let mut durees_sans = Vec::new();
+        let mut durees_avec = Vec::new();
+        for repetition in 0..2_u64 {
+            let transaction = magasin.ecriture().expect("transaction sans annexe");
+            let debut = Instant::now();
+            transaction
+                .valider(
+                    "mesure".to_owned(),
+                    format!("commit sans annexe {repetition}"),
+                    Horodatage(2 + repetition * 2),
+                )
+                .expect("commit sans annexe");
+            durees_sans.push(debut.elapsed().as_nanos());
+
+            let mut transaction = magasin.ecriture().expect("transaction avec annexe");
+            transaction
+                .ajouter(ChangementEquipement::Annexe {
+                    cle: format!("mesure/{repetition}"),
+                    octets: Some(
+                        (0..200)
+                            .map(|v| (v * 37 + repetition as usize) as u8)
+                            .collect(),
+                    ),
+                })
+                .expect("ajout annexe de mesure");
+            let debut = Instant::now();
+            transaction
+                .valider(
+                    "mesure".to_owned(),
+                    format!("commit avec annexe {repetition}"),
+                    Horodatage(3 + repetition * 2),
+                )
+                .expect("commit avec annexe");
+            durees_avec.push(debut.elapsed().as_nanos());
+        }
+
+        let mut sortie = std::fs::File::create("../../target/wp325-mesures-annexes.txt")
+            .expect("fichier de mesures");
+        writeln!(sortie, "journal_10k_annexes_octets={longueur_journal}")
+            .expect("écrire mesure journal");
+        writeln!(sortie, "commit_sans_annexe_ns={durees_sans:?}")
+            .expect("écrire mesures sans annexe");
+        writeln!(sortie, "commit_avec_annexe_ns={durees_avec:?}")
+            .expect("écrire mesures avec annexe");
+        assert_eq!(durees_sans.len(), 2);
+        assert_eq!(durees_avec.len(), 2);
+        drop(magasin);
+        let _ = std::fs::remove_file(chemin);
+    }
 }
