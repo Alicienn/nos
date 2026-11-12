@@ -516,7 +516,8 @@ fn xpath_comparaisons_ensembles() {
     assert!(!booleen(&c, "'a' = 'b'"));
 }
 
-// exigence-na: RFC7950-10 aucun MUST extrait
+// Fonction XPath de YANG (RFC 7950 section 10) : aucun MUST extrait, test unitaire de la fonction.
+// exigence: BRIEF-TEST-1
 #[test]
 fn xpath_current_dans_predicat() {
     let a = arbre_standard();
@@ -544,7 +545,8 @@ fn xpath_current_dans_predicat() {
 }
 
 // exigence: NSO-TEMPLATE-FONCTION-03
-// exigence-na: RFC7950-10 aucun MUST extrait
+// Fonction XPath de YANG (RFC 7950 section 10) : aucun MUST extrait, test unitaire de la fonction.
+// exigence: BRIEF-TEST-1
 #[test]
 fn xpath_deref_leafref() {
     let a = arbre_standard();
@@ -620,7 +622,8 @@ fn xpath_re_match() {
     ));
 }
 
-// exigence-na: RFC7950-10 aucun MUST extrait
+// Fonction XPath de YANG (RFC 7950 section 10) : aucun MUST extrait, test unitaire de la fonction.
+// exigence: BRIEF-TEST-1
 #[test]
 fn xpath_derived_from() {
     let a = arbre_standard();
@@ -802,7 +805,8 @@ fn xpath_fonctions_chaine() {
 }
 
 // exigence: NSO-TEMPLATE-FONCTION-03
-// exigence-na: RFC7950-10 aucun MUST extrait
+// Fonction XPath de YANG (RFC 7950 section 10) : aucun MUST extrait, test unitaire de la fonction.
+// exigence: BRIEF-TEST-1
 #[test]
 fn xpath_fonctions_ensemble() {
     let a = arbre_standard();

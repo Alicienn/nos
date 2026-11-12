@@ -2289,6 +2289,7 @@ async fn confirme_refuse_equipement_en_1_0_seulement() {
     assert!(banc.commits().is_empty());
 }
 
+// exigence: NSO-DEVICE-DATASTORE-09
 // exigence: RFC6241-8.4.1-MUST-4, RFC6241-7.9-MUST-1, BRIEF-PRUD-1
 #[tokio::test]
 async fn confirme_repli_1_0_abandon_ferme_la_session() {
