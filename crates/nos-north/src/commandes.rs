@@ -59,7 +59,7 @@
 
 use std::future::Future;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nos_data::arbre::ArbreDonnees;
@@ -5436,41 +5436,304 @@ pub fn aide_utilisateurs() -> String {
 /// assert_eq!(analyser_arguments_utilisateurs(&args)?, CommandeUtilisateur::Lister);
 /// # Ok(()) }
 /// ```
-pub fn analyser_arguments_utilisateurs(
-    _args: &[String],
-) -> Result<CommandeUtilisateur, ErreurNord> {
-    unimplemented!("WP425")
+pub fn analyser_arguments_utilisateurs(args: &[String]) -> Result<CommandeUtilisateur, ErreurNord> {
+    let Some(sous) = args.get(1).map(String::as_str) else {
+        return Err(usage_utilisateur("utilisateur attend une sous-commande"));
+    };
+    let nom = args.get(2).cloned();
+    match sous {
+        "lister" if args.len() == 2 => Ok(CommandeUtilisateur::Lister),
+        "supprimer" if args.len() == 3 => Ok(CommandeUtilisateur::Supprimer {
+            nom: nom.unwrap_or_default(),
+        }),
+        "ajouter" | "mot-de-passe" if args.len() >= 3 => {
+            let nom = nom.unwrap_or_default();
+            let mut source = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--mot-de-passe-stdin" => {
+                        if source.is_some() {
+                            return Err(usage_utilisateur(
+                                "une seule source de mot de passe est permise",
+                            ));
+                        }
+                        source = Some(SourceMotDePasse::Stdin);
+                        i += 1;
+                    }
+                    "--mot-de-passe-fichier" => {
+                        if source.is_some() {
+                            return Err(usage_utilisateur(
+                                "une seule source de mot de passe est permise",
+                            ));
+                        }
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(usage_utilisateur(
+                                "--mot-de-passe-fichier attend un fichier",
+                            ));
+                        };
+                        if v.starts_with('-') {
+                            return Err(usage_utilisateur(
+                                "--mot-de-passe-fichier attend un fichier",
+                            ));
+                        }
+                        source = Some(SourceMotDePasse::Fichier(PathBuf::from(v)));
+                        i += 2;
+                    }
+                    opt => return Err(usage_option_utilisateur(opt)),
+                }
+            }
+            let source = source
+                .ok_or_else(|| usage_utilisateur("une source de mot de passe est requise"))?;
+            if sous == "ajouter" {
+                Ok(CommandeUtilisateur::Ajouter { nom, source })
+            } else {
+                Ok(CommandeUtilisateur::MotDePasse { nom, source })
+            }
+        }
+        "ajouter-cle" if args.len() == 5 && args[3] == "--fichier" => {
+            Ok(CommandeUtilisateur::AjouterCle {
+                nom: nom.unwrap_or_default(),
+                fichier: PathBuf::from(&args[4]),
+            })
+        }
+        "ajouter-cle" if args.len() >= 4 => {
+            if args.get(3).is_some_and(|v| v != "--fichier") {
+                Err(usage_option_utilisateur(&args[3]))
+            } else {
+                Err(usage_utilisateur("--fichier attend un chemin"))
+            }
+        }
+        "supprimer-cle" if args.len() == 5 && args[3] == "--empreinte" => {
+            Ok(CommandeUtilisateur::SupprimerCle {
+                nom: nom.unwrap_or_default(),
+                empreinte: args[4].clone(),
+            })
+        }
+        "supprimer-cle" if args.len() >= 4 => {
+            if args.get(3).is_some_and(|v| v != "--empreinte") {
+                Err(usage_option_utilisateur(&args[3]))
+            } else {
+                Err(usage_utilisateur("--empreinte attend une valeur"))
+            }
+        }
+        "lister-cles" if args.len() == 3 => Ok(CommandeUtilisateur::ListerCles {
+            nom: nom.unwrap_or_default(),
+        }),
+        "lister" | "supprimer" | "ajouter" | "mot-de-passe" | "ajouter-cle" | "supprimer-cle"
+        | "lister-cles" => Err(usage_utilisateur("nombre d'arguments invalide")),
+        _ => Err(usage_utilisateur("sous-commande utilisateur inconnue")),
+    }
 }
 
-/// Point d'entrée de J4 : comme [`executer_services`] pour les commandes `utilisateur ...` (résultats
-/// sur `sortie`, erreurs préfixées `erreur : ` sur `erreurs`, code de `ErreurNord::code_sortie`). Le mot
-/// de passe est lu sur `entree` (première ligne) ou dans le fichier désigné, jamais affiché. Les autres
-/// commandes sont déléguées à [`executer_services`], sauf `aide` qui rend [`aide_utilisateurs`]. Corps :
-/// WP425.
-///
-/// ```no_run
-/// use nos_north::commandes::{executer_utilisateurs, MoteurUtilisateurs};
-///
-/// # async fn exemple<M: MoteurUtilisateurs>(moteur: &M) {
-/// let args: Vec<String> = ["utilisateur", "lister"].map(String::from).to_vec();
-/// let (mut sortie, mut erreurs) = (std::io::stdout(), std::io::stderr());
-/// let code = executer_utilisateurs(&args, moteur, &mut std::io::stdin(), &mut sortie, &mut erreurs).await;
-/// std::process::exit(i32::from(code.valeur()));
-/// # }
-/// ```
+fn usage_utilisateur(message: &str) -> ErreurNord {
+    ErreurNord::Usage {
+        message: message.to_owned(),
+    }
+}
+fn usage_option_utilisateur(option: &str) -> ErreurNord {
+    ErreurNord::Usage {
+        message: format!("option inconnue : {}", nom_option(option)),
+    }
+}
+
+/// Exécute les commandes J4 de gestion des comptes sans exposer leurs secrets.
 pub async fn executer_utilisateurs<
     M: MoteurUtilisateurs,
     I: Read + ?Sized,
     S: Write + ?Sized,
     E: Write + ?Sized,
 >(
-    _args: &[String],
-    _moteur: &M,
-    _entree: &mut I,
-    _sortie: &mut S,
-    _erreurs: &mut E,
+    args: &[String],
+    moteur: &M,
+    entree: &mut I,
+    sortie: &mut S,
+    erreurs: &mut E,
 ) -> CodeSortie {
-    unimplemented!("WP425")
+    let commande_args = match separer_globales_j2(args) {
+        Ok((_, r)) => r,
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            return e.code_sortie();
+        }
+    };
+    if matches!(
+        commande_args.first().map(String::as_str),
+        Some("aide" | "--help" | "-h")
+    ) {
+        let _ = sortie.write_all(aide_utilisateurs().as_bytes());
+        return CodeSortie::Succes;
+    }
+    if commande_args.first().is_none_or(|s| s != "utilisateur") {
+        return executer_services(args, moteur, sortie, erreurs).await;
+    }
+    let commande = match analyser_arguments_utilisateurs(commande_args) {
+        Ok(c) => c,
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            return e.code_sortie();
+        }
+    };
+    let resultat: Result<String, ErreurNord> = async {
+        match commande {
+            CommandeUtilisateur::Lister => {
+                let noms = moteur.lister_utilisateurs().await?;
+                Ok(if noms.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n", noms.join("\n"))
+                })
+            }
+            CommandeUtilisateur::Ajouter { nom, source } => {
+                let mdp = lire_mot_de_passe(source, entree)?;
+                moteur.ajouter_utilisateur(&nom, &mdp).await?;
+                Ok(format!("{nom} : ajouté\n"))
+            }
+            CommandeUtilisateur::Supprimer { nom } => {
+                moteur.supprimer_utilisateur(&nom).await?;
+                Ok(format!("{nom} : supprimé\n"))
+            }
+            CommandeUtilisateur::MotDePasse { nom, source } => {
+                let mdp = lire_mot_de_passe(source, entree)?;
+                moteur.changer_mot_de_passe_utilisateur(&nom, &mdp).await?;
+                Ok(format!("{nom} : mot de passe changé\n"))
+            }
+            CommandeUtilisateur::AjouterCle { nom, fichier } => {
+                let cle = lire_fichier_borne(&fichier, 8192, false)?;
+                let ligne = premiere_ligne(&cle);
+                moteur.ajouter_cle_utilisateur(&nom, ligne).await?;
+                Ok(String::new())
+            }
+            CommandeUtilisateur::SupprimerCle { nom, empreinte } => {
+                moteur.supprimer_cle_utilisateur(&nom, &empreinte).await?;
+                Ok(String::new())
+            }
+            CommandeUtilisateur::ListerCles { nom } => {
+                let v = moteur.lister_cles_utilisateur(&nom).await?;
+                Ok(if v.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n", v.join("\n"))
+                })
+            }
+        }
+    }
+    .await;
+    match resultat {
+        Ok(texte) => {
+            if sortie.write_all(texte.as_bytes()).is_err() {
+                return CodeSortie::Usage;
+            }
+            CodeSortie::Succes
+        }
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            e.code_sortie()
+        }
+    }
+}
+
+fn ecrire_erreur_utilisateur<E: Write + ?Sized>(sortie: &mut E, e: &ErreurNord) {
+    let _ = writeln!(sortie, "erreur : {e}");
+}
+fn lire_mot_de_passe<I: Read + ?Sized>(
+    source: SourceMotDePasse,
+    entree: &mut I,
+) -> Result<String, ErreurNord> {
+    let mut octets = match source {
+        SourceMotDePasse::Stdin => {
+            let mut b = Vec::new();
+            let mut byte = [0u8; 1];
+            while b.len() <= crate::utilisateurs::MOT_DE_PASSE_MAX + 1 {
+                match entree.read(&mut byte) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if byte[0] == b'\n' {
+                            break;
+                        }
+                        b.push(byte[0]);
+                    }
+                    Err(e) => {
+                        return Err(ErreurNord::Io {
+                            chemin: PathBuf::from("entrée standard"),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+            if b.len() > crate::utilisateurs::MOT_DE_PASSE_MAX {
+                return Err(ErreurNord::NomUtilisateurInvalide {
+                    raison: "mot de passe de plus de 1 024 octets".to_owned(),
+                });
+            }
+            b
+        }
+        SourceMotDePasse::Fichier(path) => {
+            lire_fichier_borne(&path, crate::utilisateurs::MOT_DE_PASSE_MAX + 2, true)?
+        }
+    };
+    let fin = octets
+        .iter()
+        .position(|b| *b == b'\n')
+        .unwrap_or(octets.len());
+    octets.truncate(fin);
+    if octets.last() == Some(&b'\r') {
+        octets.pop();
+    }
+    let texte = String::from_utf8(octets).map_err(|_| ErreurNord::NomUtilisateurInvalide {
+        raison: "mot de passe non UTF-8".to_owned(),
+    })?;
+    crate::utilisateurs::valider_mot_de_passe(&texte)?;
+    Ok(texte)
+}
+fn lire_fichier_borne(path: &Path, max: usize, exiger_prive: bool) -> Result<Vec<u8>, ErreurNord> {
+    let meta = std::fs::metadata(path).map_err(|e| ErreurNord::Io {
+        chemin: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    #[cfg(unix)]
+    if exiger_prive {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(ErreurNord::Io {
+                chemin: path.to_path_buf(),
+                message: "droits du fichier trop ouverts (0600 requis)".to_owned(),
+            });
+        }
+    }
+    if meta.len() > max as u64 {
+        return Err(ErreurNord::Io {
+            chemin: path.to_path_buf(),
+            message: "fichier supérieur à la limite autorisée".to_owned(),
+        });
+    }
+    let f = std::fs::File::open(path).map_err(|e| ErreurNord::Io {
+        chemin: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let mut b = Vec::new();
+    f.take(max as u64 + 1)
+        .read_to_end(&mut b)
+        .map_err(|e| ErreurNord::Io {
+            chemin: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    if b.len() > max {
+        return Err(ErreurNord::Io {
+            chemin: path.to_path_buf(),
+            message: "fichier supérieur à la limite autorisée".to_owned(),
+        });
+    }
+    Ok(b)
+}
+fn premiere_ligne(octets: &[u8]) -> &str {
+    let fin = octets
+        .iter()
+        .position(|b| *b == b'\n')
+        .unwrap_or(octets.len());
+    let ligne = octets.get(..fin).unwrap_or_default();
+    let ligne = ligne.strip_suffix(b"\r").unwrap_or(ligne);
+    std::str::from_utf8(ligne).unwrap_or("")
 }
 
 #[cfg(test)]
@@ -7497,5 +7760,17 @@ mod tests {
             lire_fichier_service(&chemin).expect_err("fichier au-delà de la limite refusé");
         assert!(erreur.to_string().contains("16 Mio"));
         std::fs::remove_file(chemin).expect("fichier de test supprimé");
+    }
+
+    #[test]
+    fn analyse_utilisateur_refuse_secret_en_argument() {
+        let resultat = analyser_arguments_utilisateurs(&a(&[
+            "utilisateur",
+            "ajouter",
+            "alice",
+            "--mot-de-passe",
+            "secret",
+        ]));
+        assert!(matches!(resultat, Err(ErreurNord::Usage { .. })));
     }
 }
