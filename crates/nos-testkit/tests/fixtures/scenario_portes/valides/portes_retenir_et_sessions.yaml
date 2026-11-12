@@ -42,4 +42,4 @@ etapes:
       chemin: /restconf/data
       en_tetes: {Content-Type: application/yang-data+xml}
       corps: {xml: '<top xmlns="urn:ex"><name>R1</name></top>'}
-    attendu: {statut: 201, egal_xml: fichiers/attendu.xml}
+    attendu: {statut: 201, egal_xml: ../fichiers/attendu.xml}
