@@ -3352,11 +3352,13 @@ dependencies = [
  "prometheus",
  "proptest",
  "rcgen",
+ "serde",
  "tokio",
  "tokio-rustls",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -3372,6 +3374,7 @@ dependencies = [
  "nos-txn",
  "nos-yang",
  "proptest",
+ "quick-xml",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

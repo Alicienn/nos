@@ -58,7 +58,7 @@
 //! ```
 
 use std::future::Future;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1555,6 +1555,51 @@ fn echec_transaction_j2<W: Write + ?Sized>(erreurs: &mut W, e: ErreurNord) -> Co
         }
     }
     echec(erreurs, e)
+}
+
+fn echec_service<W: Write + ?Sized>(erreurs: &mut W, e: ErreurNord) -> CodeSortie {
+    match e {
+        ErreurNord::Service(service) => match *service {
+            nos_services::erreurs::ErreurService::Transaction(transaction) => {
+                echec_transaction_j2(erreurs, ErreurNord::Transaction(transaction))
+            }
+            autre => echec(erreurs, ErreurNord::Service(Box::new(autre))),
+        },
+        autre => echec(erreurs, autre),
+    }
+}
+
+fn erreur_ecriture_sortie(source: std::io::Error) -> ErreurNord {
+    ErreurNord::Io {
+        chemin: PathBuf::from("<sortie standard>"),
+        message: source.to_string(),
+    }
+}
+
+fn lire_fichier_service(chemin: &std::path::Path) -> Result<String, ErreurNord> {
+    const LIMITE_OCTETS: u64 = 16 * 1024 * 1024;
+    let erreur_io = |source: std::io::Error| ErreurNord::Io {
+        chemin: chemin.to_path_buf(),
+        message: source.to_string(),
+    };
+    let fichier = std::fs::File::open(chemin).map_err(erreur_io)?;
+    let mut octets = Vec::new();
+    fichier
+        .take(LIMITE_OCTETS + 1)
+        .read_to_end(&mut octets)
+        .map_err(erreur_io)?;
+    if octets.len() as u64 > LIMITE_OCTETS {
+        return Err(ErreurNord::Io {
+            chemin: chemin.to_path_buf(),
+            message: "fichier supérieur à la limite de 16 Mio".to_owned(),
+        });
+    }
+    String::from_utf8(octets)
+        .map_err(|source| erreur_io(std::io::Error::new(std::io::ErrorKind::InvalidData, source)))
+}
+
+fn echapper_controles(texte: &str) -> String {
+    texte.chars().flat_map(char::escape_default).collect()
 }
 
 /// Écrit l'erreur sur le flux d'erreur en consultant la liste des transactions à résoudre.
@@ -4308,7 +4353,7 @@ async fn exec_historique_j2<M: MoteurTransactions, S: Write + ?Sized, E: Write +
 }
 
 // ---------------------------------------------------------------------------------------------
-// J3 (WP302) : commandes de service. Corps de WP322 (`unimplemented!("WP322")`), sauf ce qui est écrit.
+// J3 (WP302) : commandes de service, implémentées dans ce paquet.
 // Sorties exactes : proposition WP302 §9.
 // ---------------------------------------------------------------------------------------------
 
@@ -4588,6 +4633,16 @@ pub enum CommandeService {
     },
 }
 
+struct OptionsExecutionService {
+    plan: bool,
+    format: nos_services::previsualisation::FormatPrevisualisation,
+    meta_donnees: bool,
+    empreinte: Option<EmpreintePlan>,
+    message: Option<String>,
+    auteur: Option<String>,
+    cle_affichee: Option<String>,
+}
+
 /// Ce que les commandes `service ...` demandent en plus de [`Moteur`] (supertrait : tout moteur de J1
 /// reste un moteur de J1). Mêmes règles que `Moteur` : futures `Send`, le moteur possède l'horloge,
 /// aucun secret dans les erreurs, erreurs rangées explicitement dans `ErreurNord` (`Service`,
@@ -4673,7 +4728,20 @@ pub fn est_commande_service(args: &[String]) -> bool {
 /// assert!(nos_north::commandes::aide_services().contains("service re-deploy"));
 /// ```
 pub fn aide_services() -> String {
-    unimplemented!("WP322")
+    format!(
+        "{}Commandes J3 :\n{}\n",
+        aide_j2(),
+        [
+            "nos-server [globales] service lister",
+            "nos-server [globales] service creer <point> --fichier <donnees.xml> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
+            "nos-server [globales] service modifier <point> <cle> --fichier <donnees.xml> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
+            "nos-server [globales] service supprimer <point> <cle> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
+            "nos-server [globales] service re-deploy <point> <cle> [--plan [--format natif|xml|diff]] [--meta-donnees] [--message <texte>] [--auteur <nom>]",
+            "nos-server [globales] service check-sync <point> <cle>",
+            "nos-server [globales] service get-modifications <point> <cle> [--inverse] [--format cli|xml]",
+        ]
+        .join("\n")
+    )
 }
 
 /// Analyse une ligne `service ...` **sans** les options globales. Fonction pure. Règles : proposition
@@ -4693,8 +4761,205 @@ pub fn aide_services() -> String {
 /// assert_eq!(analyser_arguments_services(&args)?, CommandeService::Lister);
 /// # Ok(()) }
 /// ```
-pub fn analyser_arguments_services(_args: &[String]) -> Result<CommandeService, ErreurNord> {
-    unimplemented!("WP322")
+pub fn analyser_arguments_services(args: &[String]) -> Result<CommandeService, ErreurNord> {
+    use nos_services::previsualisation::{FormatModifications, FormatPrevisualisation};
+
+    let reste = if args.first().is_some_and(|a| a == "service") {
+        &args[1..]
+    } else {
+        args
+    };
+    let Some(sous_commande) = reste.first().map(String::as_str) else {
+        return Err(usage("sous-commande manquante après service"));
+    };
+    let positionnels = match sous_commande {
+        "lister" => 0,
+        "creer" => 1,
+        "modifier" | "supprimer" | "re-deploy" | "check-sync" | "get-modifications" => 2,
+        autre => {
+            return Err(usage(format!(
+                "sous-commande inconnue « {} »",
+                nom_option(autre)
+            )));
+        }
+    };
+    if reste.len() < 1 + positionnels {
+        let nom = match (sous_commande, reste.len().saturating_sub(1)) {
+            ("creer", _) => "<point>",
+            (_, 0) => "<point>",
+            _ => "<cle>",
+        };
+        return Err(usage(format!(
+            "l'argument {nom} est manquant pour service {sous_commande}"
+        )));
+    }
+    for (offset, nom) in (1..=positionnels).zip(["<point>", "<cle>"]) {
+        if reste[offset].starts_with('-') {
+            return Err(usage(format!(
+                "l'argument {nom} est manquant pour service {sous_commande}"
+            )));
+        }
+    }
+    let point = (positionnels > 0).then(|| reste[1].clone());
+    let cle = (positionnels > 1).then(|| reste[2].clone());
+    let mut fichier: Option<PathBuf> = None;
+    let mut plan = false;
+    let mut format_previsualisation = FormatPrevisualisation::Natif;
+    let mut meta_donnees = false;
+    let mut empreinte = None;
+    let mut message = None;
+    let mut auteur = None;
+    let mut inverse = false;
+    let mut format_modifications = FormatModifications::Cli;
+    let mut vus = std::collections::HashSet::new();
+    let commande_a_plan = matches!(
+        sous_commande,
+        "creer" | "modifier" | "supprimer" | "re-deploy"
+    );
+    let mut i = 1 + positionnels;
+    while i < reste.len() {
+        let option = reste[i].as_str();
+        if !option.starts_with('-') {
+            return Err(usage(format!(
+                "argument inattendu pour la commande service {sous_commande}"
+            )));
+        }
+        let connue = match option {
+            "--fichier" => matches!(sous_commande, "creer" | "modifier"),
+            "--plan" | "--meta-donnees" => commande_a_plan,
+            "--format" => commande_a_plan || sous_commande == "get-modifications",
+            "--empreinte" => matches!(sous_commande, "creer" | "modifier" | "supprimer"),
+            "--message" | "--auteur" => commande_a_plan,
+            "--inverse" => sous_commande == "get-modifications",
+            _ => false,
+        };
+        if !connue {
+            return Err(usage(format!(
+                "option inconnue « {} » pour la commande service {sous_commande}",
+                nom_option(option)
+            )));
+        }
+        if option == "--meta-donnees" || option == "--plan" || option == "--inverse" {
+            if !vus.insert(option.to_owned()) {
+                return Err(usage(format!("l'option {option} est donnée deux fois")));
+            }
+            match option {
+                "--meta-donnees" => meta_donnees = true,
+                "--plan" => plan = true,
+                "--inverse" => inverse = true,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        if !vus.insert(option.to_owned()) {
+            return Err(usage(format!("l'option {option} est donnée deux fois")));
+        }
+        let valeur = reste
+            .get(i + 1)
+            .ok_or_else(|| usage(format!("l'option {option} attend une valeur")))?;
+        match option {
+            "--fichier" => fichier = Some(PathBuf::from(valeur)),
+            "--message" => message = Some(valeur.clone()),
+            "--auteur" => auteur = Some(valeur.clone()),
+            "--empreinte" => {
+                empreinte = Some(valeur.parse::<EmpreintePlan>().map_err(|_| {
+                    ErreurNord::Transaction(Box::new(ErreurTxn::EmpreinteInvalide {
+                        texte: "valeur masquée".to_owned(),
+                        raison: "format hexadecimal invalide".to_owned(),
+                    }))
+                })?);
+            }
+            "--format" if sous_commande == "get-modifications" => {
+                format_modifications = match valeur.as_str() {
+                    "cli" => FormatModifications::Cli,
+                    "xml" => FormatModifications::Xml,
+                    _ => {
+                        return Err(usage(
+                            "format de get-modifications invalide ; choix : cli, xml",
+                        ));
+                    }
+                };
+            }
+            "--format" => {
+                format_previsualisation = match valeur.as_str() {
+                    "natif" => FormatPrevisualisation::Natif,
+                    "xml" => FormatPrevisualisation::Xml,
+                    "diff" => FormatPrevisualisation::Diff,
+                    _ => {
+                        return Err(usage(
+                            "format de prévisualisation invalide ; choix : natif, xml, diff",
+                        ));
+                    }
+                };
+            }
+            _ => {}
+        }
+        i += 2;
+    }
+    if matches!(sous_commande, "creer" | "modifier") && fichier.is_none() {
+        return Err(usage(format!(
+            "l'option --fichier est obligatoire pour service {sous_commande}"
+        )));
+    }
+    if vus.contains("--format") && commande_a_plan && !plan {
+        return Err(usage("--format demande --plan"));
+    }
+    if plan && empreinte.is_some() {
+        return Err(usage("--empreinte est incompatible avec --plan"));
+    }
+    let (point, cle) = (point.unwrap_or_default(), cle.unwrap_or_default());
+    Ok(match sous_commande {
+        "lister" => CommandeService::Lister,
+        "creer" => CommandeService::Creer {
+            point,
+            fichier: fichier.unwrap_or_default(),
+            plan,
+            format: format_previsualisation,
+            meta_donnees,
+            empreinte,
+            message,
+            auteur,
+        },
+        "modifier" => CommandeService::Modifier {
+            point,
+            cle,
+            fichier: fichier.unwrap_or_default(),
+            plan,
+            format: format_previsualisation,
+            meta_donnees,
+            empreinte,
+            message,
+            auteur,
+        },
+        "supprimer" => CommandeService::Supprimer {
+            point,
+            cle,
+            plan,
+            format: format_previsualisation,
+            meta_donnees,
+            empreinte,
+            message,
+            auteur,
+        },
+        "re-deploy" => CommandeService::Redeployer {
+            point,
+            cle,
+            plan,
+            format: format_previsualisation,
+            meta_donnees,
+            message,
+            auteur,
+        },
+        "check-sync" => CommandeService::VerifierSynchro { point, cle },
+        "get-modifications" => CommandeService::Modifications {
+            point,
+            cle,
+            inverse,
+            format: format_modifications,
+        },
+        _ => Err(usage(format!("sous-commande inconnue « {sous_commande} »")))?,
+    })
 }
 
 /// Point d'entrée de J3 : comme [`executer_j2`] pour les commandes `service ...` (résultats sur
@@ -4715,12 +4980,264 @@ pub fn analyser_arguments_services(_args: &[String]) -> Result<CommandeService, 
 /// # }
 /// ```
 pub async fn executer_services<M: MoteurServices, S: Write + ?Sized, E: Write + ?Sized>(
-    _args: &[String],
-    _moteur: &M,
-    _sortie: &mut S,
-    _erreurs: &mut E,
+    args: &[String],
+    moteur: &M,
+    sortie: &mut S,
+    erreurs: &mut E,
 ) -> CodeSortie {
-    unimplemented!("WP322")
+    let (globales, reste) = match separer_globales_j2(args) {
+        Ok(resultat) => resultat,
+        Err(erreur) => return echec(erreurs, erreur),
+    };
+    if matches!(
+        reste.first().map(String::as_str),
+        Some("aide" | "--help" | "-h")
+    ) {
+        let _ = write!(sortie, "{}", aide_services());
+        return CodeSortie::Succes;
+    }
+    if reste.first().map(String::as_str) != Some("service") {
+        return executer(reste, moteur, sortie, erreurs).await;
+    }
+    if globales.delai_preparation.is_some()
+        || globales.delai_decision.is_some()
+        || globales.delai_confirmation.is_some()
+        || globales.delai_verrou.is_some()
+        || globales.parallelisme.is_some()
+        || globales.metriques_fichier.is_some()
+    {
+        return echec(
+            erreurs,
+            usage(
+                "les options globales J2 (--delai-*, --parallelisme, --metriques-fichier) ne sont pas prises en charge par les commandes service",
+            ),
+        );
+    }
+    let commande = match analyser_arguments_services(reste) {
+        Ok(commande) => commande,
+        Err(erreur) => return echec(erreurs, erreur),
+    };
+    match commande {
+        CommandeService::Lister => match moteur.lister_services().await {
+            Err(erreur) => echec_service(erreurs, erreur),
+            Ok(mut liste) => {
+                liste.points.sort_by(|a, b| a.point.cmp(&b.point));
+                for mut point in liste.points {
+                    point.instances.sort();
+                    let _ = writeln!(sortie, "point {}", point.point);
+                    for cle in point.instances {
+                        let _ = writeln!(sortie, "  {cle}");
+                    }
+                }
+                liste.paquets.sort_by(|a, b| a.nom.cmp(&b.nom));
+                for paquet in liste.paquets {
+                    match paquet.erreur {
+                        Some(raison) => {
+                            let _ = writeln!(sortie, "paquet {} : erreur : {raison}", paquet.nom);
+                        }
+                        None => {
+                            let _ = writeln!(sortie, "paquet {} : ok", paquet.nom);
+                        }
+                    }
+                }
+                CodeSortie::Succes
+            }
+        },
+        CommandeService::VerifierSynchro { point, cle } => match moteur
+            .verifier_synchro_service(&point, &cle)
+            .await
+        {
+            Err(erreur) => echec_service(erreurs, erreur),
+            Ok(nos_services::redeploiement::EtatSynchroService::Synchronise) => {
+                let _ = writeln!(sortie, "synchronise");
+                CodeSortie::Succes
+            }
+            Ok(nos_services::redeploiement::EtatSynchroService::NonSynchronise { mut ecarts }) => {
+                ecarts.sort_by(|a, b| {
+                    a.equipement
+                        .cmp(&b.equipement)
+                        .then_with(|| a.chemin.to_string().cmp(&b.chemin.to_string()))
+                });
+                let _ = writeln!(sortie, "ecart");
+                for ecart in ecarts {
+                    let attendu = echapper_controles(ecart.attendu.as_deref().unwrap_or("absent"));
+                    let trouve = echapper_controles(ecart.trouve.as_deref().unwrap_or("absent"));
+                    let _ = writeln!(
+                        sortie,
+                        "{}  {}  attendu {}  trouvé {}",
+                        ecart.equipement, ecart.chemin, attendu, trouve
+                    );
+                }
+                CodeSortie::Ecart
+            }
+        },
+        CommandeService::Modifications {
+            point,
+            cle,
+            inverse,
+            format,
+        } => match moteur
+            .modifications_service(&point, &cle, inverse, format)
+            .await
+        {
+            Ok(texte) => {
+                let _ = write!(sortie, "{texte}");
+                CodeSortie::Succes
+            }
+            Err(erreur) => echec_service(erreurs, erreur),
+        },
+        commande => {
+            let options = match &commande {
+                CommandeService::Creer {
+                    plan,
+                    format,
+                    meta_donnees,
+                    empreinte,
+                    message,
+                    auteur,
+                    ..
+                }
+                | CommandeService::Modifier {
+                    plan,
+                    format,
+                    meta_donnees,
+                    empreinte,
+                    message,
+                    auteur,
+                    ..
+                }
+                | CommandeService::Supprimer {
+                    plan,
+                    format,
+                    meta_donnees,
+                    empreinte,
+                    message,
+                    auteur,
+                    ..
+                } => OptionsExecutionService {
+                    plan: *plan,
+                    format: *format,
+                    meta_donnees: *meta_donnees,
+                    empreinte: *empreinte,
+                    message: message.clone(),
+                    auteur: auteur.clone(),
+                    cle_affichee: match &commande {
+                        CommandeService::Modifier { cle, .. }
+                        | CommandeService::Supprimer { cle, .. } => Some(cle.clone()),
+                        _ => None,
+                    },
+                },
+                CommandeService::Redeployer {
+                    plan,
+                    format,
+                    meta_donnees,
+                    message,
+                    auteur,
+                    cle,
+                    ..
+                } => OptionsExecutionService {
+                    plan: *plan,
+                    format: *format,
+                    meta_donnees: *meta_donnees,
+                    empreinte: None,
+                    message: message.clone(),
+                    auteur: auteur.clone(),
+                    cle_affichee: Some(cle.clone()),
+                },
+                _ => return echec(erreurs, usage("commande service invalide")),
+            };
+            let demande = match commande {
+                CommandeService::Creer { point, fichier, .. } => {
+                    let donnees_xml = match lire_fichier_service(&fichier) {
+                        Ok(contenu) => contenu,
+                        Err(erreur) => return echec(erreurs, erreur),
+                    };
+                    DemandeService::Creer { point, donnees_xml }
+                }
+                CommandeService::Modifier {
+                    point,
+                    cle,
+                    fichier,
+                    ..
+                } => {
+                    let donnees_xml = match lire_fichier_service(&fichier) {
+                        Ok(contenu) => contenu,
+                        Err(erreur) => return echec(erreurs, erreur),
+                    };
+                    DemandeService::Modifier {
+                        point,
+                        cle,
+                        donnees_xml,
+                    }
+                }
+                CommandeService::Supprimer { point, cle, .. } => {
+                    DemandeService::Supprimer { point, cle }
+                }
+                CommandeService::Redeployer { point, cle, .. } => {
+                    DemandeService::Redeployer { point, cle }
+                }
+                _ => return echec(erreurs, usage("commande service invalide")),
+            };
+            let projet = match moteur
+                .calculer_service(&demande, options.format, options.meta_donnees)
+                .await
+            {
+                Ok(projet) => projet,
+                Err(erreur) => return echec_service(erreurs, erreur),
+            };
+            if projet.vide && !projet.memoire_modifiee {
+                let _ = writeln!(sortie, "aucun changement : rien n'a été envoyé");
+                return CodeSortie::Succes;
+            }
+            if let Err(source) = sortie.write_all(projet.texte.as_bytes()) {
+                return echec(erreurs, erreur_ecriture_sortie(source));
+            }
+            if options.plan {
+                return CodeSortie::Succes;
+            }
+            let auteur = options.auteur.unwrap_or_else(|| moteur.auteur_par_defaut());
+            let rapport = match moteur
+                .appliquer_service(
+                    &demande,
+                    options.empreinte.or(projet.empreinte),
+                    options.message.as_deref().unwrap_or(""),
+                    &auteur,
+                )
+                .await
+            {
+                Ok(rapport) => rapport,
+                Err(erreur) => return echec_service(erreurs, erreur),
+            };
+            let point = match &demande {
+                DemandeService::Creer { point, .. }
+                | DemandeService::Modifier { point, .. }
+                | DemandeService::Supprimer { point, .. }
+                | DemandeService::Redeployer { point, .. } => point,
+            };
+            let cle = options.cle_affichee.or_else(|| match &demande {
+                DemandeService::Modifier { cle, .. }
+                | DemandeService::Supprimer { cle, .. }
+                | DemandeService::Redeployer { cle, .. } => Some(cle.clone()),
+                DemandeService::Creer { .. } => None,
+            });
+            let version = rapport
+                .version
+                .map(|v| format!("version {v}"))
+                .unwrap_or_else(|| "aucune version".to_owned());
+            let cle_texte = cle.map(|c| format!(" {c}")).unwrap_or_default();
+            let _ = writeln!(
+                sortie,
+                "appliqué : service {point}{cle_texte} ({version} ; {} équipement(s))",
+                rapport.equipements.len()
+            );
+            let mut equipements = rapport.equipements;
+            equipements.sort();
+            for equipement in equipements {
+                let _ = writeln!(sortie, "{equipement} : appliqué");
+            }
+            CodeSortie::Succes
+        }
+    }
 }
 
 #[cfg(test)]
@@ -6636,5 +7153,116 @@ mod tests {
         let utc = analyser_instant("2023-11-14T22:13:20Z").expect("instant valide");
         let decale = analyser_instant("2023-11-14T23:13:20+01:00").expect("instant valide");
         assert_eq!(utc, decale);
+    }
+
+    #[test]
+    fn j3_analyse_argument_en_trop_et_option_invalide() {
+        // exigence: NSO-CLI-COMMANDE-10
+        let arguments = a(&["service", "supprimer", "p1", "c1", "extra"]);
+        let erreur = analyser_arguments_services(&arguments);
+        assert!(
+            matches!(erreur, Err(ErreurNord::Usage { message }) if message.contains("argument inattendu"))
+        );
+
+        let arguments = a(&["service", "check-sync", "p1", "c1", "--plan"]);
+        let erreur = analyser_arguments_services(&arguments);
+        assert!(matches!(erreur, Err(ErreurNord::Usage { message }) if message.contains("--plan")));
+    }
+
+    #[test]
+    fn j3_refuse_valeurs_dans_noms_inconnus_cles_optionnelles_et_empreinte_avec_plan() {
+        let erreur =
+            analyser_arguments_services(&a(&["service", "lister", "--message=mot-de-passe"]))
+                .expect_err("option inconnue attendue");
+        let texte = erreur.to_string();
+        assert!(texte.contains("--message"));
+        assert!(!texte.contains("mot-de-passe"));
+
+        let erreur = analyser_arguments_services(&a(&["service", "--message=mot-de-passe"]))
+            .expect_err("sous-commande inconnue attendue");
+        let texte = erreur.to_string();
+        assert!(texte.contains("--message"));
+        assert!(!texte.contains("mot-de-passe"));
+
+        let erreur = analyser_arguments_services(&a(&["service", "supprimer", "vpn", "--plan"]))
+            .expect_err("clé manquante attendue");
+        assert!(matches!(erreur, ErreurNord::Usage { message } if message.contains("<cle>")));
+
+        let empreinte = "0".repeat(64);
+        let erreur = analyser_arguments_services(&a(&[
+            "service",
+            "supprimer",
+            "vpn",
+            "instance",
+            "--plan",
+            "--empreinte",
+            &empreinte,
+        ]))
+        .expect_err("combinaison plan/empreinte refusée");
+        assert!(
+            matches!(erreur, ErreurNord::Usage { message } if message.contains("incompatible"))
+        );
+    }
+
+    #[test]
+    fn j3_erreur_transaction_service_garde_le_remede_j2() {
+        let equipement = IdEquipement::nouveau("r1").expect("identifiant valide");
+        let erreur =
+            ErreurNord::Service(Box::new(nos_services::erreurs::ErreurService::Transaction(
+                Box::new(ErreurTxn::CopieNonEnregistree {
+                    equipement: equipement.clone(),
+                    base: NumeroCommit(1),
+                    source: Box::new(ErreurStockage::BaseObsolete {
+                        equipement,
+                        attendue: Some(NumeroCommit(1)),
+                        actuelle: Some(NumeroCommit(2)),
+                    }),
+                }),
+            )));
+        let mut sortie = Vec::new();
+        let code = echec_service(&mut sortie, erreur);
+        let texte = String::from_utf8(sortie).expect("texte UTF-8");
+        assert_eq!(code, CodeSortie::Stockage);
+        assert!(texte.contains("remède : transaction reprendre"));
+    }
+
+    #[test]
+    fn j3_check_sync_echappe_les_controles_dans_les_valeurs() {
+        assert_eq!(
+            echapper_controles("ligne\n\u{1b}[31m"),
+            "ligne\\n\\u{1b}[31m"
+        );
+    }
+
+    #[test]
+    fn j3_lecture_fichier_service_bornee_a_16_mio() {
+        const LIMITE: usize = 16 * 1024 * 1024;
+        let chemin = PathBuf::from(format!(
+            "target/wp322-fichier-limite-{}.xml",
+            std::process::id()
+        ));
+        std::fs::create_dir_all("target").expect("dossier de build présent");
+        let mut fichier = std::fs::File::create(&chemin).expect("fichier de mesure créé");
+        fichier
+            .write_all(&vec![b'x'; LIMITE])
+            .expect("fixture de 16 Mio écrite");
+        drop(fichier);
+
+        let debut = std::time::Instant::now();
+        let contenu = lire_fichier_service(&chemin).expect("limite acceptée");
+        let duree = debut.elapsed();
+        eprintln!("WP322 lecture de 16 Mio en release : {duree:?}");
+        assert_eq!(contenu.len(), LIMITE);
+
+        let mut fichier = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&chemin)
+            .expect("fichier rouvert");
+        fichier.write_all(b"x").expect("octet surnuméraire écrit");
+        drop(fichier);
+        let erreur =
+            lire_fichier_service(&chemin).expect_err("fichier au-delà de la limite refusé");
+        assert!(erreur.to_string().contains("16 Mio"));
+        std::fs::remove_file(chemin).expect("fichier de test supprimé");
     }
 }
