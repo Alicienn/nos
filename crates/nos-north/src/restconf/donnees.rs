@@ -682,12 +682,22 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
             }
         }
     }
-    // Last-Modified est la date du dernier commit global du datastore.
-    let (version_http, last_modified) = match version_http(contexte, &requete.identite).await {
-        Ok(v) => v,
-        Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete)),
+    // Last-Modified est la date du dernier commit global du datastore. Si l'historique ne peut pas
+    // être lu, une lecture sans précondition est servie sans ETag ni Last-Modified (en-têtes
+    // facultatifs) ; avec une précondition, l'erreur est rendue au client.
+    let (etag, last_modified) = match version_http(contexte, &requete.identite).await {
+        Ok((version_http, last_modified)) => (
+            empreinte_http(&version_http, ressource.chemin(), &ressource, requete),
+            last_modified,
+        ),
+        Err(e) if a_preconditions(requete) => {
+            return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete));
+        }
+        Err(e) => {
+            tracing::warn!(erreur = %e, "historique illisible : lecture servie sans ETag ni Last-Modified");
+            (String::new(), String::new())
+        }
     };
-    let etag = empreinte_http(&version_http, ressource.chemin(), &ressource, requete);
     let schema_lecture = schema_equipement.as_deref().unwrap_or(&schema_serveur);
     let est_etat = !ressource.chemin().est_racine()
         && schema_lecture
@@ -764,7 +774,7 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
         return rep;
     }
     if requete.methode == MethodeHttp::Head {
-        return ReponseRestconf {
+        let mut rep = ReponseRestconf {
             statut: 200,
             en_tetes: vec![
                 ("Content-Type".into(), format.type_media().into()),
@@ -774,6 +784,8 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
             ],
             corps: Vec::new(),
         };
+        rep.en_tetes.retain(|(_, valeur)| !valeur.is_empty());
+        return rep;
     }
     let chemin = ressource.chemin();
     let encoded = match format {
@@ -874,7 +886,7 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
                     );
                 }
             }
-            let rep = ReponseRestconf {
+            let mut rep = ReponseRestconf {
                 statut: 200,
                 en_tetes: vec![
                     ("Content-Type".into(), format.type_media().into()),
@@ -884,6 +896,7 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
                 ],
                 corps,
             };
+            rep.en_tetes.retain(|(_, valeur)| !valeur.is_empty());
             if rep.corps.len() > contexte.limites.taille_reponse_max {
                 return reponse_erreur(
                     &protocole(EtiquetteErreur::TooBig, "réponse RESTCONF trop volumineuse"),
@@ -3105,6 +3118,7 @@ mod tests {
         lecture_interdite: Option<String>,
         appels_plan: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         appels_application: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        historique_en_erreur: std::sync::atomic::AtomicBool,
     }
 
     fn erreur_coeur_test() -> crate::erreurs::ErreurNord {
@@ -3277,6 +3291,12 @@ mod tests {
             _identite: &crate::tls::Identite,
             _limite: usize,
         ) -> crate::tls::FuturCoeur<'_, Vec<nos_store::historique::ResumeCommit>> {
+            if self
+                .historique_en_erreur
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Box::pin(std::future::ready(Err(erreur_coeur_test())));
+            }
             Box::pin(std::future::ready(Ok(Vec::new())))
         }
 
@@ -3368,6 +3388,7 @@ mod tests {
                 lecture_interdite: lecture_interdite.map(str::to_owned),
                 appels_plan,
                 appels_application,
+                historique_en_erreur: std::sync::atomic::AtomicBool::new(false),
             }),
             std::sync::Arc::new(AuthentificateurTest),
             crate::tls::LimitesPortes::default(),
@@ -3817,6 +3838,51 @@ mod tests {
             1,
             "plan de création demandé"
         );
+    }
+
+    /// Contexte dont le cœur factice ne sait pas lire l'historique.
+    fn contexte_historique_en_panne(
+        schema: std::sync::Arc<nos_yang::contexte::ContexteYang>,
+    ) -> crate::tls::ContextePortes {
+        crate::tls::ContextePortes::nouveau(
+            std::sync::Arc::new(CoeurRequete {
+                serveur: schema.clone(),
+                equipement: schema.clone(),
+                running: std::sync::Mutex::new(nos_data::arbre::ArbreDonnees::nouveau(schema)),
+                lecture_interdite: None,
+                appels_plan: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                appels_application: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                historique_en_erreur: std::sync::atomic::AtomicBool::new(true),
+            }),
+            std::sync::Arc::new(AuthentificateurTest),
+            crate::tls::LimitesPortes::default(),
+        )
+    }
+
+    // Historique illisible : un GET sans précondition est servi (200, sans ETag ni
+    // Last-Modified) ; avec `If-Match`, l'erreur est rendue au client.
+    // exigence: BRIEF-TEST-2
+    #[tokio::test]
+    async fn requete_get_sans_historique_servie_sans_etag() {
+        let context = contexte_historique_en_panne(schema_test());
+        let sans = traiter(
+            &context,
+            &requete_test(MethodeHttp::Get, "/restconf/data", None, b""),
+        )
+        .await;
+        assert_eq!(sans.statut, 200, "{}", String::from_utf8_lossy(&sans.corps));
+        assert!(
+            !sans
+                .en_tetes
+                .iter()
+                .any(|(n, _)| n == "ETag" || n == "Last-Modified"),
+            "aucun ETag ni Last-Modified sans historique : {:?}",
+            sans.en_tetes
+        );
+        let mut avec = requete_test(MethodeHttp::Get, "/restconf/data", None, b"");
+        avec.en_tetes.push(("If-Match".into(), "\"x\"".into()));
+        let reponse = traiter(&context, &avec).await;
+        assert_ne!(reponse.statut, 200, "précondition sans historique acceptée");
     }
 
     // Un GET XML d'une instance de liste ne compte pas ses frères hors prédicat URI.
