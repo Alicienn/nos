@@ -298,19 +298,30 @@ pub fn equipement_vise(
         .map(|position| &ligne[..position])
         .unwrap_or(ligne);
     let ts = lex(corps)?;
-    let debut = usize::from(ts.first().is_some_and(|t| t.texte == "no"));
-    if let Some(w) = ts.get(debut..).and_then(|m| {
-        m.windows(4)
-            .find(|w| w[0].texte == "devices" && w[1].texte == "device" && w[3].texte == "config")
-    }) {
-        return IdEquipement::nouveau(&w[2].texte)
+    if let Some(debut) = debut_prefixe_equipement(&ts) {
+        return IdEquipement::nouveau(&ts[debut + 2].texte)
             .map(Some)
-            .map_err(|_| erreur(w[2].debut, "identifiant d'équipement invalide", vec![]));
+            .map_err(|_| {
+                erreur(
+                    ts[debut + 2].debut,
+                    "identifiant d'équipement invalide",
+                    vec![],
+                )
+            });
     }
     if let Some(CibleNord::Equipement { id, .. }) = &contexte.position {
         return Ok(Some(id.clone()));
     }
     Ok(None)
+}
+
+fn debut_prefixe_equipement(ts: &[Jeton]) -> Option<usize> {
+    let debut = usize::from(ts.first().is_some_and(|t| t.texte == "no"));
+    (ts.len() >= debut + 4
+        && ts[debut].texte == "devices"
+        && ts[debut + 1].texte == "device"
+        && ts[debut + 3].texte == "config")
+        .then_some(debut)
 }
 
 /// Analyse une ligne. Fonction pure, sans panique sur une entrée quelconque. Les mots sont comparés
@@ -360,7 +371,21 @@ fn analyser_interne(
     let (corps, filtres) = split_pipe(ligne)?;
     let mut ts = lex(corps)?;
     if ts.is_empty() {
+        if !filtres.is_empty() {
+            return Err(erreur(0, "un filtre exige une commande show", vec![]));
+        }
         return Ok(CommandeCli::Vide);
+    }
+    if cible_show
+        && ts.len() == 1
+        && ["show", "do", "no", "top", "up", "commit", "validate", "end"]
+            .contains(&ts[0].texte.as_str())
+    {
+        return Err(erreur(
+            ts[0].debut,
+            "commande intégrée interdite dans une cible show",
+            vec![],
+        ));
     }
     let commandes: &[&str] = if contexte.mode == ModeCli::Operationnel {
         &["configure", "exit", "help", "quit", "show"]
@@ -382,17 +407,40 @@ fn analyser_interne(
             "validate",
         ]
     };
-    let first_raw_len = ts[0].texte.len();
+    let first_raw_len = ts[0].raw_len;
     if !ts[0].texte.is_empty() {
         let candidates = commandes
             .iter()
             .filter(|word| word.starts_with(&ts[0].texte))
             .copied()
             .collect::<Vec<_>>();
-        let schema_exact = schema_serveur
-            .racines()
-            .iter()
-            .any(|n| n.nom() == ts[0].texte);
+        let schema_position = contexte.position.as_ref();
+        let schema_local =
+            if schema_position.is_some_and(|p| matches!(p, CibleNord::Equipement { .. })) {
+                schema_equipement.unwrap_or(schema_serveur)
+            } else {
+                schema_serveur
+            };
+        let schema_enfants = schema_position
+            .and_then(|p| noeud_position(schema_local, p.chemin()))
+            .map(|n| n.enfants_donnees())
+            .unwrap_or_else(|| schema_local.racines());
+        let schema_exact = schema_enfants.iter().any(|n| n.nom() == ts[0].texte);
+        if ts[0].texte.len() == 1 && !schema_exact {
+            let schema_matches = schema_enfants
+                .iter()
+                .filter(|n| n.nom().starts_with(&ts[0].texte))
+                .map(|n| n.nom().to_owned())
+                .collect::<Vec<_>>();
+            if !candidates.is_empty() && !schema_matches.is_empty() {
+                let mut expected = candidates
+                    .iter()
+                    .map(|x| (*x).to_owned())
+                    .collect::<Vec<_>>();
+                expected.extend(schema_matches);
+                return Err(erreur(ts[0].debut, "préfixe ambigu", expected));
+            }
+        }
         if candidates.len() == 1 && !schema_exact {
             ts[0].texte = candidates[0].to_owned();
         }
@@ -420,18 +468,23 @@ fn analyser_interne(
             return Err(erreur(ts[0].debut, "do imbriqué interdit", vec![]));
         }
         let rest = &ligne[ts[0].debut + first_raw_len..];
+        let offset = ts[0].debut.saturating_add(first_raw_len);
         return analyser_interne(
             rest,
             &ContexteCli::nouveau(),
             schema_serveur,
             schema_equipement,
             false,
-        );
+        )
+        .map_err(|mut e| {
+            e.position = e.position.saturating_add(offset);
+            e
+        });
     }
-    if (mot(0) == "?" || mot(0) == "help") && ts.len() == 1 {
+    if !cible_show && (mot(0) == "?" || mot(0) == "help") && ts.len() == 1 {
         return Ok(CommandeCli::Aide);
     }
-    if (mot(0) == "exit" || mot(0) == "quit" || mot(0) == "end") && ts.len() == 1 {
+    if !cible_show && (mot(0) == "exit" || mot(0) == "quit" || mot(0) == "end") && ts.len() == 1 {
         return Ok(CommandeCli::Sortir);
     }
     if mot(0) == "configure" && ts.len() == 1 && contexte.mode == ModeCli::Operationnel {
@@ -440,18 +493,20 @@ fn analyser_interne(
     if contexte.mode == ModeCli::Configuration {
         match mot(0) {
             "configure" => return Err(erreur(ts[0].debut, "configure est déjà actif", vec![])),
-            "top" if ts.len() == 1 => return Ok(CommandeCli::Racine),
-            "up" if ts.len() == 1 => return Ok(CommandeCli::Monter),
-            "validate" if ts.len() == 1 => return Ok(CommandeCli::Valider),
-            "abort" | "revert" if ts.len() == 1 => return Ok(CommandeCli::Abandonner),
-            "commit" => return parse_commit(&ts),
-            "rollback" if mot(1) == "configuration" && ts.len() == 3 => {
+            "top" if ts.len() == 1 && !cible_show => return Ok(CommandeCli::Racine),
+            "up" if ts.len() == 1 && !cible_show => return Ok(CommandeCli::Monter),
+            "validate" if ts.len() == 1 && !cible_show => return Ok(CommandeCli::Valider),
+            "abort" | "revert" if ts.len() == 1 && !cible_show => {
+                return Ok(CommandeCli::Abandonner);
+            }
+            "commit" if !cible_show => return parse_commit(&ts),
+            "rollback" if !cible_show && mot(1) == "configuration" && ts.len() == 3 => {
                 return mot(2)
                     .parse::<u64>()
                     .map(|n| CommandeCli::Retour(NumeroCommit(n)))
                     .map_err(|_| erreur(ts[2].debut, "numéro de commit invalide", vec![]));
             }
-            "show" => {
+            "show" if !cible_show => {
                 return parse_show(
                     corps,
                     &ts,
@@ -466,7 +521,7 @@ fn analyser_interne(
         }
     } else {
         match mot(0) {
-            "show" => {
+            "show" if !cible_show => {
                 return parse_show(
                     corps,
                     &ts,
@@ -492,6 +547,7 @@ fn analyser_interne(
     if suppression {
         debut = 1;
     }
+    let prefixe_equipement = debut_prefixe_equipement(&ts).is_some();
     let equip = equipement_vise(corps, contexte)?.or_else(|| {
         contexte
             .position
@@ -502,9 +558,16 @@ fn analyser_interne(
         let s = schema_equipement.ok_or_else(|| erreur(0, "schéma d'équipement requis", vec![]))?;
         (
             s,
-            CibleNord::Equipement {
-                id,
-                chemin: CheminDonnees::racine(),
+            if prefixe_equipement {
+                CibleNord::Equipement {
+                    id,
+                    chemin: CheminDonnees::racine(),
+                }
+            } else {
+                contexte.position.clone().unwrap_or(CibleNord::Equipement {
+                    id,
+                    chemin: CheminDonnees::racine(),
+                })
             },
         )
     } else {
@@ -524,10 +587,7 @@ fn analyser_interne(
     let mut idx = debut;
     // Préfixe d'entrée dans le serveur/équipement.
     let explicit_debut = usize::from(suppression);
-    let explicit_equipement = ts.len() >= explicit_debut + 4
-        && ts[explicit_debut].texte == "devices"
-        && ts[explicit_debut + 1].texte == "device"
-        && ts[explicit_debut + 3].texte == "config";
+    let explicit_equipement = debut_prefixe_equipement(&ts).is_some();
     if explicit_equipement {
         idx = explicit_debut + 4;
     }
@@ -694,7 +754,12 @@ fn analyser_interne(
                             .collect::<Result<Vec<_>, _>>()?
                             .join(" ")
                     } else {
-                        let v = ts[idx].texte.clone();
+                        let v = node
+                            .canoniser(&ts[idx].texte)
+                            .map_err(|_| {
+                                erreur(ts[idx].debut, "valeur de leaf-list invalide", vec![])
+                            })?
+                            .texte;
                         idx += 1;
                         v
                     };
@@ -801,6 +866,13 @@ fn analyser_interne(
                 });
             }
             GenreNoeud::Action => {
+                if suppression {
+                    return Err(erreur(
+                        ts[idx.saturating_sub(1)].debut,
+                        "une action ne peut pas être supprimée",
+                        vec![],
+                    ));
+                }
                 let mut arguments = Vec::new();
                 if idx < ts.len() {
                     let parent_arg = node
@@ -990,7 +1062,7 @@ pub fn completer(
             vec!["configure", "exit", "help", "quit", "show"]
         } else {
             vec![
-                "abort", "commit", "end", "exit", "help", "no", "revert", "rollback", "show",
+                "abort", "commit", "do", "end", "exit", "help", "no", "revert", "rollback", "show",
                 "top", "up", "validate",
             ]
         };
@@ -1095,20 +1167,19 @@ pub fn completer(
     {
         idx += 1;
     }
-    let explicit_equipement = complet.len() >= 4
-        && complet[0].texte == "devices"
-        && complet[1].texte == "device"
-        && complet[3].texte == "config";
+    let debut_equipement = complet.get(idx..).and_then(debut_prefixe_equipement);
+    let explicit_equipement = debut_equipement.is_some();
     let schema = if explicit_equipement {
-        idx = idx.max(4);
+        idx += debut_equipement.unwrap_or(0) + 4;
         let Some(s) = schema_equipement else {
             return vec![];
         };
         s
-    } else if contexte
-        .position
-        .as_ref()
-        .is_some_and(|p| matches!(p, CibleNord::Equipement { .. }))
+    } else if !has_do
+        && contexte
+            .position
+            .as_ref()
+            .is_some_and(|p| matches!(p, CibleNord::Equipement { .. }))
     {
         let Some(s) = schema_equipement else {
             return vec![];
@@ -1117,10 +1188,14 @@ pub fn completer(
     } else {
         schema_serveur
     };
-    let mut parent: Option<NoeudSchema<'_>> = contexte
-        .position
-        .as_ref()
-        .and_then(|c| noeud_position(schema, c.chemin()));
+    let mut parent: Option<NoeudSchema<'_>> = if explicit_equipement || has_do {
+        None
+    } else {
+        contexte
+            .position
+            .as_ref()
+            .and_then(|c| noeud_position(schema, c.chemin()))
+    };
     let mut attente_valeur: Option<NoeudSchema<'_>> = None;
     while idx < complet.len() {
         let children = if let Some(p) = parent {
@@ -1240,6 +1315,7 @@ pub fn completer(
 struct Jeton {
     texte: String,
     debut: usize,
+    raw_len: usize,
     cite: bool,
 }
 fn erreur(position: usize, message: &str, mut attendus: Vec<String>) -> ErreurAnalyse {
@@ -1388,6 +1464,9 @@ fn lex(s: &str) -> Result<Vec<Jeton>, ErreurAnalyse> {
                     return Err(erreur(i - 1, "barre oblique inverse finale", vec![]));
                 }
                 let x = b[i];
+                if matches!(x, b'8' | b'9') && !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                    return Err(erreur(i - 1, "échappement octal invalide", vec![]));
+                }
                 if x == b'\n' {
                     i += 1;
                     while i < b.len()
@@ -1462,6 +1541,7 @@ fn lex(s: &str) -> Result<Vec<Jeton>, ErreurAnalyse> {
         out.push(Jeton {
             texte: v,
             debut: start,
+            raw_len: i.saturating_sub(start),
             cite,
         });
     }
@@ -1487,6 +1567,16 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<FiltreSortie>), ErreurAnalyse> {
         })?;
         let raw = ft.first().map(|x| x.texte.as_str()).unwrap_or("");
         let v = ft.get(1).map(|x| x.texte.as_str()).unwrap_or("");
+        let motif = ft.get(1).and_then(|token| {
+            let end = token.debut.checked_add(token.raw_len)?;
+            let raw = t.get(token.debut..end)?;
+            Some(
+                raw.strip_prefix('"')
+                    .and_then(|x| x.strip_suffix('"'))
+                    .or_else(|| raw.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+                    .unwrap_or(raw),
+            )
+        });
         if ft.iter().any(|token| token.texte.len() > 4096) {
             return Err(erreur(offset, "texte de filtre trop long", vec![]));
         }
@@ -1538,11 +1628,15 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<FiltreSortie>), ErreurAnalyse> {
                 }
                 FiltreSortie::InclureContexte(n, texte)
             }
-            "include" if !v.is_empty() && ft.len() == 2 && regex_syntax_ok(v) => {
-                FiltreSortie::Inclure(v.to_owned())
+            "include"
+                if motif.is_some_and(|p| !p.is_empty() && regex_syntax_ok(p)) && ft.len() == 2 =>
+            {
+                FiltreSortie::Inclure(motif.unwrap_or(v).to_owned())
             }
-            "exclude" if !v.is_empty() && ft.len() == 2 && regex_syntax_ok(v) => {
-                FiltreSortie::Exclure(v.to_owned())
+            "exclude"
+                if motif.is_some_and(|p| !p.is_empty() && regex_syntax_ok(p)) && ft.len() == 2 =>
+            {
+                FiltreSortie::Exclure(motif.unwrap_or(v).to_owned())
             }
             "display" if ["json", "xml", "keypath", "xpath", "curly-braces"].contains(&v) => {
                 if ft.len() != 2 {
@@ -1647,13 +1741,17 @@ fn regex_syntax_ok(pattern: &str) -> bool {
     if pattern.is_empty() || pattern.len() > 4096 {
         return false;
     }
-    let (mut depth, mut class, mut escaped, mut atom, mut quantifier) =
-        (0usize, false, false, false, false);
+    let (mut depth, mut class, mut escaped, mut atom, mut quantifier, mut lazy) =
+        (0usize, false, false, false, false, false);
     for ch in pattern.chars() {
         if escaped {
+            if matches!(ch, '8' | '9') {
+                return false;
+            }
             escaped = false;
             atom = true;
             quantifier = false;
+            lazy = false;
             continue;
         }
         if ch == '\\' {
@@ -1669,7 +1767,12 @@ fn regex_syntax_ok(pattern: &str) -> bool {
             continue;
         }
         match ch {
-            '[' if !atom => class = true,
+            '[' => {
+                class = true;
+                atom = false;
+                quantifier = false;
+                lazy = false;
+            }
             '(' => {
                 depth += 1;
                 atom = false;
@@ -1680,16 +1783,28 @@ fn regex_syntax_ok(pattern: &str) -> bool {
                 atom = true;
                 quantifier = false;
             }
+            ')' if depth > 0 => {
+                depth -= 1;
+                atom = true;
+                quantifier = false;
+                lazy = false;
+            }
             ')' | '|' if !atom => return false,
             '|' => {
                 atom = false;
                 quantifier = false;
+                lazy = false;
             }
-            '*' | '+' | '?' if atom && !quantifier => quantifier = true,
+            '*' | '+' | '?' if atom && !quantifier => {
+                quantifier = true;
+                lazy = false;
+            }
+            '?' if atom && quantifier && !lazy => lazy = true,
             '*' | '+' | '?' => return false,
             _ => {
                 atom = true;
                 quantifier = false;
+                lazy = false;
             }
         }
     }
@@ -1935,7 +2050,13 @@ fn parse_show(
         let offset = ts[i].debut;
         let sous_ligne = &ligne[offset..];
         let contexte = ctx;
-        let schema_cible = if equipement_vise(sous_ligne, contexte)?.is_some() {
+        let ts_cible = lex(sous_ligne)?;
+        let prefixe_equipement = debut_prefixe_equipement(&ts_cible).is_some();
+        let position_equipement = contexte
+            .position
+            .as_ref()
+            .is_some_and(|c| matches!(c, CibleNord::Equipement { .. }));
+        let schema_cible = if prefixe_equipement || position_equipement {
             eq.ok_or_else(|| erreur(offset, "schéma d'équipement requis", vec![]))?
         } else {
             s
@@ -1944,7 +2065,7 @@ fn parse_show(
             sous_ligne,
             &ContexteCli {
                 mode: ModeCli::Configuration,
-                position: if equipement_vise(sous_ligne, contexte)?.is_some() {
+                position: if prefixe_equipement {
                     None
                 } else {
                     contexte.position.clone()
@@ -2084,11 +2205,29 @@ fn parse_multi(
             .texte;
         let mut cles = cles_precedentes.clone();
         cles.push((cle.nom().to_owned(), canon));
+        let mut reste_idx = 0usize;
+        let liste_cles = node.cles();
+        while cles.len() < liste_cles.len() {
+            let Some(val) = reste.get(reste_idx) else {
+                return Err(erreur(
+                    pos,
+                    "clé de liste manquante après l'intervalle",
+                    vec![],
+                ));
+            };
+            let key = liste_cles[cles.len()];
+            let canon = key
+                .canoniser(&val.texte)
+                .map_err(|_| erreur(val.debut, "clé de liste invalide", vec![]))?
+                .texte;
+            cles.push((key.nom().to_owned(), canon));
+            reste_idx += 1;
+        }
         let mut etapes = base.chemin().etapes().to_vec();
         etapes.push(Etape::nouvelle(module, node.nom(), Predicat::Cles(cles)));
         let mut chemin = CheminDonnees::depuis_etapes(etapes);
         let mut parent = Some(node);
-        let mut i = 0;
+        let mut i = reste_idx;
         while i < reste.len() {
             let enfants = parent.map(|p| p.enfants_donnees()).unwrap_or_default();
             let enfant = resoudre_mot(&enfants, &reste[i].texte)
@@ -2109,6 +2248,8 @@ fn parse_multi(
                     })?;
                     valeur_feuille = Some(canon.texte);
                     i += 1;
+                } else if enfant.type_feuille().map(|t| t.genre()) != Some(GenreType::Vide) {
+                    return Err(erreur(pos, "valeur manquante après l'intervalle", vec![]));
                 }
                 if i < reste.len() {
                     return Err(erreur(
@@ -2145,7 +2286,8 @@ mod tests {
       container top {
         leaf name { type string; }
         leaf comment { type string; }
-        leaf-list tags { type uint16; }
+        leaf-list tags { type string; }
+        leaf-list nums { type uint16; }
         list port { key "id"; leaf id { type uint32; } leaf mtu { type uint16; } }
         list link { key "src dst"; leaf src { type string; } leaf dst { type string; } leaf cost { type uint8; } }
         action restart { input { leaf delay { type uint8; } leaf other { type uint8; } } }
@@ -2200,6 +2342,164 @@ mod tests {
             equipement_vise("show | include devices device r1 config", &op()).expect("analyse"),
             None
         );
+        assert_eq!(
+            equipement_vise("top devices device r2 config", &op()).expect("analyse"),
+            None
+        );
+    }
+
+    #[test]
+    fn show_refuse_recursion_et_commandes_integrees_dans_la_cible() {
+        // exigence: NSO-CLI-AFFICHAGE-04
+        let line = "show ".repeat(50_000);
+        let start = std::time::Instant::now();
+        assert!(analyse(&line, &op()).is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        for target in ["show", "do show", "top", "up", "commit", "validate", "end"] {
+            assert!(
+                analyse(&format!("show {target}"), &op()).is_err(),
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn show_conserve_la_position_de_lequipement() {
+        // exigence: NSO-CLI-MODE-05
+        let id = IdEquipement::nouveau("r1").expect("id");
+        let mut ctx = ContexteCli {
+            mode: ModeCli::Configuration,
+            position: Some(CibleNord::Equipement {
+                id: id.clone(),
+                chemin: CheminDonnees::racine(),
+            }),
+        };
+        let CommandeCli::Definir {
+            cible: position, ..
+        } = analyser_ligne("top port 1", &ctx, schema(), Some(schema())).expect("position YANG")
+        else {
+            panic!("position équipement attendue");
+        };
+        ctx.position = Some(position);
+        let result = analyser_ligne("show mtu", &ctx, schema(), Some(schema())).expect("show");
+        let CommandeCli::Show {
+            cible: Some(cible), ..
+        } = result
+        else {
+            panic!("cible show attendue");
+        };
+        assert!(matches!(
+            &cible,
+            CibleNord::Equipement { id: cible_id, .. } if cible_id == &id
+        ));
+        assert!(cible.chemin().to_string().contains("mtu"));
+    }
+
+    #[test]
+    fn completion_equipement_apres_show_no_et_do_est_prioritaire() {
+        // exigence: NSO-CLI-COMPLETION-01
+        for line in [
+            "devices device r2 config top ",
+            "show devices device r2 config top ",
+            "no devices device r2 config top ",
+        ] {
+            let props = completer(line, &cfg(), schema(), Some(schema()));
+            assert!(props.iter().any(|p| p.texte == "name"), "{line}: {props:?}");
+        }
+        let mut nested = cfg();
+        let CommandeCli::Definir { cible, .. } = analyse("zone", &cfg()).expect("position YANG")
+        else {
+            panic!("position YANG attendue");
+        };
+        nested.position = Some(cible);
+        assert!(
+            completer("do ", &nested, schema(), None)
+                .iter()
+                .any(|p| p.texte == "top")
+        );
+        assert!(
+            completer("", &cfg(), schema(), None)
+                .iter()
+                .any(|p| p.texte == "do")
+        );
+    }
+
+    #[test]
+    fn plage_premiere_cle_de_liste_double_et_valeur_absente() {
+        // exigence: NSO-CLI-INTERVALLE-02
+        let parsed = analyse("top link A1..A3 B cost 5", &cfg()).expect("plage première clé");
+        let CommandeCli::CiblesMultiples { cibles, valeur, .. } = parsed else {
+            panic!("cibles multiples attendues");
+        };
+        assert_eq!(cibles.len(), 3);
+        assert!(cibles.iter().all(|c| {
+            let path = c.chemin().to_string();
+            path.contains("src='A") && path.contains("dst='B'")
+        }));
+        assert_eq!(valeur.as_deref(), Some("5"));
+        assert!(analyse("top port 1..3 mtu", &cfg()).is_err());
+    }
+
+    #[test]
+    fn leaf_list_sans_crochets_canonisee() {
+        // exigence: NSO-CLI-CONFIG-01
+        let parsed = analyse("top tags abc", &cfg()).expect("leaf-list sans crochets");
+        let CommandeCli::Definir { cible, .. } = parsed else {
+            panic!("affectation attendue");
+        };
+        assert!(cible.chemin().to_string().contains("abc"));
+        let parsed = analyse("top tags [1]", &cfg()).expect("leaf-list crochetée");
+        let CommandeCli::Definir { cible, .. } = parsed else {
+            panic!("affectation attendue");
+        };
+        assert!(cible.chemin().to_string().contains("1"));
+    }
+
+    #[test]
+    fn no_devant_action_est_refuse() {
+        // exigence: NSO-CLI-COMMANDE-10
+        assert!(analyse("no top restart", &cfg()).is_err());
+    }
+
+    #[test]
+    fn do_recale_les_positions_et_garde_la_longueur_brute() {
+        // exigence: NSO-CLI-MODE-07
+        let line = "d show top unknown";
+        let e = analyse(line, &cfg()).expect_err("nœud inconnu après do");
+        assert_eq!(e.position, line.find("unknown").expect("position"));
+        let token = lex(r"d\o").expect("token échappé").remove(0);
+        assert_eq!(token.texte, "do");
+        assert_eq!(token.raw_len, 3);
+    }
+
+    #[test]
+    fn abreviation_commande_ambigue_avec_racine_yang() {
+        // exigence: NSO-CLI-COMPLETION-01
+        let e = analyse("t", &cfg()).expect_err("préfixe ambigu");
+        assert_eq!(e.message, "préfixe ambigu");
+        assert!(e.attendus.iter().any(|x| x == "top"));
+    }
+
+    #[test]
+    fn regex_filtre_accepte_echappements_groupes_vides_et_non_gourmand() {
+        // exigence: NSO-CLI-PIPE-08
+        for expression in [r"c\+\+", "a+?", "()", "x[(]"] {
+            assert!(
+                analyse(&format!("show | include {expression}"), &op()).is_ok(),
+                "{expression}"
+            );
+        }
+        assert!(analyse(r"show | include \8", &op()).is_err());
+        assert!(analyse(r"show | include \9", &op()).is_err());
+    }
+
+    #[test]
+    fn filtre_count_seul_et_entete_equipement_incomplet_sont_refuses() {
+        // exigence: NSO-CLI-PIPE-03
+        assert!(analyse("| count", &op()).is_err());
+        let error = equipement_vise("devices device r2 config", &op()).expect("équipement");
+        assert_eq!(error, Some(IdEquipement::nouveau("r2").expect("id")));
+        assert!(analyse("devices device r2 config", &cfg()).is_err());
     }
 
     #[test]
@@ -2283,12 +2583,12 @@ mod tests {
     fn cle_invalide_et_leaf_list_sont_valides() {
         // exigence: NSO-CLI-CONFIG-01
         assert!(analyse("top port nope mtu 1", &cfg()).is_err());
-        let c = analyse("top tags [ 001 2 003 ]", &cfg()).expect("leaf-list");
+        let c = analyse("top nums [ 001 2 003 ]", &cfg()).expect("leaf-list");
         let CommandeCli::Definir { cible, .. } = c else {
             panic!("affectation attendue");
         };
         assert!(cible.chemin().to_string().contains("1 2 3"));
-        assert!(analyse("top tags [1 2", &cfg()).is_err());
+        assert!(analyse("top nums [1 2", &cfg()).is_err());
     }
 
     #[test]
