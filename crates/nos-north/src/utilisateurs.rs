@@ -414,8 +414,9 @@ impl std::fmt::Debug for BaseUtilisateurs {
 /// tirés des certificats par les règles de la config TLS.
 ///
 /// - **Cache** des vérifications de mot de passe réussies pendant `duree_cache` : clé =
-///   HMAC-SHA-256 (nom, mot de passe) avec une clé aléatoire de 32 octets tirée au démarrage du
-///   processus, jamais le mot de passe ; au plus [`CACHE_MAX_ENTREES`] entrées (la plus ancienne sort
+///   SHA-256 (clé ‖ nom ‖ 0x00 ‖ mot de passe) avec une clé aléatoire de 32 octets tirée au
+///   démarrage du processus (hachage à clé : `hmac` n'est pas dans les dépendances permises), jamais
+///   le mot de passe ; au plus [`CACHE_MAX_ENTREES`] entrées (la plus ancienne sort
 ///   la première) ; vidé à tout changement de la base (y compris par rechargement du fichier).
 ///   `duree_cache` à zéro : pas de cache.
 /// - **Sémaphore** : au plus `calculs_simultanes` calculs `argon2id` en même temps ; les autres
