@@ -347,6 +347,7 @@ fn expression_autorisee(expression: &str) -> bool {
     let mut position = 0;
     let mut quote = None;
     let mut chemin_absolu = false;
+    let mut predicat = false;
     while position < octets.len() {
         let octet = octets[position];
         if let Some(delimiteur) = quote {
@@ -368,6 +369,9 @@ fn expression_autorisee(expression: &str) -> bool {
             return false;
         }
         if octet == b'/' {
+            if octets.get(position + 1) == Some(&b'/') {
+                return false;
+            }
             chemin_absolu = true;
             let precedent = position.checked_sub(1).map(|index| octets[index]);
             let prefixe = &expression[..position];
@@ -395,6 +399,9 @@ fn expression_autorisee(expression: &str) -> bool {
                 return false;
             }
         }
+        if matches!(octet, b'[' | b']') {
+            predicat = true;
+        }
         if octet.is_ascii_alphabetic() || octet == b'_' {
             let debut = position;
             while position < octets.len()
@@ -404,6 +411,9 @@ fn expression_autorisee(expression: &str) -> bool {
                 position += 1;
             }
             let nom = &expression[debut..position];
+            if nom.contains("::") {
+                return false;
+            }
             let mut apres = position;
             while apres < octets.len() && octets[apres].is_ascii_whitespace() {
                 apres += 1;
@@ -437,7 +447,10 @@ fn expression_autorisee(expression: &str) -> bool {
         }
         position += 1;
     }
-    quote.is_none() && chemin_absolu
+    // Les chemins relatifs ne sont fins que sous forme de noms simples ; les prédicats,
+    // remontées et axes relatifs peuvent lire ailleurs dans l'arbre. Les expressions scalaires
+    // (littéraux, nombres, comparaisons, booléens et fonctions connues) n'ont pas de slash.
+    quote.is_none() && (chemin_absolu || (!predicat && !expression.trim().is_empty()))
 }
 
 fn fonction_sans_navigation(nom: &str) -> bool {
@@ -566,6 +579,31 @@ mod tests {
                 .any(|instances| instances.contains(&instance))
         );
         assert!(moteur.chemins_dependances.is_empty());
+        assert!(!moteur.dependance_totale.contains(&instance));
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn chemins_relatifs_simples_et_expressions_scalaires_restent_fins() {
+        for expression in [
+            "lien",
+            "config/interface",
+            "count(lien) > 0 and true()",
+            "'a/b' = 'a/b'",
+            "12 >= 2",
+        ] {
+            assert!(expression_autorisee(expression), "{expression:?}");
+        }
+        for expression in ["item[cle]", "item//enfant", "item/../autre"] {
+            assert!(!expression_autorisee(expression), "{expression:?}");
+            let instance = id("/m:vpn[name='a']");
+            let mut moteur = MoteurRecalcul::nouveau();
+            moteur.indexer(&instance, &[expression.to_owned()]);
+            assert!(
+                moteur.dependance_totale.contains(&instance),
+                "{expression:?}"
+            );
+        }
     }
 
     #[test]
