@@ -804,6 +804,21 @@ impl PlanTransaction {
         self.equipements.iter().all(|e| e.plan.est_vide())
     }
 
+    /// Les annexes que la transaction écrira : une ligne par clé, **triée par clé**, avec la taille en
+    /// octets (`Some`) ou `None` pour un retrait. N'entre ni dans [`PlanTransaction::est_vide`] ni
+    /// dans l'empreinte du plan.
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
+    /// for (cle, taille) in p.annexes() {
+    ///     println!("{cle} : {taille:?}");
+    /// }
+    /// # }
+    /// ```
+    pub fn annexes(&self) -> Vec<(String, Option<usize>)> {
+        unimplemented!("WP325")
+    }
+
     /// Le plan d'un équipement.
     ///
     /// ```
@@ -1096,6 +1111,51 @@ impl Transaction {
         )?;
         self._retours.insert(equipement, cible);
         Ok(())
+    }
+
+    /// Demande d'écrire l'**annexe** `cle` (octets opaques, par exemple la mémoire d'un service) dans
+    /// le **commit final** de la transaction, après les configs (WP325T, contrat WP302 §12).
+    /// Plusieurs annexes sont permises ; pour une même clé, **le dernier appel gagne** (écriture ou
+    /// retrait, voir [`Transaction::retirer_annexe`]).
+    ///
+    /// Écart avec la spec de WP325T (`OptionsTransaction::avec_annexe`) : `OptionsTransaction` est
+    /// construite par un littéral de structure dans `nos-server` (`assemblage.rs`), qui casserait avec
+    /// un champ de plus ; la `Transaction`, elle, est opaque. `Transaction::planifier` reçoit donc les
+    /// annexes dès la planification (clés validées, `confirme` refusé, `PlanTransaction::annexes`).
+    ///
+    /// Règles de `planifier` et `appliquer` (WP325) : clé refusée par
+    /// `nos_store::moteur::valider_cle_annexe` → `ErreurTxn::Stockage(IdentifiantInvalide)`, avant
+    /// toute connexion ; annexe avec `OptionsTransaction::confirme` à `Some(_)` →
+    /// `ErreurTxn::ReglagesInvalides { champ: "confirme", .. }` (écart : la spec prévoyait une variante
+    /// `AnnexeEtConfirmation`, impossible sans casser le `match` exhaustif de `nos-north`), avant
+    /// toute connexion ; l'empreinte du plan ne dépend pas des annexes ; les annexes sont écrites
+    /// **uniquement** dans le commit final (jamais dans un marqueur), après tous les `Config`, dans
+    /// l'ordre croissant des clés ; sur tout chemin d'abandon rien n'est écrit ; les annexes ne sont
+    /// jamais envoyées à un équipement. Une transaction **sans modification d'équipement** mais avec
+    /// annexes est acceptée : aucune connexion, aucun marqueur, un commit qui ne contient que les
+    /// annexes, `Appliquee { version }`. Sans modification ni annexe : `TransactionVide` (planifier).
+    ///
+    /// ```no_run
+    /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
+    /// t.ecrire_annexe("service_memoire/a", b"octets".to_vec());
+    /// # }
+    /// ```
+    pub fn ecrire_annexe(&mut self, cle: &str, octets: Vec<u8>) {
+        let _ = (cle, octets);
+        unimplemented!("WP325")
+    }
+
+    /// Demande de **retirer** l'annexe `cle` dans le commit final (retirer une annexe absente est
+    /// permis). Mêmes règles que [`Transaction::ecrire_annexe`].
+    ///
+    /// ```no_run
+    /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
+    /// t.retirer_annexe("service_memoire/a");
+    /// # }
+    /// ```
+    pub fn retirer_annexe(&mut self, cle: &str) {
+        let _ = cle;
+        unimplemented!("WP325")
     }
 
     /// **Planification, sans aucune connexion** (temps 1 du déroulé). Dans l'ordre : transaction non
