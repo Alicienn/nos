@@ -1331,4 +1331,115 @@ mod tests {
         );
         assert!(analyser_message(&texte).is_none());
     }
+
+    // exigence: BRIEF-TRACE-1
+    #[test]
+    fn analyseurs_de_marqueurs_rejettent_les_formats_invalides() {
+        for texte in [
+            "",
+            "sans préfixe",
+            "transaction 0000000000000001 sans marqueur",
+            "transaction id-invalide : attente (jusqu'à 3, jeton t, équipements r1)",
+            "transaction 0000000000000001 : attente (jusqu'à x, jeton t, équipements r1)",
+            "transaction 0000000000000001 : attente (jusqu'à 3, jeton t)",
+            "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements)",
+            "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements r1",
+            "transaction 0000000000000001 : attente (jusqu'à 3, jeton , équipements r1)",
+            "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements )",
+            "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements mauvais id)",
+            "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements r2,r1)",
+        ] {
+            assert!(
+                analyser_message_attente(texte).is_none(),
+                "accepté: {texte}"
+            );
+        }
+
+        for texte in [
+            "",
+            "sans préfixe",
+            "transaction 0000000000000001 sans marqueur",
+            "transaction id-invalide : confirmation en cours (jeton t)",
+            "transaction 0000000000000001 : confirmation en cours (jeton t",
+            "transaction 0000000000000001 : confirmation en cours (jeton )",
+            "transaction 0000000000000001 : confirmation en cours (jeton t!)",
+        ] {
+            assert!(
+                analyser_message_confirmation_en_cours(texte).is_none(),
+                "accepté: {texte}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-TRACE-1
+    #[test]
+    fn etat_confirmation_reconnait_marqueur_en_cours_et_cloture_globale() {
+        let magasin = Magasin::en_memoire().expect("magasin mémoire");
+        let id = IdTransaction::depuis_valeur(219);
+        let marque = MarqueAttente {
+            id,
+            jusqu_a: Horodatage(1_700_000_090_000),
+            jeton: "persist-219".to_owned(),
+            equipements: vec![IdEquipement::nouveau("r1").expect("id valide")],
+            message: String::new(),
+        };
+        let horodatage = Horodatage(1_700_000_000_000);
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_attente(&marque),
+                horodatage,
+                changements: Vec::new(),
+            })
+            .expect("attente écrite");
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_confirmation_en_cours(id, "mauvais-jeton"),
+                horodatage,
+                changements: Vec::new(),
+            })
+            .expect("marqueur étranger écrit");
+        assert_eq!(
+            etat_confirmations(&magasin, horodatage).expect("état")[0].etat,
+            EtatConfirmation::EnAttente
+        );
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_confirmation_en_cours(id, "persist-219"),
+                horodatage,
+                changements: Vec::new(),
+            })
+            .expect("confirmation en cours écrite");
+        assert_eq!(
+            etat_confirmations(&magasin, horodatage).expect("état")[0].etat,
+            EtatConfirmation::EnConfirmation
+        );
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: crate::suivi::message_cloture(id, "annulée"),
+                horodatage,
+                changements: Vec::new(),
+            })
+            .expect("clôture globale écrite");
+        assert!(
+            etat_confirmations(&magasin, horodatage)
+                .expect("état")
+                .is_empty()
+        );
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn auteur_vide_est_converti_en_erreur_de_stockage_typee() {
+        assert!(matches!(
+            auteur_vide(),
+            ErreurTxn::Stockage(nos_store::erreurs::ErreurStockage::IdentifiantInvalide {
+                valeur,
+                ..
+            }) if valeur.is_empty()
+        ));
+    }
 }
