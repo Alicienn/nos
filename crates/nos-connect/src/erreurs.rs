@@ -3,7 +3,7 @@
 //! Toutes les fonctions faillibles du module M6 rendent une [`ErreurConnexion`]. Les messages
 //! sont en français, nomment l'équipement quand on le connaît et ne contiennent **jamais** un
 //! secret (mot de passe, phrase de passe) : les secrets passent par le type masqué
-//! [`Secret`](crate::netconf_transport::Secret).
+//! [`crate::netconf_transport::Secret`].
 //!
 //! Une `<rpc-error>` NETCONF (RFC 6241 §4.3) est conservée champ par champ dans [`ErreurRpc`] ;
 //! une réponse qui en contient au moins une de sévérité `error` devient
