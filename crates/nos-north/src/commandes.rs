@@ -82,6 +82,47 @@ use nos_yang::contexte::ContexteYang;
 
 use crate::erreurs::ErreurNord;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const OUVERTURE_NON_BLOQUANTE: i32 = 0o4000;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))
+))]
+const OUVERTURE_SANS_LIEN: i32 = 0o400000;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
+const OUVERTURE_SANS_LIEN: i32 = 0o100000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const OUVERTURE_NON_BLOQUANTE: i32 = 0x4;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const OUVERTURE_SANS_LIEN: i32 = 0x100;
+
 /// Code de sortie d'une commande. Les valeurs numériques sont **imposées** (`valeur`).
 ///
 /// | Code | Variante | Sens |
@@ -5687,10 +5728,27 @@ fn lire_mot_de_passe<I: Read + ?Sized>(
     Ok(texte)
 }
 fn lire_fichier_borne(path: &Path, max: usize, exiger_prive: bool) -> Result<Vec<u8>, ErreurNord> {
-    let meta = std::fs::metadata(path).map_err(|e| ErreurNord::Io {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(OUVERTURE_NON_BLOQUANTE | OUVERTURE_SANS_LIEN);
+    }
+    let f = options.open(path).map_err(|e| ErreurNord::Io {
         chemin: path.to_path_buf(),
         message: e.to_string(),
     })?;
+    let meta = f.metadata().map_err(|e| ErreurNord::Io {
+        chemin: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    if !meta.is_file() {
+        return Err(ErreurNord::Io {
+            chemin: path.to_path_buf(),
+            message: "fichier régulier requis".to_owned(),
+        });
+    }
     #[cfg(unix)]
     if exiger_prive {
         use std::os::unix::fs::PermissionsExt;
@@ -5707,10 +5765,6 @@ fn lire_fichier_borne(path: &Path, max: usize, exiger_prive: bool) -> Result<Vec
             message: "fichier supérieur à la limite autorisée".to_owned(),
         });
     }
-    let f = std::fs::File::open(path).map_err(|e| ErreurNord::Io {
-        chemin: path.to_path_buf(),
-        message: e.to_string(),
-    })?;
     let mut b = Vec::new();
     f.take(max as u64 + 1)
         .read_to_end(&mut b)

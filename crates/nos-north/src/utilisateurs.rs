@@ -165,7 +165,8 @@ pub fn nombre_verifications_argon2() -> u64 {
 }
 
 static COMPTEUR_ARGON2: AtomicU64 = AtomicU64::new(0);
-static EMPREINTE_FICTIVE: OnceLock<String> = OnceLock::new();
+static EMPREINTE_FICTIVE: OnceLock<Option<String>> = OnceLock::new();
+static COMPTEUR_TEMPORAIRES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 struct Utilisateur {
@@ -203,6 +204,15 @@ impl BaseUtilisateurs {
             taille: None,
         };
         if chemin.exists() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if fs::metadata(chemin)
+                    .is_ok_and(|metadata| metadata.permissions().mode() & 0o044 != 0)
+                {
+                    tracing::warn!(chemin = %chemin.display(), "base utilisateurs lisible par le groupe ou les autres");
+                }
+            }
             base.charger()?;
         }
         Ok(base)
@@ -247,9 +257,8 @@ impl BaseUtilisateurs {
                 .get("empreinte")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| io_raison(chemin, "empreinte absente dans la base"))?;
-            if argon2::PasswordHash::new(empreinte).is_err() {
-                return Err(io_raison(chemin, "empreinte corrompue dans la base"));
-            }
+            verifier_phc_charge(empreinte)
+                .map_err(|_| io_raison(chemin, "empreinte corrompue dans la base"))?;
             let cles_json = ligne
                 .get("cles")
                 .and_then(serde_json::Value::as_array)
@@ -351,12 +360,8 @@ impl BaseUtilisateurs {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let nom_temp = format!(
-            ".utilisateurs-{}-{}.tmp",
-            std::process::id(),
-            Instant::now().elapsed().as_nanos()
-        );
-        let temporaire = parent.join(nom_temp);
+        nettoyer_temporaires_perimes(parent);
+        let temporaire = parent.join(nom_temporaire()?);
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -372,6 +377,9 @@ impl BaseUtilisateurs {
                 .map_err(|e| io_erreur(&temporaire, e))?;
             f.sync_all().map_err(|e| io_erreur(&temporaire, e))?;
             fs::rename(&temporaire, chemin).map_err(|e| io_erreur(chemin, e))?;
+            File::open(parent)
+                .and_then(|dossier| dossier.sync_all())
+                .map_err(|e| io_erreur(parent, e))?;
             let meta = fs::metadata(chemin).map_err(|e| io_erreur(chemin, e))?;
             self.modification = meta.modified().ok();
             self.taille = Some(meta.len());
@@ -444,16 +452,25 @@ impl BaseUtilisateurs {
 
     /// Vérifie une empreinte `argon2id`, avec coût factice pour un nom inconnu.
     pub fn verifier_empreinte(empreinte: Option<&str>, mot_de_passe: &str) -> bool {
+        let fictive =
+            EMPREINTE_FICTIVE.get_or_init(|| hacher("valeur-factice-pour-cout-constant").ok());
+        let Some(fictive) = fictive.as_deref() else {
+            return false;
+        };
+        Self::verifier_empreinte_avec_factice(empreinte, mot_de_passe, fictive)
+    }
+
+    fn verifier_empreinte_avec_factice(
+        empreinte: Option<&str>,
+        mot_de_passe: &str,
+        fictive: &str,
+    ) -> bool {
         if valider_mot_de_passe(mot_de_passe).is_err() {
             return false;
         }
         COMPTEUR_ARGON2.fetch_add(1, Ordering::Relaxed);
         let inconnue = empreinte.is_none();
-        let texte = empreinte.unwrap_or_else(|| {
-            EMPREINTE_FICTIVE.get_or_init(|| {
-                hacher("valeur-factice-pour-cout-constant").unwrap_or_else(|_| String::new())
-            })
-        });
+        let texte = empreinte.unwrap_or(fictive);
         let Ok(phc) = argon2::PasswordHash::new(texte) else {
             return false;
         };
@@ -541,6 +558,55 @@ fn sha256(octets: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(octets).into()
 }
+fn verifier_phc_charge(texte: &str) -> Result<(), ()> {
+    let phc = argon2::PasswordHash::new(texte).map_err(|_| ())?;
+    if phc.algorithm.as_str() != "argon2id" {
+        return Err(());
+    }
+    let memoire = phc.params.get_decimal("m").ok_or(())?;
+    let iterations = phc.params.get_decimal("t").ok_or(())?;
+    let parallelisme = phc.params.get_decimal("p").ok_or(())?;
+    if !(8..=65_536).contains(&memoire)
+        || !(1..=10).contains(&iterations)
+        || !(1..=8).contains(&parallelisme)
+    {
+        return Err(());
+    }
+    Ok(())
+}
+fn nettoyer_temporaires_perimes(parent: &Path) {
+    if let Ok(entrees) = fs::read_dir(parent) {
+        for entree in entrees.flatten() {
+            let nom = entree.file_name();
+            if nom.to_string_lossy().starts_with(".utilisateurs-")
+                && nom.to_string_lossy().ends_with(".tmp")
+                && entree
+                    .file_type()
+                    .is_ok_and(|type_fichier| type_fichier.is_file())
+            {
+                let _ = fs::remove_file(entree.path());
+            }
+        }
+    }
+}
+fn instant_relecture_initial(now: Instant) -> Instant {
+    now.checked_sub(Duration::from_secs(2)).unwrap_or(now)
+}
+fn nom_temporaire() -> Result<String, ErreurNord> {
+    let mut alea = [0u8; 8];
+    remplir_aleatoire(Path::new("/dev/urandom"), &mut alea)?;
+    let compteur = COMPTEUR_TEMPORAIRES.fetch_add(1, Ordering::Relaxed);
+    Ok(format!(
+        ".utilisateurs-{}-{compteur}-{}.tmp",
+        std::process::id(),
+        u64::from_ne_bytes(alea)
+    ))
+}
+fn remplir_aleatoire(chemin: &Path, sortie: &mut [u8]) -> Result<(), ErreurNord> {
+    File::open(chemin)
+        .and_then(|mut source| source.read_exact(sortie))
+        .map_err(|e| io_erreur(chemin, e))
+}
 fn io_erreur(chemin: &Path, e: std::io::Error) -> ErreurNord {
     io_raison(chemin, &e.to_string())
 }
@@ -611,7 +677,26 @@ fn cle_egale(a: &str, b: &str) -> bool {
 }
 
 /// L'authentificateur local utilise la base et valide les noms de certificats configurés.
-type CacheMotsDePasse = Mutex<(HashMap<[u8; 32], (Instant, [u8; 32])>, VecDeque<[u8; 32]>)>;
+type EntreesCacheMotsDePasse = (HashMap<[u8; 32], (Instant, [u8; 32])>, VecDeque<[u8; 32]>);
+type CacheMotsDePasse = Mutex<EntreesCacheMotsDePasse>;
+
+fn retirer_cle_cache(cache: &mut EntreesCacheMotsDePasse, cle: &[u8; 32]) {
+    cache.0.remove(cle);
+    cache.1.retain(|ancienne| ancienne != cle);
+}
+
+fn inserer_cle_cache(cache: &mut EntreesCacheMotsDePasse, cle: [u8; 32], valeur: [u8; 32]) {
+    retirer_cle_cache(cache, &cle);
+    while cache.0.len() >= CACHE_MAX_ENTREES {
+        if let Some(ancienne) = cache.1.pop_front() {
+            cache.0.remove(&ancienne);
+        } else {
+            cache.0.clear();
+        }
+    }
+    cache.1.push_back(cle);
+    cache.0.insert(cle, (Instant::now(), valeur));
+}
 
 /// Authentificateur local des mots de passe, clés SSH et certificats clients.
 pub struct AuthentificateurLocal {
@@ -620,8 +705,11 @@ pub struct AuthentificateurLocal {
     duree_cache: Duration,
     calculs_simultanes: usize,
     cle_cache: [u8; 32],
+    empreinte_fictive: String,
+    initialisation_ok: bool,
     cache: CacheMotsDePasse,
     actifs: Mutex<usize>,
+    attenteurs: Mutex<usize>,
     signal: Condvar,
     derniere_relecture: Mutex<Instant>,
 }
@@ -633,20 +721,62 @@ impl AuthentificateurLocal {
         duree_cache: Duration,
         calculs_simultanes: usize,
     ) -> AuthentificateurLocal {
-        let mut cle_cache = [0u8; 32];
-        if let Ok(mut hasard) = File::open("/dev/urandom") {
-            let _ = hasard.read_exact(&mut cle_cache);
+        match Self::try_nouveau(
+            base.clone(),
+            regles.clone(),
+            duree_cache,
+            calculs_simultanes,
+        ) {
+            Ok(auth) => auth,
+            Err(_) => Self::non_initialise(base, regles, duree_cache, calculs_simultanes),
         }
-        AuthentificateurLocal {
+    }
+
+    /// Construit l'authentificateur ou renvoie l'erreur de génération d'aléa / d'empreinte.
+    pub fn try_nouveau(
+        base: Arc<RwLock<BaseUtilisateurs>>,
+        regles: Vec<RegleNomCertificat>,
+        duree_cache: Duration,
+        calculs_simultanes: usize,
+    ) -> Result<AuthentificateurLocal, ErreurNord> {
+        let mut cle_cache = [0u8; 32];
+        remplir_aleatoire(Path::new("/dev/urandom"), &mut cle_cache)?;
+        let empreinte_fictive = hacher("valeur-factice-pour-cout-constant")?;
+        let _ = EMPREINTE_FICTIVE.set(Some(empreinte_fictive.clone()));
+        Ok(AuthentificateurLocal {
             base,
             regles,
             duree_cache,
             calculs_simultanes: calculs_simultanes.max(1),
             cle_cache,
+            empreinte_fictive,
+            initialisation_ok: true,
             cache: Mutex::new((HashMap::new(), VecDeque::new())),
             actifs: Mutex::new(0),
+            attenteurs: Mutex::new(0),
             signal: Condvar::new(),
-            derniere_relecture: Mutex::new(Instant::now() - Duration::from_secs(2)),
+            derniere_relecture: Mutex::new(instant_relecture_initial(Instant::now())),
+        })
+    }
+    fn non_initialise(
+        base: Arc<RwLock<BaseUtilisateurs>>,
+        regles: Vec<RegleNomCertificat>,
+        duree_cache: Duration,
+        calculs_simultanes: usize,
+    ) -> AuthentificateurLocal {
+        AuthentificateurLocal {
+            base,
+            regles,
+            duree_cache,
+            calculs_simultanes: calculs_simultanes.max(1),
+            cle_cache: [0; 32],
+            empreinte_fictive: String::new(),
+            initialisation_ok: false,
+            cache: Mutex::new((HashMap::new(), VecDeque::new())),
+            actifs: Mutex::new(0),
+            attenteurs: Mutex::new(0),
+            signal: Condvar::new(),
+            derniere_relecture: Mutex::new(Instant::now()),
         }
     }
     fn vider_cache(&self) {
@@ -661,8 +791,8 @@ impl AuthentificateurLocal {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         h.update(self.cle_cache);
+        h.update((nom.len() as u64).to_be_bytes());
         h.update(nom.as_bytes());
-        h.update([0]);
         h.update(mdp.as_bytes());
         h.finalize().into()
     }
@@ -686,19 +816,55 @@ impl AuthentificateurLocal {
     fn identite(nom: &str, methode: Methode, adresse: IpAddr, porte: Porte) -> Identite {
         Identite::nouvelle(nom, methode, adresse, porte)
     }
-    fn autorisation(&self) -> GardeCalcul<'_> {
+    fn autorisation(&self) -> Option<GardeCalcul<'_>> {
         let mut actifs = self
             .actifs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while *actifs >= self.calculs_simultanes {
-            actifs = self
-                .signal
-                .wait(actifs)
+        if *actifs >= self.calculs_simultanes {
+            let mut attenteurs = self
+                .attenteurs
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *attenteurs >= 64 {
+                return None;
+            }
+            *attenteurs += 1;
+            drop(attenteurs);
+            let limite = Instant::now()
+                .checked_add(Duration::from_secs(2))
+                .unwrap_or_else(Instant::now);
+            while *actifs >= self.calculs_simultanes {
+                let restant = limite.saturating_duration_since(Instant::now());
+                if restant.is_zero() {
+                    let mut attenteurs = self
+                        .attenteurs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *attenteurs = attenteurs.saturating_sub(1);
+                    return None;
+                }
+                let resultat = self.signal.wait_timeout(actifs, restant);
+                let (nouveaux_actifs, timeout) =
+                    resultat.unwrap_or_else(std::sync::PoisonError::into_inner);
+                actifs = nouveaux_actifs;
+                if timeout.timed_out() && *actifs >= self.calculs_simultanes {
+                    let mut attenteurs = self
+                        .attenteurs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *attenteurs = attenteurs.saturating_sub(1);
+                    return None;
+                }
+            }
+            let mut attenteurs = self
+                .attenteurs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *attenteurs = attenteurs.saturating_sub(1);
         }
         *actifs += 1;
-        GardeCalcul { auth: self }
+        Some(GardeCalcul { auth: self })
     }
 }
 struct GardeCalcul<'a> {
@@ -731,6 +897,9 @@ impl Authentificateur for AuthentificateurLocal {
         adresse: IpAddr,
         porte: Porte,
     ) -> Result<Identite, ErreurNord> {
+        if !self.initialisation_ok {
+            return Err(refus_auth());
+        }
         if valider_mot_de_passe(mot_de_passe).is_err() {
             return Err(refus_auth());
         }
@@ -755,22 +924,22 @@ impl Authentificateur for AuthentificateurLocal {
             }) {
                 return Ok(Self::identite(nom, Methode::MotDePasse, adresse, porte));
             }
-            c.0.remove(&cle);
+            retirer_cle_cache(&mut c, &cle);
         }
-        let _g = self.autorisation();
-        if BaseUtilisateurs::verifier_empreinte(empreinte.as_deref(), mot_de_passe) {
+        let Some(_g) = self.autorisation() else {
+            return Err(refus_auth());
+        };
+        if BaseUtilisateurs::verifier_empreinte_avec_factice(
+            empreinte.as_deref(),
+            mot_de_passe,
+            &self.empreinte_fictive,
+        ) {
             if !self.duree_cache.is_zero() {
                 let mut c = self
                     .cache
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if c.0.len() >= CACHE_MAX_ENTREES
-                    && let Some(v) = c.1.pop_front()
-                {
-                    c.0.remove(&v);
-                }
-                c.1.push_back(cle);
-                c.0.insert(cle, (Instant::now(), id_empreinte.unwrap_or([0; 32])));
+                inserer_cle_cache(&mut c, cle, id_empreinte.unwrap_or([0; 32]));
             }
             Ok(Self::identite(nom, Methode::MotDePasse, adresse, porte))
         } else {
@@ -831,6 +1000,110 @@ fn refus_auth() -> ErreurNord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Le nom combine une séquence atomique et huit octets du générateur système.
+    // exigence: WP425-SEC-01
+    #[test]
+    fn ecriture_nettoie_les_temporaires_et_genere_des_noms_uniques() {
+        let dossier = std::env::temp_dir().join(format!(
+            "wp425-{}-{}",
+            std::process::id(),
+            COMPTEUR_TEMPORAIRES.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dossier).unwrap();
+        let base_path = dossier.join("utilisateurs.json");
+        let perime = dossier.join(".utilisateurs-perime.tmp");
+        fs::write(&perime, b"ancien").unwrap();
+        let nom_a = nom_temporaire().unwrap();
+        let nom_b = nom_temporaire().unwrap();
+        assert_ne!(nom_a, nom_b);
+        let mut base = BaseUtilisateurs::vide();
+        base.chemin = Some(base_path.clone());
+        assert!(base.ecrire().is_ok());
+        assert!(!perime.exists());
+        assert!(base_path.is_file());
+        fs::remove_dir_all(dossier).unwrap();
+    }
+
+    // Chaque expiration retire aussi son entrée FIFO; le cache reste borné après une longue série.
+    // exigence: WP425-SEC-02
+    #[test]
+    fn dix_mille_expirations_gardent_table_et_file_coherentes() {
+        let mut cache = (HashMap::new(), VecDeque::new());
+        for i in 0..10_000u64 {
+            let cle = sha256(&i.to_be_bytes());
+            inserer_cle_cache(&mut cache, cle, [i as u8; 32]);
+            retirer_cle_cache(&mut cache, &cle);
+            assert_eq!(cache.0.len(), cache.1.len());
+            assert!(cache.0.len() <= CACHE_MAX_ENTREES);
+        }
+        assert!(cache.0.is_empty());
+        assert!(cache.1.is_empty());
+    }
+
+    // Le constructeur prépare l'empreinte factice avant toute vérification.
+    // exigence: WP425-SEC-03
+    #[test]
+    fn constructeur_precalcule_empreinte_factice_argon2id() {
+        let auth = AuthentificateurLocal::try_nouveau(
+            Arc::new(RwLock::new(BaseUtilisateurs::vide())),
+            Vec::new(),
+            Duration::ZERO,
+            1,
+        );
+        assert!(auth.is_ok());
+        let auth = auth.unwrap();
+        assert!(!auth.empreinte_fictive.is_empty());
+        assert!(verifier_phc_charge(&auth.empreinte_fictive).is_ok());
+    }
+
+    // Une source d'entropie absente remonte une erreur au lieu d'une clé nulle.
+    // exigence: WP425-SEC-04
+    #[test]
+    fn echec_aleatoire_est_propage() {
+        let mut cle = [0u8; 32];
+        let chemin =
+            std::env::temp_dir().join(format!("wp425-aleatoire-absent-{}", std::process::id()));
+        assert!(remplir_aleatoire(&chemin, &mut cle).is_err());
+    }
+
+    // L'instant de relecture reste valide même si le recul ne peut être représenté.
+    // exigence: WP425-SEC-06
+    #[test]
+    fn instant_initial_de_relecture_est_borne() {
+        let maintenant = Instant::now();
+        assert!(instant_relecture_initial(maintenant) <= maintenant);
+    }
+
+    // Le chargement refuse un algorithme différent ou des paramètres trop coûteux.
+    // exigence: WP425-SEC-07
+    #[test]
+    fn chargement_refuse_algorithme_et_parametres_phc_hors_bornes() {
+        let valide = hacher("test-parametres-phc").unwrap();
+        let autre_algo = valide.replacen("argon2id", "argon2i", 1);
+        let memoire_geante = valide.replacen("m=19456", "m=999999999", 1);
+        assert!(verifier_phc_charge(&valide).is_ok());
+        assert!(verifier_phc_charge(&autre_algo).is_err());
+        assert!(verifier_phc_charge(&memoire_geante).is_err());
+    }
+
+    // La longueur explicite sépare les frontières nom / mot de passe.
+    // exigence: WP425-SEC-10
+    #[test]
+    fn empreinte_cache_prefixe_la_longueur_du_nom() {
+        let auth = AuthentificateurLocal::try_nouveau(
+            Arc::new(RwLock::new(BaseUtilisateurs::vide())),
+            Vec::new(),
+            Duration::ZERO,
+            1,
+        )
+        .unwrap();
+        assert_ne!(
+            auth.empreinte_cache("a", "bc"),
+            auth.empreinte_cache("ab", "c")
+        );
+    }
+
     #[test]
     fn valide_nom_borne() {
         assert!(valider_nom("admin").is_ok());
