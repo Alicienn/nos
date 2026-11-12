@@ -181,4 +181,50 @@ pub enum ErreurYang {
         /// Message de libyang.
         message: String,
     },
+
+    /// Une instance d'extension YANG est invalide (RFC 7950 §6.3.1, §7.19) : l'extension n'est pas
+    /// définie, ou son argument ne correspond pas à sa définition. Rendue par `compiler()`, comme
+    /// les autres erreurs de module (variante ajoutée par WP301).
+    #[error(
+        "extension {extension} invalide dans le module {module}{} : {raison}",
+        suffixe_ligne(.ligne)
+    )]
+    ExtensionInvalide {
+        /// Module (ou sous-module) dans le texte duquel l'extension est écrite.
+        module: String,
+        /// L'extension telle qu'elle est écrite dans le texte : `préfixe:nom`.
+        extension: String,
+        /// Pourquoi l'instance est refusée.
+        raison: RaisonExtension,
+        /// Numéro de ligne (à partir de 1) de l'instance, quand libyang l'indique.
+        ligne: Option<u32>,
+    },
+}
+
+/// Raison pour laquelle une instance d'extension est refusée ([`ErreurYang::ExtensionInvalide`]).
+///
+/// ```
+/// use nos_yang::erreurs::RaisonExtension;
+///
+/// assert_eq!(RaisonExtension::NonDefinie.to_string(), "extension non définie");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RaisonExtension {
+    /// Le préfixe ne mène à aucun module importé (ni au module lui-même), ou le module désigné ne
+    /// déclare pas d'`extension` de ce nom (RFC 7950 §6.3.1).
+    NonDefinie,
+    /// La définition déclare un `argument`, l'instance n'en donne pas.
+    ArgumentManquant,
+    /// La définition ne déclare pas d'`argument`, l'instance en donne un.
+    ArgumentInattendu,
+}
+
+impl std::fmt::Display for RaisonExtension {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            RaisonExtension::NonDefinie => "extension non définie",
+            RaisonExtension::ArgumentManquant => "argument manquant",
+            RaisonExtension::ArgumentInattendu => "argument inattendu",
+        })
+    }
 }
