@@ -24,6 +24,8 @@
 //! `OPTIONS` répond `Allow` (et `Accept-Patch: application/yang-data+json, application/yang-data+xml`
 //! pour une ressource de données). Un `405` porte aussi `Allow`. Les réponses de lecture portent
 //! `Cache-Control: no-cache`. `ETag` et `Last-Modified` accompagnent la configuration.
+//! `Last-Modified` reflète le dernier commit global de configuration ; les erreurs d'historique sont
+//! propagées au client sous forme générique.
 //!
 //! # Statuts
 //!
@@ -271,20 +273,14 @@ pub struct ExtractionUri {
 /// ```
 pub fn extraire_equipement(uri: &str) -> Result<ExtractionUri, ErreurNord> {
     let path = uri.split('?').next().unwrap_or_default();
-    if path.len() > 8192 {
-        return Err(protocole(
-            EtiquetteErreur::TooBig,
-            "URI RESTCONF trop longue",
-        ));
-    }
-    let segments = path.strip_prefix("/restconf/data/").unwrap_or_default();
+    let segments = path.strip_prefix("/restconf/data/").unwrap_or("");
     let parts: Vec<&str> = segments.split('/').collect();
     for i in 0..parts.len().saturating_sub(2) {
-        if parts[i].ends_with(":devices")
+        if parts[i] == "ncs:devices"
             && parts[i + 1].starts_with("device=")
             && parts[i + 2] == "config"
         {
-            let id_texte = decode_pct(parts[i + 1].trim_start_matches("device="))?;
+            let id_texte = decode_pct(parts[i + 1].strip_prefix("device=").unwrap_or(""))?;
             let id = IdEquipement::nouveau(&id_texte).map_err(|_| {
                 protocole(
                     EtiquetteErreur::InvalidValue,
@@ -421,6 +417,9 @@ pub async fn traiter(contexte: &ContextePortes, requete: &RequeteRestconf) -> Re
             SituationHttp::RessourceCibleAbsente,
             format_accept(requete),
         );
+    }
+    if let Err(e) = valider_parametres_uri(&requete.uri, requete.methode) {
+        return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete));
     }
     if requete.methode == MethodeHttp::Options {
         let extraction = match extraire_equipement(path) {
@@ -621,23 +620,56 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
             }
         }
     }
-    let etag = empreinte_http(&arbre);
-    let last_modified = date_derniere_modification(contexte, &requete.identite).await;
-    if ressource.chemin().etapes().iter().any(|e| e.nom == "etat") {
+    // Last-Modified est la date du dernier commit global du datastore.
+    let (version_http, last_modified) = match version_http(contexte, &requete.identite).await {
+        Ok(v) => v,
+        Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete)),
+    };
+    let etag = empreinte_http(&version_http, ressource.chemin());
+    let schema_lecture = schema_equipement.as_deref().unwrap_or(&schema_serveur);
+    let est_etat = !ressource.chemin().est_racine()
+        && schema_lecture
+            .noeud(&chemin_schema_sans_predicats(ressource.chemin()))
+            .is_ok_and(|n| !n.est_config());
+    let contenu = parametre_uri(&requete.uri, "content");
+    let contenu = contenu.as_deref().unwrap_or("all");
+    if contenu == "nonconfig" || est_etat && contenu != "config" {
         if let Some(state_tree) = etat.as_ref() {
             arbre = state_tree.clone();
         }
-    } else if let Some(a) = etat.as_ref() {
+    } else if !est_etat
+        && contenu != "nonconfig"
+        && let Some(a) = etat.as_ref()
+    {
         let vide = nos_data::arbre::ArbreDonnees::nouveau(arbre.schema().clone());
-        if let Ok(diff) = nos_data::diff::diff(&vide, a) {
-            let edition = diff.en_edition(nos_data::fusion::Suppression::Delete);
-            let _ = appliquer_edition(&mut arbre, &edition, OperationParDefaut::Fusion);
+        let diff = match nos_data::diff::diff(&vide, a) {
+            Ok(diff) => diff,
+            Err(_) => {
+                return reponse_erreur(
+                    &protocole(
+                        EtiquetteErreur::OperationFailed,
+                        "erreur interne du serveur",
+                    ),
+                    SituationHttp::Generale,
+                    format_accept(requete),
+                );
+            }
+        };
+        let edition = diff.en_edition(nos_data::fusion::Suppression::Delete);
+        if appliquer_edition(&mut arbre, &edition, OperationParDefaut::Fusion).is_err() {
+            return reponse_erreur(
+                &protocole(
+                    EtiquetteErreur::OperationFailed,
+                    "erreur interne du serveur",
+                ),
+                SituationHttp::Generale,
+                format_accept(requete),
+            );
         }
     }
     let format = format_accept(requete);
     if let Some(accept) = requete.en_tete("Accept")
-        && !accept.contains("*/*")
-        && !accept.contains(format.type_media())
+        && qualite_media(accept, format) == 0.0
     {
         return reponse_erreur(
             &protocole(
@@ -650,14 +682,15 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
     }
     if requete
         .en_tete("If-None-Match")
-        .is_some_and(|v| v == "*" || v.split(',').any(|x| x.trim() == etag))
+        .is_some_and(|v| etag_condition_correspond(v, &etag, true))
     {
         let mut rep = ReponseRestconf::vide(304);
         rep.en_tetes.push(("ETag".into(), etag));
         rep.en_tetes.push(("Last-Modified".into(), last_modified));
         return rep;
     }
-    if let Some(date) = requete.en_tete("If-Modified-Since")
+    if requete.en_tete("If-None-Match").is_none()
+        && let Some(date) = requete.en_tete("If-Modified-Since")
         && date_en_secondes(date)
             .zip(date_en_secondes(&last_modified))
             .is_some_and(|(date, modifie)| date >= modifie)
@@ -666,6 +699,18 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
         rep.en_tetes.push(("ETag".into(), etag));
         rep.en_tetes.push(("Last-Modified".into(), last_modified));
         return rep;
+    }
+    if requete.methode == MethodeHttp::Head {
+        return ReponseRestconf {
+            statut: 200,
+            en_tetes: vec![
+                ("Content-Type".into(), format.type_media().into()),
+                ("Cache-Control".into(), "no-cache".into()),
+                ("ETag".into(), etag),
+                ("Last-Modified".into(), last_modified),
+            ],
+            corps: Vec::new(),
+        };
     }
     let chemin = ressource.chemin();
     let encoded = match format {
@@ -685,7 +730,7 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
                 .last()
                 .is_some_and(|e| matches!(e.predicat, Predicat::Aucun)) =>
         {
-            let mode = if schema_serveur
+            let mode = if schema_lecture
                 .noeud(&chemin_schema_sans_predicats(chemin))
                 .is_ok_and(|n| !n.defauts().is_empty())
             {
@@ -693,26 +738,37 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
             } else {
                 query_defaults(&requete.uri)
             };
-            let full = encoder_json(
+            encoder_json_cible(
                 &arbre,
+                chemin,
                 &OptionsEncodageJson {
                     mode_defauts: mode,
                     portee: Portee::Tout,
                     ..OptionsEncodageJson::default()
                 },
-            );
-            match extraire_membre_json(&full, chemin) {
-                Some(v) => Ok(serde_json::to_vec(&v).unwrap_or_default()),
-                None => Err(nos_data::erreurs::ErreurDonnees::CheminInconnu {
-                    chemin: chemin.clone(),
-                }),
-            }
+            )
+            .or_else(|_| {
+                let full = encoder_json(
+                    &arbre,
+                    &OptionsEncodageJson {
+                        mode_defauts: mode,
+                        portee: Portee::Tout,
+                        ..OptionsEncodageJson::default()
+                    },
+                );
+                selection_json_chemin(&full, chemin)
+                    .and_then(|v| serde_json::to_string(&v).ok())
+                    .ok_or_else(|| nos_data::erreurs::ErreurDonnees::CheminInconnu {
+                        chemin: chemin.clone(),
+                    })
+            })
+            .map(String::into_bytes)
         }
         FormatCorps::Json => encoder_json_cible(
             &arbre,
             chemin,
             &OptionsEncodageJson {
-                mode_defauts: if schema_serveur
+                mode_defauts: if schema_lecture
                     .noeud(&chemin_schema_sans_predicats(chemin))
                     .is_ok_and(|n| !n.defauts().is_empty())
                 {
@@ -743,10 +799,7 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
                     chemin,
                 )
             {
-                let full = encoder_json(&arbre, &OptionsEncodageJson::default());
-                let count = extraire_membre_json(&full, chemin)
-                    .and_then(|v| v.as_object().and_then(|o| o.values().next()).cloned())
-                    .and_then(|v| v.as_array().map(Vec::len));
+                let count = nombre_instances(&arbre, chemin);
                 if count.is_some_and(|n| n > 1) {
                     return reponse_erreur(
                         &protocole(
@@ -785,8 +838,112 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
     }
 }
 
+fn parametre_uri(uri: &str, nom: &str) -> Option<String> {
+    uri.split_once('?')?.1.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (decode_pct(key).ok()?.as_str() == nom)
+            .then(|| decode_pct(value).ok())
+            .flatten()
+    })
+}
+
+fn valider_parametres_uri(uri: &str, methode: MethodeHttp) -> Result<(), ErreurNord> {
+    let Some((_, query)) = uri.split_once('?') else {
+        return Ok(());
+    };
+    let mut vus = std::collections::BTreeSet::new();
+    let mut insert: Option<String> = None;
+    let mut point = false;
+    for pair in query.split('&') {
+        let Some((nom, valeur)) = pair.split_once('=') else {
+            return Err(protocole(
+                EtiquetteErreur::InvalidValue,
+                "paramètre RESTCONF mal formé",
+            ));
+        };
+        let nom = decode_pct(nom)?;
+        let valeur = decode_pct(valeur)?;
+        if !vus.insert(nom.clone()) {
+            return Err(protocole(
+                EtiquetteErreur::InvalidValue,
+                "paramètre RESTCONF répété",
+            ));
+        }
+        match nom.as_str() {
+            "content" if matches!(methode, MethodeHttp::Get | MethodeHttp::Head) => {
+                if !matches!(valeur.as_str(), "config" | "nonconfig" | "all") {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "valeur content invalide",
+                    ));
+                }
+            }
+            "depth" if matches!(methode, MethodeHttp::Get | MethodeHttp::Head) => {
+                if valeur != "unbounded" && !valeur.parse::<u16>().is_ok_and(|n| n > 0) {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "valeur depth invalide",
+                    ));
+                }
+            }
+            "fields" | "exclude" if matches!(methode, MethodeHttp::Get | MethodeHttp::Head) => {
+                if valeur.is_empty() {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "sélecteur RESTCONF vide",
+                    ));
+                }
+            }
+            "with-defaults" => {
+                if !matches!(
+                    valeur.as_str(),
+                    "explicit" | "trim" | "report-all" | "report-all-tagged"
+                ) {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "valeur with-defaults invalide",
+                    ));
+                }
+            }
+            "insert" if methode == MethodeHttp::Post => {
+                if !matches!(valeur.as_str(), "first" | "last" | "before" | "after") {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "valeur insert invalide",
+                    ));
+                }
+                insert = Some(valeur);
+            }
+            "point" if methode == MethodeHttp::Post => {
+                if valeur.is_empty() {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "valeur point invalide",
+                    ));
+                }
+                point = true;
+            }
+            _ => {
+                return Err(protocole(
+                    EtiquetteErreur::InvalidValue,
+                    "paramètre RESTCONF inconnu ou interdit",
+                ));
+            }
+        }
+    }
+    if point && !matches!(insert.as_deref(), Some("before" | "after"))
+        || matches!(insert.as_deref(), Some("before" | "after")) && !point
+    {
+        return Err(protocole(
+            EtiquetteErreur::InvalidValue,
+            "paramètres insert et point incohérents",
+        ));
+    }
+    Ok(())
+}
+
 /// `POST` de création d'un enfant (RFC 8040 §4.4.1) : `201` + `Location`. Enfant existant : `409` +
-/// `data-exists`. Si l'URI désigne une action, délègue à `operations::executer_action`.
+/// `data-exists`. Les actions RESTCONF sont gérées dans `operations` (WP413), hors de cette fonction.
 ///
 /// ```no_run
 /// use nos_north::restconf::donnees::{creer, RequeteRestconf};
@@ -796,10 +953,29 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
 /// # }
 /// ```
 pub async fn creer(contexte: &ContextePortes, requete: &RequeteRestconf) -> ReponseRestconf {
+    if let Some(response) = autoriser_uri_de_base(contexte, requete) {
+        return response;
+    }
     let (schema, cible, chemin) = match cible_et_schema(contexte, requete).await {
         Ok(v) => v,
         Err(r) => return r,
     };
+    if requete.corps.len() > contexte.limites.taille_message_max {
+        return reponse_erreur(
+            &ErreurNord::Limite {
+                limite: "taille-message".into(),
+                maximum: contexte.limites.taille_message_max as u64,
+            },
+            SituationHttp::Generale,
+            format_accept(requete),
+        );
+    }
+    if let Err(e) = contexte
+        .coeur
+        .autoriser(&requete.identite, ActionAcces::Ecriture, &cible)
+    {
+        return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete));
+    }
     if requete.corps.is_empty() {
         return reponse_erreur(
             &protocole(EtiquetteErreur::MalformedMessage, "POST exige un corps"),
@@ -833,25 +1009,22 @@ pub async fn creer(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repo
             return reponse_erreur(&erreur_donnees(e, false), SituationHttp::Generale, format);
         }
     };
-    if let Err(e) = contexte
-        .coeur
-        .autoriser(&requete.identite, ActionAcces::Ecriture, &cible)
-    {
-        return reponse_erreur(&e, SituationHttp::Generale, format);
-    }
-    let Ok(Some(mut running)) = contexte
-        .coeur
-        .lire_config(
-            &requete.identite,
-            Datastore::Running,
-            &CibleNord::Serveur(CheminDonnees::racine()),
-            VersionLue::Courante,
-        )
-        .await
-    else {
-        return absent(requete);
+    let (mut running, version_base) = match lire_cible_ecriture(contexte, requete, &cible).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return absent(requete),
+        Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format),
     };
-    let location = location_post(&requete.uri, &schema, &chemin, &requete.corps);
+    let decoded_json = json_post_depuis_arbre(&decoded, &chemin);
+    let location = location_post_arbre(&requete.uri, &chemin, &decoded).or_else(|| {
+        decoded_json
+            .as_deref()
+            .and_then(|body| location_post(&requete.uri, &schema, &chemin, body.as_bytes()))
+            .or_else(|| {
+                (format == FormatCorps::Json)
+                    .then(|| location_post(&requete.uri, &schema, &chemin, &requete.corps))
+                    .flatten()
+            })
+    });
     let posted_path = location.as_deref().and_then(|uri| {
         let suffix = uri
             .split('?')
@@ -873,7 +1046,16 @@ pub async fn creer(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repo
     if let Err(e) = fusionner_arbre(&mut running, &decoded) {
         return reponse_erreur(&erreur_donnees(e, false), SituationHttp::Generale, format);
     }
-    executer_ecriture(contexte, requete, cible, running, 201, location, format).await
+    executer_ecriture(
+        contexte,
+        requete,
+        cible,
+        (running, version_base),
+        201,
+        location,
+        format,
+    )
+    .await
 }
 
 /// `PUT` : remplace ou crée la ressource (`201` si créée, `204` sinon). Corps et URI doivent désigner
@@ -914,6 +1096,9 @@ pub async fn modifier(contexte: &ContextePortes, requete: &RequeteRestconf) -> R
 /// # }
 /// ```
 pub async fn supprimer(contexte: &ContextePortes, requete: &RequeteRestconf) -> ReponseRestconf {
+    if let Some(response) = autoriser_uri_de_base(contexte, requete) {
+        return response;
+    }
     let (schema, cible, chemin) = match cible_et_schema(contexte, requete).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -927,6 +1112,12 @@ pub async fn supprimer(contexte: &ContextePortes, requete: &RequeteRestconf) -> 
             SituationHttp::Generale,
             format_accept(requete),
         );
+    }
+    if let Err(e) = contexte
+        .coeur
+        .autoriser(&requete.identite, ActionAcces::Ecriture, &cible)
+    {
+        return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete));
     }
     if chemin
         .etapes()
@@ -951,17 +1142,10 @@ pub async fn supprimer(contexte: &ContextePortes, requete: &RequeteRestconf) -> 
             format_accept(requete),
         );
     }
-    let Ok(Some(mut running)) = contexte
-        .coeur
-        .lire_config(
-            &requete.identite,
-            Datastore::Running,
-            &CibleNord::Serveur(CheminDonnees::racine()),
-            VersionLue::Courante,
-        )
-        .await
-    else {
-        return absent(requete);
+    let (mut running, version_base) = match lire_cible_ecriture(contexte, requete, &cible).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return absent(requete),
+        Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete)),
     };
     if let Some(rep) = verifier_preconditions(contexte, requete, &cible, &chemin).await {
         return rep;
@@ -974,7 +1158,7 @@ pub async fn supprimer(contexte: &ContextePortes, requete: &RequeteRestconf) -> 
         contexte,
         requete,
         cible,
-        running,
+        (running, version_base),
         204,
         None,
         format_accept(requete),
@@ -1035,21 +1219,19 @@ pub fn reponse_erreur(
             None,
             Vec::new(),
         ),
-        ErreurNord::Authentification { raison } => (
+        ErreurNord::Authentification { .. } => (
             EtiquetteErreur::AccessDenied,
             TypeErreur::Application,
-            raison.clone(),
+            "authentification refusée".to_owned(),
             None,
             None,
             Vec::new(),
         ),
         ErreurNord::Transaction(e) => match e.as_ref() {
-            nos_txn::erreurs::ErreurTxn::EquipementNonSynchronise { equipement } => (
+            nos_txn::erreurs::ErreurTxn::EquipementNonSynchronise { .. } => (
                 EtiquetteErreur::OperationFailed,
                 TypeErreur::Application,
-                format!(
-                    "équipement {equipement} jamais synchronisé : aucune copie de configuration"
-                ),
+                "équipement jamais synchronisé".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1057,7 +1239,7 @@ pub fn reponse_erreur(
             nos_txn::erreurs::ErreurTxn::VerrouNonObtenu { .. } => (
                 EtiquetteErreur::LockDenied,
                 TypeErreur::Application,
-                e.to_string(),
+                "verrou de configuration indisponible".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1066,7 +1248,7 @@ pub fn reponse_erreur(
             | nos_txn::erreurs::ErreurTxn::ConfirmationExpiree { .. } => (
                 EtiquetteErreur::InUse,
                 TypeErreur::Application,
-                e.to_string(),
+                "transaction en conflit".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1074,7 +1256,7 @@ pub fn reponse_erreur(
             nos_txn::erreurs::ErreurTxn::EquipementInconnu { .. } => (
                 EtiquetteErreur::InvalidValue,
                 TypeErreur::Application,
-                e.to_string(),
+                "équipement inconnu".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1096,10 +1278,10 @@ pub fn reponse_erreur(
                 Vec::new(),
             ),
         },
-        other => (
+        _ => (
             EtiquetteErreur::OperationFailed,
             TypeErreur::Application,
-            other.to_string(),
+            "erreur interne du serveur".to_owned(),
             None,
             None,
             Vec::new(),
@@ -1145,7 +1327,37 @@ pub fn reponse_erreur(
     let body = if format == FormatCorps::Json {
         serde_json::to_vec(&body_json).unwrap_or_default()
     } else {
-        format!("<errors xmlns=\"urn:ietf:params:xml:ns:yang:ietf-restconf\"><error><error-type>{}</error-type><error-tag>{}</error-tag><error-severity>error</error-severity><error-message>{}</error-message></error></errors>", kind.texte(), tag.texte(), xml_escape(&message)).into_bytes()
+        let errors = body_json["ietf-restconf:errors"]["error"][0].clone();
+        let mut xml = format!(
+            "<errors xmlns=\"urn:ietf:params:xml:ns:yang:ietf-restconf\"><error><error-type>{}</error-type><error-tag>{}</error-tag><error-severity>error</error-severity>",
+            kind.texte(),
+            tag.texte()
+        );
+        for (json_key, xml_key) in [
+            ("error-path", "error-path"),
+            ("error-app-tag", "error-app-tag"),
+            ("error-message", "error-message"),
+        ] {
+            if let Some(value) = errors[json_key].as_str() {
+                xml.push_str(&format!("<{xml_key}>{}</{xml_key}>", xml_escape(value)));
+            }
+        }
+        if let Some(info) = errors["error-info"].as_object() {
+            xml.push_str("<error-info>");
+            for (key, value) in info {
+                if let Some(value) = value.as_str() {
+                    xml.push_str(&format!(
+                        "<{}>{}</{}>",
+                        xml_escape(key),
+                        xml_escape(value),
+                        xml_escape(key)
+                    ));
+                }
+            }
+            xml.push_str("</error-info>");
+        }
+        xml.push_str("</error></errors>");
+        xml.into_bytes()
     };
     let mut rep = ReponseRestconf {
         statut,
@@ -1249,6 +1461,12 @@ fn decode_pct(s: &str) -> Result<String, ErreurNord> {
                     "échappement %xx incomplet dans l'URI",
                 ));
             }
+            if !bytes[i + 1].is_ascii_hexdigit() || !bytes[i + 2].is_ascii_hexdigit() {
+                return Err(protocole(
+                    EtiquetteErreur::InvalidValue,
+                    "échappement %xx invalide dans l'URI",
+                ));
+            }
             let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
                 .ok()
                 .and_then(|v| u8::from_str_radix(v, 16).ok())
@@ -1342,30 +1560,46 @@ fn uri_vers_chemin(uri: &str, schema: &ContexteYang) -> Result<CheminDonnees, Er
 }
 
 fn format_accept(req: &RequeteRestconf) -> FormatCorps {
-    match req
-        .en_tete("Accept")
-        .unwrap_or("application/yang-data+json")
-        .split(',')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .split(';')
-        .next()
-        .unwrap_or("")
-    {
-        "application/yang-data+xml" => FormatCorps::Xml,
-        _ => FormatCorps::Json,
+    let Some(accept) = req.en_tete("Accept") else {
+        return FormatCorps::Json;
+    };
+    let json = qualite_media(accept, FormatCorps::Json);
+    let xml = qualite_media(accept, FormatCorps::Xml);
+    if xml > json {
+        FormatCorps::Xml
+    } else {
+        FormatCorps::Json
     }
 }
 
+fn qualite_media(accept: &str, format: FormatCorps) -> f32 {
+    accept.split(',').fold(0.0_f32, |best, item| {
+        let mut parts = item.trim().split(';');
+        let media = parts.next().unwrap_or("").trim();
+        let quality = parts
+            .find_map(|p| p.trim().strip_prefix("q="))
+            .and_then(|q| q.parse::<f32>().ok())
+            .filter(|q| (0.0..=1.0).contains(q))
+            .unwrap_or(1.0);
+        let supported = match format {
+            FormatCorps::Json => matches!(
+                media,
+                "application/yang-data+json" | "application/*" | "*/*"
+            ),
+            FormatCorps::Xml => {
+                matches!(media, "application/yang-data+xml" | "application/*" | "*/*")
+            }
+        };
+        if supported { best.max(quality) } else { best }
+    })
+}
+
 fn query_defaults(uri: &str) -> ModeDefauts {
-    if uri
-        .split_once('?')
-        .is_some_and(|(_, q)| q.split('&').any(|p| p == "with-defaults=report-all"))
-    {
-        ModeDefauts::RapporterTout
-    } else {
-        ModeDefauts::Explicite
+    match parametre_uri(uri, "with-defaults").as_deref() {
+        Some("report-all") => ModeDefauts::RapporterTout,
+        Some("report-all-tagged") => ModeDefauts::RapporterToutMarque,
+        Some("trim") => ModeDefauts::Reduire,
+        _ => ModeDefauts::Explicite,
     }
 }
 
@@ -1392,6 +1626,13 @@ fn options(req: &RequeteRestconf) -> ReponseRestconf {
         "Allow".into(),
         if operation {
             "POST, OPTIONS"
+        } else if req
+            .uri
+            .split('?')
+            .next()
+            .is_some_and(|p| matches!(p, "/restconf/data" | "/restconf/data/"))
+        {
+            "GET, HEAD, OPTIONS, POST, PUT, PATCH"
         } else {
             "GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE"
         }
@@ -1431,10 +1672,19 @@ async fn ecrire(ctx: &ContextePortes, req: &RequeteRestconf, fusion: bool) -> Re
         Ok(f) => f,
         Err(r) => return r,
     };
+    if let Some(response) = autoriser_uri_de_base(ctx, req) {
+        return response;
+    }
     let (schema, cible, resource) = match cible_et_schema(ctx, req).await {
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(e) = ctx
+        .coeur
+        .autoriser(&req.identite, ActionAcces::Ecriture, &cible)
+    {
+        return reponse_erreur(&e, SituationHttp::Generale, format);
+    }
     let decoded = decoder_corps(
         schema.clone(),
         req,
@@ -1451,29 +1701,36 @@ async fn ecrire(ctx: &ContextePortes, req: &RequeteRestconf, fusion: bool) -> Re
             return reponse_erreur(&erreur_donnees(e, false), SituationHttp::Generale, format);
         }
     };
+    let post_body = json_post_depuis_arbre(&voulue, &resource);
+    let post_location = if req.methode == MethodeHttp::Post {
+        Some(
+            location_post_arbre(&req.uri, &resource, &voulue)
+                .or_else(|| {
+                    location_post(
+                        &req.uri,
+                        &schema,
+                        &resource,
+                        post_body
+                            .as_deref()
+                            .unwrap_or(&String::from_utf8_lossy(&req.corps))
+                            .as_bytes(),
+                    )
+                })
+                .unwrap_or_else(|| req_location(&req.uri)),
+        )
+    } else {
+        None
+    };
     if let Err(e) = ctx
         .coeur
         .autoriser(&req.identite, ActionAcces::Ecriture, &cible)
     {
         return reponse_erreur(&e, SituationHttp::Generale, format);
     }
-    let current = ctx
-        .coeur
-        .lire_config(
-            &req.identite,
-            Datastore::Running,
-            &match &cible {
-                CibleNord::Serveur(_) => CibleNord::Serveur(CheminDonnees::racine()),
-                CibleNord::Equipement { id, .. } => CibleNord::Equipement {
-                    id: id.clone(),
-                    chemin: CheminDonnees::racine(),
-                },
-            },
-            VersionLue::Courante,
-        )
-        .await;
-    let Ok(Some(mut arbre)) = current else {
-        return absent(req);
+    let (mut arbre, version_base) = match lire_cible_ecriture(ctx, req, &cible).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return absent(req),
+        Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format),
     };
     if let Some(reponse) = verifier_preconditions(ctx, req, &cible, &resource).await {
         return reponse;
@@ -1499,13 +1756,10 @@ async fn ecrire(ctx: &ContextePortes, req: &RequeteRestconf, fusion: bool) -> Re
         ctx,
         req,
         cible,
-        arbre,
+        (arbre, version_base),
         statut,
         if req.methode == MethodeHttp::Post {
-            Some(
-                location_post(&req.uri, &schema, &resource, &req.corps)
-                    .unwrap_or_else(|| req_location(&req.uri)),
-            )
+            post_location
         } else if statut == 201 {
             Some(req_location(&req.uri))
         } else {
@@ -1514,6 +1768,57 @@ async fn ecrire(ctx: &ContextePortes, req: &RequeteRestconf, fusion: bool) -> Re
         format,
     )
     .await
+}
+
+fn autoriser_uri_de_base(ctx: &ContextePortes, req: &RequeteRestconf) -> Option<ReponseRestconf> {
+    let extraction = match extraire_equipement(&req.uri) {
+        Ok(extraction) => extraction,
+        Err(error) => {
+            return Some(reponse_erreur(
+                &error,
+                SituationHttp::Generale,
+                format_accept(req),
+            ));
+        }
+    };
+    let cible = match extraction.equipement {
+        Some((id, _)) => CibleNord::Equipement {
+            id,
+            chemin: CheminDonnees::racine(),
+        },
+        None => CibleNord::Serveur(CheminDonnees::racine()),
+    };
+    ctx.coeur
+        .autoriser(&req.identite, ActionAcces::Ecriture, &cible)
+        .err()
+        .map(|error| reponse_erreur(&error, SituationHttp::Generale, format_accept(req)))
+}
+
+fn cible_racine_lecture(cible: &CibleNord) -> CibleNord {
+    match cible {
+        CibleNord::Serveur(_) => CibleNord::Serveur(CheminDonnees::racine()),
+        CibleNord::Equipement { id, .. } => CibleNord::Equipement {
+            id: id.clone(),
+            chemin: CheminDonnees::racine(),
+        },
+    }
+}
+
+async fn lire_cible_ecriture(
+    ctx: &ContextePortes,
+    req: &RequeteRestconf,
+    cible: &CibleNord,
+) -> Result<Option<(nos_data::arbre::ArbreDonnees, String)>, ErreurNord> {
+    let (version, _) = version_http(ctx, &req.identite).await?;
+    ctx.coeur
+        .lire_config(
+            &req.identite,
+            Datastore::Running,
+            &cible_racine_lecture(cible),
+            VersionLue::Courante,
+        )
+        .await
+        .map(|arbre| arbre.map(|arbre| (arbre, version)))
 }
 
 async fn cible_et_schema(
@@ -1613,6 +1918,163 @@ fn chemin_schema_sans_predicats(chemin: &CheminDonnees) -> String {
     .to_string()
 }
 
+fn nombre_instances(
+    arbre: &nos_data::arbre::ArbreDonnees,
+    chemin: &CheminDonnees,
+) -> Option<usize> {
+    let last = chemin.etapes().last()?;
+    let parent =
+        CheminDonnees::depuis_etapes(chemin.etapes()[..chemin.etapes().len() - 1].to_vec());
+    Some(
+        arbre
+            .obtenir(&parent)?
+            .enfants()
+            .into_iter()
+            .filter(|child| {
+                child.nom() == last.nom && Some(child.module()) == last.module.as_deref()
+            })
+            .count(),
+    )
+}
+
+fn selection_json_chemin(texte: &str, chemin: &CheminDonnees) -> Option<serde_json::Value> {
+    let mut valeur: serde_json::Value = serde_json::from_str(texte).ok()?;
+    if let Some(data) = valeur
+        .as_object_mut()
+        .and_then(|o| o.remove("ietf-restconf:data"))
+    {
+        valeur = data;
+    }
+    let mut module_parent: Option<String> = None;
+    for (index, etape) in chemin.etapes().iter().enumerate() {
+        let module = etape.module.as_deref()?;
+        let key = if index == 0 || module_parent.as_deref() != Some(module) {
+            format!("{module}:{}", etape.nom)
+        } else {
+            etape.nom.clone()
+        };
+        valeur = selection_json_membre(valeur, &key, &etape.predicat)?;
+        module_parent = Some(module.to_owned());
+    }
+    let dernier = chemin.etapes().last()?;
+    let module = dernier.module.as_deref()?;
+    let key = if chemin.etapes().len() == 1
+        || chemin.etapes()[chemin.etapes().len() - 2].module.as_deref() != Some(module)
+    {
+        format!("{module}:{}", dernier.nom)
+    } else {
+        dernier.nom.clone()
+    };
+    Some(serde_json::json!({key:valeur}))
+}
+
+fn selection_json_membre(
+    source: serde_json::Value,
+    key: &str,
+    predicat: &Predicat,
+) -> Option<serde_json::Value> {
+    match source {
+        serde_json::Value::Object(mut object) => {
+            let value = object.remove(key)?;
+            match (predicat, value) {
+                (Predicat::Cles(keys), serde_json::Value::Array(items)) => {
+                    Some(serde_json::Value::Array(
+                        items
+                            .into_iter()
+                            .filter(|item| {
+                                keys.iter().all(|(k, v)| {
+                                    item.get(k).and_then(serde_json::Value::as_str) == Some(v)
+                                })
+                            })
+                            .collect(),
+                    ))
+                }
+                (Predicat::Valeur(value), serde_json::Value::Array(items)) => {
+                    Some(serde_json::Value::Array(
+                        items
+                            .into_iter()
+                            .filter(|item| item.as_str() == Some(value))
+                            .collect(),
+                    ))
+                }
+                (_, value) => Some(value),
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let values: Vec<_> = items
+                .into_iter()
+                .filter_map(|item| selection_json_membre(item, key, predicat))
+                .collect();
+            (!values.is_empty()).then_some(serde_json::Value::Array(values))
+        }
+        _ => None,
+    }
+}
+
+fn json_post_depuis_arbre(
+    arbre: &nos_data::arbre::ArbreDonnees,
+    parent: &CheminDonnees,
+) -> Option<String> {
+    let full = encoder_json(arbre, &OptionsEncodageJson::default());
+    let parent_value = selection_json_chemin(&full, parent)?;
+    let object = parent_value.as_object()?;
+    serde_json::to_string(object.values().next()?).ok()
+}
+
+fn location_post_arbre(
+    uri: &str,
+    parent: &CheminDonnees,
+    arbre: &nos_data::arbre::ArbreDonnees,
+) -> Option<String> {
+    let parent_node = arbre.obtenir(parent)?;
+    let keys = if matches!(
+        parent_node.schema().genre(),
+        nos_yang::schema::GenreNoeud::Liste
+    ) {
+        parent_node
+            .schema()
+            .cles()
+            .iter()
+            .map(|key| key.nom())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let (_, noeud) = arbre.parcourir().find(|(path, _)| {
+        path.etapes().len() == parent.etapes().len() + 1
+            && path.etapes()[..parent.etapes().len()] == *parent.etapes()
+            && path
+                .etapes()
+                .last()
+                .is_some_and(|step| !keys.iter().any(|key| *key == step.nom))
+    })?;
+    let noeud_path = noeud.chemin();
+    let last = noeud_path.etapes().last()?;
+    let suffix = match &last.predicat {
+        Predicat::Cles(keys) => format!(
+            "={}",
+            keys.iter()
+                .map(|(_, value)| percent_uri(value))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Predicat::Valeur(value) => format!("={}", percent_uri(value)),
+        Predicat::Aucun => String::new(),
+    };
+    let uri_name =
+        if parent.etapes().last().and_then(|e| e.module.as_deref()) == last.module.as_deref() {
+            last.nom.clone()
+        } else {
+            format!("{}:{}", last.module.as_deref()?, last.nom)
+        };
+    Some(format!(
+        "{}/{}{}",
+        uri.split('?').next()?.trim_end_matches('/'),
+        uri_name,
+        suffix
+    ))
+}
+
 fn fusionner_arbre(
     cible: &mut nos_data::arbre::ArbreDonnees,
     source: &nos_data::arbre::ArbreDonnees,
@@ -1632,57 +2094,12 @@ fn fusionner_arbre(
     Ok(())
 }
 
-fn extraire_membre_json(texte: &str, chemin: &CheminDonnees) -> Option<serde_json::Value> {
-    let root: serde_json::Value = serde_json::from_str(texte).ok()?;
-    let last = chemin.etapes().last()?;
-    let mut value = valeur_membre_recursif(&root, &last.nom)?.clone();
-    match &last.predicat {
-        Predicat::Cles(keys) => {
-            if let Some(items) = value.as_array_mut() {
-                items.retain(|item| {
-                    keys.iter()
-                        .all(|(k, v)| item.get(k).and_then(serde_json::Value::as_str) == Some(v))
-                });
-            }
-        }
-        Predicat::Valeur(expected) => {
-            if let Some(items) = value.as_array_mut() {
-                items.retain(|item| item.as_str() == Some(expected));
-            }
-        }
-        Predicat::Aucun => {}
-    }
-    let qualified = chemin.etapes().len() == 1
-        || chemin.etapes()[chemin.etapes().len() - 2].module != last.module;
-    let name = if qualified {
-        format!("{}:{}", last.module.as_deref()?, last.nom)
-    } else {
-        last.nom.clone()
-    };
-    Some(serde_json::json!({name:value}))
-}
-
-fn valeur_membre_recursif<'a>(
-    v: &'a serde_json::Value,
-    name: &str,
-) -> Option<&'a serde_json::Value> {
-    match v {
-        serde_json::Value::Object(obj) => {
-            if let Some((_, value)) = obj.iter().find(|(k, _)| k.rsplit(':').next() == Some(name)) {
-                return Some(value);
-            }
-            obj.values()
-                .find_map(|child| valeur_membre_recursif(child, name))
-        }
-        serde_json::Value::Array(items) => items
-            .iter()
-            .find_map(|child| valeur_membre_recursif(child, name)),
-        _ => None,
-    }
-}
-
 fn req_location(uri: &str) -> String {
     uri.split('?').next().unwrap_or_default().to_owned()
+}
+
+fn uri_tronquee(uri: &str) -> String {
+    uri.chars().take(256).collect()
 }
 
 fn location_post(
@@ -1710,7 +2127,7 @@ fn location_post(
             let keys = schema_node.cles();
             let vals = keys
                 .iter()
-                .map(|k| entry.get(k.nom())?.as_str().map(str::to_owned))
+                .map(|k| entry.get(k.nom()).and_then(json_scalaire_texte))
                 .collect::<Option<Vec<_>>>()?;
             format!(
                 "={}",
@@ -1741,6 +2158,14 @@ fn location_post(
     ))
 }
 
+fn json_scalaire_texte(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(value) => Some(value.clone()),
+        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
 fn percent_uri(value: &str) -> String {
     let mut out = String::new();
     for b in value.bytes() {
@@ -1753,15 +2178,8 @@ fn percent_uri(value: &str) -> String {
     out
 }
 
-fn empreinte_http(arbre: &nos_data::arbre::ArbreDonnees) -> String {
-    let representation = encoder_json(
-        arbre,
-        &OptionsEncodageJson {
-            portee: Portee::Config,
-            ..OptionsEncodageJson::default()
-        },
-    );
-    let digest = Sha256::digest(representation.as_bytes());
+fn empreinte_http(version: &str, chemin: &CheminDonnees) -> String {
+    let digest = Sha256::digest([version.as_bytes(), chemin.to_string().as_bytes()].concat());
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
         use std::fmt::Write;
@@ -1770,15 +2188,32 @@ fn empreinte_http(arbre: &nos_data::arbre::ArbreDonnees) -> String {
     format!("\"{hex}\"")
 }
 
-async fn date_derniere_modification(ctx: &ContextePortes, identite: &Identite) -> String {
-    let ms = ctx
-        .coeur
-        .historique(identite, 1)
-        .await
-        .ok()
-        .and_then(|v| v.first().map(|c| c.horodatage.0))
-        .unwrap_or(0);
-    date_http(ms)
+fn etag_condition_correspond(condition: &str, etag: &str, faible: bool) -> bool {
+    condition.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        if candidate == "*" {
+            return true;
+        }
+        if !faible && candidate.starts_with("W/") {
+            return false;
+        }
+        let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
+        let target = etag.strip_prefix("W/").unwrap_or(etag);
+        faible && candidate == target || !faible && candidate == etag
+    })
+}
+
+/// Version globale bornée : historique lu une fois, puis empreinte constante en taille.
+async fn version_http(
+    ctx: &ContextePortes,
+    identite: &Identite,
+) -> Result<(String, String), ErreurNord> {
+    let commits = ctx.coeur.historique(identite, 1).await?;
+    let (numero, ms) = commits
+        .first()
+        .map(|c| (c.numero.0.to_string(), c.horodatage.0))
+        .unwrap_or_else(|| ("0".to_owned(), 0));
+    Ok((numero, date_http(ms)))
 }
 
 fn date_http(millis: u64) -> String {
@@ -1822,7 +2257,7 @@ async fn verifier_preconditions(
     cible: &CibleNord,
     chemin: &CheminDonnees,
 ) -> Option<ReponseRestconf> {
-    let current = ctx
+    let existe = match ctx
         .coeur
         .lire_config(
             &req.identite,
@@ -1831,21 +2266,39 @@ async fn verifier_preconditions(
             VersionLue::Courante,
         )
         .await
-        .ok()
-        .flatten();
-    let etag = current.as_ref().map(empreinte_http);
-    let modifie = date_derniere_modification(ctx, &req.identite).await;
-    let invalide = req.en_tete("If-Match").is_some_and(|condition| {
-        condition != "*"
-            && !condition
-                .split(',')
-                .any(|candidate| Some(candidate.trim()) == etag.as_deref())
-    }) || req.en_tete("If-Unmodified-Since").is_some_and(|condition| {
-        match (date_en_secondes(condition), date_en_secondes(&modifie)) {
-            (Some(condition), Some(modifie)) => modifie > condition,
-            _ => false,
+    {
+        Ok(value) => value.is_some(),
+        Err(error) => {
+            return Some(reponse_erreur(
+                &error,
+                SituationHttp::Generale,
+                format_accept(req),
+            ));
         }
-    });
+    };
+    let (version, modifie) = match version_http(ctx, &req.identite).await {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(reponse_erreur(
+                &e,
+                SituationHttp::Generale,
+                format_accept(req),
+            ));
+        }
+    };
+    let etag = existe.then(|| empreinte_http(&version, chemin));
+    let invalide = req.en_tete("If-Match").is_some_and(|condition| {
+        !existe
+            || !etag
+                .as_deref()
+                .is_some_and(|tag| etag_condition_correspond(condition, tag, false))
+    }) || (req.en_tete("If-Match").is_none()
+        && req.en_tete("If-Unmodified-Since").is_some_and(|condition| {
+            match (date_en_secondes(condition), date_en_secondes(&modifie)) {
+                (Some(condition), Some(modifie)) => modifie > condition,
+                _ => false,
+            }
+        }));
     if !invalide {
         return None;
     }
@@ -1865,7 +2318,12 @@ async fn verifier_preconditions(
 
 fn date_en_secondes(date: &str) -> Option<i64> {
     let mut fields = date.split_whitespace();
-    let _weekday = fields.next()?;
+    if !matches!(
+        fields.next()?,
+        "Sun," | "Mon," | "Tue," | "Wed," | "Thu," | "Fri," | "Sat,"
+    ) {
+        return None;
+    }
     let day = fields.next()?.parse::<i64>().ok()?;
     let month = match fields.next()? {
         "Jan" => 1,
@@ -1887,22 +2345,40 @@ fn date_en_secondes(date: &str) -> Option<i64> {
     let hour = clock.next()?.parse::<i64>().ok()?;
     let minute = clock.next()?.parse::<i64>().ok()?;
     let second = clock.next()?.parse::<i64>().ok()?;
-    if fields.next()? != "GMT"
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
+    if clock.next().is_some() {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let jours_mois = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1970..=9999).contains(&year)
+        || fields.next()? != "GMT"
+        || fields.next().is_some()
+        || !(1..=jours_mois).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
     {
         return None;
     }
-    let adjusted_year = year - i64::from(month <= 2);
+    let adjusted_year = year.checked_sub(i64::from(month <= 2))?;
     let era = adjusted_year.div_euclid(400);
     let year_of_era = adjusted_year - era * 400;
     let shifted_month = month + if month > 2 { -3 } else { 9 };
     let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146097 + day_of_era - 719468;
-    Some(days * 86400 + hour * 3600 + minute * 60 + second)
+    let days = era
+        .checked_mul(146097)?
+        .checked_add(day_of_era)?
+        .checked_sub(719468)?;
+    days.checked_mul(86400)?
+        .checked_add(hour.checked_mul(3600)?)?
+        .checked_add(minute.checked_mul(60)?)?
+        .checked_add(second)
 }
 
 fn xml_escape(s: &str) -> String {
@@ -1915,11 +2391,12 @@ async fn executer_ecriture(
     ctx: &ContextePortes,
     req: &RequeteRestconf,
     cible: CibleNord,
-    voulue: nos_data::arbre::ArbreDonnees,
+    base: (nos_data::arbre::ArbreDonnees, String),
     statut: u16,
     location: Option<String>,
     format: FormatCorps,
 ) -> ReponseRestconf {
+    let (voulue, version_base) = base;
     if let Err(e) = ctx
         .coeur
         .autoriser(&req.identite, ActionAcces::Ecriture, &cible)
@@ -1938,6 +2415,20 @@ async fn executer_ecriture(
         Ok(p) => p,
         Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format),
     };
+    let version_courante = match version_http(ctx, &req.identite).await {
+        Ok((version, _)) => version,
+        Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format),
+    };
+    if version_courante != version_base {
+        return reponse_erreur(
+            &protocole(
+                EtiquetteErreur::OperationFailed,
+                "la configuration a changé pendant la requête",
+            ),
+            SituationHttp::PreconditionFausse,
+            format,
+        );
+    }
     let operation = match req.methode {
         MethodeHttp::Post => "POST",
         MethodeHttp::Put => "PUT",
@@ -1947,7 +2438,7 @@ async fn executer_ecriture(
     };
     let opts = OptionsCommitNord::nouvelles(&format!(
         "restconf {operation} {}",
-        req.uri.split('?').next().unwrap_or_default()
+        uri_tronquee(req.uri.split('?').next().unwrap_or_default())
     ));
     match ctx.coeur.appliquer_plan(&req.identite, &plan, &opts).await {
         Ok(resultat) => {
@@ -1968,9 +2459,16 @@ async fn executer_ecriture(
 #[cfg(test)]
 mod tests {
     use super::{
-        FormatCorps, date_en_secondes, date_http, json_post_multiple, protocole, reponse_erreur,
+        FormatCorps, cible_racine_lecture, date_en_secondes, date_http, decode_pct,
+        etag_condition_correspond, extraire_equipement, json_post_multiple, location_post,
+        location_post_arbre, protocole, reponse_erreur, selection_json_chemin,
+        valider_parametres_uri,
     };
     use crate::erreurs::{EtiquetteErreur, SituationHttp};
+    use crate::restconf::requete::MethodeHttp;
+    use crate::tls::CibleNord;
+    use nos_data::chemin::CheminDonnees;
+    use nos_store::moteur::IdEquipement;
 
     #[test]
     fn date_http_epoch_et_comparaison_conditionnelle() {
@@ -1996,5 +2494,154 @@ mod tests {
         let corps = String::from_utf8_lossy(&reponse.corps);
         assert!(corps.contains("a &lt; b &amp; c"));
         assert_eq!(reponse.statut, 400);
+    }
+
+    // Une date géante reçue d'un client est invalide et sera ignorée par les préconditions RFC.
+    // exigence: WP412-REVUE-T5
+    #[test]
+    fn date_http_refuse_annees_hors_limites_sans_debordement() {
+        assert_eq!(
+            date_en_secondes("Fri, 01 Jan 9223372036854775807 00:00:00 GMT"),
+            None
+        );
+        assert_eq!(date_en_secondes("Fri, 01 Jan 1969 00:00:00 GMT"), None);
+    }
+
+    // Les écritures montées lisent la racine de l'équipement concerné.
+    // exigence: WP412-REVUE-T2
+    #[test]
+    fn cible_racine_conserve_equipement() {
+        let id = IdEquipement::nouveau("r1").expect("identifiant de test valide");
+        let cible = CibleNord::Equipement {
+            id: id.clone(),
+            chemin: CheminDonnees::racine(),
+        };
+        assert_eq!(cible_racine_lecture(&cible), cible);
+    }
+
+    // Les entités faibles correspondent à If-None-Match, mais pas à If-Match.
+    // exigence: WP412-REVUE-T11
+    #[test]
+    fn etags_faibles_et_listes_conditionnelles() {
+        assert!(etag_condition_correspond(
+            "W/\"abc\", \"other\"",
+            "\"abc\"",
+            true
+        ));
+        assert!(!etag_condition_correspond("W/\"abc\"", "\"abc\"", false));
+        assert!(etag_condition_correspond("*", "\"abc\"", true));
+    }
+
+    // Une mauvaise forme du segment device ne doit pas élargir la détection du montage.
+    // exigence: WP412-REVUE-T12
+    #[test]
+    fn extraction_equipement_exige_module_ncs_et_prefixe_device() {
+        assert!(extraire_equipement("/restconf/data/ncs:devices/device=r1/config").is_ok());
+        assert!(
+            extraire_equipement("/restconf/data/foo:devices/device=r1/config")
+                .unwrap()
+                .equipement
+                .is_none()
+        );
+        assert!(
+            extraire_equipement("/restconf/data/ncs:devices/xdevice=r1/config")
+                .unwrap()
+                .equipement
+                .is_none()
+        );
+        assert!(decode_pct("%+A").is_err());
+    }
+
+    // Authentification refusée ne donne jamais un message distinctif au client.
+    // exigence: WP412-REVUE-T10
+    #[test]
+    fn erreur_authentification_est_generique() {
+        let erreur = crate::erreurs::ErreurNord::Authentification {
+            raison: "nom ou secret erroné".to_owned(),
+        };
+        let reponse = reponse_erreur(&erreur, SituationHttp::Generale, FormatCorps::Json);
+        let body = String::from_utf8_lossy(&reponse.corps);
+        assert!(body.contains("authentification refusée"));
+        assert!(!body.contains("nom ou secret erroné"));
+    }
+
+    // Le format XML d'erreur conserve chemin, app-tag et info de protocole.
+    // exigence: WP412-REVUE-T12
+    #[test]
+    fn erreur_xml_preserve_les_champs_rfc() {
+        let erreur = crate::erreurs::ErreurNord::Protocole {
+            type_erreur: crate::erreurs::TypeErreur::Application,
+            etiquette: EtiquetteErreur::InvalidValue,
+            chemin: Some("/ex:top/name".to_owned()),
+            message: "valeur invalide".to_owned(),
+            app_tag: Some("bad-name".to_owned()),
+            info: vec![("hint".to_owned(), "corriger".to_owned())],
+        };
+        let response = reponse_erreur(&erreur, SituationHttp::Generale, FormatCorps::Xml);
+        let body = String::from_utf8_lossy(&response.corps);
+        assert!(body.contains("<error-path>/ex:top/name</error-path>"));
+        assert!(body.contains("<error-app-tag>bad-name</error-app-tag>"));
+        assert!(body.contains("<error-info><hint>corriger</hint></error-info>"));
+    }
+
+    // L'extraction suit chaque niveau du chemin au lieu d'une recherche récursive par nom.
+    // exigence: WP412-REVUE-T1
+    #[test]
+    fn selection_json_ne_prend_pas_un_membre_homonyme_chez_un_autre_parent() {
+        let path = CheminDonnees::analyser("/ex:a/b/name").expect("chemin valide");
+        let selected = selection_json_chemin(r#"{"ex:a":{"b":{"name":1},"name":2}}"#, &path)
+            .expect("chemin trouvé");
+        assert_eq!(selected, serde_json::json!({"name":1}));
+    }
+
+    // Paramètres inconnus ou hors domaine : erreur de protocole 400.
+    // exigence: WP412-REVUE-T11
+    #[test]
+    fn parametres_rfc8040_refusent_inconnus_et_valeurs_invalides() {
+        assert!(
+            valider_parametres_uri("/restconf/data?content=all&depth=2", MethodeHttp::Get).is_ok()
+        );
+        assert!(valider_parametres_uri("/restconf/data?content=other", MethodeHttp::Get).is_err());
+        assert!(valider_parametres_uri("/restconf/data?unknown=x", MethodeHttp::Get).is_err());
+        assert!(valider_parametres_uri("/restconf/data?insert=before", MethodeHttp::Post).is_err());
+    }
+
+    // Le chemin d'instance POST extrait les clés numériques comme des valeurs lexicales YANG.
+    // exigence: WP412-REVUE-T7
+    #[test]
+    fn location_post_forme_instance_a_cle_entiere() {
+        let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                r#"module ex-post { yang-version 1.1; namespace "urn:ex:post"; prefix ex;
+                   container top { list item { key "id"; leaf id { type uint16; } } } }"#,
+                nos_yang::contexte::FormatSource::Yang,
+            )
+            .expect("module valide")
+            .compiler()
+            .expect("schéma valide");
+        let schema = std::sync::Arc::new(schema);
+        let parent = CheminDonnees::analyser("/ex-post:top").expect("parent valide");
+        let location = location_post(
+            "/restconf/data/ex-post:top",
+            &schema,
+            &parent,
+            br#"{"ex-post:item":[{"id":42}]}"#,
+        );
+        assert_eq!(
+            location.as_deref(),
+            Some("/restconf/data/ex-post:top/item=42")
+        );
+        let decoded = nos_data::codec_json::decoder_json(
+            &schema,
+            br#"{"ex-post:item":[{"id":42}]}"#,
+            &nos_data::codec_json::ContexteDecodageJson::Enfant(parent.clone()),
+            &nos_data::codec_json::OptionsDecodageJson::default(),
+        )
+        .expect("arbre POST valide");
+        let tree_location = location_post_arbre("/restconf/data/ex-post:top", &parent, &decoded);
+        assert_eq!(
+            tree_location.as_deref(),
+            Some("/restconf/data/ex-post:top/item=42")
+        );
     }
 }
