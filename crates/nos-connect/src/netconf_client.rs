@@ -2845,7 +2845,8 @@ mod tests {
         assert_eq!(corps, b"<ok/>");
     }
 
-    // exigence-na: architecture constructeurs du connecteur
+    // Test unitaire interne : constructeurs du connecteur.
+    // exigence: BRIEF-TEST-1
     #[test]
     fn connecteur_netconf_constructeurs() {
         use std::time::Duration;
@@ -2889,7 +2890,8 @@ mod tests {
         assert_eq!(enrichie_vide, "<config xmlns:a=\"urn:a\"/>");
     }
 
-    // exigence-na: architecture accesseurs client et trait SessionEquipement
+    // Test unitaire interne : accesseurs client et trait SessionEquipement.
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn client_netconf_accesseurs_et_session_trait() {
         use std::time::Duration;
