@@ -96,8 +96,8 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
                     etape.nom
                 ))
             })?;
-        let rep = retirer_echo(&rep, &ligne);
-        let nettoyee = retirer_ansi(&rep);
+        let rep = retirer_ansi(&rep);
+        let nettoyee = retirer_echo(&rep, &ligne);
         let sure = moteur.masquer(&nettoyee);
         sortie_etape.push_str(&sure);
         if let Some(session) = moteur.sessions_ssh.get_mut(&cle) {
@@ -244,7 +244,7 @@ pub(super) async fn executer_parallele(moteur: &Moteur<'_>, etape: &Etape) -> Re
                     etape.nom
                 ))
             })?;
-        sortie.push_str(&moteur.masquer(&retirer_ansi(&retirer_echo(&reponse, &ligne))));
+        sortie.push_str(&moteur.masquer(&retirer_echo(&retirer_ansi(&reponse), &ligne)));
     }
     if let Some(attendu) = &etape.attendu {
         let mut pos = 0;
@@ -355,22 +355,28 @@ async fn lire_jusqua_invite(
     invite_exacte: Option<&str>,
 ) -> Result<String, ()> {
     tokio::time::timeout(delai, async {
-        let mut out = Vec::new();
+        let mut octets_recus = 0usize;
+        let mut reste_utf8 = Vec::new();
+        let mut texte = String::new();
         loop {
             match canal.wait().await {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    if out.len().saturating_add(data.len()) > 1024 * 1024 {
+                    if octets_recus.saturating_add(data.len()) > 1024 * 1024 {
                         return Err(());
                     }
-                    out.extend_from_slice(&data);
-                    let decoded = texte_utf8_tamponne(&out);
-                    let (propre, complet) = retirer_ansi_incremental(&decoded);
+                    octets_recus += data.len();
+                    reste_utf8.extend_from_slice(&data);
+                    decoder_utf8_incremental(&mut reste_utf8, &mut texte);
+                    let (propre, complet) = retirer_ansi_incremental(&texte);
                     if !complet {
                         continue;
                     }
                     let derniere = propre.lines().last().unwrap_or("").trim();
                     if invite_reconnue(derniere, invite_exacte) {
-                        return Ok(texte_utf8_tamponne(&out).into_owned());
+                        if !reste_utf8.is_empty() {
+                            texte.push('\u{fffd}');
+                        }
+                        return Ok(texte);
                     }
                 }
                 Some(ChannelMsg::Close | ChannelMsg::Eof) | None => return Err(()),
@@ -419,8 +425,31 @@ fn retirer_echo(sortie: &str, commande: &str) -> String {
     }
 }
 
-fn texte_utf8_tamponne(octets: &[u8]) -> std::borrow::Cow<'_, str> {
-    String::from_utf8_lossy(octets)
+fn decoder_utf8_incremental(reste: &mut Vec<u8>, texte: &mut String) {
+    loop {
+        match std::str::from_utf8(reste) {
+            Ok(valide) => {
+                texte.push_str(valide);
+                reste.clear();
+                return;
+            }
+            Err(erreur) => {
+                let valide = erreur.valid_up_to();
+                if valide > 0 {
+                    if let Ok(prefixe) = std::str::from_utf8(&reste[..valide]) {
+                        texte.push_str(prefixe);
+                    }
+                    reste.drain(..valide);
+                }
+                if let Some(longueur) = erreur.error_len() {
+                    texte.push('\u{fffd}');
+                    reste.drain(..longueur.min(reste.len()));
+                } else {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn retirer_ansi(s: &str) -> String {
@@ -484,6 +513,15 @@ mod tests {
     }
     // exigence: BRIEF-TEST-4
     #[test]
+    fn echo_avec_ansi_est_retire_apres_normalisation() {
+        let reponse = "\u{1b}[32mshow version\u{1b}[0m\nVersion 1\n";
+        assert_eq!(
+            super::retirer_echo(&super::retirer_ansi(reponse), "show version"),
+            "Version 1\n"
+        );
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
     fn invite_exacte_n_accepte_pas_le_repli_generique() {
         assert!(!super::invite_reconnue("R1#", Some("(config)#")));
         assert!(super::invite_reconnue("(config)#", Some("(config)#")));
@@ -500,9 +538,13 @@ mod tests {
     #[test]
     fn utf8_coupe_est_conserve_dans_le_tampon() {
         let mut tampon = vec![0xC3];
-        assert!(super::texte_utf8_tamponne(&tampon).contains('\u{FFFD}'));
+        let mut texte = String::new();
+        super::decoder_utf8_incremental(&mut tampon, &mut texte);
+        assert_eq!(texte, "");
         tampon.push(0xA9);
-        assert_eq!(super::texte_utf8_tamponne(&tampon), "é");
+        super::decoder_utf8_incremental(&mut tampon, &mut texte);
+        assert_eq!(texte, "é");
+        assert!(tampon.is_empty());
     }
     // exigence: BRIEF-TEST-7
     #[test]

@@ -31,9 +31,6 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
     }
     let rep = restconf::requete(moteur, etape, &uri, "POST", entetes, &corps).await?;
     let rep = verifier_jsonrpc(moteur, etape, rep, &id).await?;
-    if let Some(path) = &etape.capturer_sous {
-        capturer_corps(moteur, etape, path, &rep.1)?;
-    }
     let valeur = rep.0;
     for (nom, chemin) in &etape.retenir {
         let cle = chemin.strip_prefix("resultat.").unwrap_or(chemin);
@@ -46,6 +43,9 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
             .map(str::to_string)
             .unwrap_or_else(|| valeur.to_string());
         retenir_secret(moteur, nom, texte);
+    }
+    if let Some(path) = &etape.capturer_sous {
+        capturer_corps(moteur, etape, path, &rep.1)?;
     }
     Ok(())
 }
@@ -64,7 +64,7 @@ fn capturer_corps(
 }
 
 fn retenir_secret(moteur: &mut Moteur<'_>, nom: &str, valeur: String) {
-    if !valeur.is_empty() {
+    if valeur.chars().count() >= 4 {
         moteur.secrets.push(valeur.clone());
         moteur.secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         moteur.secrets.dedup();
@@ -209,6 +209,8 @@ fn apparier(observe: &[Value], attendu: &[Value]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     // exigence: BRIEF-SEC-1
     #[test]
     fn cookie_securise_exige_sessionid_et_attributs_dedies() {
@@ -262,6 +264,123 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dossier);
     }
+
+    // exigence: BRIEF-SEC-5
+    #[tokio::test]
+    async fn execution_jsonrpc_masque_la_valeur_retenue_dans_la_capture() {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dossier = std::env::temp_dir().join(format!("wp426-rpc-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).expect("dossier de test créé");
+        let (certificat, cle) = {
+            let cle = rcgen::KeyPair::generate().expect("clé de test générée");
+            let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
+                .expect("paramètres de certificat valides");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "wp426-test");
+            let cert = params.self_signed(&cle).expect("certificat de test signé");
+            (
+                cert,
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cle.serialize_der())),
+            )
+        };
+        let chemin_ca = dossier.join("ca.pem");
+        std::fs::write(&chemin_ca, certificat.pem()).expect("certificat de confiance écrit");
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("versions TLS disponibles")
+        .with_no_client_auth()
+        .with_single_cert(vec![certificat.der().clone()], cle)
+        .expect("configuration TLS du serveur valide");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("écouteur de test ouvert");
+        let port = listener.local_addr().expect("adresse locale lue").port();
+        let serveur = tokio::spawn(async move {
+            let (flux, _) = listener.accept().await.expect("client accepté");
+            let mut tls = acceptor.accept(flux).await.expect("TLS accepté");
+            let mut requete = vec![0; 4096];
+            let _ = tls.read(&mut requete).await.expect("requête lue");
+            let corps = br#"{"jsonrpc":"2.0","id":"1","result":{"token":"secret-token-426"}}"#;
+            let reponse = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                corps.len()
+            );
+            tls.write_all(reponse.as_bytes())
+                .await
+                .expect("en-têtes écrits");
+            tls.write_all(corps).await.expect("corps écrit");
+            let _ = tls.shutdown().await;
+        });
+        let scenario = super::super::Scenario {
+            version: 1,
+            nom: "capture_secret".into(),
+            description: String::new(),
+            exigences: vec!["BRIEF-TEST-4".into()],
+            banc: false,
+            variables: Default::default(),
+            cibles: std::collections::BTreeMap::from([(
+                "http".into(),
+                super::super::Cible::Http(super::super::CibleHttp {
+                    hote: "127.0.0.1".into(),
+                    port: super::super::ValeurOuReference::Valeur(port),
+                    utilisateur: "u".into(),
+                    mot_de_passe: "${PASS}".into(),
+                    autorite: Some(chemin_ca.to_string_lossy().into_owned()),
+                    empreinte: None,
+                }),
+            )]),
+            etapes: Vec::new(),
+            dossier: dossier.clone(),
+        };
+        let etape = super::super::Etape {
+            nom: "appel".into(),
+            cible: Some("http".into()),
+            session: "principale".into(),
+            action: super::Action::Jsonrpc {
+                methode: "get_token".into(),
+                parametres: serde_json::json!({}),
+            },
+            attendu: None,
+            capturer_sous: Some("reponse.json".into()),
+            delai_s: Some(super::super::ValeurOuReference::Valeur(3)),
+            retenir: std::collections::BTreeMap::from([("TOKEN".into(), "resultat.token".into())]),
+        };
+        let options = super::super::OptionsExecution {
+            dossier_captures: dossier.join("captures"),
+            environnement: std::collections::BTreeMap::from([("PASS".into(), "pass".into())]),
+            dossier_binaires: None,
+        };
+        let mut moteur = super::super::Moteur::nouveau(&scenario, &options);
+        let resultat = super::executer(&mut moteur, &etape).await;
+        match resultat {
+            Ok(()) => {}
+            Err(super::super::Echec::Attente(raison)) => {
+                panic!("étape JSON-RPC en attente: {raison}");
+            }
+            Err(super::super::Echec::Fatale(super::super::ErreurScenario::Execution {
+                raison,
+                ..
+            })) => panic!("étape JSON-RPC en échec: {raison}"),
+            Err(super::super::Echec::Fatale(_)) => panic!("erreur JSON-RPC fatale"),
+        }
+        serveur.await.expect("serveur terminé");
+        assert_eq!(
+            moteur.variables.get("TOKEN").map(String::as_str),
+            Some("secret-token-426")
+        );
+        let capture = std::fs::read(dossier.join("captures/reponse.json"))
+            .expect("capture produite par l'étape");
+        let capture = String::from_utf8(capture).expect("capture JSON UTF-8");
+        assert!(capture.contains("***"));
+        assert!(!capture.contains("secret-token-426"));
+        let _ = std::fs::remove_dir_all(dossier);
+    }
     // exigence: BRIEF-SEC-5
     #[test]
     fn valeur_retenue_est_utilisable_en_clair_et_masquee_a_l_affichage() {
@@ -282,6 +401,24 @@ mod tests {
             Some("avant-secret-apres")
         );
         assert_eq!(moteur.masquer("T=avant-secret-apres"), "T=***");
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn valeur_retenue_courte_ne_deforme_pas_le_masquage() {
+        let scenario = super::super::Scenario::analyser(
+            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+            std::path::Path::new("."),
+        ).unwrap_or_else(|e| panic!("scénario de test valide: {e}"));
+        let options = super::super::OptionsExecution {
+            dossier_captures: std::path::PathBuf::from("target/captures"),
+            environnement: Default::default(),
+            dossier_binaires: None,
+        };
+        let mut moteur = super::super::Moteur::nouveau(&scenario, &options);
+        super::retenir_secret(&mut moteur, "X", "abc".into());
+        assert_eq!(moteur.variables.get("X").map(String::as_str), Some("abc"));
+        assert_eq!(moteur.masquer("abc"), "abc");
     }
     // exigence: NSO-NB-JSONRPC-02
     #[test]

@@ -718,9 +718,6 @@ pub(super) fn verifier(moteur: &Moteur<'_>, etape: &Etape, rep: &ReponseHttp) ->
     let Some(a) = &etape.attendu else {
         return Ok(());
     };
-    if etape_methode(etape).is_some_and(|m| m.eq_ignore_ascii_case("HEAD")) || rep.statut == 304 {
-        return Ok(());
-    }
     if let Some(s) = a.statut
         && rep.statut != s
     {
@@ -743,6 +740,9 @@ pub(super) fn verifier(moteur: &Moteur<'_>, etape: &Etape, rep: &ReponseHttp) ->
         {
             return Err(attente(format!("en-tête HTTP {k} absent ou différent")));
         }
+    }
+    if etape_methode(etape).is_some_and(|m| m.eq_ignore_ascii_case("HEAD")) || rep.statut == 304 {
+        return Ok(());
     }
     if a.corps_vide && !rep.corps.is_empty() {
         return Err(attente(
@@ -1032,6 +1032,85 @@ mod tests {
             )
             .map(|r| r.statut),
             Some(204)
+        );
+    }
+
+    // exigence: RFC8040-5.2-MUST-2
+    #[test]
+    fn head_et_304_verifient_le_statut_et_les_entetes_attendus() {
+        let etape = super::super::Etape {
+            nom: "head".into(),
+            cible: None,
+            session: "principale".into(),
+            action: super::super::Action::Restconf {
+                methode: "HEAD".into(),
+                chemin: "/".into(),
+                parametres: Default::default(),
+                en_tetes: Default::default(),
+                corps: None,
+            },
+            attendu: Some(super::super::Attendu {
+                statut: Some(200),
+                en_tetes_contiennent: std::collections::BTreeMap::from([(
+                    "X-Mode".into(),
+                    "ready".into(),
+                )]),
+                ..Default::default()
+            }),
+            capturer_sous: None,
+            delai_s: None,
+            retenir: Default::default(),
+        };
+        let reponse = |statut, entetes| super::ReponseHttp {
+            statut,
+            entetes,
+            corps: Vec::new(),
+        };
+        let moteur_scenario = super::super::Scenario::analyser(
+            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: wait, attendre: {secondes: 1}}]\n",
+            std::path::Path::new(".")
+        ).unwrap_or_else(|e| panic!("scénario de test valide: {e}"));
+        let options = super::super::OptionsExecution {
+            dossier_captures: std::path::PathBuf::from("target/captures"),
+            environnement: Default::default(),
+            dossier_binaires: None,
+        };
+        let moteur = super::super::Moteur::nouveau(&moteur_scenario, &options);
+        assert!(super::verifier(&moteur, &etape, &reponse(500, vec![])).is_err());
+        assert!(super::verifier(&moteur, &etape, &reponse(200, vec![])).is_err());
+        assert!(
+            super::verifier(
+                &moteur,
+                &etape,
+                &reponse(200, vec![("X-Mode".into(), "ready".into())])
+            )
+            .is_ok()
+        );
+        let mut etape_304 = etape;
+        if let Some(attendu) = &mut etape_304.attendu {
+            attendu.statut = Some(304);
+        }
+        assert!(super::verifier(&moteur, &etape_304, &reponse(304, vec![])).is_err());
+        assert!(
+            super::verifier(
+                &moteur,
+                &etape_304,
+                &reponse(304, vec![("X-Mode".into(), "ready".into())])
+            )
+            .is_ok()
+        );
+        let mut etape_statuts = etape_304;
+        if let Some(attendu) = &mut etape_statuts.attendu {
+            attendu.statut = None;
+            attendu.statut_parmi = vec![200];
+        }
+        assert!(
+            super::verifier(
+                &moteur,
+                &etape_statuts,
+                &reponse(201, vec![("X-Mode".into(), "ready".into())])
+            )
+            .is_err()
         );
     }
 

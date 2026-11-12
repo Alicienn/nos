@@ -2275,6 +2275,18 @@ impl Scenario {
         let mut retenues: BTreeSet<String> = BTreeSet::new();
         for etape in &self.etapes {
             let nom = Some(etape.nom.as_str());
+            if let Action::Restconf { en_tetes, .. } = &etape.action {
+                let autorisations = en_tetes
+                    .keys()
+                    .filter(|k| k.eq_ignore_ascii_case("authorization"))
+                    .count();
+                if autorisations > 1 {
+                    pb(
+                        nom,
+                        "plusieurs en-têtes Authorization dans une étape RESTCONF".to_string(),
+                    );
+                }
+            }
             if !vus.insert(etape.nom.as_str()) {
                 pb(
                     nom,
@@ -3942,10 +3954,33 @@ fn ecrire_capture_securisee(chemin: &Path, contenu: &[u8]) -> std::io::Result<()
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64"
+        )
+    ))]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(0o00400000); // O_NOFOLLOW (Linux/Android)
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        )
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o00100000); // O_NOFOLLOW (Linux/Android)
     }
     #[cfg(any(
         target_os = "macos",
@@ -3957,6 +3992,27 @@ fn ecrire_capture_securisee(chemin: &Path, contenu: &[u8]) -> std::io::Result<()
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(0x100); // O_NOFOLLOW (BSD family)
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        ))
+    ))]
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "architecture Linux sans O_NOFOLLOW connu",
+        ));
     }
     use std::io::Write;
     options.open(chemin)?.write_all(contenu)
@@ -5189,6 +5245,56 @@ echo ok
         assert!(branche_parallele_valide(Some(&cible), &action));
         assert!(!branche_parallele_valide(Some(&cible), &jsonrpc));
         assert!(branche_parallele_valide(Some(&cible_ssh), &cli));
+    }
+
+    // exigence: BRIEF-SEC-1
+    #[test]
+    fn validation_refuse_deux_authorization_dans_une_etape_restconf() {
+        let mut en_tetes = BTreeMap::new();
+        en_tetes.insert("Authorization".into(), "Bearer aaaa".into());
+        en_tetes.insert("authorization".into(), "Bearer bbbb".into());
+        let scenario = Scenario {
+            version: 1,
+            nom: "t".into(),
+            description: String::new(),
+            exigences: vec!["BRIEF-TEST-4".into()],
+            banc: false,
+            variables: BTreeMap::from([("PASS".into(), "secret".into())]),
+            cibles: BTreeMap::from([(
+                "http".into(),
+                Cible::Http(CibleHttp {
+                    hote: "localhost".into(),
+                    port: ValeurOuReference::Valeur(443),
+                    utilisateur: "u".into(),
+                    mot_de_passe: "${PASS}".into(),
+                    autorite: None,
+                    empreinte: Some("SHA256:abc".into()),
+                }),
+            )]),
+            etapes: vec![Etape {
+                nom: "appel".into(),
+                cible: Some("http".into()),
+                session: "principale".into(),
+                action: Action::Restconf {
+                    methode: "GET".into(),
+                    chemin: "/".into(),
+                    parametres: BTreeMap::new(),
+                    en_tetes,
+                    corps: None,
+                },
+                attendu: None,
+                capturer_sous: None,
+                delai_s: None,
+                retenir: BTreeMap::new(),
+            }],
+            dossier: PathBuf::from("."),
+        };
+        assert!(
+            scenario
+                .verifier()
+                .iter()
+                .any(|p| p.message.contains("plusieurs en-têtes Authorization"))
+        );
     }
 
     // exigence: BRIEF-SEC-5
