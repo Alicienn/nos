@@ -207,9 +207,16 @@ impl BaseUtilisateurs {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if fs::metadata(chemin)
-                    .is_ok_and(|metadata| metadata.permissions().mode() & 0o044 != 0)
-                {
+                let mode = fs::metadata(chemin)
+                    .map(|metadata| metadata.permissions().mode())
+                    .unwrap_or(0);
+                if mode & 0o022 != 0 {
+                    return Err(io_raison(
+                        chemin,
+                        "base utilisateurs modifiable par le groupe ou les autres",
+                    ));
+                }
+                if mode & 0o044 != 0 {
                     tracing::warn!(chemin = %chemin.display(), "base utilisateurs lisible par le groupe ou les autres");
                 }
             }
@@ -728,7 +735,13 @@ impl AuthentificateurLocal {
             calculs_simultanes,
         ) {
             Ok(auth) => auth,
-            Err(_) => Self::non_initialise(base, regles, duree_cache, calculs_simultanes),
+            Err(e) => {
+                tracing::error!(
+                    erreur = %e,
+                    "authentificateur local non initialisé : tous les mots de passe seront refusés"
+                );
+                Self::non_initialise(base, regles, duree_cache, calculs_simultanes)
+            }
         }
     }
 
@@ -999,6 +1012,27 @@ fn refus_auth() -> ErreurNord {
 
 #[cfg(test)]
 mod tests {
+    // Un fichier d'utilisateurs modifiable par d'autres comptes est refusé au chargement.
+    // exigence: BRIEF-SEC-1
+    #[cfg(unix)]
+    #[test]
+    fn base_modifiable_par_les_autres_refusee() {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = std::env::temp_dir().join(format!(
+            "nos-wp425-droits-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = fs::remove_dir_all(&dossier);
+        assert!(fs::create_dir_all(&dossier).is_ok());
+        let chemin = dossier.join("utilisateurs.json");
+        assert!(fs::write(&chemin, b"{}").is_ok());
+        assert!(fs::set_permissions(&chemin, fs::Permissions::from_mode(0o666)).is_ok());
+        let resultat = BaseUtilisateurs::ouvrir(&chemin);
+        let _ = fs::remove_dir_all(&dossier);
+        assert!(resultat.is_err(), "base en 0666 acceptée");
+    }
+
     use super::*;
 
     // Le nom combine une séquence atomique et huit octets du générateur système.
