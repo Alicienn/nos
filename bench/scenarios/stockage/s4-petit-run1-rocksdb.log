@@ -1,0 +1,22 @@
+   Compiling nos-store v0.0.0 (/home/user/gem/wp218/crates/nos-store)
+    Finished `bench` profile [optimized] target(s) in 8.36s
+     Running benches/stockage.rs (/home/user/nos-target/gem-wp218/release/deps/stockage-cab64bd5b724b9ee)
+Gnuplot not found, using plotters backend
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Warming up for 1.0000 s
+STOCKAGE_DIR_ROOT /home/user/nos-target/gem-wp218/nos-stockage-wp218 fs=ext4
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.0018 s (3080 iterations)
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Analyzing
+stockage/petit/S4/redb_recherche_instant_et_chemin
+                        time:   [1.0484 ms 1.1249 ms 1.1609 ms]
+                        change: [+20.216% +27.466% +35.462%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Warming up for 1.0000 s
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.0217 s (3575 iterations)
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Analyzing
+stockage/petit/S4/rocksdb_recherche_instant_et_chemin
+                        time:   [727.60 µs 764.39 µs 847.87 µs]
+                        change: [−27.287% −20.096% −12.136%] (p = 0.00 < 0.05)
+                        Performance has improved.
+

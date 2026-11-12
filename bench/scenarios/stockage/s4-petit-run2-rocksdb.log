@@ -1,0 +1,23 @@
+    Finished `bench` profile [optimized] target(s) in 0.18s
+     Running benches/stockage.rs (/home/user/nos-target/gem-wp218/release/deps/stockage-cab64bd5b724b9ee)
+Gnuplot not found, using plotters backend
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Warming up for 1.0000 s
+STOCKAGE_DIR_ROOT /home/user/nos-target/gem-wp218/nos-stockage-wp218 fs=ext4
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.0155 s (3245 iterations)
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Analyzing
+stockage/petit/S4/redb_recherche_instant_et_chemin
+                        time:   [891.52 µs 895.06 µs 897.48 µs]
+                        change: [−20.059% −15.799% −11.023%] (p = 0.00 < 0.05)
+                        Performance has improved.
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Warming up for 1.0000 s
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.0427 s (3410 iterations)
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Analyzing
+stockage/petit/S4/rocksdb_recherche_instant_et_chemin
+                        time:   [754.84 µs 855.36 µs 991.63 µs]
+                        change: [−7.8935% +6.8474% +21.107%] (p = 0.39 > 0.05)
+                        No change in performance detected.
+
