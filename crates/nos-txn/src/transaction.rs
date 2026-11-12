@@ -779,7 +779,10 @@ pub struct PlanTransaction {
     /// Délai de décision **effectif** (`<confirm-timeout>` du commit confirmé de sécurité) calculé par
     /// `planifier` d'après le nombre d'équipements (voir `ReglagesTransaction`).
     pub delai_decision: Duration,
-    annexes: BTreeMap<String, Option<Vec<u8>>>,
+    /// Annexes à écrire avec le commit final, par clé (`None` : annexe retirée), reprises de la
+    /// [`Transaction`] par `planifier` (clés déjà validées). Public comme les autres champs : un
+    /// plan construit à la main (tests, prévisualisation) les fixe lui-même, en général vides.
+    pub annexes: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl fmt::Debug for PlanTransaction {
@@ -2839,6 +2842,29 @@ mod tests {
     use nos_connect::profil::ReglagesEffectifs;
     use nos_store::moteur::NouveauCommit;
     use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    // exigence: NSO-TXN-CONFIRME-05
+    #[test]
+    fn reglages_acceptent_les_minima_et_refusent_le_verrou_au_dela_du_maximum() {
+        let minimums = ReglagesTransaction {
+            delai_preparation: Duration::from_millis(1),
+            delai_decision: Duration::from_millis(3),
+            delai_verrou: Some(Duration::from_millis(1)),
+            parallelisme: 1,
+            delai_confirmation: Duration::from_secs(1),
+            delai_etape_decision: Duration::from_millis(1),
+        };
+        assert!(minimums.verifier().is_ok());
+
+        let verrou_trop_long = ReglagesTransaction {
+            delai_verrou: Some(Duration::from_secs(24 * 60 * 60 + 1)),
+            ..ReglagesTransaction::default()
+        };
+        assert!(matches!(
+            verrou_trop_long.verifier(),
+            Err(ErreurTxn::ReglagesInvalides { champ, .. }) if champ == "delai_verrou"
+        ));
+    }
 
     // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-ATOMIQUE-01
     #[test]

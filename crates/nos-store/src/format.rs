@@ -222,7 +222,7 @@ impl CommitEnregistre {
 }
 
 /// Une annexe telle qu'elle est écrite dans le journal (WP325T) : même sens que
-/// [`ChangementEquipement::Annexe`](crate::moteur::ChangementEquipement::Annexe).
+/// [`crate::moteur::ChangementEquipement::Annexe`].
 ///
 /// **Choix de forme** (écart avec la spec de WP325T, qui ajoutait une variante
 /// `ChangementEnregistre::Annexe`) : `ChangementEnregistre`, `CommitEnregistre`, `EntreeJournal` et
