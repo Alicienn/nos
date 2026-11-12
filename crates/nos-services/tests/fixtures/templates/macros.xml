@@ -1,0 +1,18 @@
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="pont-macros">
+  <?macro Etiquette id zone='centre'?>
+    <etiquette><id>$id</id><zone>$zone</zone></etiquette>
+  <?endmacro?>
+  <?macro Paire a b='deux'?>
+    <paire><premier>$a</premier><?expand Etiquette id='$b' zone='haut'?></paire>
+  <?endmacro?>
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device tags="nocreate">
+      <name>{/equipement}</name>
+      <config>
+        <?expand Etiquette id='e1'?>
+        <?expand Etiquette id='{/numero}' zone='bord'?>
+        <?expand Paire a='un'?>
+      </config>
+    </device>
+  </devices>
+</config-template>

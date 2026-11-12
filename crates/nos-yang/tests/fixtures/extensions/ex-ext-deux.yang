@@ -1,0 +1,13 @@
+module ex-ext-deux {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-deux";
+  prefix deu;
+
+  description "Deux extensions dans un ordre non alphabétique (inventé).";
+
+  extension zebre {
+    argument nom;
+  }
+
+  extension abeille;
+}
