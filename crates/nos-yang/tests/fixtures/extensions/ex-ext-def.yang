@@ -1,0 +1,26 @@
+module ex-ext-def {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-def";
+  prefix def;
+
+  description "Définitions d'extensions pour les tests (contenu inventé).";
+
+  extension marque {
+    argument texte;
+    description "Extension avec argument.";
+  }
+
+  extension etiquette {
+    description "Extension sans argument.";
+  }
+
+  extension detail {
+    argument valeur;
+    description "Seconde extension avec argument.";
+  }
+
+  extension bloc {
+    argument nom;
+    description "Extension dont l'usage porte des sous-instructions.";
+  }
+}

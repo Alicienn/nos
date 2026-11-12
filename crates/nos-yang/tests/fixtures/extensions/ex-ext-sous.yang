@@ -1,0 +1,24 @@
+module ex-ext-sous {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-sous";
+  prefix sou;
+
+  import ex-ext-def {
+    prefix def;
+  }
+
+  container zone {
+    def:bloc "externe" {
+      description "texte de la description";
+      def:etiquette;
+      must "../x" {
+        error-message "message imbrique";
+      }
+      def:detail "imbriquee";
+      reference "ref-1";
+    }
+    leaf x {
+      type string;
+    }
+  }
+}
