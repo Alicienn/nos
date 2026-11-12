@@ -1831,7 +1831,7 @@ impl Instantane<'_> {
     /// # use std::sync::Arc;
     /// # use nos_store::moteur::{IdEquipement, Instantane};
     /// # use nos_yang::contexte::ContexteYang;
-    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let config = vue.lire_config(&IdEquipement::nouveau("pe1")?, &schema)?;
     /// # let _ = config;
     /// # Ok(()) }
