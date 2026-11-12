@@ -1716,9 +1716,8 @@ mod tests {
     // exigence: BRIEF-SIG-3
     // Vérification faite à la compilation (pas un `#[test]` : rien à affirmer à l'exécution) :
     // le futur rendu par `appliquer_plan` est `Send` pour tout connecteur. S'il cesse de l'être,
-    // le module de tests ne compile plus.
-    #[allow(dead_code)]
-    fn application_futur_est_send<C: Connecteur>(
+    // le module de tests ne compile plus. (Nom en `_` : jamais appelée, sans avertissement.)
+    fn _application_futur_est_send<C: Connecteur>(
         plan: &Plan,
         connecteur: &C,
         eq: &Equipement,
