@@ -221,58 +221,16 @@ fn position_dans_ordre(
 }
 
 type CleNoeud = (String, CheminDonnees);
-type IndexNoeuds<'a> = BTreeMap<CleNoeud, Vec<(&'a IdInstance, &'a EntreeMemoire)>>;
 type CleListe = (String, Option<CheminDonnees>, Option<String>, String);
 
-fn indexer_noeuds(instances: &BTreeMap<IdInstance, Vec<EntreeMemoire>>) -> IndexNoeuds<'_> {
-    let mut index = BTreeMap::new();
-    for (id, entrees) in instances {
-        for entree in entrees {
-            index
-                .entry((entree.equipement.clone(), entree.chemin.clone()))
-                .or_insert_with(Vec::new)
-                .push((id, entree));
-        }
-    }
-    index
-}
-
-fn indexer_positions_origine(index: &IndexNoeuds<'_>) -> BTreeMap<CleNoeud, PositionInsertion> {
-    let mut positions = BTreeMap::new();
-    for ((equipement, _), entries) in index {
-        for (_, entree) in entries {
-            for chemin in &entree.ordre_freres_origine {
-                if let Some(position) = position_dans_ordre(&entree.ordre_freres_origine, chemin) {
-                    positions
-                        .entry((equipement.clone(), chemin.clone()))
-                        .or_insert(position);
-                }
-            }
-        }
-    }
-    positions
-}
-
-fn indexer_ordres_origine(index: &IndexNoeuds<'_>) -> BTreeMap<CleListe, Vec<CheminDonnees>> {
-    let mut ordres = BTreeMap::new();
-    for ((equipement, chemin), entries) in index {
-        for (_, entree) in entries {
-            if entree.ordre_freres_origine.is_empty() {
-                continue;
-            }
-            if let Some(etape) = chemin.derniere_etape() {
-                ordres
-                    .entry((
-                        equipement.clone(),
-                        chemin.parent(),
-                        etape.module.clone(),
-                        etape.nom.clone(),
-                    ))
-                    .or_insert_with(|| entree.ordre_freres_origine.clone());
-            }
-        }
-    }
-    ordres
+fn cle_liste(equipement: &str, chemin: &CheminDonnees) -> Option<CleListe> {
+    let etape = chemin.derniere_etape()?;
+    Some((
+        equipement.to_owned(),
+        chemin.parent(),
+        etape.module.clone(),
+        etape.nom.clone(),
+    ))
 }
 
 fn sauver_sous_arbre(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> Option<Vec<NoeudSauve>> {
@@ -748,10 +706,22 @@ impl ModificationsNettes {
 /// let m = MemoireService::nouvelle();
 /// let _copie = m.clone();
 /// ```
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct MemoireService {
     instances: BTreeMap<IdInstance, Vec<EntreeMemoire>>,
+    /// Index inverse des nœuds vers leurs écrivains, maintenu aux mutations.
+    index_noeuds: BTreeMap<CleNoeud, BTreeSet<IdInstance>>,
+    index_listes: BTreeMap<CleListe, BTreeSet<IdInstance>>,
+    index_ordres_origine: BTreeMap<CleListe, Vec<CheminDonnees>>,
 }
+
+impl PartialEq for MemoireService {
+    fn eq(&self, other: &Self) -> bool {
+        self.instances == other.instances
+    }
+}
+
+impl Eq for MemoireService {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EntreeMemoire {
@@ -789,7 +759,58 @@ impl MemoireService {
     pub fn nouvelle() -> MemoireService {
         MemoireService {
             instances: BTreeMap::new(),
+            index_noeuds: BTreeMap::new(),
+            index_listes: BTreeMap::new(),
+            index_ordres_origine: BTreeMap::new(),
         }
+    }
+
+    fn reconstruire_index(
+        instances: &BTreeMap<IdInstance, Vec<EntreeMemoire>>,
+    ) -> BTreeMap<CleNoeud, BTreeSet<IdInstance>> {
+        let mut index = BTreeMap::<CleNoeud, BTreeSet<IdInstance>>::new();
+        for (id, entrees) in instances {
+            for entree in entrees {
+                index
+                    .entry((entree.equipement.clone(), entree.chemin.clone()))
+                    .or_default()
+                    .insert(id.clone());
+            }
+        }
+        index
+    }
+
+    fn reconstruire_index_listes(
+        instances: &BTreeMap<IdInstance, Vec<EntreeMemoire>>,
+    ) -> BTreeMap<CleListe, BTreeSet<IdInstance>> {
+        let mut index = BTreeMap::<CleListe, BTreeSet<IdInstance>>::new();
+        for (id, entrees) in instances {
+            for entree in entrees {
+                if let Some(cle) = cle_liste(&entree.equipement, &entree.chemin) {
+                    index.entry(cle).or_default().insert(id.clone());
+                }
+            }
+        }
+        index
+    }
+
+    fn reconstruire_index_ordres(
+        instances: &BTreeMap<IdInstance, Vec<EntreeMemoire>>,
+    ) -> BTreeMap<CleListe, Vec<CheminDonnees>> {
+        let mut index = BTreeMap::new();
+        for entrees in instances.values() {
+            for entree in entrees
+                .iter()
+                .filter(|entree| !entree.ordre_freres_origine.is_empty())
+            {
+                if let Some(cle) = cle_liste(&entree.equipement, &entree.chemin) {
+                    index
+                        .entry(cle)
+                        .or_insert_with(|| entree.ordre_freres_origine.clone());
+                }
+            }
+        }
+        index
     }
 
     /// Applique les effets de `instance` à `configs`, note ce qui est nécessaire pour les défaire, et
@@ -816,14 +837,21 @@ impl MemoireService {
                 instance: instance.clone(),
             });
         }
-        let mut travail = configs.clone();
-        let index = indexer_noeuds(&self.instances);
-        let positions_origine = indexer_positions_origine(&index);
-        let ordres_origine = indexer_ordres_origine(&index);
+        let mut travail = BTreeMap::<String, ArbreDonnees>::new();
+        let mut avant = BTreeMap::<String, ArbreDonnees>::new();
         let mut entrees = Vec::<EntreeMemoire>::new();
         let mut index_entrees = BTreeMap::<CleNoeud, usize>::new();
         let mut ordres_entrees = BTreeMap::<CleListe, Vec<CheminDonnees>>::new();
         for effet in effets.effets() {
+            if !travail.contains_key(&effet.equipement) {
+                let Some(original) = configs.get(&effet.equipement) else {
+                    return Err(ErreurService::SchemaEquipementAbsent {
+                        equipement: effet.equipement.clone(),
+                    });
+                };
+                avant.insert(effet.equipement.clone(), original.clone());
+                travail.insert(effet.equipement.clone(), original.clone());
+            }
             let Some(arbre_avant_ref) = travail.get(&effet.equipement) else {
                 return Err(ErreurService::SchemaEquipementAbsent {
                     equipement: effet.equipement.clone(),
@@ -864,7 +892,7 @@ impl MemoireService {
                     })
                     .or_else(|| {
                         effet.chemin.derniere_etape().and_then(|etape| {
-                            ordres_origine
+                            self.index_ordres_origine
                                 .get(&(
                                     effet.equipement.clone(),
                                     parent.clone(),
@@ -955,9 +983,15 @@ impl MemoireService {
                     .get(&key)
                     .and_then(|index| entrees.get(*index))
                     .or_else(|| {
-                        index
+                        self.index_noeuds
                             .get(&(effet.equipement.clone(), chemin.clone()))
-                            .and_then(|entries| entries.first().map(|(_, e)| *e))
+                            .and_then(|ids| {
+                                ids.iter().find_map(|id| {
+                                    self.instances.get(id)?.iter().find(|e| {
+                                        e.equipement == effet.equipement && e.chemin == chemin
+                                    })
+                                })
+                            })
                     });
                 let entree = EntreeMemoire {
                     equipement: effet.equipement.clone(),
@@ -1005,11 +1039,6 @@ impl MemoireService {
                     },
                     origine_liste: inherited
                         .and_then(|e| e.origine_liste.clone())
-                        .or_else(|| {
-                            positions_origine
-                                .get(&(effet.equipement.clone(), chemin.clone()))
-                                .cloned()
-                        })
                         .or_else(|| positions_locales_origine.get(&chemin).cloned())
                         .or_else(|| {
                             (chemin == effet.chemin && position_directe.is_some())
@@ -1058,8 +1087,27 @@ impl MemoireService {
                 }
             }
         }
-        let nettes = differences(configs, &travail)?;
-        *configs = travail;
+        let nettes = differences(&avant, &travail)?;
+        for (equipement, arbre) in travail {
+            configs.insert(equipement, arbre);
+        }
+        for entree in &entrees {
+            self.index_noeuds
+                .entry((entree.equipement.clone(), entree.chemin.clone()))
+                .or_default()
+                .insert(instance.clone());
+            if let Some(cle) = cle_liste(&entree.equipement, &entree.chemin) {
+                self.index_listes
+                    .entry(cle.clone())
+                    .or_default()
+                    .insert(instance.clone());
+                if !entree.ordre_freres_origine.is_empty() {
+                    self.index_ordres_origine
+                        .entry(cle)
+                        .or_insert_with(|| entree.ordre_freres_origine.clone());
+                }
+            }
+        }
         self.instances.insert(instance.clone(), entrees);
         Ok(nettes)
     }
@@ -1085,13 +1133,13 @@ impl MemoireService {
                 instance: instance.clone(),
             })?
             .clone();
-        let index = indexer_noeuds(&self.instances);
         let racines_sous_arbres = entrees
             .iter()
             .filter(|e| e.supprime.is_some())
             .map(|e| (e.equipement.clone(), e.chemin.clone()))
             .collect::<BTreeSet<_>>();
-        let mut travail = configs.clone();
+        let mut travail = BTreeMap::<String, ArbreDonnees>::new();
+        let mut avant = BTreeMap::<String, ArbreDonnees>::new();
         for entree in entrees.iter().rev() {
             let restaure_par_sous_arbre = entree.operation == OperationTemplate::Suppression
                 && (1..entree.chemin.profondeur()).any(|profondeur| {
@@ -1102,21 +1150,43 @@ impl MemoireService {
             if restaure_par_sous_arbre {
                 continue;
             }
-            let references = index
+            let references = self
+                .index_noeuds
                 .get(&(entree.equipement.clone(), entree.chemin.clone()))
-                .is_some_and(|refs| refs.iter().any(|(id, _)| *id != instance));
+                .is_some_and(|ids| ids.iter().any(|id| id != instance));
+            if !travail.contains_key(&entree.equipement) {
+                let original = configs.get(&entree.equipement).ok_or_else(|| {
+                    ErreurService::SchemaEquipementAbsent {
+                        equipement: entree.equipement.clone(),
+                    }
+                })?;
+                avant.insert(entree.equipement.clone(), original.clone());
+                travail.insert(entree.equipement.clone(), original.clone());
+            }
             let arbre = travail.get_mut(&entree.equipement).ok_or_else(|| {
                 ErreurService::SchemaEquipementAbsent {
                     equipement: entree.equipement.clone(),
                 }
             })?;
             if references && entree.position.is_some() {
-                let position_recente = index
+                let position_recente = self
+                    .index_noeuds
                     .get(&(entree.equipement.clone(), entree.chemin.clone()))
-                    .and_then(|refs| {
-                        refs.iter().rev().find_map(|(id, e)| {
-                            (*id != instance).then_some(e.position.as_ref()).flatten()
-                        })
+                    .and_then(|ids| {
+                        ids.iter()
+                            .rev()
+                            .filter(|id| *id != instance)
+                            .find_map(|id| {
+                                self.instances
+                                    .get(id)?
+                                    .iter()
+                                    .find(|e| {
+                                        e.equipement == entree.equipement
+                                            && e.chemin == entree.chemin
+                                    })?
+                                    .position
+                                    .as_ref()
+                            })
                     });
                 if let Some(position) = position_recente
                     && reference_position_presente(arbre, &entree.chemin, position)
@@ -1153,18 +1223,9 @@ impl MemoireService {
             if entree.ordre_freres_origine.is_empty() {
                 continue;
             }
-            let liste_encore_referencee = self.instances.iter().any(|(id, autres)| {
-                id != instance
-                    && autres.iter().any(|autre| {
-                        autre.equipement == entree.equipement
-                            && autre.chemin.parent() == entree.chemin.parent()
-                            && autre
-                                .chemin
-                                .derniere_etape()
-                                .zip(entree.chemin.derniere_etape())
-                                .is_some_and(|(a, b)| a.module == b.module && a.nom == b.nom)
-                    })
-            });
+            let liste_encore_referencee = cle_liste(&entree.equipement, &entree.chemin)
+                .and_then(|cle| self.index_listes.get(&cle))
+                .is_some_and(|ids| ids.iter().any(|id| id != instance));
             if liste_encore_referencee {
                 continue;
             }
@@ -1178,12 +1239,10 @@ impl MemoireService {
                 .cloned()
                 .collect();
             for chemin in &presentes {
-                let encore_reference = self.instances.iter().any(|(id, autres)| {
-                    id != instance
-                        && autres.iter().any(|autre| {
-                            autre.equipement == entree.equipement && autre.chemin == *chemin
-                        })
-                });
+                let encore_reference = self
+                    .index_noeuds
+                    .get(&(entree.equipement.clone(), chemin.clone()))
+                    .is_some_and(|ids| ids.iter().any(|id| id != instance));
                 if encore_reference {
                     continue;
                 }
@@ -1192,31 +1251,78 @@ impl MemoireService {
                 }
             }
         }
-        let nettes = differences(configs, &travail)?;
-        *configs = travail;
+        let nettes = differences(&avant, &travail)?;
+        for (equipement, arbre) in travail {
+            configs.insert(equipement, arbre);
+        }
+        let mut ordres_a_transmettre = BTreeMap::<CleListe, Vec<CheminDonnees>>::new();
         for entree in &entrees {
-            if entree.ordre_freres_origine.is_empty() {
-                continue;
+            if !entree.ordre_freres_origine.is_empty()
+                && let Some(cle) = cle_liste(&entree.equipement, &entree.chemin)
+            {
+                ordres_a_transmettre
+                    .entry(cle)
+                    .or_insert_with(|| entree.ordre_freres_origine.clone());
             }
-            for (id, autres) in &mut self.instances {
-                if id == instance {
-                    continue;
-                }
-                for autre in autres {
-                    let meme_liste = autre.equipement == entree.equipement
-                        && autre.chemin.parent() == entree.chemin.parent()
-                        && autre
-                            .chemin
-                            .derniere_etape()
-                            .zip(entree.chemin.derniere_etape())
-                            .is_some_and(|(a, b)| a.module == b.module && a.nom == b.nom);
-                    if meme_liste && autre.ordre_freres_origine.is_empty() {
-                        autre.ordre_freres_origine = entree.ordre_freres_origine.clone();
+        }
+        for (cle, ordre) in ordres_a_transmettre {
+            let ids = self.index_listes.get(&cle).cloned().unwrap_or_default();
+            for id in ids.into_iter().filter(|id| id != instance) {
+                if let Some(autres) = self.instances.get_mut(&id)
+                    && let Some(autre) = autres.iter_mut().find(|autre| {
+                        cle_liste(&autre.equipement, &autre.chemin).as_ref() == Some(&cle)
+                    })
+                {
+                    if autre.ordre_freres_origine.is_empty() {
+                        autre.ordre_freres_origine = ordre;
                     }
+                    break;
                 }
             }
         }
         self.instances.remove(instance);
+        let listes_avec_ordre = entrees
+            .iter()
+            .filter(|entree| !entree.ordre_freres_origine.is_empty())
+            .filter_map(|entree| cle_liste(&entree.equipement, &entree.chemin))
+            .collect::<BTreeSet<_>>();
+        for entree in &entrees {
+            let key = (entree.equipement.clone(), entree.chemin.clone());
+            if let Some(ids) = self.index_noeuds.get_mut(&key) {
+                ids.remove(instance);
+                if ids.is_empty() {
+                    self.index_noeuds.remove(&key);
+                }
+            }
+            if let Some(cle) = cle_liste(&entree.equipement, &entree.chemin)
+                && let Some(ids) = self.index_listes.get_mut(&cle)
+            {
+                ids.remove(instance);
+                if ids.is_empty() {
+                    self.index_listes.remove(&cle);
+                    self.index_ordres_origine.remove(&cle);
+                }
+            }
+        }
+        for cle in listes_avec_ordre {
+            let ordre = self.index_listes.get(&cle).and_then(|ids| {
+                ids.iter().find_map(|id| {
+                    self.instances
+                        .get(id)?
+                        .iter()
+                        .find(|entree| {
+                            cle_liste(&entree.equipement, &entree.chemin).as_ref() == Some(&cle)
+                                && !entree.ordre_freres_origine.is_empty()
+                        })
+                        .map(|entree| entree.ordre_freres_origine.clone())
+                })
+            });
+            if let Some(ordre) = ordre {
+                self.index_ordres_origine.insert(cle, ordre);
+            } else {
+                self.index_ordres_origine.remove(&cle);
+            }
+        }
         Ok(nettes)
     }
 
@@ -1240,21 +1346,26 @@ impl MemoireService {
                 .ok_or_else(|| ErreurService::InstanceInconnue {
                     instance: instance.clone(),
                 })?;
+        let roots = entries
+            .iter()
+            .filter(|e| e.supprime.is_some())
+            .map(|e| (e.equipement.as_str(), e.chemin.clone()))
+            .collect::<BTreeSet<_>>();
         let mut result = entries
             .iter()
             .filter(|e| {
-                !entries.iter().any(|parent| {
-                    parent.equipement == e.equipement
-                        && parent.chemin != e.chemin
-                        && parent.chemin.est_prefixe_de(&e.chemin)
-                        && parent.supprime.is_some()
-                }) && (e.position.is_some()
-                    || !e.preexistant
-                    || e.valeur != e.origine
-                    || matches!(
-                        e.operation,
-                        OperationTemplate::Suppression | OperationTemplate::Remplacement
-                    ))
+                let sous_arbre_supprime = (1..e.chemin.profondeur()).any(|depth| {
+                    let parent = CheminDonnees::depuis_etapes(e.chemin.etapes()[..depth].to_vec());
+                    roots.contains(&(e.equipement.as_str(), parent))
+                });
+                !sous_arbre_supprime
+                    && (e.position.is_some()
+                        || !e.preexistant
+                        || e.valeur != e.origine
+                        || matches!(
+                            e.operation,
+                            OperationTemplate::Suppression | OperationTemplate::Remplacement
+                        ))
             })
             .map(|e| ModificationInstance {
                 equipement: e.equipement.clone(),
@@ -1288,11 +1399,18 @@ impl MemoireService {
         instance: &IdInstance,
     ) -> Result<Vec<ModificationInstance>, ErreurService> {
         let mut result = self.modifications(instance)?;
+        let entries_by_node = self.instances.get(instance).map(|entries| {
+            entries
+                .iter()
+                .map(|entry| ((entry.equipement.as_str(), &entry.chemin), entry))
+                .collect::<BTreeMap<_, _>>()
+        });
         for m in &mut result {
-            if let Some(e) = self.instances.get(instance).and_then(|es| {
-                es.iter()
-                    .find(|e| e.equipement == m.equipement && e.chemin == m.chemin)
-            }) {
+            if let Some(e) = entries_by_node
+                .as_ref()
+                .and_then(|entries| entries.get(&(m.equipement.as_str(), &m.chemin)))
+                .copied()
+            {
                 if matches!(
                     e.operation,
                     OperationTemplate::Suppression | OperationTemplate::Remplacement
@@ -1340,14 +1458,10 @@ impl MemoireService {
         equipement: &str,
         chemin: &CheminDonnees,
     ) -> BTreeSet<IdInstance> {
-        self.instances
-            .iter()
-            .filter(|(_, es)| {
-                es.iter()
-                    .any(|e| e.equipement == equipement && &e.chemin == chemin)
-            })
-            .map(|(id, _)| id.clone())
-            .collect()
+        self.index_noeuds
+            .get(&(equipement.to_owned(), chemin.clone()))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Compteur de références du nœud : nombre de pointeurs arrière, plus 1 si le nœud existait avant
@@ -1359,14 +1473,80 @@ impl MemoireService {
     /// # }
     /// ```
     pub fn compteur(&self, equipement: &str, chemin: &CheminDonnees) -> Option<u32> {
-        let refs = self.pointeurs_arriere(equipement, chemin);
-        let base = self
-            .instances
-            .values()
-            .flatten()
-            .find(|e| e.equipement == equipement && &e.chemin == chemin)?
-            .preexistant;
+        let refs = self
+            .index_noeuds
+            .get(&(equipement.to_owned(), chemin.clone()))?;
+        let base = refs.iter().find_map(|id| {
+            self.instances
+                .get(id)?
+                .iter()
+                .find(|e| e.equipement == equipement && &e.chemin == chemin)
+                .map(|e| e.preexistant)
+        })?;
         u32::try_from(refs.len()).ok()?.checked_add(u32::from(base))
+    }
+
+    /// Équipements sur lesquels l'instance a au moins une entrée, même si les effets n'ont
+    /// produit aucune différence nette.
+    ///
+    /// ```no_run
+    /// # fn exemple(m: &nos_services::memoire::MemoireService, i: &nos_services::memoire::IdInstance) -> Result<(), nos_services::erreurs::ErreurService> {
+    /// let _equipements = m.equipements_instance(i)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn equipements_instance(
+        &self,
+        instance: &IdInstance,
+    ) -> Result<BTreeSet<String>, ErreurService> {
+        let entries =
+            self.instances
+                .get(instance)
+                .ok_or_else(|| ErreurService::InstanceInconnue {
+                    instance: instance.clone(),
+                })?;
+        Ok(entries.iter().map(|e| e.equipement.clone()).collect())
+    }
+
+    /// Valeur(s) finale(s) imposée(s) par l'instance sur ce nœud. La réponse conserve l'écriture
+    /// même lorsque sa valeur égale l'origine et que `modifications` ne la rend pas.
+    ///
+    /// ```no_run
+    /// # fn exemple(m: &nos_services::memoire::MemoireService, i: &nos_services::memoire::IdInstance, c: &nos_data::chemin::CheminDonnees) -> Result<(), nos_services::erreurs::ErreurService> {
+    /// let _journal = m.journal_valeurs_ecrites(i, "r1", c)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn journal_valeurs_ecrites(
+        &self,
+        instance: &IdInstance,
+        equipement: &str,
+        chemin: &CheminDonnees,
+    ) -> Result<Vec<Option<Valeur>>, ErreurService> {
+        let entries =
+            self.instances
+                .get(instance)
+                .ok_or_else(|| ErreurService::InstanceInconnue {
+                    instance: instance.clone(),
+                })?;
+        Ok(entries
+            .iter()
+            .filter(|e| e.equipement == equipement && &e.chemin == chemin && e.ecrit_valeur)
+            .map(|e| e.valeur.clone())
+            .collect())
+    }
+
+    /// Instances ayant écrit ou référencé ce nœud, en ordre déterministe.
+    ///
+    /// ```no_run
+    /// # fn exemple(m: &nos_services::memoire::MemoireService, c: &nos_data::chemin::CheminDonnees) {
+    /// let _ecrivains = m.instances_ecrivaines("r1", c);
+    /// # }
+    /// ```
+    pub fn instances_ecrivaines(
+        &self,
+        equipement: &str,
+        chemin: &CheminDonnees,
+    ) -> BTreeSet<IdInstance> {
+        self.pointeurs_arriere(equipement, chemin)
     }
 
     /// Les instances connues, triées.
@@ -1414,8 +1594,15 @@ impl MemoireService {
     /// # Ok(()) }
     /// ```
     pub fn depuis_octets(octets: &[u8]) -> Result<MemoireService, ErreurService> {
+        let instances = deserialiser(octets, b"NOSM")?;
+        let index_noeuds = Self::reconstruire_index(&instances);
+        let index_listes = Self::reconstruire_index_listes(&instances);
+        let index_ordres_origine = Self::reconstruire_index_ordres(&instances);
         Ok(MemoireService {
-            instances: deserialiser(octets, b"NOSM")?,
+            instances,
+            index_noeuds,
+            index_listes,
+            index_ordres_origine,
         })
     }
 }
@@ -1495,6 +1682,9 @@ impl MemoireService {
             }
             result.instances.insert(id.clone(), entries);
         }
+        result.index_noeuds = Self::reconstruire_index(&result.instances);
+        result.index_listes = Self::reconstruire_index_listes(&result.instances);
+        result.index_ordres_origine = Self::reconstruire_index_ordres(&result.instances);
         Ok(result)
     }
 }
@@ -1715,6 +1905,62 @@ mod tests {
         }
     }
 
+    #[cfg(not(debug_assertions))]
+    fn mesurer_enregistrement_apres_population(
+        instances: usize,
+    ) -> (std::time::Duration, std::time::Duration) {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in 1..=5 {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création de l'entrée du jeu de mesure");
+        }
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let debut_population = std::time::Instant::now();
+        for n in 0..instances {
+            let id = IdInstance::depuis_chemin(&chemin_test(&format!("/service:x[id='{n}']")));
+            let effets = (1..=5)
+                .map(|seq| {
+                    effet_test(
+                        &format!("/memoire-test:regle[seq='{seq}']/action"),
+                        Some(Valeur::Chaine(format!("valeur-{n}-{seq}"))),
+                    )
+                })
+                .collect();
+            memoire
+                .enregistrer(&id, &mut configs, &Effets::nouveau(effets))
+                .expect("enregistrement de l'instance du jeu de mesure");
+        }
+        let duree_population = debut_population.elapsed();
+        let id = IdInstance::depuis_chemin(&chemin_test(&format!("/service:x[id='{instances}']")));
+        let effets = (1..=5)
+            .map(|seq| {
+                effet_test(
+                    &format!("/memoire-test:regle[seq='{seq}']/action"),
+                    Some(Valeur::Chaine(format!("derniere-{seq}"))),
+                )
+            })
+            .collect();
+        let debut = std::time::Instant::now();
+        memoire
+            .enregistrer(&id, &mut configs, &Effets::nouveau(effets))
+            .expect("enregistrement de mesure");
+        (debut.elapsed(), duree_population)
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn cout_enregistrer_ne_croit_pas_avec_le_nombre_d_instances() {
+        let (petite, lot_petit) = mesurer_enregistrement_apres_population(1_000);
+        let (grande, lot_grand) = mesurer_enregistrement_apres_population(10_000);
+        let ratio = grande.as_secs_f64() / petite.as_secs_f64().max(f64::MIN_POSITIVE);
+        println!(
+            "MESURE WP315: lot enregistrer 1000 x 5 = {lot_petit:?}; lot 10000 x 5 = {lot_grand:?}; une opération après 1000 = {petite:?}; une opération après 10000 = {grande:?}; ratio = {ratio:.3}"
+        );
+        assert!(ratio < 3.0, "le coût a crû de {ratio:.3}x");
+    }
+
     fn octets_compteur_hostile(type_compteur: u8) -> Vec<u8> {
         let mut w = Ecrivain(Vec::new());
         w.0.extend_from_slice(b"NOSM");
@@ -1826,6 +2072,103 @@ mod tests {
             MemoireService::depuis_octets(&[]),
             Err(ErreurService::MemoireCorrompue { .. })
         ));
+    }
+
+    #[test]
+    fn index_et_journal_restituent_une_ecriture_sans_difference_nette() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        let liste = chemin_test("/memoire-test:regle[seq='1']");
+        arbre.creer(&liste).expect("créer la liste");
+        let action = chemin_test("/memoire-test:regle[seq='1']/action");
+        arbre
+            .definir_feuille(&action, Valeur::Chaine("initiale".to_owned()))
+            .expect("poser la valeur d'origine");
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let id = IdInstance::depuis_chemin(&chemin_test("/service:x[id='journal']"));
+        memoire
+            .enregistrer(
+                &id,
+                &mut configs,
+                &Effets::nouveau(vec![effet_test(
+                    "/memoire-test:regle[seq='1']/action",
+                    Some(Valeur::Chaine("initiale".to_owned())),
+                )]),
+            )
+            .expect("enregistrer l'écriture identique à l'origine");
+
+        assert!(
+            memoire
+                .modifications(&id)
+                .expect("modifications")
+                .is_empty()
+        );
+        assert_eq!(
+            memoire.equipements_instance(&id).expect("équipements"),
+            BTreeSet::from(["r1".to_owned()])
+        );
+        assert_eq!(
+            memoire
+                .journal_valeurs_ecrites(&id, "r1", &action)
+                .expect("journal"),
+            vec![Some(Valeur::Chaine("initiale".to_owned()))]
+        );
+        assert_eq!(
+            memoire.instances_ecrivaines("r1", &action),
+            BTreeSet::from([id.clone()])
+        );
+        assert_eq!(
+            memoire.pointeurs_arriere("r1", &action),
+            BTreeSet::from([id])
+        );
+    }
+
+    #[test]
+    fn ordre_partage_restitue_apres_inverses_en_ordre_decroissant() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [2, 4] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("créer la liste d'origine");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let ids = [0, 1, 2]
+            .map(|n| IdInstance::depuis_chemin(&chemin_test(&format!("/service:x[id='{n}']"))));
+        let mut e0 = effet_test("/memoire-test:regle[seq='2']", None);
+        e0.insertion = Some(PositionInsertion::Dernier);
+        memoire
+            .enregistrer(&ids[0], &mut configs, &Effets::nouveau(vec![e0]))
+            .expect("déplacer l'entrée d'origine");
+        memoire
+            .enregistrer(
+                &ids[1],
+                &mut configs,
+                &Effets::nouveau(vec![effet_test("/memoire-test:regle[seq='3']", None)]),
+            )
+            .expect("créer une entrée supplémentaire");
+        let mut e2 = effet_test("/memoire-test:regle[seq='4']", None);
+        e2.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(
+                &ids[2],
+                &mut configs,
+                &Effets::nouveau(vec![
+                    e2,
+                    effet_test(
+                        "/memoire-test:regle[seq='4']/action",
+                        Some(Valeur::Chaine("x".to_owned())),
+                    ),
+                ]),
+            )
+            .expect("réappliquer une position et écrire une feuille");
+        for id in [&ids[2], &ids[1], &ids[0]] {
+            memoire
+                .inverse(id, &mut configs)
+                .expect("inverse en ordre décroissant");
+        }
+        assert_eq!(configs.get("r1"), Some(&initial));
     }
 
     // exigence: BRIEF-TEST-2
@@ -2012,6 +2355,106 @@ mod tests {
             .inverse(&i2, &mut configs)
             .expect("inverse dernière instance");
         assert_eq!(memoire.compteur("r1", &entree), None);
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    // exigence: NSO-TEMPLATE-ORDRE-02, BRIEF-SIG-1
+    #[test]
+    fn ordre_liste_user_restitue_apres_inverses_du_cas_proptest() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [2, 4] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let ids = (0..4)
+            .map(|n| IdInstance::depuis_chemin(&chemin_test(&format!("/service:x[id='{n}']"))))
+            .collect::<Vec<_>>();
+
+        let mut seq2 = effet_test("/memoire-test:regle[seq='2']", None);
+        seq2.insertion = Some(PositionInsertion::Dernier);
+        memoire
+            .enregistrer(&ids[0], &mut configs, &Effets::nouveau(vec![seq2]))
+            .expect("instance 0 déplace la règle 2 en queue");
+        let seq3 = effet_test("/memoire-test:regle[seq='3']", None);
+        memoire
+            .enregistrer(&ids[1], &mut configs, &Effets::nouveau(vec![seq3]))
+            .expect("instance 1 crée la règle 3");
+        memoire
+            .enregistrer(&ids[2], &mut configs, &Effets::nouveau(Vec::new()))
+            .expect("instance 2 sans règle");
+        let mut seq4 = effet_test("/memoire-test:regle[seq='4']", None);
+        seq4.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(&ids[3], &mut configs, &Effets::nouveau(vec![seq4]))
+            .expect("instance 3 remet la règle 4 en tête");
+
+        let cles: [u32; 5] = [
+            749_115_782,
+            2_116_876_601,
+            2_165_707_115,
+            1_689_677_792,
+            3_550_014_260,
+        ];
+        let mut ordre = (0..ids.len()).collect::<Vec<_>>();
+        ordre.sort_by_key(|index| (cles[*index], *index));
+        assert_eq!(ordre, vec![0, 3, 1, 2]);
+        for index in ordre {
+            memoire
+                .inverse(&ids[index], &mut configs)
+                .expect("inverse dans l'ordre des clés réduites");
+        }
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    // exigence: NSO-TEMPLATE-ORDRE-02, BRIEF-SIG-1
+    #[test]
+    fn nouvelle_entree_herite_l_ordre_a_restituer_de_sa_liste() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [3, 4, 1] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let ids = (0..5)
+            .map(|n| IdInstance::depuis_chemin(&chemin_test(&format!("/service:x[id='{n}']"))))
+            .collect::<Vec<_>>();
+
+        let mut sans_creation = effet_test("/memoire-test:regle[seq='1']", None);
+        sans_creation.operation = OperationTemplate::SansCreation;
+        memoire
+            .enregistrer(&ids[0], &mut configs, &Effets::nouveau(vec![sans_creation]))
+            .expect("enregistrer l'effet sans création");
+        memoire
+            .enregistrer(&ids[1], &mut configs, &Effets::nouveau(Vec::new()))
+            .expect("instance vide");
+        let mut deplacement = effet_test("/memoire-test:regle[seq='1']", None);
+        deplacement.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(&ids[2], &mut configs, &Effets::nouveau(vec![deplacement]))
+            .expect("déplacer l'entrée préexistante en tête");
+        memoire
+            .enregistrer(&ids[3], &mut configs, &Effets::nouveau(Vec::new()))
+            .expect("instance vide");
+        memoire
+            .enregistrer(
+                &ids[4],
+                &mut configs,
+                &Effets::nouveau(vec![effet_test("/memoire-test:regle[seq='5']", None)]),
+            )
+            .expect("créer une entrée sur la liste dont l'ordre doit être restauré");
+
+        for index in [2, 3, 1, 0, 4] {
+            memoire
+                .inverse(&ids[index], &mut configs)
+                .expect("inverse dans l'ordre réduit du cas proptest");
+        }
         assert_eq!(configs.get("r1"), Some(&initial));
     }
 
