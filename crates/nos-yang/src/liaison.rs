@@ -2250,6 +2250,7 @@ impl Extracteur {
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
+            description: chaine_opt(n.dsc),
         };
         let (whens, ajoutes) = self.lire_whens(p);
         donnees.whens = whens;

@@ -272,6 +272,7 @@ fn id_chiffrer_puis_dechiffrer() {
     assert_eq!(clair2.mot_de_passe(), mot_de_passe);
 }
 
+// exigence: NSO-DEVICE-AUTHGROUP-13
 // exigence: BRIEF-SEC-2, BRIEF-SEC-5
 #[test]
 fn id_secret_absent_en_clair_du_magasin() {
@@ -732,6 +733,7 @@ fn id_cle_deux_sources_refusees() {
 // Aucun secret visible
 // ---------------------------------------------------------------------------------------
 
+// exigence: NSO-DEVICE-AUTHGROUP-13
 // exigence: BRIEF-SEC-2
 #[test]
 fn id_debug_et_display_sans_secret() {

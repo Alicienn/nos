@@ -415,6 +415,19 @@ impl<'c> NoeudSchema<'c> {
             .map(|e| self.voisin(e))
     }
 
+    /// Texte de la clause `description` du nœud, tel qu'écrit dans le module (`None` s'il n'en
+    /// a pas).
+    ///
+    /// ```no_run
+    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// let aide = n.description().unwrap_or("");
+    /// # let _ = aide;
+    /// # }
+    /// ```
+    pub fn description(&self) -> Option<&'c str> {
+        self.d().description.as_deref()
+    }
+
     /// Chemin de schéma texte (format de `ContexteYang::noeud`). Pour un `Choix` ou un `Cas`, le
     /// chemin de leur plus proche ancêtre de données ; s'ils sont de premier niveau, le chemin
     /// `/module:` suivi du nom du nœud lui-même.
@@ -1012,6 +1025,8 @@ pub(crate) struct DonneesNoeud {
     pub cible_leafref: Option<u32>,
     /// Chemin de schéma texte (calculé par [`Schema::finaliser`]).
     pub chemin: String,
+    /// Texte de la clause `description` du nœud, s'il en a une.
+    pub description: Option<String>,
 }
 
 /// Données d'un type (réservé à l'implémentation de la crate).
@@ -2097,6 +2112,7 @@ mod tests {
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
+            description: None,
         }
     }
 
