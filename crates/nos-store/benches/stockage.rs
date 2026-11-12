@@ -302,7 +302,7 @@ fn s6_redb(cache: usize) -> R<u64> {
             let mut t = tx.open_table(TABLE)?;
             for i in 0..S6_PETITES {
                 let key = format!("petite/{i:010}");
-                t.insert(key.as_str(), value(i, 256).as_slice())?;
+                t.insert(key.as_str(), random_value(219, i, 256).as_slice())?;
             }
         }
         tx.commit()?;
@@ -402,7 +402,7 @@ fn s6_rocks(cache: usize) -> R<u64> {
         db.write_opt(b, &w)?;
     }
     for i in 0..S6_PETITES {
-        db.put_opt(format!("petite/{i:010}"), value(i, 256), &w)?;
+        db.put_opt(format!("petite/{i:010}"), random_value(219, i, 256), &w)?;
     }
     drop(db);
     let bytes = dir_size(&p)?;
