@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
-use nos_data::arbre::ArbreDonnees;
+use nos_data::arbre::{ArbreDonnees, Position, VueNoeud};
 use nos_data::chemin::CheminDonnees;
 use nos_data::diff::Difference;
 use nos_data::valeur::Valeur;
@@ -65,7 +65,590 @@ impl IdInstance {
     /// # Ok(()) }
     /// ```
     pub fn chemin(&self) -> Result<CheminDonnees, ErreurService> {
-        unimplemented!("WP315")
+        CheminDonnees::analyser(&self.0).map_err(donnees)
+    }
+}
+
+fn donnees(e: nos_data::erreurs::ErreurDonnees) -> ErreurService {
+    ErreurService::Donnees(Box::new(e))
+}
+fn corrompue(raison: &str) -> ErreurService {
+    ErreurService::MemoireCorrompue {
+        raison: raison.to_owned(),
+    }
+}
+
+fn differences(
+    avant: &EtatEquipements,
+    apres: &EtatEquipements,
+) -> Result<ModificationsNettes, ErreurService> {
+    let mut resultat = BTreeMap::new();
+    for (nom, a) in avant {
+        if let Some(b) = apres.get(nom) {
+            let d = nos_data::diff::diff(a, b).map_err(donnees)?;
+            if !d.est_vide() {
+                resultat.insert(nom.clone(), d);
+            }
+        }
+    }
+    Ok(ModificationsNettes::nouvelle(resultat))
+}
+
+fn appliquer_effet(
+    arbre: &mut ArbreDonnees,
+    effet: &crate::template::evaluation::EffetEquipement,
+) -> Result<(), ErreurService> {
+    let existe = arbre.obtenir(&effet.chemin).is_some();
+    if effet.operation == OperationTemplate::SansCreation && !existe {
+        return Ok(());
+    }
+    if matches!(
+        effet.operation,
+        OperationTemplate::Suppression | OperationTemplate::Remplacement
+    ) && existe
+    {
+        arbre.supprimer(&effet.chemin).map_err(donnees)?;
+    }
+    if effet.operation == OperationTemplate::Suppression {
+        return Ok(());
+    }
+    if let Some(valeur) = &effet.valeur {
+        arbre
+            .definir_feuille(&effet.chemin, valeur.clone())
+            .map_err(donnees)?;
+    } else if arbre.obtenir(&effet.chemin).is_none() {
+        arbre.creer(&effet.chemin).map_err(donnees)?;
+    }
+    if let Some(position) = &effet.insertion {
+        placer(arbre, &effet.chemin, position).map_err(donnees)?;
+    }
+    Ok(())
+}
+
+fn placer(
+    arbre: &mut ArbreDonnees,
+    chemin: &CheminDonnees,
+    p: &PositionInsertion,
+) -> Result<(), nos_data::erreurs::ErreurDonnees> {
+    let position = match p {
+        PositionInsertion::Premier => Position::Premier,
+        PositionInsertion::Dernier => Position::Dernier,
+        PositionInsertion::Avant(e) => Position::Avant(e.predicat.clone()),
+        PositionInsertion::Apres(e) => Position::Apres(e.predicat.clone()),
+    };
+    arbre.placer(chemin, position)
+}
+
+fn reference_position_presente(
+    arbre: &ArbreDonnees,
+    chemin: &CheminDonnees,
+    position: &PositionInsertion,
+) -> bool {
+    let etape = match position {
+        PositionInsertion::Avant(etape) | PositionInsertion::Apres(etape) => etape,
+        PositionInsertion::Premier | PositionInsertion::Dernier => return true,
+    };
+    let mut etapes = chemin
+        .parent()
+        .map_or_else(Vec::new, |parent| parent.etapes().to_vec());
+    etapes.push(etape.clone());
+    arbre
+        .obtenir(&CheminDonnees::depuis_etapes(etapes))
+        .is_some()
+}
+
+fn position_noeud(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> Option<PositionInsertion> {
+    arbre.obtenir(chemin)?;
+    if !chemin
+        .resoudre(arbre.schema())
+        .ok()?
+        .1
+        .ordonne_par_utilisateur()
+    {
+        return None;
+    }
+    let parent = chemin.parent()?;
+    let etape = chemin.derniere_etape()?;
+    let freres: Vec<_> = enfants_du_parent(arbre, Some(&parent))
+        .into_iter()
+        .filter(|c| {
+            c.derniere_etape()
+                .is_some_and(|e| e.module == etape.module && e.nom == etape.nom)
+        })
+        .map(|c| c.derniere_etape().cloned())
+        .collect();
+    let i = freres.iter().position(|e| e.as_ref() == Some(etape))?;
+    if i + 1 < freres.len() {
+        Some(PositionInsertion::Avant(freres[i + 1].clone()?))
+    } else if i > 0 {
+        Some(PositionInsertion::Apres(freres[i - 1].clone()?))
+    } else {
+        Some(PositionInsertion::Premier)
+    }
+}
+
+fn enfants_du_parent(arbre: &ArbreDonnees, parent: Option<&CheminDonnees>) -> Vec<CheminDonnees> {
+    match parent.filter(|chemin| chemin.profondeur() > 0) {
+        Some(chemin) => arbre
+            .obtenir(chemin)
+            .map(|vue| {
+                vue.enfants()
+                    .into_iter()
+                    .map(|enfant| enfant.chemin())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => arbre
+            .racines()
+            .into_iter()
+            .map(|racine| racine.chemin())
+            .collect(),
+    }
+}
+
+fn position_dans_ordre(
+    ordre: &[CheminDonnees],
+    chemin: &CheminDonnees,
+) -> Option<PositionInsertion> {
+    let index = ordre.iter().position(|c| c == chemin)?;
+    if index == 0 {
+        Some(PositionInsertion::Premier)
+    } else {
+        Some(PositionInsertion::Apres(
+            ordre[index - 1].derniere_etape()?.clone(),
+        ))
+    }
+}
+
+type CleNoeud = (String, CheminDonnees);
+type IndexNoeuds<'a> = BTreeMap<CleNoeud, Vec<(&'a IdInstance, &'a EntreeMemoire)>>;
+type CleListe = (String, Option<CheminDonnees>, Option<String>, String);
+
+fn indexer_noeuds(instances: &BTreeMap<IdInstance, Vec<EntreeMemoire>>) -> IndexNoeuds<'_> {
+    let mut index = BTreeMap::new();
+    for (id, entrees) in instances {
+        for entree in entrees {
+            index
+                .entry((entree.equipement.clone(), entree.chemin.clone()))
+                .or_insert_with(Vec::new)
+                .push((id, entree));
+        }
+    }
+    index
+}
+
+fn indexer_positions_origine(index: &IndexNoeuds<'_>) -> BTreeMap<CleNoeud, PositionInsertion> {
+    let mut positions = BTreeMap::new();
+    for ((equipement, _), entries) in index {
+        for (_, entree) in entries {
+            for chemin in &entree.ordre_freres_origine {
+                if let Some(position) = position_dans_ordre(&entree.ordre_freres_origine, chemin) {
+                    positions
+                        .entry((equipement.clone(), chemin.clone()))
+                        .or_insert(position);
+                }
+            }
+        }
+    }
+    positions
+}
+
+fn indexer_ordres_origine(index: &IndexNoeuds<'_>) -> BTreeMap<CleListe, Vec<CheminDonnees>> {
+    let mut ordres = BTreeMap::new();
+    for ((equipement, chemin), entries) in index {
+        for (_, entree) in entries {
+            if entree.ordre_freres_origine.is_empty() {
+                continue;
+            }
+            if let Some(etape) = chemin.derniere_etape() {
+                ordres
+                    .entry((
+                        equipement.clone(),
+                        chemin.parent(),
+                        etape.module.clone(),
+                        etape.nom.clone(),
+                    ))
+                    .or_insert_with(|| entree.ordre_freres_origine.clone());
+            }
+        }
+    }
+    ordres
+}
+
+fn sauver_sous_arbre(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> Option<Vec<NoeudSauve>> {
+    let vue = arbre.obtenir(chemin)?;
+    let mut resultat = vec![NoeudSauve {
+        chemin: chemin.clone(),
+        valeur: vue.valeur().cloned(),
+    }];
+    fn ajouter(vue: VueNoeud<'_>, resultat: &mut Vec<NoeudSauve>) {
+        for enfant in vue.enfants() {
+            resultat.push(NoeudSauve {
+                chemin: enfant.chemin(),
+                valeur: enfant.valeur().cloned(),
+            });
+            ajouter(enfant, resultat);
+        }
+    }
+    ajouter(vue, &mut resultat);
+    Some(resultat)
+}
+
+fn infos_noeuds_cibles(
+    arbre: &ArbreDonnees,
+    chemin: &CheminDonnees,
+) -> BTreeMap<CheminDonnees, (Option<Valeur>, bool)> {
+    fn ajouter(vue: VueNoeud<'_>, resultat: &mut BTreeMap<CheminDonnees, (Option<Valeur>, bool)>) {
+        let chemin = vue.chemin();
+        let suivable = !matches!(
+            vue.schema().genre(),
+            nos_yang::schema::GenreNoeud::Conteneur { presence: false }
+        ) && !vue.schema().est_cle();
+        resultat.insert(chemin, (vue.valeur().cloned(), suivable));
+        for enfant in vue.enfants() {
+            ajouter(enfant, resultat);
+        }
+    }
+
+    let mut resultat = BTreeMap::new();
+    for profondeur in 1..=chemin.profondeur() {
+        let prefixe = CheminDonnees::depuis_etapes(chemin.etapes()[..profondeur].to_vec());
+        if profondeur < chemin.profondeur()
+            && let Some(vue) = arbre.obtenir(&prefixe)
+        {
+            let suivable = !matches!(
+                vue.schema().genre(),
+                nos_yang::schema::GenreNoeud::Conteneur { presence: false }
+            ) && !vue.schema().est_cle();
+            resultat.insert(prefixe, (vue.valeur().cloned(), suivable));
+        }
+    }
+    if let Some(vue) = arbre.obtenir(chemin) {
+        ajouter(vue, &mut resultat);
+    }
+    resultat
+}
+
+fn restaurer_sous_arbre(
+    arbre: &mut ArbreDonnees,
+    noeuds: &[NoeudSauve],
+) -> Result<(), ErreurService> {
+    for noeud in noeuds {
+        if arbre.obtenir(&noeud.chemin).is_some() {
+            continue;
+        }
+        if let Some(valeur) = &noeud.valeur {
+            arbre
+                .definir_feuille(&noeud.chemin, valeur.clone())
+                .map_err(donnees)?;
+        } else {
+            arbre.creer(&noeud.chemin).map_err(donnees)?;
+        }
+    }
+    Ok(())
+}
+
+fn serialiser(map: &BTreeMap<IdInstance, Vec<EntreeMemoire>>, magic: &[u8; 4]) -> Vec<u8> {
+    let mut w = Ecrivain(Vec::new());
+    w.0.extend_from_slice(magic);
+    w.0.extend_from_slice(&1u16.to_be_bytes());
+    w.u32(map.len() as u32);
+    for (id, entries) in map {
+        w.chaine(id.texte());
+        w.u32(entries.len() as u32);
+        for e in entries {
+            w.chaine(&e.equipement);
+            w.chaine(&e.chemin.to_string());
+            w.u8(e.operation as u8);
+            w.valeur(e.valeur.as_ref());
+            w.valeur(e.origine.as_ref());
+            w.u8(u8::from(e.preexistant)
+                | (u8::from(e.ecrit_valeur) << 1)
+                | (u8::from(e.insertion_explicite) << 2));
+            w.position(e.position.as_ref());
+            w.position(e.origine_liste.as_ref());
+            w.u32(e.ordre_freres_origine.len() as u32);
+            for chemin in &e.ordre_freres_origine {
+                w.chaine(&chemin.to_string());
+            }
+            if let Some(noeuds) = &e.supprime {
+                w.u8(1);
+                w.u32(noeuds.len() as u32);
+                for noeud in noeuds {
+                    w.chaine(&noeud.chemin.to_string());
+                    w.valeur(noeud.valeur.as_ref());
+                }
+            } else {
+                w.u8(0);
+            }
+        }
+    }
+    w.0
+}
+
+struct Ecrivain(Vec<u8>);
+impl Ecrivain {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v)
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_be_bytes())
+    }
+    fn chaine(&mut self, s: &str) {
+        self.u32(s.len() as u32);
+        self.0.extend_from_slice(s.as_bytes())
+    }
+    fn position(&mut self, p: Option<&PositionInsertion>) {
+        match p {
+            None => self.u8(0),
+            Some(PositionInsertion::Premier) => self.u8(1),
+            Some(PositionInsertion::Dernier) => self.u8(2),
+            Some(PositionInsertion::Avant(e)) => {
+                self.u8(3);
+                self.chaine(&CheminDonnees::depuis_etapes(vec![e.clone()]).to_string())
+            }
+            Some(PositionInsertion::Apres(e)) => {
+                self.u8(4);
+                self.chaine(&CheminDonnees::depuis_etapes(vec![e.clone()]).to_string())
+            }
+        }
+    }
+    fn valeur(&mut self, v: Option<&Valeur>) {
+        let Some(v) = v else {
+            self.u8(0);
+            return;
+        };
+        let (tag, s) = match v {
+            Valeur::Int8(x) => (1, x.to_string()),
+            Valeur::Int16(x) => (2, x.to_string()),
+            Valeur::Int32(x) => (3, x.to_string()),
+            Valeur::Int64(x) => (4, x.to_string()),
+            Valeur::Uint8(x) => (5, x.to_string()),
+            Valeur::Uint16(x) => (6, x.to_string()),
+            Valeur::Uint32(x) => (7, x.to_string()),
+            Valeur::Uint64(x) => (8, x.to_string()),
+            Valeur::Decimal64 { mantisse, chiffres } => (9, format!("{mantisse}:{chiffres}")),
+            Valeur::Chaine(x) => (10, x.clone()),
+            Valeur::Booleen(x) => (11, x.to_string()),
+            Valeur::Enumeration(x) => (12, x.clone()),
+            Valeur::Bits(x) => (13, x.join("\0")),
+            Valeur::Binaire(x) => (14, x.iter().map(|b| format!("{b:02x}")).collect()),
+            Valeur::Identityref(x) => (15, x.to_string()),
+            Valeur::Vide => (16, String::new()),
+            Valeur::InstanceIdentifier(x) => (17, x.to_string()),
+        };
+        self.u8(tag);
+        self.chaine(&s)
+    }
+}
+
+fn deserialiser(
+    bytes: &[u8],
+    magic: &[u8; 4],
+) -> Result<BTreeMap<IdInstance, Vec<EntreeMemoire>>, ErreurService> {
+    let mut r = Lecteur { b: bytes, p: 0 };
+    if r.take(4)? != magic {
+        return Err(corrompue("en-tête absent ou incorrect"));
+    }
+    let version = u16::from_be_bytes(
+        r.take(2)?
+            .try_into()
+            .map_err(|_| corrompue("version tronquée"))?,
+    );
+    if version != 1 {
+        return Err(corrompue(&format!("version {version} inconnue")));
+    }
+    let n = r.compteur_borne()?;
+    let mut instances = BTreeMap::new();
+    for _ in 0..n {
+        let id = IdInstance(r.chaine()?);
+        let count = r.compteur_borne()?;
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let equipement = r.chaine()?;
+            let chemin =
+                CheminDonnees::analyser(&r.chaine()?).map_err(|_| corrompue("chemin invalide"))?;
+            let operation = match r.u8()? {
+                0 => OperationTemplate::Fusion,
+                1 => OperationTemplate::Remplacement,
+                2 => OperationTemplate::Creation,
+                3 => OperationTemplate::SansCreation,
+                4 => OperationTemplate::Suppression,
+                _ => return Err(corrompue("opération invalide")),
+            };
+            let valeur = r.valeur()?;
+            let origine = r.valeur()?;
+            let flags = r.u8()?;
+            if flags & !0b111 != 0 {
+                return Err(corrompue("indicateurs de nœud invalides"));
+            }
+            let preexistant = flags & 0b001 != 0;
+            let ecrit_valeur = flags & 0b010 != 0;
+            let insertion_explicite = flags & 0b100 != 0;
+            let position = r.position()?;
+            let origine_liste = r.position()?;
+            let count_freres = r.compteur_borne()?;
+            let mut ordre_freres_origine = Vec::with_capacity(count_freres);
+            for _ in 0..count_freres {
+                let chemin = CheminDonnees::analyser(&r.chaine()?)
+                    .map_err(|_| corrompue("chemin de liste invalide"))?;
+                ordre_freres_origine.push(chemin);
+            }
+            let supprime = if r.u8()? != 0 {
+                let count = r.compteur_borne()?;
+                let mut noeuds = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let chemin = CheminDonnees::analyser(&r.chaine()?)
+                        .map_err(|_| corrompue("chemin de sous-arbre invalide"))?;
+                    noeuds.push(NoeudSauve {
+                        chemin,
+                        valeur: r.valeur()?,
+                    });
+                }
+                Some(noeuds)
+            } else {
+                None
+            };
+            entries.push(EntreeMemoire {
+                equipement,
+                chemin,
+                operation,
+                valeur,
+                origine,
+                preexistant,
+                ecrit_valeur,
+                insertion_explicite,
+                position,
+                origine_liste,
+                ordre_freres_origine,
+                supprime,
+            });
+        }
+        if instances.insert(id, entries).is_some() {
+            return Err(corrompue("instance dupliquée"));
+        }
+    }
+    if r.p != bytes.len() {
+        return Err(corrompue("octets surnuméraires"));
+    }
+    Ok(instances)
+}
+
+fn lire<T: std::str::FromStr>(texte: &str) -> Result<T, ErreurService> {
+    texte.parse().map_err(|_| corrompue("valeur invalide"))
+}
+struct Lecteur<'a> {
+    b: &'a [u8],
+    p: usize,
+}
+impl<'a> Lecteur<'a> {
+    fn compteur_borne(&mut self) -> Result<usize, ErreurService> {
+        let count = self.u32()? as usize;
+        if count > self.b.len().saturating_sub(self.p) {
+            return Err(corrompue("compteur supérieur aux données restantes"));
+        }
+        Ok(count)
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], ErreurService> {
+        let end = self
+            .p
+            .checked_add(n)
+            .ok_or_else(|| corrompue("taille invalide"))?;
+        let x = self
+            .b
+            .get(self.p..end)
+            .ok_or_else(|| corrompue("données tronquées"))?;
+        self.p = end;
+        Ok(x)
+    }
+    fn u8(&mut self) -> Result<u8, ErreurService> {
+        Ok(*self
+            .take(1)?
+            .first()
+            .ok_or_else(|| corrompue("octet absent"))?)
+    }
+    fn u32(&mut self) -> Result<u32, ErreurService> {
+        Ok(u32::from_be_bytes(
+            self.take(4)?
+                .try_into()
+                .map_err(|_| corrompue("entier tronqué"))?,
+        ))
+    }
+    fn chaine(&mut self) -> Result<String, ErreurService> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| corrompue("texte UTF-8 invalide"))
+    }
+    fn position(&mut self) -> Result<Option<PositionInsertion>, ErreurService> {
+        Ok(match self.u8()? {
+            0 => None,
+            1 => Some(PositionInsertion::Premier),
+            2 => Some(PositionInsertion::Dernier),
+            t @ 3..=4 => {
+                let s = self.chaine()?;
+                let p = CheminDonnees::analyser(&s).map_err(|_| corrompue("position invalide"))?;
+                let e = p
+                    .derniere_etape()
+                    .cloned()
+                    .ok_or_else(|| corrompue("position vide"))?;
+                Some(if t == 3 {
+                    PositionInsertion::Avant(e)
+                } else {
+                    PositionInsertion::Apres(e)
+                })
+            }
+            _ => return Err(corrompue("position invalide")),
+        })
+    }
+    fn valeur(&mut self) -> Result<Option<Valeur>, ErreurService> {
+        let tag = self.u8()?;
+        if tag == 0 {
+            return Ok(None);
+        }
+        let s = self.chaine()?;
+        let v = match tag {
+            1 => Valeur::Int8(lire::<i8>(&s)?),
+            2 => Valeur::Int16(lire::<i16>(&s)?),
+            3 => Valeur::Int32(lire::<i32>(&s)?),
+            4 => Valeur::Int64(lire::<i64>(&s)?),
+            5 => Valeur::Uint8(lire::<u8>(&s)?),
+            6 => Valeur::Uint16(lire::<u16>(&s)?),
+            7 => Valeur::Uint32(lire::<u32>(&s)?),
+            8 => Valeur::Uint64(lire::<u64>(&s)?),
+            9 => {
+                let (a, b) = s
+                    .split_once(':')
+                    .ok_or_else(|| corrompue("décimal invalide"))?;
+                Valeur::Decimal64 {
+                    mantisse: lire::<i64>(a)?,
+                    chiffres: lire::<u8>(b)?,
+                }
+            }
+            10 => Valeur::Chaine(s),
+            11 => Valeur::Booleen(lire::<bool>(&s)?),
+            12 => Valeur::Enumeration(s),
+            13 => Valeur::Bits(s.split('\0').map(str::to_owned).collect()),
+            14 => {
+                let mut v = Vec::new();
+                for pair in s.as_bytes().chunks(2) {
+                    let t = std::str::from_utf8(pair).map_err(|_| corrompue("binaire invalide"))?;
+                    v.push(u8::from_str_radix(t, 16).map_err(|_| corrompue("binaire invalide"))?)
+                }
+                Valeur::Binaire(v)
+            }
+            15 => {
+                let (a, b) = s
+                    .split_once(':')
+                    .ok_or_else(|| corrompue("identité invalide"))?;
+                Valeur::Identityref(nos_yang::contexte::Identite::nouvelle(a, b))
+            }
+            16 => Valeur::Vide,
+            17 => Valeur::InstanceIdentifier(
+                CheminDonnees::analyser(&s).map_err(|_| corrompue("identifiant invalide"))?,
+            ),
+            _ => return Err(corrompue("type de valeur invalide")),
+        };
+        Ok(Some(v))
     }
 }
 
@@ -167,14 +750,36 @@ impl ModificationsNettes {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct MemoireService {
-    _instances: BTreeSet<IdInstance>,
+    instances: BTreeMap<IdInstance, Vec<EntreeMemoire>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EntreeMemoire {
+    equipement: String,
+    chemin: CheminDonnees,
+    operation: OperationTemplate,
+    valeur: Option<Valeur>,
+    origine: Option<Valeur>,
+    preexistant: bool,
+    ecrit_valeur: bool,
+    insertion_explicite: bool,
+    position: Option<PositionInsertion>,
+    origine_liste: Option<PositionInsertion>,
+    ordre_freres_origine: Vec<CheminDonnees>,
+    supprime: Option<Vec<NoeudSauve>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NoeudSauve {
+    chemin: CheminDonnees,
+    valeur: Option<Valeur>,
 }
 
 impl std::fmt::Debug for MemoireService {
     /// Nombre d'instances seulement.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MemoireService")
-            .field("instances", &self._instances.len())
+            .field("instances", &self.instances.len())
             .finish()
     }
 }
@@ -183,7 +788,7 @@ impl MemoireService {
     /// Mémoire vide. Fonction écrite.
     pub fn nouvelle() -> MemoireService {
         MemoireService {
-            _instances: BTreeSet::new(),
+            instances: BTreeMap::new(),
         }
     }
 
@@ -202,11 +807,261 @@ impl MemoireService {
     /// ```
     pub fn enregistrer(
         &mut self,
-        _instance: &IdInstance,
-        _configs: &mut EtatEquipements,
-        _effets: &Effets,
+        instance: &IdInstance,
+        configs: &mut EtatEquipements,
+        effets: &Effets,
     ) -> Result<ModificationsNettes, ErreurService> {
-        unimplemented!("WP315")
+        if self.instances.contains_key(instance) {
+            return Err(ErreurService::InstanceDejaExistante {
+                instance: instance.clone(),
+            });
+        }
+        let mut travail = configs.clone();
+        let index = indexer_noeuds(&self.instances);
+        let positions_origine = indexer_positions_origine(&index);
+        let ordres_origine = indexer_ordres_origine(&index);
+        let mut entrees = Vec::<EntreeMemoire>::new();
+        let mut index_entrees = BTreeMap::<CleNoeud, usize>::new();
+        let mut ordres_entrees = BTreeMap::<CleListe, Vec<CheminDonnees>>::new();
+        for effet in effets.effets() {
+            let Some(arbre_avant_ref) = travail.get(&effet.equipement) else {
+                return Err(ErreurService::SchemaEquipementAbsent {
+                    equipement: effet.equipement.clone(),
+                });
+            };
+            let infos_avant = infos_noeuds_cibles(arbre_avant_ref, &effet.chemin);
+            let position_directe = (effet.insertion.is_some()
+                || matches!(
+                    effet.operation,
+                    OperationTemplate::Suppression | OperationTemplate::Remplacement
+                ))
+            .then(|| position_noeud(arbre_avant_ref, &effet.chemin))
+            .flatten();
+            let ordre_freres_avant = if effet.insertion.is_some() && position_directe.is_some() {
+                let parent = effet.chemin.parent();
+                let dernier = effet.chemin.derniere_etape();
+                let courant = enfants_du_parent(arbre_avant_ref, parent.as_ref())
+                    .into_iter()
+                    .filter(|chemin| {
+                        chemin
+                            .derniere_etape()
+                            .zip(dernier)
+                            .is_some_and(|(a, b)| a.module == b.module && a.nom == b.nom)
+                    })
+                    .collect::<Vec<_>>();
+                effet
+                    .chemin
+                    .derniere_etape()
+                    .and_then(|etape| {
+                        ordres_entrees
+                            .get(&(
+                                effet.equipement.clone(),
+                                parent.clone(),
+                                etape.module.clone(),
+                                etape.nom.clone(),
+                            ))
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        effet.chemin.derniere_etape().and_then(|etape| {
+                            ordres_origine
+                                .get(&(
+                                    effet.equipement.clone(),
+                                    parent.clone(),
+                                    etape.module.clone(),
+                                    etape.nom.clone(),
+                                ))
+                                .cloned()
+                        })
+                    })
+                    .unwrap_or(courant)
+            } else {
+                Vec::new()
+            };
+            let supprime = if matches!(
+                effet.operation,
+                OperationTemplate::Suppression | OperationTemplate::Remplacement
+            ) {
+                sauver_sous_arbre(arbre_avant_ref, &effet.chemin)
+            } else {
+                None
+            };
+            let positions_locales_origine = if matches!(
+                effet.operation,
+                OperationTemplate::Suppression | OperationTemplate::Remplacement
+            ) {
+                infos_avant
+                    .keys()
+                    .filter_map(|chemin| {
+                        position_noeud(arbre_avant_ref, chemin)
+                            .map(|position| (chemin.clone(), position))
+                    })
+                    .collect()
+            } else {
+                position_directe
+                    .clone()
+                    .map(|position| BTreeMap::from([(effet.chemin.clone(), position)]))
+                    .unwrap_or_default()
+            };
+            appliquer_effet(
+                travail.get_mut(&effet.equipement).ok_or_else(|| {
+                    ErreurService::SchemaEquipementAbsent {
+                        equipement: effet.equipement.clone(),
+                    }
+                })?,
+                effet,
+            )?;
+            let arbre_apres = travail.get(&effet.equipement).ok_or_else(|| {
+                ErreurService::SchemaEquipementAbsent {
+                    equipement: effet.equipement.clone(),
+                }
+            })?;
+            let infos_apres = infos_noeuds_cibles(arbre_apres, &effet.chemin);
+            let position_changee = position_directe.is_some()
+                && position_noeud(arbre_apres, &effet.chemin) != position_directe;
+            let ordre_freres_origine = if position_changee {
+                ordre_freres_avant
+            } else {
+                Vec::new()
+            };
+            let chemins = infos_avant
+                .keys()
+                .chain(infos_apres.keys())
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            for chemin in chemins {
+                let avant_noeud = infos_avant.get(&chemin);
+                let apres_noeud = infos_apres.get(&chemin);
+                if avant_noeud.is_none() && apres_noeud.is_none() {
+                    continue;
+                }
+                if !avant_noeud
+                    .or(apres_noeud)
+                    .is_some_and(|(_, suivable)| *suivable)
+                {
+                    continue;
+                }
+                let operation = if apres_noeud.is_none() {
+                    OperationTemplate::Suppression
+                } else if chemin == effet.chemin {
+                    effet.operation
+                } else if avant_noeud.is_none() {
+                    OperationTemplate::Creation
+                } else {
+                    OperationTemplate::Fusion
+                };
+                let key = (effet.equipement.clone(), chemin.clone());
+                let inherited = index_entrees
+                    .get(&key)
+                    .and_then(|index| entrees.get(*index))
+                    .or_else(|| {
+                        index
+                            .get(&(effet.equipement.clone(), chemin.clone()))
+                            .and_then(|entries| entries.first().map(|(_, e)| *e))
+                    });
+                let entree = EntreeMemoire {
+                    equipement: effet.equipement.clone(),
+                    chemin: chemin.clone(),
+                    operation,
+                    valeur: if apres_noeud.is_none() {
+                        avant_noeud.and_then(|(v, _)| v.clone())
+                    } else if chemin == effet.chemin {
+                        effet.valeur.clone()
+                    } else {
+                        apres_noeud.and_then(|(v, _)| v.clone())
+                    },
+                    origine: inherited.map_or_else(
+                        || avant_noeud.and_then(|(v, _)| v.clone()),
+                        |e| e.origine.clone(),
+                    ),
+                    preexistant: inherited.map_or(avant_noeud.is_some(), |e| e.preexistant),
+                    ecrit_valeur: if chemin == effet.chemin {
+                        effet.valeur.is_some()
+                    } else {
+                        index_entrees
+                            .get(&key)
+                            .and_then(|index| entrees.get(*index))
+                            .is_some_and(|e| e.ecrit_valeur)
+                    },
+                    insertion_explicite: if chemin == effet.chemin {
+                        effet.insertion.is_some()
+                    } else {
+                        index_entrees
+                            .get(&key)
+                            .and_then(|index| entrees.get(*index))
+                            .is_some_and(|e| e.insertion_explicite)
+                    },
+                    position: if chemin == effet.chemin {
+                        effet.insertion.clone().or_else(|| {
+                            (avant_noeud.is_none() && apres_noeud.is_some())
+                                .then(|| position_noeud(arbre_apres, &chemin))
+                                .flatten()
+                        })
+                    } else {
+                        index_entrees
+                            .get(&key)
+                            .and_then(|index| entrees.get(*index))
+                            .and_then(|e| e.position.clone())
+                    },
+                    origine_liste: inherited
+                        .and_then(|e| e.origine_liste.clone())
+                        .or_else(|| {
+                            positions_origine
+                                .get(&(effet.equipement.clone(), chemin.clone()))
+                                .cloned()
+                        })
+                        .or_else(|| positions_locales_origine.get(&chemin).cloned())
+                        .or_else(|| {
+                            (chemin == effet.chemin && position_directe.is_some())
+                                .then(|| position_directe.clone())
+                                .flatten()
+                        }),
+                    ordre_freres_origine: inherited.map_or_else(
+                        || {
+                            if chemin == effet.chemin {
+                                ordre_freres_origine.clone()
+                            } else {
+                                Vec::new()
+                            }
+                        },
+                        |e| {
+                            if e.ordre_freres_origine.is_empty() {
+                                ordre_freres_origine.clone()
+                            } else {
+                                e.ordre_freres_origine.clone()
+                            }
+                        },
+                    ),
+                    supprime: if chemin == effet.chemin {
+                        supprime.clone()
+                    } else {
+                        None
+                    },
+                };
+                if !entree.ordre_freres_origine.is_empty()
+                    && let Some(etape) = entree.chemin.derniere_etape()
+                {
+                    ordres_entrees
+                        .entry((
+                            entree.equipement.clone(),
+                            entree.chemin.parent(),
+                            etape.module.clone(),
+                            etape.nom.clone(),
+                        ))
+                        .or_insert_with(|| entree.ordre_freres_origine.clone());
+                }
+                if let Some(index) = index_entrees.get(&key).copied() {
+                    entrees[index] = entree;
+                } else {
+                    index_entrees.insert(key, entrees.len());
+                    entrees.push(entree);
+                }
+            }
+        }
+        let nettes = differences(configs, &travail)?;
+        *configs = travail;
+        self.instances.insert(instance.clone(), entrees);
+        Ok(nettes)
     }
 
     /// Défait l'instance (règles du §4 de la proposition) et l'oublie. Erreurs : `InstanceInconnue`,
@@ -220,10 +1075,149 @@ impl MemoireService {
     /// ```
     pub fn inverse(
         &mut self,
-        _instance: &IdInstance,
-        _configs: &mut EtatEquipements,
+        instance: &IdInstance,
+        configs: &mut EtatEquipements,
     ) -> Result<ModificationsNettes, ErreurService> {
-        unimplemented!("WP315")
+        let entrees = self
+            .instances
+            .get(instance)
+            .ok_or_else(|| ErreurService::InstanceInconnue {
+                instance: instance.clone(),
+            })?
+            .clone();
+        let index = indexer_noeuds(&self.instances);
+        let racines_sous_arbres = entrees
+            .iter()
+            .filter(|e| e.supprime.is_some())
+            .map(|e| (e.equipement.clone(), e.chemin.clone()))
+            .collect::<BTreeSet<_>>();
+        let mut travail = configs.clone();
+        for entree in entrees.iter().rev() {
+            let restaure_par_sous_arbre = entree.operation == OperationTemplate::Suppression
+                && (1..entree.chemin.profondeur()).any(|profondeur| {
+                    let parent =
+                        CheminDonnees::depuis_etapes(entree.chemin.etapes()[..profondeur].to_vec());
+                    racines_sous_arbres.contains(&(entree.equipement.clone(), parent))
+                });
+            if restaure_par_sous_arbre {
+                continue;
+            }
+            let references = index
+                .get(&(entree.equipement.clone(), entree.chemin.clone()))
+                .is_some_and(|refs| refs.iter().any(|(id, _)| *id != instance));
+            let arbre = travail.get_mut(&entree.equipement).ok_or_else(|| {
+                ErreurService::SchemaEquipementAbsent {
+                    equipement: entree.equipement.clone(),
+                }
+            })?;
+            if references && entree.position.is_some() {
+                let position_recente = index
+                    .get(&(entree.equipement.clone(), entree.chemin.clone()))
+                    .and_then(|refs| {
+                        refs.iter().rev().find_map(|(id, e)| {
+                            (*id != instance).then_some(e.position.as_ref()).flatten()
+                        })
+                    });
+                if let Some(position) = position_recente
+                    && reference_position_presente(arbre, &entree.chemin, position)
+                {
+                    placer(arbre, &entree.chemin, position).map_err(donnees)?;
+                }
+            }
+            if !references {
+                if entree.preexistant {
+                    if let Some(valeur) = &entree.origine {
+                        arbre
+                            .definir_feuille(&entree.chemin, valeur.clone())
+                            .map_err(donnees)?;
+                    } else if entree.ecrit_valeur && arbre.obtenir(&entree.chemin).is_some() {
+                        arbre.supprimer(&entree.chemin).map_err(donnees)?;
+                    }
+                    if let Some(position) = &entree.origine_liste
+                        && reference_position_presente(arbre, &entree.chemin, position)
+                    {
+                        placer(arbre, &entree.chemin, position).map_err(donnees)?;
+                    }
+                } else if arbre.obtenir(&entree.chemin).is_some() {
+                    arbre.supprimer(&entree.chemin).map_err(donnees)?;
+                }
+            }
+            if !references
+                && arbre.obtenir(&entree.chemin).is_none()
+                && let Some(s) = &entree.supprime
+            {
+                restaurer_sous_arbre(arbre, s)?;
+            }
+        }
+        for entree in &entrees {
+            if entree.ordre_freres_origine.is_empty() {
+                continue;
+            }
+            let liste_encore_referencee = self.instances.iter().any(|(id, autres)| {
+                id != instance
+                    && autres.iter().any(|autre| {
+                        autre.equipement == entree.equipement
+                            && autre.chemin.parent() == entree.chemin.parent()
+                            && autre
+                                .chemin
+                                .derniere_etape()
+                                .zip(entree.chemin.derniere_etape())
+                                .is_some_and(|(a, b)| a.module == b.module && a.nom == b.nom)
+                    })
+            });
+            if liste_encore_referencee {
+                continue;
+            }
+            let Some(arbre) = travail.get_mut(&entree.equipement) else {
+                continue;
+            };
+            let presentes: Vec<_> = entree
+                .ordre_freres_origine
+                .iter()
+                .filter(|chemin| arbre.obtenir(chemin).is_some())
+                .cloned()
+                .collect();
+            for chemin in &presentes {
+                let encore_reference = self.instances.iter().any(|(id, autres)| {
+                    id != instance
+                        && autres.iter().any(|autre| {
+                            autre.equipement == entree.equipement && autre.chemin == *chemin
+                        })
+                });
+                if encore_reference {
+                    continue;
+                }
+                if let Some(position) = position_dans_ordre(&presentes, chemin) {
+                    placer(arbre, chemin, &position).map_err(donnees)?;
+                }
+            }
+        }
+        let nettes = differences(configs, &travail)?;
+        *configs = travail;
+        for entree in &entrees {
+            if entree.ordre_freres_origine.is_empty() {
+                continue;
+            }
+            for (id, autres) in &mut self.instances {
+                if id == instance {
+                    continue;
+                }
+                for autre in autres {
+                    let meme_liste = autre.equipement == entree.equipement
+                        && autre.chemin.parent() == entree.chemin.parent()
+                        && autre
+                            .chemin
+                            .derniere_etape()
+                            .zip(entree.chemin.derniere_etape())
+                            .is_some_and(|(a, b)| a.module == b.module && a.nom == b.nom);
+                    if meme_liste && autre.ordre_freres_origine.is_empty() {
+                        autre.ordre_freres_origine = entree.ordre_freres_origine.clone();
+                    }
+                }
+            }
+        }
+        self.instances.remove(instance);
+        Ok(nettes)
     }
 
     /// Vue directe de `get-modifications` : ce que l'instance a modifié, « comme si elle était seule »,
@@ -238,9 +1232,45 @@ impl MemoireService {
     /// ```
     pub fn modifications(
         &self,
-        _instance: &IdInstance,
+        instance: &IdInstance,
     ) -> Result<Vec<ModificationInstance>, ErreurService> {
-        unimplemented!("WP315")
+        let entries =
+            self.instances
+                .get(instance)
+                .ok_or_else(|| ErreurService::InstanceInconnue {
+                    instance: instance.clone(),
+                })?;
+        let mut result = entries
+            .iter()
+            .filter(|e| {
+                !entries.iter().any(|parent| {
+                    parent.equipement == e.equipement
+                        && parent.chemin != e.chemin
+                        && parent.chemin.est_prefixe_de(&e.chemin)
+                        && parent.supprime.is_some()
+                }) && (e.position.is_some()
+                    || !e.preexistant
+                    || e.valeur != e.origine
+                    || matches!(
+                        e.operation,
+                        OperationTemplate::Suppression | OperationTemplate::Remplacement
+                    ))
+            })
+            .map(|e| ModificationInstance {
+                equipement: e.equipement.clone(),
+                chemin: e.chemin.clone(),
+                operation: if e.preexistant {
+                    e.operation
+                } else {
+                    OperationTemplate::Creation
+                },
+                valeur: e.valeur.clone(),
+                valeur_origine: e.origine.clone(),
+                position: e.insertion_explicite.then(|| e.position.clone()).flatten(),
+            })
+            .collect::<Vec<_>>();
+        result.sort_by(|a, b| (&a.equipement, &a.chemin).cmp(&(&b.equipement, &b.chemin)));
+        Ok(result)
     }
 
     /// Vue inverse de `get-modifications` (`--inverse`) : ce qui défait l'instance « comme si elle
@@ -255,9 +1285,47 @@ impl MemoireService {
     /// ```
     pub fn modifications_inverses(
         &self,
-        _instance: &IdInstance,
+        instance: &IdInstance,
     ) -> Result<Vec<ModificationInstance>, ErreurService> {
-        unimplemented!("WP315")
+        let mut result = self.modifications(instance)?;
+        for m in &mut result {
+            if let Some(e) = self.instances.get(instance).and_then(|es| {
+                es.iter()
+                    .find(|e| e.equipement == m.equipement && e.chemin == m.chemin)
+            }) {
+                if matches!(
+                    e.operation,
+                    OperationTemplate::Suppression | OperationTemplate::Remplacement
+                ) {
+                    m.operation = OperationTemplate::Creation;
+                    m.valeur = e.valeur.clone();
+                } else {
+                    m.operation = if e.origine.is_some() {
+                        OperationTemplate::Fusion
+                    } else {
+                        OperationTemplate::Suppression
+                    };
+                    m.valeur = e.origine.clone();
+                    m.position = e.origine_liste.clone();
+                }
+            }
+        }
+        if let Some(entries) = self.instances.get(instance) {
+            for entree in entries {
+                if let Some(noeuds) = &entree.supprime {
+                    result.extend(noeuds.iter().skip(1).map(|n| ModificationInstance {
+                        equipement: entree.equipement.clone(),
+                        chemin: n.chemin.clone(),
+                        operation: OperationTemplate::Creation,
+                        valeur: n.valeur.clone(),
+                        valeur_origine: None,
+                        position: None,
+                    }));
+                }
+            }
+        }
+        result.sort_by(|a, b| (&a.equipement, &a.chemin).cmp(&(&b.equipement, &b.chemin)));
+        Ok(result)
     }
 
     /// Instances qui référencent le nœud (vide si aucune ou nœud inconnu).
@@ -269,10 +1337,17 @@ impl MemoireService {
     /// ```
     pub fn pointeurs_arriere(
         &self,
-        _equipement: &str,
-        _chemin: &CheminDonnees,
+        equipement: &str,
+        chemin: &CheminDonnees,
     ) -> BTreeSet<IdInstance> {
-        unimplemented!("WP315")
+        self.instances
+            .iter()
+            .filter(|(_, es)| {
+                es.iter()
+                    .any(|e| e.equipement == equipement && &e.chemin == chemin)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Compteur de références du nœud : nombre de pointeurs arrière, plus 1 si le nœud existait avant
@@ -283,8 +1358,15 @@ impl MemoireService {
     /// assert!(m.compteur("r1", c).is_none() || m.compteur("r1", c) >= Some(1));
     /// # }
     /// ```
-    pub fn compteur(&self, _equipement: &str, _chemin: &CheminDonnees) -> Option<u32> {
-        unimplemented!("WP315")
+    pub fn compteur(&self, equipement: &str, chemin: &CheminDonnees) -> Option<u32> {
+        let refs = self.pointeurs_arriere(equipement, chemin);
+        let base = self
+            .instances
+            .values()
+            .flatten()
+            .find(|e| e.equipement == equipement && &e.chemin == chemin)?
+            .preexistant;
+        u32::try_from(refs.len()).ok()?.checked_add(u32::from(base))
     }
 
     /// Les instances connues, triées.
@@ -295,7 +1377,7 @@ impl MemoireService {
     /// # }
     /// ```
     pub fn instances(&self) -> Vec<IdInstance> {
-        unimplemented!("WP315")
+        self.instances.keys().cloned().collect()
     }
 
     /// `true` si l'instance est connue.
@@ -305,8 +1387,8 @@ impl MemoireService {
     /// let _connue = m.contient(i);
     /// # }
     /// ```
-    pub fn contient(&self, _instance: &IdInstance) -> bool {
-        unimplemented!("WP315")
+    pub fn contient(&self, instance: &IdInstance) -> bool {
+        self.instances.contains_key(instance)
     }
 
     /// Octets déterministes et versionnés : en-tête de 6 octets (`NOSM` puis la version du format en
@@ -319,7 +1401,7 @@ impl MemoireService {
     /// # }
     /// ```
     pub fn vers_octets(&self) -> Vec<u8> {
-        unimplemented!("WP315")
+        serialiser(&self.instances, b"NOSM")
     }
 
     /// Relit des octets de [`MemoireService::vers_octets`]. Erreur : `MemoireCorrompue` pour des octets
@@ -331,8 +1413,10 @@ impl MemoireService {
     /// let _m = nos_services::memoire::MemoireService::depuis_octets(octets)?;
     /// # Ok(()) }
     /// ```
-    pub fn depuis_octets(_octets: &[u8]) -> Result<MemoireService, ErreurService> {
-        unimplemented!("WP315")
+    pub fn depuis_octets(octets: &[u8]) -> Result<MemoireService, ErreurService> {
+        Ok(MemoireService {
+            instances: deserialiser(octets, b"NOSM")?,
+        })
     }
 }
 
@@ -350,8 +1434,22 @@ impl MemoireService {
     /// assert_eq!(&octets[..4], b"NOSI");
     /// # Ok(()) }
     /// ```
-    pub fn octets_instance(&self, _instance: &IdInstance) -> Result<Vec<u8>, ErreurService> {
-        unimplemented!("WP315")
+    pub fn octets_instance(&self, instance: &IdInstance) -> Result<Vec<u8>, ErreurService> {
+        let entries =
+            self.instances
+                .get(instance)
+                .ok_or_else(|| ErreurService::InstanceInconnue {
+                    instance: instance.clone(),
+                })?;
+        let mut map = BTreeMap::new();
+        map.insert(instance.clone(), entries.clone());
+        let bytes = serialiser(&map, b"NOSI");
+        if bytes.len() > 16 * 1024 * 1024 {
+            return Err(ErreurService::LimiteDepassee {
+                limite: crate::erreurs::LimiteTemplate::TailleMemoire,
+            });
+        }
+        Ok(bytes)
     }
 
     /// Reconstruit la mémoire à partir des annexes de **toutes** les instances (au démarrage). Les
@@ -366,9 +1464,38 @@ impl MemoireService {
     /// # Ok(()) }
     /// ```
     pub fn depuis_annexes(
-        _annexes: &[(IdInstance, Vec<u8>)],
+        annexes: &[(IdInstance, Vec<u8>)],
     ) -> Result<MemoireService, ErreurService> {
-        unimplemented!("WP315")
+        let mut result = MemoireService::nouvelle();
+        let mut origines = BTreeMap::<CleNoeud, (bool, Option<Valeur>)>::new();
+        for (id, bytes) in annexes {
+            if bytes.len() > 16 * 1024 * 1024 {
+                return Err(ErreurService::LimiteDepassee {
+                    limite: crate::erreurs::LimiteTemplate::TailleMemoire,
+                });
+            }
+            let part = deserialiser(bytes, b"NOSI")?;
+            if part.len() != 1 || !part.contains_key(id) || result.instances.contains_key(id) {
+                return Err(corrompue("annexe contradictoire ou identifiant différent"));
+            }
+            let entries = part
+                .get(id)
+                .cloned()
+                .ok_or_else(|| corrompue("annexe vide"))?;
+            for entry in &entries {
+                let key = (entry.equipement.clone(), entry.chemin.clone());
+                if let Some((preexistant, origine)) = origines.get(&key)
+                    && (*preexistant != entry.preexistant || *origine != entry.origine)
+                {
+                    return Err(corrompue("origines incompatibles pour un nœud partagé"));
+                }
+                origines
+                    .entry(key)
+                    .or_insert_with(|| (entry.preexistant, entry.origine.clone()));
+            }
+            result.instances.insert(id.clone(), entries);
+        }
+        Ok(result)
     }
 }
 
@@ -451,8 +1578,40 @@ impl AnnexesService {
 /// println!("{}", annexes.ecritures.len());
 /// # Ok(()) }
 /// ```
-pub fn annexes_du_plan(_plan: &PlanService) -> Result<AnnexesService, ErreurService> {
-    unimplemented!("WP316")
+pub fn annexes_du_plan(plan: &PlanService) -> Result<AnnexesService, ErreurService> {
+    let mut ecritures = BTreeMap::<String, Vec<u8>>::new();
+    let mut retraits = BTreeSet::new();
+    for operation in plan.operations() {
+        let instance = operation.instance();
+        let suffixe = instance.texte();
+        match operation {
+            crate::cycle::OperationService::Creer { .. }
+            | crate::cycle::OperationService::Modifier { .. } => {
+                let memoire = plan.memoire_apres().octets_instance(instance)?;
+                let donnees = plan.donnees_instances().get(instance).ok_or_else(|| {
+                    ErreurService::InstanceInconnue {
+                        instance: instance.clone(),
+                    }
+                })?;
+                ecritures.insert(format!("{PREFIXE_ANNEXE_MEMOIRE}{suffixe}"), memoire);
+                ecritures.insert(
+                    format!("{PREFIXE_ANNEXE_DONNEES}{suffixe}"),
+                    donnees.as_bytes().to_vec(),
+                );
+            }
+            crate::cycle::OperationService::Supprimer { .. } => {
+                retraits.insert(format!("{PREFIXE_ANNEXE_MEMOIRE}{suffixe}"));
+                retraits.insert(format!("{PREFIXE_ANNEXE_DONNEES}{suffixe}"));
+            }
+        }
+    }
+    Ok(AnnexesService {
+        ecritures: ecritures
+            .into_iter()
+            .map(|(cle, octets)| AnnexeMemoire { cle, octets })
+            .collect(),
+        retraits: retraits.into_iter().collect(),
+    })
 }
 
 /// Versions vues par `calculer` : numéro du commit du magasin qui a écrit la copie de chaque équipement
@@ -516,4 +1675,488 @@ pub trait StockageMemoire: Send + Sync {
         plan: &PlanService,
         transaction: &IdTransaction,
     ) -> impl Future<Output = Result<AnnexesService, ErreurService>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template::OperationTemplate;
+    use crate::template::evaluation::{EffetEquipement, Effets};
+    use nos_data::chemin::CheminDonnees;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+    use std::sync::Arc;
+
+    fn schema_test() -> Arc<nos_yang::contexte::ContexteYang> {
+        let yang = r#"module memoire-test { yang-version 1.1; namespace "urn:memoire:test"; prefix mt;
+            list regle { key seq; ordered-by user; leaf seq { type uint32; } leaf action { type string; } }
+        }"#;
+        Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang, FormatSource::Yang)
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test invalide : {e}")),
+        )
+    }
+
+    fn chemin_test(texte: &str) -> CheminDonnees {
+        CheminDonnees::analyser(texte).unwrap_or_else(|e| panic!("chemin de test invalide : {e}"))
+    }
+
+    fn effet_test(
+        chemin: &str,
+        valeur: Option<Valeur>,
+    ) -> crate::template::evaluation::EffetEquipement {
+        EffetEquipement {
+            equipement: "r1".to_owned(),
+            chemin: chemin_test(chemin),
+            operation: OperationTemplate::Fusion,
+            valeur,
+            insertion: None,
+        }
+    }
+
+    fn octets_compteur_hostile(type_compteur: u8) -> Vec<u8> {
+        let mut w = Ecrivain(Vec::new());
+        w.0.extend_from_slice(b"NOSM");
+        w.0.extend_from_slice(&1u16.to_be_bytes());
+        w.u32(if type_compteur == 0 { 0xFFFF_FFFF } else { 1 });
+        if type_compteur == 0 {
+            return w.0;
+        }
+        w.chaine("/service:x[id='1']");
+        w.u32(if type_compteur == 1 { 0xFFFF_FFFF } else { 1 });
+        if type_compteur == 1 {
+            return w.0;
+        }
+        w.chaine("r1");
+        w.chaine("/memoire-test:regle[seq='1']");
+        w.u8(0);
+        w.valeur(None);
+        w.valeur(None);
+        w.u8(0);
+        w.position(None);
+        w.position(None);
+        w.u32(if type_compteur == 2 { 0xFFFF_FFFF } else { 0 });
+        if type_compteur == 2 {
+            return w.0;
+        }
+        w.u8(1);
+        w.u32(0xFFFF_FFFF);
+        w.0
+    }
+
+    #[test]
+    fn compteur_instances_hostile_est_refuse() {
+        assert!(matches!(
+            MemoireService::depuis_octets(&octets_compteur_hostile(0)),
+            Err(ErreurService::MemoireCorrompue { .. })
+        ));
+    }
+
+    #[test]
+    fn compteur_entrees_hostile_est_refuse() {
+        assert!(matches!(
+            MemoireService::depuis_octets(&octets_compteur_hostile(1)),
+            Err(ErreurService::MemoireCorrompue { .. })
+        ));
+    }
+
+    #[test]
+    fn compteur_freres_hostile_est_refuse() {
+        assert!(matches!(
+            MemoireService::depuis_octets(&octets_compteur_hostile(2)),
+            Err(ErreurService::MemoireCorrompue { .. })
+        ));
+    }
+
+    #[test]
+    fn compteur_noeuds_supprimes_hostile_est_refuse() {
+        assert!(matches!(
+            MemoireService::depuis_octets(&octets_compteur_hostile(3)),
+            Err(ErreurService::MemoireCorrompue { .. })
+        ));
+    }
+
+    #[test]
+    fn position_avant_reference_absente_est_une_erreur() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        let cible = chemin_test("/memoire-test:regle[seq='2']");
+        arbre.creer(&cible).expect("créer la cible");
+        let reference = chemin_test("/memoire-test:regle[seq='9']")
+            .derniere_etape()
+            .cloned()
+            .expect("étape de référence");
+        let mut effet = effet_test("/memoire-test:regle[seq='2']", None);
+        effet.insertion = Some(PositionInsertion::Avant(reference));
+        assert!(matches!(
+            appliquer_effet(&mut arbre, &effet),
+            Err(ErreurService::Donnees(e))
+                if matches!(*e, nos_data::erreurs::ErreurDonnees::InstanceManquante { .. })
+        ));
+    }
+
+    #[test]
+    fn compteur_hostile_est_aussi_refuse_dans_une_annexe() {
+        let id = IdInstance::depuis_chemin(&chemin_test("/service:x[id='1']"));
+        let mut octets = octets_compteur_hostile(0);
+        octets[..4].copy_from_slice(b"NOSI");
+        assert!(matches!(
+            MemoireService::depuis_annexes(&[(id, octets)]),
+            Err(ErreurService::MemoireCorrompue { .. })
+        ));
+    }
+
+    #[test]
+    fn memoire_vide_a_un_aller_retour_stable() {
+        let vide = MemoireService::nouvelle();
+        let octets = vide.vers_octets();
+        assert_eq!(&octets[..4], b"NOSM");
+        assert!(MemoireService::depuis_octets(&octets).is_ok_and(|m| m.vers_octets() == octets));
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn octets_arbitraires_sont_refuses_sans_panique() {
+        let octets: Vec<u8> = (0..=u8::MAX).collect();
+        assert!(matches!(
+            MemoireService::depuis_octets(&octets),
+            Err(ErreurService::MemoireCorrompue { .. })
+        ));
+        assert!(matches!(
+            MemoireService::depuis_octets(&[]),
+            Err(ErreurService::MemoireCorrompue { .. })
+        ));
+    }
+
+    // exigence: BRIEF-TEST-2
+    #[test]
+    fn deux_instances_sur_une_entree_ordonnee_restaurent_la_feuille() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        arbre
+            .creer(&chemin_test("/memoire-test:regle[seq='2']"))
+            .expect("création initiale");
+        arbre
+            .creer(&chemin_test("/memoire-test:regle[seq='3']"))
+            .expect("création initiale");
+        let initial = arbre.clone();
+        assert!(position_noeud(&arbre, &chemin_test("/memoire-test:regle[seq='2']")).is_some());
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let i1 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='1']"));
+        let i2 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='2']"));
+        memoire
+            .enregistrer(
+                &i1,
+                &mut configs,
+                &Effets::nouveau(vec![effet_test("/memoire-test:regle[seq='3']", None)]),
+            )
+            .expect("enregistrer première instance");
+        memoire
+            .enregistrer(
+                &i2,
+                &mut configs,
+                &Effets::nouveau(vec![effet_test(
+                    "/memoire-test:regle[seq='3']/action",
+                    Some(Valeur::Chaine("x".to_owned())),
+                )]),
+            )
+            .expect("enregistrer seconde instance");
+        let action = memoire.instances[&i2]
+            .iter()
+            .find(|e| e.chemin == chemin_test("/memoire-test:regle[seq='3']/action"))
+            .expect("entrée action");
+        assert!(!action.preexistant);
+        memoire
+            .inverse(&i2, &mut configs)
+            .expect("inverse seconde instance");
+        assert!(
+            configs["r1"]
+                .obtenir(&chemin_test("/memoire-test:regle[seq='3']/action"))
+                .is_none()
+        );
+        memoire
+            .inverse(&i1, &mut configs)
+            .expect("inverse première instance");
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    #[test]
+    fn deplacement_d_une_entree_restitue_l_ordre_initial() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        arbre
+            .creer(&chemin_test("/memoire-test:regle[seq='4']"))
+            .expect("création initiale");
+        arbre
+            .creer(&chemin_test("/memoire-test:regle[seq='2']"))
+            .expect("création initiale");
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let id = IdInstance::depuis_chemin(&chemin_test("/service:x[id='1']"));
+        let mut effet = effet_test("/memoire-test:regle[seq='2']", None);
+        effet.insertion = Some(PositionInsertion::Premier);
+        let avant_position = position_noeud(&initial, &effet.chemin);
+        let mut apres = initial.clone();
+        appliquer_effet(&mut apres, &effet).expect("appliquer le déplacement");
+        let apres_position = position_noeud(&apres, &effet.chemin);
+        assert_ne!(
+            avant_position, apres_position,
+            "{avant_position:?} / {apres_position:?}"
+        );
+        memoire
+            .enregistrer(&id, &mut configs, &Effets::nouveau(vec![effet]))
+            .expect("enregistrer le déplacement");
+        let ordre = &memoire.instances[&id][0].ordre_freres_origine;
+        assert_eq!(
+            ordre,
+            &vec![
+                chemin_test("/memoire-test:regle[seq='4']"),
+                chemin_test("/memoire-test:regle[seq='2']")
+            ]
+        );
+        memoire
+            .inverse(&id, &mut configs)
+            .expect("inverse le déplacement");
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    #[test]
+    fn deux_deplacements_d_entrees_distinctes_gardent_l_ordre_origine() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [1, 2] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let i1 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='1']"));
+        let i2 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='2']"));
+        let mut e1 = effet_test("/memoire-test:regle[seq='2']", None);
+        e1.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(&i1, &mut configs, &Effets::nouveau(vec![e1]))
+            .expect("enregistrer premier déplacement");
+        let mut e2 = effet_test("/memoire-test:regle[seq='1']", None);
+        e2.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(&i2, &mut configs, &Effets::nouveau(vec![e2]))
+            .expect("enregistrer second déplacement");
+        assert_eq!(
+            memoire.instances[&i1][0].ordre_freres_origine,
+            memoire.instances[&i2][0].ordre_freres_origine
+        );
+        memoire
+            .inverse(&i1, &mut configs)
+            .expect("inverse première instance");
+        memoire
+            .inverse(&i2, &mut configs)
+            .expect("inverse seconde instance");
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    #[test]
+    fn ordre_restitue_apres_retrait_hors_pile_d_une_entree_partagee() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [2, 4] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let i0 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='0']"));
+        let i1 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='1']"));
+        let i2 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='2']"));
+
+        let mut premier = effet_test("/memoire-test:regle[seq='2']", None);
+        premier.insertion = Some(PositionInsertion::Dernier);
+        memoire
+            .enregistrer(
+                &i0,
+                &mut configs,
+                &Effets::nouveau(vec![
+                    premier,
+                    effet_test(
+                        "/memoire-test:regle[seq='2']/action",
+                        Some(Valeur::Chaine("a".to_owned())),
+                    ),
+                ]),
+            )
+            .expect("enregistrer première instance");
+        memoire
+            .enregistrer(&i1, &mut configs, &Effets::nouveau(Vec::new()))
+            .expect("enregistrer instance vide");
+        let mut troisieme = effet_test("/memoire-test:regle[seq='2']", None);
+        troisieme.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(&i2, &mut configs, &Effets::nouveau(vec![troisieme]))
+            .expect("enregistrer troisième instance");
+
+        let entree = chemin_test("/memoire-test:regle[seq='2']");
+        let action = chemin_test("/memoire-test:regle[seq='2']/action");
+        assert_eq!(memoire.compteur("r1", &entree), Some(3));
+        assert_eq!(memoire.compteur("r1", &action), Some(2));
+        memoire
+            .inverse(&i0, &mut configs)
+            .expect("inverse première instance");
+        assert_eq!(memoire.compteur("r1", &entree), Some(2));
+        assert_eq!(memoire.compteur("r1", &action), Some(1));
+        memoire
+            .inverse(&i1, &mut configs)
+            .expect("inverse instance vide");
+        assert_eq!(memoire.compteur("r1", &entree), Some(2));
+        memoire
+            .inverse(&i2, &mut configs)
+            .expect("inverse dernière instance");
+        assert_eq!(memoire.compteur("r1", &entree), None);
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    #[test]
+    fn entree_deplacee_et_feuille_enfant_partagee_restaurent_ordre_et_valeur() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [2, 4] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let deplaceuse = IdInstance::depuis_chemin(&chemin_test("/service:x[id='1']"));
+        let redactrice = IdInstance::depuis_chemin(&chemin_test("/service:x[id='2']"));
+        let entree = chemin_test("/memoire-test:regle[seq='2']");
+
+        let mut deplacement = effet_test("/memoire-test:regle[seq='2']", None);
+        deplacement.insertion = Some(PositionInsertion::Dernier);
+        memoire
+            .enregistrer(
+                &deplaceuse,
+                &mut configs,
+                &Effets::nouveau(vec![deplacement]),
+            )
+            .expect("déplacer l'entrée");
+        let position_apres_deplacement = position_noeud(&configs["r1"], &entree);
+        memoire
+            .enregistrer(
+                &redactrice,
+                &mut configs,
+                &Effets::nouveau(vec![effet_test(
+                    "/memoire-test:regle[seq='2']/action",
+                    Some(Valeur::Chaine("x".to_owned())),
+                )]),
+            )
+            .expect("écrire la feuille enfant");
+
+        assert_eq!(memoire.compteur("r1", &entree), Some(3));
+        memoire
+            .inverse(&deplaceuse, &mut configs)
+            .expect("retirer l'instance déplacée hors pile");
+        assert_eq!(memoire.compteur("r1", &entree), Some(2));
+        assert_eq!(
+            position_noeud(&configs["r1"], &entree),
+            position_apres_deplacement
+        );
+        assert_eq!(
+            configs["r1"]
+                .obtenir(&chemin_test("/memoire-test:regle[seq='2']/action"))
+                .and_then(|vue| vue.valeur().cloned()),
+            Some(Valeur::Chaine("x".to_owned()))
+        );
+        memoire
+            .inverse(&redactrice, &mut configs)
+            .expect("retirer l'instance qui écrit la feuille");
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    #[test]
+    fn ordre_restitue_apres_retrait_d_une_entree_nouvelle_deplacee() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [2, 4] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let i0 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='0']"));
+        let i1 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='1']"));
+
+        let mut creer = effet_test("/memoire-test:regle[seq='3']", None);
+        creer.insertion = Some(PositionInsertion::Dernier);
+        memoire
+            .enregistrer(&i0, &mut configs, &Effets::nouveau(vec![creer]))
+            .expect("créer l'entrée nouvelle");
+        let mut deplacer = effet_test("/memoire-test:regle[seq='3']", None);
+        deplacer.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(
+                &i1,
+                &mut configs,
+                &Effets::nouveau(vec![
+                    effet_test("/memoire-test:regle[seq='4']", None),
+                    deplacer,
+                ]),
+            )
+            .expect("déplacer l'entrée nouvelle");
+
+        memoire
+            .inverse(&i1, &mut configs)
+            .expect("retirer l'instance déplacée");
+        memoire
+            .inverse(&i0, &mut configs)
+            .expect("retirer l'instance créatrice");
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    #[test]
+    fn feuille_enfant_garde_la_derniere_valeur_tant_qu_un_pointeur_reste() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [2, 4] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let i1 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='1']"));
+        let i2 = IdInstance::depuis_chemin(&chemin_test("/service:x[id='2']"));
+        let action = chemin_test("/memoire-test:regle[seq='2']/action");
+
+        memoire
+            .enregistrer(
+                &i1,
+                &mut configs,
+                &Effets::nouveau(vec![effet_test(
+                    "/memoire-test:regle[seq='2']/action",
+                    Some(Valeur::Chaine("1400".to_owned())),
+                )]),
+            )
+            .expect("écrire la première valeur");
+        memoire
+            .enregistrer(
+                &i2,
+                &mut configs,
+                &Effets::nouveau(vec![effet_test(
+                    "/memoire-test:regle[seq='2']/action",
+                    Some(Valeur::Chaine("9000".to_owned())),
+                )]),
+            )
+            .expect("écrire la valeur de la seconde instance");
+
+        memoire.inverse(&i2, &mut configs).expect("inverse I2");
+        assert_eq!(
+            configs["r1"]
+                .obtenir(&action)
+                .and_then(|vue| vue.valeur().cloned()),
+            Some(Valeur::Chaine("9000".to_owned()))
+        );
+        memoire.inverse(&i1, &mut configs).expect("inverse I1");
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
 }
