@@ -2,7 +2,7 @@
 //! HTTPS de `nos-north` (`tls.rs`).
 //!
 //! Écrits contre le CONTRAT FINAL WP402 (§ 2 « Socle commun », § 10) : `config_serveur`,
-//! `nom_depuis_certificat`, `ConfigTls`, `Identite`, `Authentificateur`, `AuthentificateurLocal`.
+//! `nom_depuis_certificat`, `ConfigTls`, `Identite`, `Authentificateur`.
 //!
 //! # Montage
 //!
@@ -22,12 +22,8 @@
 //! - Les tests HTTP utilisent un **authentificateur de test** (`AuthTest`, en mémoire) : le corps de
 //!   `AuthentificateurLocal` est écrit par WP425, qui vient **après** WP411. Le nom tiré du
 //!   certificat passe, lui, par le vrai `nom_depuis_certificat`.
-//! - `auth_cache_identite_invalidation` et `auth_cache_sans_secret_en_clair` ne peuvent porter que
-//!   sur `AuthentificateurLocal` (le cache y vit, contrat § 2 et § 7) : ils ne seront verts qu'une
-//!   fois WP425 écrit. Pas d'horloge injectable dans le contrat : le temps est réel (durée de cache
-//!   de 1 s) et la preuve qu'`argon2` est refait ou non est `nombre_verifications_argon2`.
-//! - Pas d'accès de test à la table du cache dans le contrat : T-23 vérifie le comportement (la clé
-//!   dépend du nom et du mot de passe) et que le `Debug` ne montre rien.
+//! - T-22 et T-23 (cache d'identité) sont repris par WP425T (le cache vit dans
+//!   `AuthentificateurLocal`) : leur code est dans le rapport `agentwork/reports/wp411t.md`.
 
 #[cfg(test)]
 mod tests {
@@ -36,16 +32,13 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use nos_north::erreurs::ErreurNord;
     use nos_north::tls::{
         Authentificateur, ConfigTls, GenreSan, Identite, Methode, Porte, RegleNomCertificat,
         config_serveur, nom_depuis_certificat,
-    };
-    use nos_north::utilisateurs::{
-        AuthentificateurLocal, BaseUtilisateurs, nombre_verifications_argon2,
     };
     use proptest::prelude::*;
     use rcgen::{
@@ -66,14 +59,6 @@ mod tests {
     // ------------------------------------------------------------------------------------------
 
     static COMPTEUR: AtomicU64 = AtomicU64::new(0);
-
-    /// Verrou commun des tests qui lisent `nombre_verifications_argon2` (compteur global du
-    /// processus) : un autre test qui calcule en même temps fausserait le compte.
-    static ARGON2: Mutex<()> = Mutex::new(());
-
-    fn verrou_argon2() -> MutexGuard<'static, ()> {
-        ARGON2.lock().unwrap_or_else(|e| e.into_inner())
-    }
 
     /// Dossier temporaire unique, supprimé à la fin du test.
     struct Dossier(PathBuf);
@@ -1473,134 +1458,6 @@ mod tests {
         let autre = Identite::nouvelle("alice", Methode::MotDePasse, LOCAL, Porte::Restconf)
             .avec_session(7);
         assert!(identite == autre);
-    }
-
-    fn local_avec_cache(
-        mot_de_passe: &str,
-        duree: Duration,
-    ) -> (Arc<RwLock<BaseUtilisateurs>>, AuthentificateurLocal) {
-        let base = Arc::new(RwLock::new(BaseUtilisateurs::vide()));
-        base.write().unwrap().creer("alice", mot_de_passe).unwrap();
-        let auth = AuthentificateurLocal::nouveau(base.clone(), Vec::new(), duree, 4);
-        (base, auth)
-    }
-
-    // exigence: RFC8040-2.5-MUST-1
-    #[test]
-    fn auth_cache_identite_invalidation() {
-        let _verrou = verrou_argon2();
-        let pw1 = format!("mdp1-{}", alea_hex(8));
-        let pw2 = format!("mdp2-{}", alea_hex(8));
-        let verifier = |a: &AuthentificateurLocal, mdp: &str| {
-            a.verifier_mot_de_passe("alice", mdp, LOCAL, Porte::Cli)
-        };
-
-        // Un mot de passe vérifié est mémorisé : la seconde vérification ne refait pas `argon2`.
-        let (base, auth) = local_avec_cache(&pw1, Duration::from_secs(60));
-        let n0 = nombre_verifications_argon2();
-        let identite = verifier(&auth, &pw1).unwrap();
-        assert_eq!(identite.nom, "alice");
-        let n1 = nombre_verifications_argon2();
-        assert!(n1 > n0, "la première vérification calcule argon2");
-        assert!(verifier(&auth, &pw1).is_ok());
-        assert_eq!(
-            nombre_verifications_argon2(),
-            n1,
-            "cache : pas de nouveau calcul"
-        );
-        // Un mauvais mot de passe n'est jamais servi par le cache.
-        assert!(verifier(&auth, &format!("{pw1}x")).is_err());
-        assert!(nombre_verifications_argon2() > n1);
-
-        // Changement de mot de passe : l'ancien est refusé tout de suite, le nouveau accepté.
-        base.write()
-            .unwrap()
-            .changer_mot_de_passe("alice", &pw2)
-            .unwrap();
-        assert!(
-            verifier(&auth, &pw1).is_err(),
-            "ancien mot de passe encore accepté"
-        );
-        assert!(verifier(&auth, &pw2).is_ok());
-        assert!(verifier(&auth, &pw2).is_ok());
-
-        // Suppression de l'utilisateur : refus immédiat, même avec une entrée de cache.
-        base.write().unwrap().supprimer("alice").unwrap();
-        assert!(
-            verifier(&auth, &pw2).is_err(),
-            "utilisateur supprimé encore accepté"
-        );
-
-        // Après l'échéance, `argon2` est refait.
-        let (_base, court) = local_avec_cache(&pw1, Duration::from_secs(1));
-        assert!(verifier(&court, &pw1).is_ok());
-        std::thread::sleep(Duration::from_millis(1_600));
-        let avant = nombre_verifications_argon2();
-        assert!(verifier(&court, &pw1).is_ok());
-        assert!(
-            nombre_verifications_argon2() > avant,
-            "après l'échéance, argon2 doit être refait"
-        );
-
-        // `duree_cache` = 0 : jamais de cache.
-        let (_base, sans_cache) = local_avec_cache(&pw1, Duration::ZERO);
-        assert!(verifier(&sans_cache, &pw1).is_ok());
-        let avant = nombre_verifications_argon2();
-        assert!(verifier(&sans_cache, &pw1).is_ok());
-        assert!(verifier(&sans_cache, &pw1).is_ok());
-        assert_eq!(nombre_verifications_argon2(), avant + 2);
-    }
-
-    // exigence: BRIEF-SEC-5
-    #[test]
-    fn auth_cache_sans_secret_en_clair() {
-        let _verrou = verrou_argon2();
-        let pw = format!("mdp-{}", alea_hex(8));
-        let (base, auth) = local_avec_cache(&pw, Duration::from_secs(60));
-        assert!(
-            auth.verifier_mot_de_passe("alice", &pw, LOCAL, Porte::Cli)
-                .is_ok()
-        );
-
-        // Le `Debug` de l'authentificateur (cache plein) ne montre ni le mot de passe ni l'empreinte.
-        let empreinte = base.read().unwrap().empreinte("alice").unwrap();
-        let affichage = format!("{auth:?}");
-        assert!(!affichage.contains(&pw), "mot de passe dans le Debug");
-        assert!(
-            !affichage.contains(&empreinte),
-            "empreinte argon2 dans le Debug"
-        );
-        assert!(!affichage.contains("$argon2"));
-        let base_affichee = format!("{:?}", base.read().unwrap());
-        assert!(!base_affichee.contains(&empreinte) && !base_affichee.contains(&pw));
-
-        // La clé du cache dépend du nom ET du mot de passe : l'entrée de `alice` ne sert ni à un
-        // autre mot de passe, ni à un autre utilisateur, ni à un mot de passe qui n'en diffère que
-        // par la fin (collision de concaténation).
-        let avant = nombre_verifications_argon2();
-        assert!(
-            auth.verifier_mot_de_passe("alice", &format!("{pw}\0"), LOCAL, Porte::Cli)
-                .is_err()
-        );
-        assert!(
-            auth.verifier_mot_de_passe("alice", &pw[..pw.len() - 1], LOCAL, Porte::Cli)
-                .is_err()
-        );
-        assert!(
-            auth.verifier_mot_de_passe("bob", &pw, LOCAL, Porte::Cli)
-                .is_err()
-        );
-        assert!(
-            nombre_verifications_argon2() >= avant + 3,
-            "chaque tentative qui n'est pas dans le cache calcule argon2"
-        );
-        // Le mot de passe juste reste servi par le cache (aucun nouveau calcul).
-        let apres = nombre_verifications_argon2();
-        assert!(
-            auth.verifier_mot_de_passe("alice", &pw, LOCAL, Porte::Cli)
-                .is_ok()
-        );
-        assert_eq!(nombre_verifications_argon2(), apres);
     }
 
     // ------------------------------------------------------------------------------------------
