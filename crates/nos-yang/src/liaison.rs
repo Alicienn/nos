@@ -39,7 +39,7 @@ use crate::contexte::{
 use crate::erreurs::ErreurYang;
 use crate::extensions::{
     ArbreBrut, CadreCompile, DefinitionExtension, ExtensionCompilee, GenreBrut, InstructionBrute,
-    ModuleBrut, NoeudBrut, SourceTextes, controler,
+    ModuleBrut, NoeudBrut, SourceTextes, UsageExtension, controler,
 };
 use crate::schema::{
     Borne, ContrainteXPath, DonneesNoeud, DonneesType, DonneesWhen, GenreNoeud, GenreType, Motif,
@@ -1217,10 +1217,16 @@ fn extraire(liaison: &Liaison) -> Result<(Vec<InfoModule>, Schema), ErreurYang> 
         return Err(e);
     }
     extracteur.resoudre_references();
-    let Extracteur { noeuds, types, .. } = extracteur;
+    let Extracteur {
+        noeuds,
+        types,
+        extensions,
+        ..
+    } = extracteur;
     let modules = couples.into_iter().map(|(i, _)| i).collect();
     let mut schema = Schema::finaliser(noeuds, types, &tops, identites);
     schema.poser_definitions(definitions);
+    schema.poser_extensions(extensions);
     Ok((modules, schema))
 }
 
@@ -1960,6 +1966,8 @@ struct Extracteur {
     ctx: *const ffi::ly_ctx,
     /// Arbre parsé copié (instances d'extension).
     arbre: ArbreBrut,
+    /// Instances d'extension `(rang, instances)` des seuls nœuds qui en portent, par rang croissant.
+    extensions: Vec<(u32, Box<[UsageExtension]>)>,
     /// Chaîne des nœuds compilés, de la racine au nœud en cours.
     pile: Vec<CadreCompile>,
     noeuds: Vec<DonneesNoeud>,
@@ -1990,6 +1998,7 @@ impl Extracteur {
             ctx,
             arbre,
             pile: Vec::new(),
+            extensions: Vec::new(),
             noeuds: Vec::new(),
             types: Vec::new(),
             types_par_ptr: HashMap::new(),
@@ -2238,7 +2247,6 @@ impl Extracteur {
             } else {
                 Vec::new()
             },
-            extensions: Vec::new(),
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
@@ -2250,7 +2258,7 @@ impl Extracteur {
             nom: chaine(n.name),
             implicite: nodetype == ffi::LYS_CASE && n.priv_.is_null(),
         });
-        donnees.extensions =
+        let extensions =
             self.arbre
                 .extensions_du_noeud(&self.pile, &donnees.module, &augments_compiles(n));
         let mut cles_ptr: Vec<usize> = Vec::new();
@@ -2296,6 +2304,9 @@ impl Extracteur {
         }
         let idx = u32::try_from(self.noeuds.len()).ok()?;
         self.noeuds.push(donnees);
+        if !extensions.is_empty() {
+            self.extensions.push((idx, extensions.into_boxed_slice()));
+        }
         self.noeud_par_ptr.insert(p as usize, idx);
         for (rang, pointeurs) in ajoutes.into_iter().enumerate() {
             self.ajoutes.push((idx, rang, pointeurs));

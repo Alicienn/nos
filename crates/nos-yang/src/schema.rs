@@ -1006,8 +1006,6 @@ pub(crate) struct DonneesNoeud {
     pub whens: Vec<DonneesWhen>,
     /// Les clauses `unique` d'une liste.
     pub uniques: Vec<Vec<String>>,
-    /// Les instances d'extension du nœud, dans l'ordre du contrat WP301 (§2.3).
-    pub extensions: Vec<UsageExtension>,
     /// Type (feuilles et listes de feuilles).
     pub type_: Option<u32>,
     /// Cible du `leafref` de premier niveau.
@@ -1065,6 +1063,9 @@ pub(crate) struct Schema {
     /// `(module qui définit, nom local)` de l'extension vers les rangs des nœuds qui la portent,
     /// dans l'ordre croissant (construit une fois, par [`Schema::finaliser`]).
     index_ext: BTreeMap<(String, String), Vec<u32>>,
+    /// Instances d'extension, triées par rang de nœud : seuls les nœuds qui en portent y figurent
+    /// (un nœud sans extension ne coûte rien).
+    extensions: Vec<(u32, Box<[UsageExtension]>)>,
     /// `(module, révision)` vers les `extension` que le module déclare.
     definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
 }
@@ -1116,20 +1117,9 @@ impl Schema {
             index: HashMap::new(),
             identites,
             index_ext: BTreeMap::new(),
+            extensions: Vec::new(),
             definitions: BTreeMap::new(),
         };
-        for (rang, n) in schema.noeuds.iter().enumerate() {
-            for u in &n.extensions {
-                let rangs = schema
-                    .index_ext
-                    .entry((u.module().to_owned(), u.nom().to_owned()))
-                    .or_default();
-                // Un nœud n'apparaît qu'une fois, même s'il porte l'extension deux fois.
-                if rangs.last().copied() != Some(rang as u32) {
-                    rangs.push(rang as u32);
-                }
-            }
-        }
         let mut plats = Vec::new();
         schema.aplatir(tops, &mut plats);
         for &t in &plats {
@@ -1155,6 +1145,25 @@ impl Schema {
             }
         }
         schema
+    }
+
+    /// Pose les instances d'extension des nœuds (couples `(rang, instances)` triés par rang, sans
+    /// liste vide) et construit l'index `(module, nom) -> rangs`.
+    pub(crate) fn poser_extensions(&mut self, extensions: Vec<(u32, Box<[UsageExtension]>)>) {
+        self.index_ext.clear();
+        for (rang, liste) in &extensions {
+            for u in liste.iter() {
+                let rangs = self
+                    .index_ext
+                    .entry((u.module().to_owned(), u.nom().to_owned()))
+                    .or_default();
+                // Un nœud n'apparaît qu'une fois, même s'il porte l'extension deux fois.
+                if rangs.last() != Some(rang) {
+                    rangs.push(*rang);
+                }
+            }
+        }
+        self.extensions = extensions;
     }
 
     /// Pose les `extension` déclarées par chaque module (copiées pendant `compiler()`).
@@ -1311,7 +1320,14 @@ impl<'c> NoeudSchema<'c> {
 
     /// Les instances d'extension du nœud (copiées pendant `compiler()`).
     pub(crate) fn extensions_donnees(&self) -> &'c [UsageExtension] {
-        &self.d().extensions
+        let schema = self.schema();
+        match schema
+            .extensions
+            .binary_search_by_key(&self.idx, |(r, _)| *r)
+        {
+            Ok(i) => &schema.extensions[i].1,
+            Err(_) => &[],
+        }
     }
 
     fn voisin(&self, idx: u32) -> NoeudSchema<'c> {
@@ -2078,7 +2094,6 @@ mod tests {
             musts: Vec::new(),
             whens: Vec::new(),
             uniques: Vec::new(),
-            extensions: Vec::new(),
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
