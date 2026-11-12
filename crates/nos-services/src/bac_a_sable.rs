@@ -193,6 +193,8 @@ impl BacASable {
     ///
     /// # Erreurs
     ///
+    /// Sans donnée chargée ni schéma de service : `InstanceInconnue` pour la première création ou
+    /// modification (aucune instance n'existe), sinon
     /// `EquipementInvalide` si aucune donnée n'a été chargée et qu'aucun schéma de service n'a été
     /// fourni avec `avec_schema_donnees`. Puis celles de `CycleServices::calculer`
     /// (`SchemaEquipementAbsent` pour un équipement jamais ajouté,
@@ -216,6 +218,15 @@ impl BacASable {
             donnees_vide = ArbreDonnees::nouveau(Arc::clone(schema));
             &donnees_vide
         } else {
+            // Sans données, aucune instance n'existe : une création ou une modification vise une
+            // instance inconnue (même réponse que le cycle sur une vue de données vide).
+            if let Some(instance) = operations.iter().find_map(|op| match op {
+                OperationService::Creer { instance, .. }
+                | OperationService::Modifier { instance, .. } => Some(instance.clone()),
+                _ => None,
+            }) {
+                return Err(ErreurService::InstanceInconnue { instance });
+            }
             return Err(ErreurService::EquipementInvalide {
                 equipement: "vue de données de service".to_owned(),
                 raison:
