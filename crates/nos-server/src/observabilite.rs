@@ -3,6 +3,11 @@
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
+use prometheus::{
+    Encoder, Gauge, Histogram, HistogramOpts, IntCounterVec, Opts, Registry, TextEncoder,
+};
+use std::net::SocketAddr;
+use std::path::Path;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
@@ -73,6 +78,89 @@ fn niveau_filtre(niveau: &str) -> Result<LevelFilter> {
     }
 }
 
+/// Écrit un instantané Prometheus textfile sans étiquette contenant un secret ou un équipement.
+pub fn ecrire_metriques(chemin: &Path) -> Result<()> {
+    let registre = registre_metriques()?;
+    let mut sortie = Vec::new();
+    TextEncoder::new()
+        .encode(&registre.gather(), &mut sortie)
+        .context("encodage des métriques Prometheus")?;
+    std::fs::write(chemin, sortie)
+        .with_context(|| format!("écriture des métriques dans {}", chemin.display()))
+}
+
+fn registre_metriques() -> Result<Registry> {
+    let registre = Registry::new();
+    let compteur = IntCounterVec::new(
+        Opts::new(
+            "nos_transactions_total",
+            "Transactions terminées par résultat",
+        ),
+        &["resultat"],
+    )?;
+    compteur.with_label_values(&["succes"]);
+    registre.register(Box::new(compteur))?;
+    for (nom, aide) in [
+        ("nos_transaction_duree_secondes", "Durée des transactions"),
+        (
+            "nos_etape_duree_secondes",
+            "Durée des étapes de transaction",
+        ),
+        ("nos_attente_verrou_secondes", "Attente des verrous"),
+    ] {
+        registre.register(Box::new(Histogram::with_opts(HistogramOpts::new(
+            nom, aide,
+        ))?))?;
+    }
+    for (nom, aide) in [
+        (
+            "nos_commits_confirmes_en_attente",
+            "Commits confirmés en attente",
+        ),
+        ("nos_equipements_a_resoudre", "Équipements à résoudre"),
+    ] {
+        let jauge = Gauge::with_opts(Opts::new(nom, aide))?;
+        registre.register(Box::new(jauge))?;
+    }
+    Ok(registre)
+}
+
+/// Démarre un endpoint Prometheus HTTP sur l'adresse déjà validée comme locale.
+pub async fn servir_metriques(adresse: SocketAddr) -> Result<tokio::task::JoinHandle<()>> {
+    let listener = tokio::net::TcpListener::bind(adresse)
+        .await
+        .with_context(|| format!("écoute des métriques sur {adresse}"))?;
+    Ok(tokio::spawn(async move {
+        loop {
+            let Ok((mut flux, _)) = listener.accept().await else {
+                continue;
+            };
+            let registre = registre_metriques();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut requete = [0_u8; 1024];
+                let _ = flux.read(&mut requete).await;
+                let corps = registre
+                    .ok()
+                    .and_then(|r| {
+                        let mut b = Vec::new();
+                        TextEncoder::new()
+                            .encode(&r.gather(), &mut b)
+                            .ok()
+                            .map(|_| b)
+                    })
+                    .unwrap_or_default();
+                let entete = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    corps.len()
+                );
+                let _ = flux.write_all(entete.as_bytes()).await;
+                let _ = flux.write_all(&corps).await;
+            });
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +226,20 @@ mod tests {
         assert!(texte.contains("transaction_id"));
         assert!(texte.contains("0000000000000001"));
         assert!(texte.contains("controle_plan"));
+    }
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn exposition_prometheus_declare_les_mesures_j2_sans_equipement() {
+        let registre = registre_metriques().expect("registre créé");
+        let mut octets = Vec::new();
+        TextEncoder::new()
+            .encode(&registre.gather(), &mut octets)
+            .expect("encodage réussi");
+        let texte = String::from_utf8(octets).expect("sortie UTF-8");
+        assert!(texte.contains("# TYPE nos_transactions_total counter"));
+        assert!(texte.contains("nos_transaction_duree_secondes"));
+        assert!(texte.contains("nos_attente_verrou_secondes"));
+        assert!(!texte.contains("equipement="));
     }
 }
