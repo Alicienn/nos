@@ -1,0 +1,14 @@
+   Compiling nos-store v0.0.0 (/home/user/gem/wp218/crates/nos-store)
+    Finished `bench` profile [optimized] target(s) in 11.04s
+     Running benches/stockage.rs (/home/user/nos-target/gem-wp218/release/deps/stockage-a7724c576ee0e51b)
+Gnuplot not found, using plotters backend
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Warming up for 1.0000 s
+STOCKAGE_DIR_ROOT /home/user/nos-target/gem-wp218/nos-stockage-wp218 fs=ext4
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.0317 s (3465 iterations)
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Analyzing
+stockage/petit/S4/redb_recherche_instant_et_chemin
+                        time:   [796.51 µs 811.75 µs 831.77 µs]
+                        change: [−3.8383% +4.4960% +13.995%] (p = 0.34 > 0.05)
+                        No change in performance detected.
+

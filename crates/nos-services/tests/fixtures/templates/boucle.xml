@@ -1,0 +1,21 @@
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="pont-boucle">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device tags="nocreate">
+      <name>{/equipement}</name>
+      <config>
+        <?foreach {/liens/lien}?>
+        <interface xmlns="urn:exemple:interfaces">
+          <name>{nom}</name>
+          <description>lien vers {voisin}</description>
+        </interface>
+        <?end?>
+        <?set rang = 0?>
+        <?for i=0; {$i < 3}; i={$i + 1}?>
+        <vlan xmlns="urn:exemple:vlans">
+          <id>{$i}</id>
+        </vlan>
+        <?end?>
+      </config>
+    </device>
+  </devices>
+</config-template>

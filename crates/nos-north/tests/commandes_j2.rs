@@ -2222,6 +2222,7 @@ mode_defauts: explicit
         assert!(banc.ecritures_recues().is_empty());
     }
 
+    // exigence: NSO-CLI-CONFIG-06
     // exigence: BRIEF-SIG-1
     // exigence: NSO-TXN-PARAM-03
     #[tokio::test]

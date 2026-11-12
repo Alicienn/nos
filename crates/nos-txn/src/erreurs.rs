@@ -92,7 +92,7 @@ impl EffetSurEquipement {
     }
 
     /// Effet d'un échec de l'étape d'indice `indice` de `etapes` avec l'erreur `source` (fonction
-    /// pure). Le **point d'effet** est [`indice_point_effet`](crate::plan::indice_point_effet) (`ValiderCandidat`, ou `Editer` sur
+    /// pure). Le **point d'effet** est [`crate::plan::indice_point_effet`] (`ValiderCandidat`, ou `Editer` sur
     /// `running`). Règle, dans cet ordre :
     ///
     /// 1. pas de point d'effet, ou `indice` hors de `etapes` : `Inchange` ;
@@ -880,6 +880,22 @@ mod tests {
     use nos_connect::erreurs::{ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc};
     use nos_data::arbre::IdDatastore::{Candidate, Running};
     use std::time::Duration;
+
+    // exigence: NSO-TXN-CONFIRME-01
+    #[test]
+    fn confirmation_inconnue_affiche_exactement_la_cible_absente() {
+        let sans_cible = ErreurTxn::ConfirmationInconnue { transaction: None };
+        assert_eq!(sans_cible.to_string(), "aucune confirmation en attente");
+
+        let id = IdTransaction::depuis_valeur(42);
+        let avec_cible = ErreurTxn::ConfirmationInconnue {
+            transaction: Some(id),
+        };
+        assert_eq!(
+            avec_cible.to_string(),
+            format!("transaction {id} : aucune confirmation en attente de cet identifiant")
+        );
+    }
 
     // exigence: NSO-TXN-ATOMIQUE-02, RFC6241-8.3.4.1-MUST-1
     #[test]

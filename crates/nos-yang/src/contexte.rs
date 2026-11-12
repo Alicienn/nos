@@ -26,7 +26,7 @@
 //!   puis dans les chemins de recherche, dans l'ordre donné. Le répertoire courant du processus
 //!   n'est **jamais** cherché, et le répertoire d'un fichier ajouté n'est pas ajouté d'office.
 //! - Règle de nommage des fichiers d'un chemin de recherche (RFC 7950 §5.2) : voir
-//!   [`RepertoireModules`](crate::bibliotheque::RepertoireModules), qui applique les mêmes règles.
+//!   [`crate::bibliotheque::RepertoireModules`], qui applique les mêmes règles.
 //! - Un `import` avec `revision-date` exige exactement cette révision ; absente, elle est une
 //!   erreur [`ErreurYang::ModuleIntrouvable`]. Sans `revision-date`, le contexte prend la
 //!   révision **la plus récente** disponible (choix du projet ; la RFC laisse ce point indéfini).

@@ -1,0 +1,14 @@
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="pont-acces">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device tags="nocreate">
+      <name>{/equipement}</name>
+      <config tags="merge">
+        <interface xmlns="urn:exemple:interfaces">
+          <name>lien-{/numero}</name>
+          <description>acces {/client}</description>
+          <mtu>{/mtu}</mtu>
+        </interface>
+      </config>
+    </device>
+  </devices>
+</config-template>
