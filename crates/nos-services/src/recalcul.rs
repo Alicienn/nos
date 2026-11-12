@@ -32,7 +32,7 @@ impl MoteurRecalcul {
     /// Enregistre ou remplace les dépendances d'une instance.
     ///
     /// Une dépendance absolue est indexée par son parent, car une expression peut traverser la clé
-    /// d'une entrée de liste. Sa forme relative à l'instance est également indexée.
+    /// d'une entrée de liste.
     ///
     /// ```no_run
     /// # fn exemple(m: &mut nos_services::recalcul::MoteurRecalcul, i: &nos_services::memoire::IdInstance) {
@@ -62,25 +62,22 @@ impl MoteurRecalcul {
                 continue;
             }
             let (extraits, chemin_absolu_mal_forme) = extraire_chemins_absolus(texte);
+            totale |= chemin_absolu_mal_forme;
             if extraits.is_empty() {
-                if chemin_absolu_mal_forme {
-                    totale = true;
-                }
                 continue;
             }
             for chemin in extraits {
                 let Some(parent) = chemin.parent() else {
                     totale = true;
+                    chemins.insert(chemin);
                     continue;
                 };
                 if parent.est_racine() {
                     totale = true;
+                    chemins.insert(chemin);
                     continue;
                 }
                 chemins.insert(parent.clone());
-                let mut relatif = chemin_instance.etapes().to_vec();
-                relatif.extend_from_slice(parent.etapes());
-                chemins.insert(CheminDonnees::depuis_etapes(relatif));
             }
         }
         if totale {
@@ -104,7 +101,7 @@ impl MoteurRecalcul {
     /// ```
     pub fn retirer(&mut self, instance: &IdInstance) {
         self.dependance_totale.remove(instance);
-        if let Some(chemin) = instance.chemin().ok()
+        if let Ok(chemin) = instance.chemin()
             && let Some(ids) = self.chemins_instances.get_mut(&chemin)
         {
             ids.remove(instance);
@@ -185,22 +182,29 @@ impl MoteurRecalcul {
                 });
                 continue;
             }
-            let point = chemin
-                .etapes()
-                .first()
-                .and_then(|etape| etape.module.as_deref().map(|module| (module, etape)))
-                .and_then(|(module, etape)| {
-                    entree
-                        .donnees
-                        .schema()
-                        .noeud(&format!("/{module}:{}", etape.nom))
-                        .ok()
-                })
-                .and_then(|noeud| noeud.point_de_service())
-                .filter(|point| !point.is_empty())
-                .ok_or_else(|| ErreurService::PointServiceInconnu {
-                    point: instance.texte().to_owned(),
-                })?;
+            let mut chemin_schema = String::new();
+            let mut point = None;
+            for etape in chemin.etapes() {
+                chemin_schema.push('/');
+                if let Some(module) = &etape.module {
+                    chemin_schema.push_str(module);
+                    chemin_schema.push(':');
+                }
+                chemin_schema.push_str(&etape.nom);
+                point = entree
+                    .donnees
+                    .schema()
+                    .noeud(&chemin_schema)
+                    .ok()
+                    .and_then(|noeud| noeud.point_de_service())
+                    .filter(|point| !point.is_empty());
+                if point.is_some() {
+                    break;
+                }
+            }
+            let point = point.ok_or_else(|| ErreurService::PointServiceInconnu {
+                point: instance.texte().to_owned(),
+            })?;
             operations.push(OperationService::Modifier {
                 instance: instance.clone(),
                 point,
@@ -248,7 +252,7 @@ fn chemin_local(chemin: &CheminDonnees) -> CheminDonnees {
 fn extraire_chemins_absolus(expression: &str) -> (Vec<CheminDonnees>, bool) {
     let octets = expression.as_bytes();
     let mut resultats = BTreeSet::new();
-    let mut absolu_non_lu = false;
+    let mut absolu_non_lu = relatif_remonte(expression);
     let mut position = 0;
     while position < octets.len() {
         if octets[position] != b'/' {
@@ -307,6 +311,9 @@ fn extraire_chemins_absolus(expression: &str) -> (Vec<CheminDonnees>, bool) {
                         profondeur += 1;
                     } else if caractere == b']' {
                         profondeur -= 1;
+                    } else if caractere == b'/' {
+                        // Un chemin de prédicat peut lire hors de la dépendance principale.
+                        absolu_non_lu = true;
                     }
                     position += 1;
                 }
@@ -328,12 +335,46 @@ fn extraire_chemins_absolus(expression: &str) -> (Vec<CheminDonnees>, bool) {
         }
         if valide && !etapes.is_empty() {
             resultats.insert(CheminDonnees::depuis_etapes(etapes));
-        } else if position == debut + 1 {
+        } else {
             absolu_non_lu = true;
-            position = debut + 1;
+            if !etapes.is_empty() {
+                resultats.insert(CheminDonnees::depuis_etapes(etapes));
+            }
+            if position <= debut + 1 {
+                position = debut + 1;
+            }
         }
     }
     (resultats.into_iter().collect(), absolu_non_lu)
+}
+
+fn relatif_remonte(expression: &str) -> bool {
+    let octets = expression.as_bytes();
+    let mut quote = None;
+    let mut position = 0;
+    while position + 1 < octets.len() {
+        let octet = octets[position];
+        if let Some(delimiteur) = quote {
+            if octet == delimiteur {
+                quote = None;
+            }
+        } else if octet == b'\'' || octet == b'"' {
+            quote = Some(octet);
+        } else if octet == b'.' && octets[position + 1] == b'.' {
+            let precedent = position.checked_sub(1).map(|index| octets[index]);
+            let suivant = octets.get(position + 2).copied();
+            let debut_segment = precedent.is_none_or(|caractere| {
+                matches!(caractere, b'/' | b'(') || caractere.is_ascii_whitespace()
+            });
+            let fin_segment = suivant
+                .is_none_or(|caractere| matches!(caractere, b'/' | b')' | b']' | b',' | b' '));
+            if debut_segment && fin_segment {
+                return true;
+            }
+        }
+        position += 1;
+    }
+    false
 }
 
 fn est_delimiteur(octet: u8) -> bool {
@@ -409,5 +450,60 @@ mod tests {
         let (chemins, totale) = extraire_chemins_absolus("count(/m:policy/list[name='x/y']/rate)");
         assert!(!totale);
         assert_eq!(chemins[0].to_string(), "/policy/list/rate");
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn chemin_mal_forme_force_le_recalcul_total_meme_avec_un_chemin_lisible() {
+        let instance = id("/m:vpn[name='a']");
+        let mut moteur = MoteurRecalcul::nouveau();
+        moteur.indexer(&instance, &["count(/*) > 0 and /m:a/b = 1".to_owned()]);
+        assert!(moteur.dependance_totale.contains(&instance));
+        assert!(!moteur.dependances[&instance].is_empty());
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn etape_ou_axe_invalide_garde_le_prefixe_et_force_le_recalcul_total() {
+        let instance = id("/m:vpn[name='a']");
+        let mut moteur = MoteurRecalcul::nouveau();
+        moteur.indexer(&instance, &["/m:vpn/../global/as".to_owned()]);
+        assert!(moteur.dependance_totale.contains(&instance));
+        assert!(
+            moteur.dependances[&instance]
+                .iter()
+                .any(|chemin| chemin.to_string() == "/vpn")
+        );
+
+        moteur.indexer(&instance, &["/m:a/b/ancestor::c".to_owned()]);
+        assert!(moteur.dependance_totale.contains(&instance));
+        assert!(
+            moteur.dependances[&instance]
+                .iter()
+                .any(|chemin| chemin.to_string() == "/a")
+        );
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn chemin_dans_un_predicat_force_le_recalcul_total() {
+        let instance = id("/m:vpn[name='a']");
+        let mut moteur = MoteurRecalcul::nouveau();
+        moteur.indexer(
+            &instance,
+            &["/m:devices/device[name=/svc/cible]/config".to_owned()],
+        );
+        assert!(moteur.dependance_totale.contains(&instance));
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn chemin_relatif_qui_remonte_force_le_recalcul_total() {
+        let instance = id("/m:vpn[name='a']");
+        let mut moteur = MoteurRecalcul::nouveau();
+        moteur.indexer(&instance, &["../x".to_owned()]);
+        assert!(moteur.dependance_totale.contains(&instance));
+        moteur.indexer(&instance, &["current()/../x".to_owned()]);
+        assert!(moteur.dependance_totale.contains(&instance));
     }
 }
