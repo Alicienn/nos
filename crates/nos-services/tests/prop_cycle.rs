@@ -226,6 +226,17 @@ impl Monde {
             .collect()
     }
 
+    /// Terminaisons effectives d'une instance : l'indice tiré est ramené à un équipement du
+    /// monde (`% n`) ; `device` est la clé de la liste `ep`, donc la première terminaison
+    /// gagne quand deux indices tombent sur le même équipement.
+    fn eps(&self, p: &Parametres) -> BTreeMap<usize, (usize, u32)> {
+        let mut eps = BTreeMap::new();
+        for (appareil, ep) in &p.eps {
+            eps.entry(appareil % self.n).or_insert(*ep);
+        }
+        eps
+    }
+
     /// Vue de données avec ces instances `(nom, paramètres)`.
     fn donnees(&self, instances: &[(&str, &Parametres)]) -> ArbreDonnees {
         let mut xml = String::new();
@@ -234,7 +245,7 @@ impl Monde {
                 "<vpn xmlns=\"{NS_SVC}\"><name>{nom}</name><desc>{}</desc>",
                 DESC_SERVICE[p.desc]
             ));
-            for (appareil, (iface, mtu)) in &p.eps {
+            for (appareil, (iface, mtu)) in &self.eps(p) {
                 xml.push_str(&format!(
                     "<ep><device>{}</device><iface>{}</iface><mtu>{mtu}</mtu></ep>",
                     nom_equipement(appareil % self.n),
@@ -423,7 +434,7 @@ proptest! {
         );
         // oracle : un équipement est touché si une de ses terminaisons diffère de sa config de départ
         let mut attendus = BTreeSet::new();
-        for (appareil, (iface, mtu)) in &p.eps {
+        for (appareil, (iface, mtu)) in &m.eps(&p) {
             let i = appareil % m.n;
             let identique = INTERFACES[*iface]
                 .strip_prefix("eth")
