@@ -166,6 +166,7 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
 
 use nos_connect::erreurs::ErreurConnexion;
@@ -1502,6 +1503,62 @@ pub struct ParametresEquipement<'a> {
     pub jeton: &'a str,
     /// Délai maximal de la préparation de cet équipement (connexion jusqu'à « prêt »).
     pub delai_preparation: std::time::Duration,
+    /// Synchronise la fin des contrôles de synchro entre les équipements de la transaction.
+    pub controle_synchro: Option<Arc<ControleSynchroTransaction>>,
+}
+
+/// Barrière qui empêche toute édition tant que chaque équipement n'a pas passé son contrôle de synchro.
+pub struct ControleSynchroTransaction {
+    attendus: usize,
+    semaphore: Arc<tokio::sync::Semaphore>,
+    arrives: std::sync::atomic::AtomicUsize,
+    annule: std::sync::atomic::AtomicBool,
+    ouvert: std::sync::atomic::AtomicBool,
+    notification: tokio::sync::Notify,
+}
+
+impl ControleSynchroTransaction {
+    /// Crée une barrière pour le nombre d'équipements préparés.
+    pub fn nouvelle(attendus: usize) -> Self {
+        Self::avec_parallelisme(attendus, attendus.max(1))
+    }
+
+    pub(crate) fn avec_parallelisme(attendus: usize, parallelisme: usize) -> Self {
+        Self {
+            attendus,
+            semaphore: Arc::new(tokio::sync::Semaphore::new(parallelisme)),
+            arrives: std::sync::atomic::AtomicUsize::new(0),
+            annule: std::sync::atomic::AtomicBool::new(false),
+            ouvert: std::sync::atomic::AtomicBool::new(false),
+            notification: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Réveille tous les équipements si un contrôle préalable échoue.
+    pub fn echouer(&self) {
+        self.annule.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.notification.notify_waiters();
+    }
+
+    async fn attendre(&self) -> bool {
+        let arrives = self
+            .arrives
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        if arrives >= self.attendus {
+            self.ouvert.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.notification.notify_waiters();
+        }
+        loop {
+            if self.annule.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            if self.ouvert.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            self.notification.notified().await;
+        }
+    }
 }
 
 /// Un équipement préparé : la session reste **ouverte** jusqu'à la décision (verrou NETCONF tenu).
@@ -1530,6 +1587,8 @@ pub struct EchecOperationEquipement<S> {
     pub session: Option<S>,
     /// Messages envoyés avant l'échec.
     pub envoye: Vec<MessageEnvoye>,
+    /// Vrai si l'équipement a été arrêté à la barrière après le contrôle d'un autre équipement.
+    pub annulee_par_controle: bool,
 }
 
 /// **Préparation** d'un équipement (temps 5 du déroulé) : ouvre la session (un seul span `connexion`),
@@ -1551,10 +1610,337 @@ pub struct EchecOperationEquipement<S> {
 /// # }
 /// ```
 pub async fn preparer_equipement<C: Connecteur>(
-    _connecteur: &C,
-    _parametres: &ParametresEquipement<'_>,
+    connecteur: &C,
+    parametres: &ParametresEquipement<'_>,
 ) -> Result<EquipementPret<C::Session>, Box<EchecOperationEquipement<C::Session>>> {
-    unimplemented!("WP216")
+    use crate::transaction::{EtapeTransaction as ET, ModeProtection};
+    use nos_connect::netconf_client::{
+        ObservateurEchanges, OptionErreur, OptionTest, OptionsEdition,
+    };
+    use nos_devices::synchro::lire_config_equipement;
+    let observer = Arc::new(ObservateurTxn::new());
+    let obs: Arc<dyn ObservateurEchanges> = observer.clone();
+    let mut permis = if let Some(barriere) = &parametres.controle_synchro {
+        match barriere.semaphore.acquire().await {
+            Ok(permis) => Some(permis),
+            Err(_) => {
+                return Err(Box::new(EchecOperationEquipement {
+                    erreur: ErreurTxn::ReglagesInvalides {
+                        champ: "parallelisme".into(),
+                        raison: "sémaphore de préparation fermé".into(),
+                    },
+                    etat: EtatEquipement::Intact,
+                    session: None,
+                    envoye: Vec::new(),
+                    annulee_par_controle: false,
+                }));
+            }
+        }
+    } else {
+        None
+    };
+    let mut session = match tokio::time::timeout(
+        parametres.delai_preparation,
+        connecteur.ouvrir(parametres.cible, Some(obs)),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
+            return Err(Box::new(EchecOperationEquipement {
+                erreur: ErreurTxn::EchecEquipement {
+                    equipement: parametres.plan.equipement.clone(),
+                    etape: "connexion".into(),
+                    source: Box::new(extraire_cause_connexion(e)),
+                    effet: EffetSurEquipement::Inchange,
+                },
+                etat: EtatEquipement::Intact,
+                session: None,
+                envoye: observer.recuperer_messages(),
+                annulee_par_controle: false,
+            }));
+        }
+        Err(_) => {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
+            return Err(Box::new(EchecOperationEquipement {
+                erreur: ErreurTxn::EchecEquipement {
+                    equipement: parametres.plan.equipement.clone(),
+                    etape: "connexion".into(),
+                    effet: EffetSurEquipement::Inchange,
+                    source: Box::new(ErreurConnexion::DelaiDepasse {
+                        operation: "connexion".into(),
+                        duree: parametres.delai_preparation,
+                    }),
+                },
+                etat: EtatEquipement::Intact,
+                session: None,
+                envoye: Vec::new(),
+                annulee_par_controle: false,
+            }));
+        }
+    };
+    let mut etat = EtatEquipement::Intact;
+    let mut relue = None;
+    let steps = &parametres.sequence.preparation;
+    for step in steps {
+        let operation = match *step {
+            ET::Verrouiller(_) => "verrou",
+            ET::Abandonner => "abandon",
+            ET::ControlerSynchro => "get-config",
+            ET::Editer(_) => "edit-config",
+            ET::Valider(_) => "validate",
+            ET::CommitConfirme { .. } => "commit",
+            ET::Relire => "get-config",
+            _ => "préparation",
+        };
+        let action = match tokio::time::timeout(parametres.delai_preparation, async {
+            match *step {
+                ET::Verrouiller(ds) => {
+                    session
+                        .verrouiller(ds)
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "verrou".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
+                }
+                ET::Abandonner => {
+                    session
+                        .abandonner()
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "abandon".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
+                }
+                ET::ControlerSynchro => match lire_config_equipement(
+                    &parametres.plan.equipement,
+                    &mut session,
+                    parametres.reglages,
+                    parametres.schema,
+                )
+                .await
+                {
+                    Ok(a) => match nos_devices::ecarts::comparer(
+                        &parametres.copie.arbre,
+                        &a,
+                        parametres.plan.mode_defauts,
+                    ) {
+                        Ok(d) if d.est_vide() => Ok(()),
+                        Ok(d) => Err(ErreurTxn::HorsSynchro {
+                            equipement: parametres.plan.equipement.clone(),
+                            difference: d,
+                        }),
+                        Err(e) => Err(ErreurTxn::Donnees(e)),
+                    },
+                    Err(e) => Err(ErreurTxn::Equipement(Box::new(e))),
+                },
+                ET::Editer(ds) => {
+                    if ds == nos_data::arbre::IdDatastore::Candidate {
+                        etat = EtatEquipement::CandidateEditee;
+                    } else {
+                        etat = EtatEquipement::Applique;
+                    }
+                    let options = OptionsEdition {
+                        operation_defaut: Some(parametres.plan.operation_defaut),
+                        test: if session.capacites().validate {
+                            Some(OptionTest::TestThenSet)
+                        } else {
+                            None
+                        },
+                        erreur: if session.capacites().rollback_on_error {
+                            Some(OptionErreur::RollbackOnError)
+                        } else {
+                            None
+                        },
+                    };
+                    match session.editer(ds, &parametres.plan.charge, &options).await {
+                        Ok(()) => Ok(()),
+                        Err(e) => Err(ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "envoi".into(),
+                            effet: if ds == nos_data::arbre::IdDatastore::Running {
+                                ET::Editer(ds)
+                                    .effet_apres_echec(&e, session.capacites().rollback_on_error)
+                            } else {
+                                EffetSurEquipement::Inchange
+                            },
+                            source: Box::new(e),
+                        }),
+                    }
+                }
+                ET::Valider(ds) => {
+                    session
+                        .valider(ds)
+                        .await
+                        .map_err(|e| ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "validation".into(),
+                            effet: EffetSurEquipement::Inchange,
+                            source: Box::new(e),
+                        })
+                }
+                ET::CommitConfirme {
+                    delai,
+                    avec_persist,
+                } => {
+                    let jeton = if avec_persist {
+                        Some(parametres.jeton)
+                    } else {
+                        None
+                    };
+                    match session
+                        .commit_confirme(delai.max(Duration::from_secs(1)), jeton)
+                        .await
+                    {
+                        Ok(()) => {
+                            etat = EtatEquipement::CommitProvisoire;
+                            Ok(())
+                        }
+                        Err(e) => Err(ErreurTxn::EchecEquipement {
+                            equipement: parametres.plan.equipement.clone(),
+                            etape: "commit".into(),
+                            effet: ET::CommitConfirme {
+                                delai,
+                                avec_persist,
+                            }
+                            .effet_apres_echec(&e, false),
+                            source: Box::new(e),
+                        }),
+                    }
+                }
+                ET::Relire => match relire_equipement(&mut session, parametres).await {
+                    Ok(a) => match nos_devices::ecarts::comparer(
+                        &parametres.plan.voulue,
+                        &a,
+                        parametres.plan.mode_defauts,
+                    ) {
+                        Ok(d) if d.est_vide() => {
+                            relue = Some(a);
+                            Ok(())
+                        }
+                        Ok(d) => Err(ErreurTxn::VerificationEchouee {
+                            equipement: parametres.plan.equipement.clone(),
+                            difference: d,
+                        }),
+                        Err(e) => Err(ErreurTxn::Donnees(e)),
+                    },
+                    Err(e) => Err(e),
+                },
+                _ => Ok(()),
+            }
+        })
+        .await
+        {
+            Ok(action) => action,
+            Err(_) => Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.plan.equipement.clone(),
+                etape: match *step {
+                    ET::Verrouiller(_) => "verrou",
+                    ET::Editer(_) => "envoi",
+                    ET::Valider(_) => "validation",
+                    ET::CommitConfirme { .. } => "commit",
+                    ET::Relire | ET::ControlerSynchro => "controle_synchro",
+                    _ => "abandon",
+                }
+                .into(),
+                effet: match *step {
+                    ET::Editer(ds) => ET::Editer(ds).effet_apres_echec(
+                        &ErreurConnexion::DelaiDepasse {
+                            operation: operation.into(),
+                            duree: parametres.delai_preparation,
+                        },
+                        session.capacites().rollback_on_error,
+                    ),
+                    ET::CommitConfirme {
+                        delai,
+                        avec_persist,
+                    } => ET::CommitConfirme {
+                        delai,
+                        avec_persist,
+                    }
+                    .effet_apres_echec(
+                        &ErreurConnexion::DelaiDepasse {
+                            operation: operation.into(),
+                            duree: parametres.delai_preparation,
+                        },
+                        false,
+                    ),
+                    _ => EffetSurEquipement::Inchange,
+                },
+                source: Box::new(ErreurConnexion::DelaiDepasse {
+                    operation: operation.into(),
+                    duree: parametres.delai_preparation,
+                }),
+            }),
+        };
+        if let Err(erreur) = action {
+            if let Some(barriere) = &parametres.controle_synchro {
+                barriere.echouer();
+            }
+            return Err(Box::new(EchecOperationEquipement {
+                erreur,
+                etat,
+                session: Some(session),
+                envoye: observer.recuperer_messages(),
+                annulee_par_controle: false,
+            }));
+        }
+        if *step == ET::ControlerSynchro
+            && let Some(barriere) = &parametres.controle_synchro
+        {
+            drop(permis.take());
+            if !barriere.attendre().await {
+                return Err(Box::new(EchecOperationEquipement {
+                    erreur: ErreurTxn::EchecEquipement {
+                        equipement: parametres.plan.equipement.clone(),
+                        etape: "controle_synchro".into(),
+                        effet: EffetSurEquipement::Inchange,
+                        source: Box::new(ErreurConnexion::SessionFermee),
+                    },
+                    etat,
+                    session: Some(session),
+                    envoye: observer.recuperer_messages(),
+                    annulee_par_controle: true,
+                }));
+            }
+            permis = match barriere.semaphore.acquire().await {
+                Ok(permis) => Some(permis),
+                Err(_) => {
+                    return Err(Box::new(EchecOperationEquipement {
+                        erreur: ErreurTxn::ReglagesInvalides {
+                            champ: "parallelisme".into(),
+                            raison: "sémaphore de préparation fermé".into(),
+                        },
+                        etat,
+                        session: Some(session),
+                        envoye: observer.recuperer_messages(),
+                        annulee_par_controle: false,
+                    }));
+                }
+            };
+        }
+    }
+    if matches!(parametres.sequence.mode, ModeProtection::RunningSeul) {
+        etat = EtatEquipement::Applique;
+    }
+    Ok(EquipementPret {
+        equipement: parametres.plan.equipement.clone(),
+        session,
+        etat,
+        relue,
+        envoye: observer.recuperer_messages(),
+        chronologie: Vec::new(),
+    })
 }
 
 /// **Décision** d'un équipement prêt (temps 7) : exécute `sequence.decision` (`CommitSimple` puis
@@ -1572,10 +1958,60 @@ pub async fn preparer_equipement<C: Connecteur>(
 /// # Ok(()) }
 /// ```
 pub async fn confirmer_equipement<S: SessionEquipement>(
-    _pret: &mut EquipementPret<S>,
-    _parametres: &ParametresEquipement<'_>,
+    pret: &mut EquipementPret<S>,
+    parametres: &ParametresEquipement<'_>,
 ) -> Result<(), ErreurTxn> {
-    unimplemented!("WP216")
+    use crate::transaction::EtapeTransaction as ET;
+    for step in &parametres.sequence.decision {
+        match *step {
+            ET::CommitSimple => {
+                pret.session
+                    .valider_candidat()
+                    .await
+                    .map_err(|e| ErreurTxn::EchecEquipement {
+                        equipement: pret.equipement.clone(),
+                        etape: "commit".to_owned(),
+                        effet: ET::CommitSimple.effet_apres_echec(&e, false),
+                        source: Box::new(e),
+                    })?;
+                pret.etat = EtatEquipement::Applique;
+            }
+            ET::Confirmer { avec_persist } => {
+                pret.session
+                    .confirmer_commit(if avec_persist {
+                        Some(parametres.jeton)
+                    } else {
+                        None
+                    })
+                    .await
+                    .map_err(|e| ErreurTxn::EchecEquipement {
+                        equipement: pret.equipement.clone(),
+                        etape: "commit".to_owned(),
+                        effet: ET::Confirmer { avec_persist }.effet_apres_echec(&e, false),
+                        source: Box::new(e),
+                    })?;
+                pret.etat = EtatEquipement::Confirme;
+            }
+            ET::Relire => {
+                let a = relire_equipement(&mut pret.session, parametres).await?;
+                let d = nos_devices::ecarts::comparer(
+                    &parametres.plan.voulue,
+                    &a,
+                    parametres.plan.mode_defauts,
+                )
+                .map_err(ErreurTxn::Donnees)?;
+                if !d.est_vide() {
+                    return Err(ErreurTxn::VerificationEchouee {
+                        equipement: pret.equipement.clone(),
+                        difference: d,
+                    });
+                }
+                pret.relue = Some(a);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// **Annulation** d'un équipement selon `etat` (fonction par table, proposition §2.6) : `Intact` : rien ;
@@ -1596,10 +2032,63 @@ pub async fn confirmer_equipement<S: SessionEquipement>(
 /// # Ok(()) }
 /// ```
 pub async fn annuler_equipement<S: SessionEquipement>(
-    _pret: &mut EquipementPret<S>,
-    _parametres: &ParametresEquipement<'_>,
+    pret: &mut EquipementPret<S>,
+    parametres: &ParametresEquipement<'_>,
 ) -> Result<(), ErreurTxn> {
-    unimplemented!("WP216")
+    use crate::transaction::EtapeTransaction as ET;
+    match pret.etat {
+        EtatEquipement::Intact => {}
+        EtatEquipement::CandidateEditee => {
+            pret.session
+                .abandonner()
+                .await
+                .map_err(|e| ErreurTxn::EchecEquipement {
+                    equipement: pret.equipement.clone(),
+                    etape: "abandon".into(),
+                    effet: EffetSurEquipement::Inchange,
+                    source: Box::new(e),
+                })?;
+        }
+        EtatEquipement::CommitProvisoire
+            if matches!(
+                parametres.sequence.mode,
+                crate::transaction::ModeProtection::CandidateConfirme { avec_persist: true }
+            ) =>
+        {
+            pret.session
+                .annuler_commit(Some(parametres.jeton))
+                .await
+                .map_err(|e| ErreurTxn::EchecEquipement {
+                    equipement: pret.equipement.clone(),
+                    etape: "abandon".into(),
+                    effet: EffetSurEquipement::Incertain,
+                    source: Box::new(e),
+                })?;
+            let lue = relire_equipement(&mut pret.session, parametres).await?;
+            let difference = nos_devices::ecarts::comparer(
+                &parametres.copie.arbre,
+                &lue,
+                parametres.plan.mode_defauts,
+            )
+            .map_err(ErreurTxn::Donnees)?;
+            if !difference.est_vide() {
+                return Err(ErreurTxn::VerificationEchouee {
+                    equipement: pret.equipement.clone(),
+                    difference,
+                });
+            }
+        }
+        _ => {
+            restaurer_copie(&mut pret.session, parametres).await?;
+        }
+    }
+    for step in &parametres.sequence.fin {
+        if let ET::Deverrouiller(ds) = step {
+            let _ = pret.session.deverrouiller(*ds).await;
+        }
+    }
+    pret.etat = EtatEquipement::Intact;
+    Ok(())
 }
 
 /// **Restauration de la copie** (`NSO-TXN-CONFIRME-04`) : lit `running` (`relire_equipement`), calcule
@@ -1617,10 +2106,68 @@ pub async fn annuler_equipement<S: SessionEquipement>(
 /// # Ok(()) }
 /// ```
 pub async fn restaurer_copie<S: SessionEquipement>(
-    _session: &mut S,
-    _parametres: &ParametresEquipement<'_>,
+    session: &mut S,
+    parametres: &ParametresEquipement<'_>,
 ) -> Result<(), ErreurTxn> {
-    unimplemented!("WP216")
+    let courante = relire_equipement(session, parametres).await?;
+    let d = nos_devices::ecarts::comparer(
+        &parametres.copie.arbre,
+        &courante,
+        parametres.plan.mode_defauts,
+    )
+    .map_err(ErreurTxn::Donnees)?;
+    if d.est_vide() {
+        return Ok(());
+    }
+    let inverse =
+        nos_data::diff::diff(&courante, &parametres.copie.arbre).map_err(ErreurTxn::Donnees)?;
+    let edition = inverse.en_edition(nos_data::fusion::Suppression::Delete);
+    let xml = nos_data::codec_xml::encoder_edition_xml(
+        &edition,
+        &nos_data::codec_xml::OptionsEncodage::default(),
+    )
+    .map_err(ErreurTxn::Donnees)?;
+    session
+        .editer(
+            parametres.plan.cible,
+            xml.as_bytes(),
+            &nos_connect::netconf_client::OptionsEdition {
+                operation_defaut: Some(parametres.plan.operation_defaut),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| ErreurTxn::EchecEquipement {
+            equipement: parametres.plan.equipement.clone(),
+            etape: "abandon".into(),
+            effet: EffetSurEquipement::Incertain,
+            source: Box::new(e),
+        })?;
+    if parametres.plan.cible == nos_data::arbre::IdDatastore::Candidate {
+        session
+            .valider_candidat()
+            .await
+            .map_err(|e| ErreurTxn::EchecEquipement {
+                equipement: parametres.plan.equipement.clone(),
+                etape: "commit".into(),
+                effet: EffetSurEquipement::Incertain,
+                source: Box::new(e),
+            })?;
+    }
+    let verif = relire_equipement(session, parametres).await?;
+    let d = nos_devices::ecarts::comparer(
+        &parametres.copie.arbre,
+        &verif,
+        parametres.plan.mode_defauts,
+    )
+    .map_err(ErreurTxn::Donnees)?;
+    if !d.est_vide() {
+        return Err(ErreurTxn::VerificationEchouee {
+            equipement: parametres.plan.equipement.clone(),
+            difference: d,
+        });
+    }
+    Ok(())
 }
 
 /// **Relecture** : `lire_config_equipement` (racines du profil) décodée avec `schema`. Une erreur,
@@ -1633,10 +2180,20 @@ pub async fn restaurer_copie<S: SessionEquipement>(
 /// # Ok(()) }
 /// ```
 pub async fn relire_equipement<S: SessionEquipement>(
-    _session: &mut S,
-    _parametres: &ParametresEquipement<'_>,
+    session: &mut S,
+    parametres: &ParametresEquipement<'_>,
 ) -> Result<ArbreDonnees, ErreurTxn> {
-    unimplemented!("WP216")
+    nos_devices::synchro::lire_config_equipement(
+        &parametres.plan.equipement,
+        session,
+        parametres.reglages,
+        parametres.schema,
+    )
+    .await
+    .map_err(|e| ErreurTxn::ApplicationNonVerifiee {
+        equipement: parametres.plan.equipement.clone(),
+        source: Box::new(e),
+    })
 }
 
 /// Ce dont les opérations « hors transaction » (reprise, confirmation, annulation, prolongation
@@ -1702,10 +2259,235 @@ pub enum IssueEquipement {
 /// # Ok(()) }
 /// ```
 pub async fn retour_a_la_copie<C: Connecteur>(
-    _connecteur: &C,
-    _parametres: &ParametresReprise<'_>,
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
 ) -> Result<IssueEquipement, ErreurTxn> {
-    unimplemented!("WP217")
+    let cible = nos_devices::inventaire::Inventaire::cible_ssh(parametres.equipement)
+        .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+    retour_a_la_copie_avec_cible(connecteur, parametres, &cible).await
+}
+
+async fn appel_avec_delai<T>(
+    delai: std::time::Duration,
+    operation: &str,
+    futur: impl std::future::Future<Output = Result<T, ErreurConnexion>>,
+) -> Result<T, ErreurConnexion> {
+    match tokio::time::timeout(delai, futur).await {
+        Ok(resultat) => resultat,
+        Err(_) => Err(ErreurConnexion::DelaiDepasse {
+            operation: operation.to_owned(),
+            duree: delai,
+        }),
+    }
+}
+
+async fn ouvrir_et_verrouiller_reprise<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+    cible: &nos_connect::netconf_transport::CibleSsh,
+) -> Result<(C::Session, Vec<nos_data::arbre::IdDatastore>), ErreurTxn> {
+    use crate::transaction::ModeProtection;
+    let mut session = match appel_avec_delai(
+        parametres.delai,
+        "connexion",
+        connecteur.ouvrir(cible, None),
+    )
+    .await
+    {
+        Ok(session) => session,
+        Err(source) => {
+            return Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.equipement.id.clone(),
+                etape: "connexion".into(),
+                effet: EffetSurEquipement::Inchange,
+                source: Box::new(extraire_cause_connexion(source)),
+            });
+        }
+    };
+    let datastores = if matches!(parametres.mode, ModeProtection::RunningSeul) {
+        vec![nos_data::arbre::IdDatastore::Running]
+    } else {
+        vec![
+            nos_data::arbre::IdDatastore::Candidate,
+            nos_data::arbre::IdDatastore::Running,
+        ]
+    };
+    let mut verrouilles = Vec::new();
+    for datastore in &datastores {
+        if let Err(source) =
+            appel_avec_delai(parametres.delai, "lock", session.verrouiller(*datastore)).await
+        {
+            for verrouille in verrouilles.iter().rev() {
+                let _ = appel_avec_delai(
+                    parametres.delai,
+                    "unlock",
+                    session.deverrouiller(*verrouille),
+                )
+                .await;
+            }
+            let _ = appel_avec_delai(parametres.delai, "close-session", session.fermer()).await;
+            return Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.equipement.id.clone(),
+                etape: "verrou".into(),
+                effet: EffetSurEquipement::Inchange,
+                source: Box::new(source),
+            });
+        }
+        verrouilles.push(*datastore);
+    }
+    Ok((session, verrouilles))
+}
+
+async fn deverrouiller_et_fermer_reprise<S: SessionEquipement>(
+    mut session: S,
+    verrouilles: &[nos_data::arbre::IdDatastore],
+    delai: std::time::Duration,
+) {
+    for datastore in verrouilles.iter().rev() {
+        let _ = appel_avec_delai(delai, "unlock", session.deverrouiller(*datastore)).await;
+    }
+    let _ = tokio::time::timeout(delai, session.fermer()).await;
+}
+
+fn plan_et_sequence_reprise(
+    parametres: &ParametresReprise<'_>,
+) -> (Plan, crate::transaction::SequenceEquipement) {
+    let plan = Plan {
+        id: IdTransaction::nouveau(),
+        equipement: parametres.equipement.id.clone(),
+        version_base: parametres.copie.version,
+        cible: parametres.reglages.cible,
+        difference: nos_data::diff::Difference::vide(Arc::clone(parametres.schema)),
+        voulue: parametres.copie.arbre.clone(),
+        edition_envoyee: nos_data::fusion::Edition::nouvelle(Arc::clone(parametres.schema)),
+        charge: Vec::new(),
+        etapes: Vec::new(),
+        empreinte: EmpreintePlan::depuis_octets([0; 32]),
+        operation_defaut: parametres.reglages.operation_par_defaut,
+        empreinte_schema: parametres.copie.empreinte_schema,
+        mode_defauts: parametres.reglages.mode_defauts,
+    };
+    let sequence = crate::transaction::SequenceEquipement {
+        equipement: parametres.equipement.id.clone(),
+        mode: parametres.mode,
+        preparation: Vec::new(),
+        decision: Vec::new(),
+        fin: Vec::new(),
+    };
+    (plan, sequence)
+}
+
+async fn retour_a_la_copie_avec_cible<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+    cible: &nos_connect::netconf_transport::CibleSsh,
+) -> Result<IssueEquipement, ErreurTxn> {
+    use crate::transaction::ModeProtection;
+    let (mut session, verrouilles) =
+        ouvrir_et_verrouiller_reprise(connecteur, parametres, cible).await?;
+    let annulee = if parametres.mode.garde_apres_session() {
+        appel_avec_delai(
+            parametres.delai,
+            "cancel-commit",
+            session.annuler_commit(Some(parametres.jeton)),
+        )
+        .await
+        .is_ok()
+    } else {
+        false
+    };
+    if !matches!(parametres.mode, ModeProtection::RunningSeul) {
+        let _ = appel_avec_delai(parametres.delai, "discard-changes", session.abandonner()).await;
+    }
+    let (plan, sequence) = plan_et_sequence_reprise(parametres);
+    let copie = parametres.copie;
+    let params = ParametresEquipement {
+        equipement: parametres.equipement,
+        cible,
+        plan: &plan,
+        sequence: &sequence,
+        copie,
+        schema: parametres.schema,
+        reglages: parametres.reglages,
+        jeton: parametres.jeton,
+        delai_preparation: parametres.delai,
+        controle_synchro: None,
+    };
+    let relue = match tokio::time::timeout(
+        parametres.delai,
+        relire_equipement(&mut session, &params),
+    )
+    .await
+    {
+        Ok(Ok(arbre)) => arbre,
+        Ok(Err(e)) => {
+            deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+            return Err(e);
+        }
+        Err(_) => {
+            deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+            return Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.equipement.id.clone(),
+                etape: "relecture".into(),
+                effet: EffetSurEquipement::Incertain,
+                source: Box::new(ErreurConnexion::DelaiDepasse {
+                    operation: "get-config".into(),
+                    duree: parametres.delai,
+                }),
+            });
+        }
+    };
+    let diff = match nos_devices::ecarts::comparer(
+        &parametres.copie.arbre,
+        &relue,
+        parametres.reglages.mode_defauts,
+    ) {
+        Ok(diff) => diff,
+        Err(e) => {
+            deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+            return Err(ErreurTxn::Donnees(e));
+        }
+    };
+    let issue = if diff.est_vide() {
+        if annulee {
+            IssueEquipement::Annulee
+        } else {
+            IssueEquipement::DejaALaCopie
+        }
+    } else {
+        let est_cible = parametres.cible_hachage.is_some_and(|h| {
+            empreinte_configuration_locale(&relue, parametres.reglages.mode_defauts) == h
+        });
+        if !est_cible && !parametres.ecraser {
+            deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+            return Err(ErreurTxn::ChangementManuelDetecte {
+                equipement: parametres.equipement.id.clone(),
+                difference: diff,
+            });
+        }
+        match tokio::time::timeout(parametres.delai, restaurer_copie(&mut session, &params)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+                return Err(e);
+            }
+            Err(_) => {
+                deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+                return Err(ErreurTxn::EchecEquipement {
+                    equipement: parametres.equipement.id.clone(),
+                    etape: "restauration".into(),
+                    effet: EffetSurEquipement::Incertain,
+                    source: Box::new(ErreurConnexion::DelaiDepasse {
+                        operation: "restauration".into(),
+                        duree: parametres.delai,
+                    }),
+                });
+            }
+        }
+        IssueEquipement::Restauree
+    };
+    deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+    Ok(issue)
 }
 
 /// **Confirmation** par un nouveau processus : connexion, `lock candidate` puis `lock running`, `commit`
@@ -1725,10 +2507,90 @@ pub async fn retour_a_la_copie<C: Connecteur>(
 /// # Ok(()) }
 /// ```
 pub async fn confirmer_par_jeton<C: Connecteur>(
-    _connecteur: &C,
-    _parametres: &ParametresReprise<'_>,
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
 ) -> Result<ArbreDonnees, ErreurTxn> {
-    unimplemented!("WP217")
+    let cible = nos_devices::inventaire::Inventaire::cible_ssh(parametres.equipement)
+        .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+    confirmer_par_jeton_avec_cible(connecteur, parametres, &cible).await
+}
+
+async fn confirmer_par_jeton_avec_cible<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+    cible: &nos_connect::netconf_transport::CibleSsh,
+) -> Result<ArbreDonnees, ErreurTxn> {
+    let (mut session, verrouilles) =
+        ouvrir_et_verrouiller_reprise(connecteur, parametres, cible).await?;
+    let (plan, sequence) = plan_et_sequence_reprise(parametres);
+    let params = ParametresEquipement {
+        equipement: parametres.equipement,
+        cible,
+        plan: &plan,
+        sequence: &sequence,
+        copie: parametres.copie,
+        schema: parametres.schema,
+        reglages: parametres.reglages,
+        jeton: parametres.jeton,
+        delai_preparation: parametres.delai,
+        controle_synchro: None,
+    };
+    let confirmation = appel_avec_delai(
+        parametres.delai,
+        "commit",
+        session.confirmer_commit(Some(parametres.jeton)),
+    )
+    .await;
+    let rien_en_attente = confirmation
+        .as_ref()
+        .is_err_and(rpc_aucune_operation_en_attente_application);
+    let arbre = if confirmation.is_ok() || rien_en_attente {
+        match tokio::time::timeout(parametres.delai, relire_equipement(&mut session, &params)).await
+        {
+            Ok(Ok(arbre)) => {
+                if rien_en_attente
+                    && !parametres.cible_hachage.is_some_and(|empreinte| {
+                        empreinte_configuration_locale(&arbre, parametres.reglages.mode_defauts)
+                            == empreinte
+                    })
+                {
+                    Err(ErreurTxn::ApplicationNonVerifiee {
+                        equipement: parametres.equipement.id.clone(),
+                        source: Box::new(ErreurEquipement::InventaireInvalide {
+                            raison:
+                                "confirmation déjà effectuée mais la cible relue ne correspond pas"
+                                    .into(),
+                        }),
+                    })
+                } else {
+                    Ok(arbre)
+                }
+            }
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.equipement.id.clone(),
+                etape: "relecture".into(),
+                effet: EffetSurEquipement::Modifie,
+                source: Box::new(ErreurConnexion::DelaiDepasse {
+                    operation: "get-config".into(),
+                    duree: parametres.delai,
+                }),
+            }),
+        }
+    } else {
+        let source = match confirmation {
+            Err(erreur) => erreur,
+            Ok(()) => ErreurConnexion::SessionFermee,
+        };
+        Err(ErreurTxn::EchecEquipement {
+            equipement: parametres.equipement.id.clone(),
+            etape: "commit".into(),
+            effet: EffetSurEquipement::Incertain,
+            source: Box::new(source),
+        })
+    };
+    deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+    arbre
 }
 
 /// **Prolongation** par un nouveau processus : connexion, `lock`, nouveau commit confirmé avec
@@ -1744,11 +2606,73 @@ pub async fn confirmer_par_jeton<C: Connecteur>(
 /// # Ok(()) }
 /// ```
 pub async fn prolonger_par_jeton<C: Connecteur>(
-    _connecteur: &C,
-    _parametres: &ParametresReprise<'_>,
-    _delai: std::time::Duration,
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+    delai: std::time::Duration,
 ) -> Result<(), ErreurTxn> {
-    unimplemented!("WP217")
+    let cible = nos_devices::inventaire::Inventaire::cible_ssh(parametres.equipement)
+        .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+    prolonger_par_jeton_avec_cible(connecteur, parametres, delai, &cible).await
+}
+
+async fn prolonger_par_jeton_avec_cible<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+    delai: std::time::Duration,
+    cible: &nos_connect::netconf_transport::CibleSsh,
+) -> Result<(), ErreurTxn> {
+    let (mut session, verrouilles) =
+        ouvrir_et_verrouiller_reprise(connecteur, parametres, cible).await?;
+    let resultat = appel_avec_delai(
+        parametres.delai,
+        "commit",
+        session.commit_confirme_prolonge(delai, parametres.jeton, None),
+    )
+    .await
+    .map_err(|e| ErreurTxn::EchecEquipement {
+        equipement: parametres.equipement.id.clone(),
+        etape: "commit".into(),
+        effet: EffetSurEquipement::Incertain,
+        source: Box::new(e),
+    });
+    deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+    resultat
+}
+
+fn rpc_aucune_operation_en_attente_application(erreur: &ErreurConnexion) -> bool {
+    let ErreurConnexion::Rpc { erreurs, .. } = erreur.cause() else {
+        return false;
+    };
+    erreurs.iter().any(|rpc| {
+        rpc.message.as_deref().is_some_and(|message| {
+            let message = message.to_ascii_lowercase();
+            message.contains("aucune opération en attente")
+                || message.contains("aucun commit confirmé n'est en attente")
+                || message.contains("persist-id fourni sans confirmation en attente")
+                || message.contains("no confirmed commit pending")
+                || message.contains("no confirmed commit in progress")
+        })
+    })
+}
+
+pub(crate) fn empreinte_configuration_locale(
+    arbre: &ArbreDonnees,
+    mode: nos_data::defauts::ModeDefauts,
+) -> EmpreintePlan {
+    use sha2::Digest;
+    let normalise = if mode == nos_data::defauts::ModeDefauts::Explicite {
+        nos_data::defauts::forme_explicite(arbre)
+    } else {
+        nos_data::defauts::forme_reduite(arbre)
+    };
+    let xml = nos_data::codec_xml::encoder_xml(
+        &normalise,
+        &nos_data::codec_xml::OptionsEncodage::default(),
+    );
+    let mut h = sha2::Sha256::new();
+    h.update(b"nos-txn-cible-v1");
+    h.update(xml.as_bytes());
+    EmpreintePlan::depuis_octets(h.finalize().into())
 }
 
 #[cfg(test)]
@@ -1760,8 +2684,176 @@ mod tests {
     use nos_devices::inventaire::SourceIdentifiants;
     use nos_yang::contexte::{ConstructeurContexte, FormatSource};
 
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn empreinte_cible_est_commune_et_stable() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let empreinte =
+            empreinte_configuration_locale(&arbre, nos_data::defauts::ModeDefauts::Explicite);
+        let id = IdTransaction::depuis_valeur(218);
+        let equipement = IdEquipement::nouveau("r1").unwrap();
+        let plan = EmpreintePlan::depuis_octets([4; 32]);
+        let marqueur = crate::transaction::message_debut_cible(id, &equipement, &plan, &empreinte);
+        assert_eq!(
+            crate::transaction::cible_du_message(&marqueur),
+            Some(empreinte)
+        );
+    }
+
     use nos_connect::netconf_client::ConnecteurNetconf;
     use nos_connect::profil::ProfilEquipement;
+
+    #[derive(Clone, Default)]
+    struct SessionStub {
+        capacites: nos_connect::netconf_client::Capacites,
+        config: Vec<u8>,
+        config_apres_edition: Option<Vec<u8>>,
+        fail_on: Option<&'static str>,
+        operations: Vec<&'static str>,
+    }
+
+    impl SessionStub {
+        fn enregistrer(&mut self, operation: &'static str) -> Result<(), ErreurConnexion> {
+            self.operations.push(operation);
+            if self.fail_on == Some(operation) {
+                Err(ErreurConnexion::SessionFermee)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct ConnecteurStub {
+        session: SessionStub,
+    }
+
+    impl ConnecteurStub {
+        fn avec_session(session: SessionStub) -> Self {
+            Self { session }
+        }
+    }
+
+    impl Connecteur for ConnecteurStub {
+        type Session = SessionStub;
+
+        async fn ouvrir(
+            &self,
+            _cible: &nos_connect::netconf_transport::CibleSsh,
+            _observateur: Option<Arc<dyn ObservateurEchanges>>,
+        ) -> Result<Self::Session, ErreurConnexion> {
+            Ok(self.session.clone())
+        }
+    }
+
+    impl SessionEquipement for SessionStub {
+        fn capacites(&self) -> &nos_connect::netconf_client::Capacites {
+            &self.capacites
+        }
+
+        fn est_utilisable(&self) -> bool {
+            true
+        }
+
+        fn reglages(&self) -> Option<&ReglagesEffectifs> {
+            None
+        }
+
+        async fn lire_config(
+            &mut self,
+            _source: IdDatastore,
+            _filtre: Option<&nos_connect::netconf_client::Filtre>,
+        ) -> Result<Vec<u8>, ErreurConnexion> {
+            self.enregistrer("lire_config")?;
+            Ok(self.config.clone())
+        }
+
+        async fn lire_etat(
+            &mut self,
+            _filtre: Option<&nos_connect::netconf_client::Filtre>,
+        ) -> Result<Vec<u8>, ErreurConnexion> {
+            self.enregistrer("lire_etat")?;
+            Ok(Vec::new())
+        }
+
+        async fn obtenir_schema(
+            &mut self,
+            _identifiant: &str,
+            _version: Option<&str>,
+            _format: &str,
+        ) -> Result<String, ErreurConnexion> {
+            self.enregistrer("obtenir_schema")?;
+            Ok(String::new())
+        }
+
+        async fn editer(
+            &mut self,
+            _cible: IdDatastore,
+            _config: &[u8],
+            _options: &OptionsEdition,
+        ) -> Result<(), ErreurConnexion> {
+            self.enregistrer("editer")?;
+            if let Some(config) = self.config_apres_edition.take() {
+                self.config = config;
+            }
+            Ok(())
+        }
+
+        async fn verrouiller(&mut self, _cible: IdDatastore) -> Result<(), ErreurConnexion> {
+            self.enregistrer("verrouiller")
+        }
+
+        async fn deverrouiller(&mut self, _cible: IdDatastore) -> Result<(), ErreurConnexion> {
+            self.enregistrer("deverrouiller")
+        }
+
+        async fn valider(&mut self, _source: IdDatastore) -> Result<(), ErreurConnexion> {
+            self.enregistrer("valider")
+        }
+
+        async fn valider_candidat(&mut self) -> Result<(), ErreurConnexion> {
+            self.enregistrer("valider_candidat")
+        }
+
+        async fn commit_confirme(
+            &mut self,
+            _delai: Duration,
+            _persist: Option<&str>,
+        ) -> Result<(), ErreurConnexion> {
+            self.enregistrer("commit_confirme")
+        }
+
+        async fn confirmer_commit(
+            &mut self,
+            _persist_id: Option<&str>,
+        ) -> Result<(), ErreurConnexion> {
+            self.enregistrer("confirmer_commit")
+        }
+
+        async fn annuler_commit(
+            &mut self,
+            _persist_id: Option<&str>,
+        ) -> Result<(), ErreurConnexion> {
+            self.enregistrer("annuler_commit")
+        }
+
+        async fn commit_confirme_prolonge(
+            &mut self,
+            _delai: Duration,
+            _persist_id: &str,
+            _nouveau_jeton: Option<&str>,
+        ) -> Result<(), ErreurConnexion> {
+            self.enregistrer("commit_confirme_prolonge")
+        }
+
+        async fn abandonner(&mut self) -> Result<(), ErreurConnexion> {
+            self.enregistrer("abandonner")
+        }
+
+        async fn fermer(self) -> Result<(), ErreurConnexion> {
+            Ok(())
+        }
+    }
 
     fn connecteur_test() -> ConnecteurNetconf {
         let yaml = "nom: test\nmarque: test\nmodele: test\nfamille: test\nniveau_support: simulateur\n\
@@ -1818,6 +2910,597 @@ mod tests {
             "SHA256:abc",
         )
         .unwrap()
+    }
+
+    fn parametres_equipement_test<'a>(
+        equipement: &'a Equipement,
+        plan: &'a Plan,
+        sequence: &'a crate::transaction::SequenceEquipement,
+        copie: &'a nos_store::moteur::ConfigStockee,
+        schema: &'a Arc<ContexteYang>,
+        reglages: &'a ReglagesEffectifs,
+        cible: &'a nos_connect::netconf_transport::CibleSsh,
+    ) -> ParametresEquipement<'a> {
+        ParametresEquipement {
+            equipement,
+            cible,
+            plan,
+            sequence,
+            copie,
+            schema,
+            reglages,
+            jeton: "nos-test",
+            delai_preparation: Duration::from_secs(1),
+            controle_synchro: None,
+        }
+    }
+
+    fn stub_cible() -> nos_connect::netconf_transport::CibleSsh {
+        use nos_connect::netconf_transport::{
+            Authentification, CibleSsh, Secret, VerificationHote,
+        };
+        CibleSsh::nouvelle(
+            "127.0.0.1",
+            "test",
+            Authentification::MotDePasse(Secret::nouveau("test-only".into())),
+            VerificationHote::Empreinte("SHA256:test".into()),
+        )
+    }
+
+    fn copie_vide(schema: &Arc<ContexteYang>) -> nos_store::moteur::ConfigStockee {
+        nos_store::moteur::ConfigStockee {
+            arbre: ArbreDonnees::nouveau(schema.clone()),
+            version: NumeroCommit(1),
+            empreinte_schema: schema.empreinte(),
+        }
+    }
+
+    // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-VERROU-05
+    #[tokio::test]
+    async fn reprise_verrouille_les_datastores_selon_le_mode() {
+        use crate::transaction::ModeProtection;
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let equipement = gabarit_equipement();
+        let cible = stub_cible();
+        let copie = copie_vide(&schema);
+        let reglages = reglages_test();
+        let connecteur = ConnecteurStub::avec_session(SessionStub::default());
+        let params = ParametresReprise {
+            equipement: &equipement,
+            cible: &cible,
+            copie: &copie,
+            schema: &schema,
+            reglages: &reglages,
+            jeton: "nos-test",
+            mode: ModeProtection::CandidateConfirme { avec_persist: true },
+            cible_hachage: None,
+            ecraser: false,
+            delai: Duration::from_secs(1),
+        };
+        let (session, verrouilles) = ouvrir_et_verrouiller_reprise(&connecteur, &params, &cible)
+            .await
+            .unwrap();
+        assert_eq!(verrouilles, vec![Candidate, Running]);
+        deverrouiller_et_fermer_reprise(session, &verrouilles, Duration::from_secs(1)).await;
+
+        let running_seul = ParametresReprise {
+            mode: ModeProtection::RunningSeul,
+            ..params
+        };
+        let (session, verrouilles) =
+            ouvrir_et_verrouiller_reprise(&connecteur, &running_seul, &cible)
+                .await
+                .unwrap();
+        assert_eq!(verrouilles, vec![Running]);
+        deverrouiller_et_fermer_reprise(session, &verrouilles, Duration::from_secs(1)).await;
+    }
+
+    // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-ATOMIQUE-05
+    #[tokio::test]
+    async fn application_multi_preparation_confirmation_et_annulation_confirmee() {
+        use crate::transaction::{EtapeTransaction as ET, ModeProtection, SequenceEquipement};
+
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let mut plan = gabarit_plan(schema.clone());
+        plan.cible = Candidate;
+        plan.voulue = ArbreDonnees::nouveau(schema.clone());
+        let equipement = gabarit_equipement();
+        let copie = copie_vide(&schema);
+        let sequence = SequenceEquipement {
+            equipement: plan.equipement.clone(),
+            mode: ModeProtection::CandidateConfirme { avec_persist: true },
+            preparation: vec![
+                ET::Verrouiller(Candidate),
+                ET::ControlerSynchro,
+                ET::Editer(Candidate),
+                ET::Valider(Candidate),
+                ET::CommitConfirme {
+                    delai: Duration::ZERO,
+                    avec_persist: true,
+                },
+                ET::Relire,
+            ],
+            decision: vec![ET::Confirmer { avec_persist: true }],
+            fin: vec![ET::Deverrouiller(Candidate)],
+        };
+        let cible = stub_cible();
+        let mut reglages = reglages_test();
+        reglages.filtres_lecture = vec!["<conf xmlns=\"urn:test\"/>".into()];
+        let params = parametres_equipement_test(
+            &equipement,
+            &plan,
+            &sequence,
+            &copie,
+            &schema,
+            &reglages,
+            &cible,
+        );
+        let connecteur = ConnecteurStub::avec_session(SessionStub {
+            capacites: nos_connect::netconf_client::Capacites {
+                candidate: true,
+                validate: true,
+                confirmed_commit: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let mut pret = preparer_equipement(&connecteur, &params)
+            .await
+            .unwrap_or_else(|e| panic!("la préparation candidate doit réussir: {}", e.erreur));
+        assert_eq!(pret.etat, EtatEquipement::CommitProvisoire);
+        confirmer_equipement(&mut pret, &params).await.unwrap();
+        assert_eq!(pret.etat, EtatEquipement::Confirme);
+        annuler_equipement(&mut pret, &params).await.unwrap();
+        assert_eq!(pret.etat, EtatEquipement::Intact);
+        let mut pret_provisoire = EquipementPret {
+            equipement: plan.equipement.clone(),
+            session: SessionStub {
+                capacites: nos_connect::netconf_client::Capacites {
+                    candidate: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            etat: EtatEquipement::CommitProvisoire,
+            relue: None,
+            envoye: Vec::new(),
+            chronologie: Vec::new(),
+        };
+        annuler_equipement(&mut pret_provisoire, &params)
+            .await
+            .unwrap();
+        assert!(
+            pret_provisoire
+                .session
+                .operations
+                .contains(&"annuler_commit")
+        );
+        assert!(pret.session.operations.contains(&"confirmer_commit"));
+        let mut pret_candidate = EquipementPret {
+            equipement: plan.equipement.clone(),
+            session: SessionStub::default(),
+            etat: EtatEquipement::CandidateEditee,
+            relue: None,
+            envoye: Vec::new(),
+            chronologie: Vec::new(),
+        };
+        annuler_equipement(&mut pret_candidate, &params)
+            .await
+            .unwrap();
+        assert!(pret_candidate.session.operations.contains(&"abandonner"));
+    }
+
+    // exigence: NSO-TXN-CONFIRME-04, RFC6241-7.5-MUST-1
+    #[tokio::test]
+    async fn application_restaurer_copie_envoie_diff_inverse_et_verifie_commit_candidate() {
+        use crate::transaction::{EtapeTransaction as ET, ModeProtection, SequenceEquipement};
+
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test-restore { yang-version 1.1; namespace \"urn:test\"; prefix t; container conf { leaf nom { type string; } } }",
+                    FormatSource::Yang,
+                )
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let equipement = gabarit_equipement();
+        let mut plan = gabarit_plan(schema.clone());
+        plan.cible = Candidate;
+        let sequence = SequenceEquipement {
+            equipement: plan.equipement.clone(),
+            mode: ModeProtection::CandidateSimple,
+            preparation: Vec::new(),
+            decision: vec![ET::CommitSimple, ET::Relire],
+            fin: vec![ET::Deverrouiller(Candidate)],
+        };
+        let copie = copie_vide(&schema);
+        let cible = stub_cible();
+        let mut reglages = reglages_test();
+        reglages.filtres_lecture = vec!["<conf xmlns=\"urn:test\"/>".into()];
+        let params = parametres_equipement_test(
+            &equipement,
+            &plan,
+            &sequence,
+            &copie,
+            &schema,
+            &reglages,
+            &cible,
+        );
+        let mut session = SessionStub {
+            config: b"<conf xmlns=\"urn:test\"><nom>routeur</nom></conf>".to_vec(),
+            config_apres_edition: Some(Vec::new()),
+            ..Default::default()
+        };
+
+        restaurer_copie(&mut session, &params).await.unwrap();
+        assert!(session.operations.contains(&"editer"));
+        assert!(session.operations.contains(&"valider_candidat"));
+        assert!(session.config.is_empty());
+
+        let mut pret = EquipementPret {
+            equipement: plan.equipement.clone(),
+            session: SessionStub::default(),
+            etat: EtatEquipement::CandidateEditee,
+            relue: None,
+            envoye: Vec::new(),
+            chronologie: Vec::new(),
+        };
+        confirmer_equipement(&mut pret, &params).await.unwrap();
+        assert_eq!(pret.etat, EtatEquipement::Applique);
+        assert!(pret.relue.is_some());
+        annuler_equipement(&mut pret, &params).await.unwrap();
+        assert_eq!(pret.etat, EtatEquipement::Intact);
+        assert!(pret.session.operations.contains(&"valider_candidat"));
+        assert!(pret.session.operations.contains(&"deverrouiller"));
+
+        let mut edition_refusee = SessionStub {
+            config: b"<conf xmlns=\"urn:test\"><nom>routeur</nom></conf>".to_vec(),
+            fail_on: Some("editer"),
+            ..Default::default()
+        };
+        assert!(matches!(
+            restaurer_copie(&mut edition_refusee, &params).await,
+            Err(ErreurTxn::EchecEquipement { etape, .. }) if etape == "abandon"
+        ));
+
+        let mut commit_refuse = SessionStub {
+            config: b"<conf xmlns=\"urn:test\"><nom>routeur</nom></conf>".to_vec(),
+            fail_on: Some("valider_candidat"),
+            ..Default::default()
+        };
+        assert!(matches!(
+            restaurer_copie(&mut commit_refuse, &params).await,
+            Err(ErreurTxn::EchecEquipement { etape, .. }) if etape == "commit"
+        ));
+
+        let mut restauration_inverifiable = SessionStub {
+            config: b"<conf xmlns=\"urn:test\"><nom>routeur</nom></conf>".to_vec(),
+            config_apres_edition: Some(
+                b"<conf xmlns=\"urn:test\"><nom>routeur</nom></conf>".to_vec(),
+            ),
+            ..Default::default()
+        };
+        assert!(matches!(
+            restaurer_copie(&mut restauration_inverifiable, &params).await,
+            Err(ErreurTxn::VerificationEchouee { .. })
+        ));
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-06, RFC6241-7.5-MUST-1
+    #[tokio::test]
+    async fn application_erreurs_des_operations_equipement_sont_typees() {
+        use crate::transaction::{EtapeTransaction as ET, ModeProtection, SequenceEquipement};
+
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let equipement = gabarit_equipement();
+        let plan = gabarit_plan(schema.clone());
+        let copie = copie_vide(&schema);
+        let cible = stub_cible();
+        let mut reglages = reglages_test();
+        reglages.filtres_lecture = vec!["<conf xmlns=\"urn:test\"/>".into()];
+        let sequence = SequenceEquipement {
+            equipement: plan.equipement.clone(),
+            mode: ModeProtection::CandidateConfirme { avec_persist: true },
+            preparation: Vec::new(),
+            decision: vec![ET::CommitSimple],
+            fin: vec![ET::Deverrouiller(Candidate)],
+        };
+        let params = parametres_equipement_test(
+            &equipement,
+            &plan,
+            &sequence,
+            &copie,
+            &schema,
+            &reglages,
+            &cible,
+        );
+        let sequence_sans_persist = SequenceEquipement {
+            equipement: plan.equipement.clone(),
+            mode: ModeProtection::CandidateConfirme {
+                avec_persist: false,
+            },
+            preparation: Vec::new(),
+            decision: vec![
+                ET::Confirmer {
+                    avec_persist: false,
+                },
+                ET::Relire,
+            ],
+            fin: Vec::new(),
+        };
+        let params_sans_persist = parametres_equipement_test(
+            &equipement,
+            &plan,
+            &sequence_sans_persist,
+            &copie,
+            &schema,
+            &reglages,
+            &cible,
+        );
+        let mut pret_confirme = EquipementPret {
+            equipement: plan.equipement.clone(),
+            session: SessionStub::default(),
+            etat: EtatEquipement::CommitProvisoire,
+            relue: None,
+            envoye: Vec::new(),
+            chronologie: Vec::new(),
+        };
+        confirmer_equipement(&mut pret_confirme, &params_sans_persist)
+            .await
+            .unwrap();
+        assert_eq!(pret_confirme.etat, EtatEquipement::Confirme);
+        assert!(pret_confirme.relue.is_some());
+
+        let mut pret = EquipementPret {
+            equipement: plan.equipement.clone(),
+            session: SessionStub {
+                fail_on: Some("valider_candidat"),
+                ..Default::default()
+            },
+            etat: EtatEquipement::CandidateEditee,
+            relue: None,
+            envoye: Vec::new(),
+            chronologie: Vec::new(),
+        };
+        assert!(matches!(
+            confirmer_equipement(&mut pret, &params).await,
+            Err(ErreurTxn::EchecEquipement { etape, .. }) if etape == "commit"
+        ));
+        assert_eq!(pret.etat, EtatEquipement::CandidateEditee);
+
+        let mut pret = EquipementPret {
+            equipement: plan.equipement.clone(),
+            session: SessionStub {
+                fail_on: Some("abandonner"),
+                ..Default::default()
+            },
+            etat: EtatEquipement::CandidateEditee,
+            relue: None,
+            envoye: Vec::new(),
+            chronologie: Vec::new(),
+        };
+        assert!(matches!(
+            annuler_equipement(&mut pret, &params).await,
+            Err(ErreurTxn::EchecEquipement { etape, .. }) if etape == "abandon"
+        ));
+
+        let mut pret = EquipementPret {
+            equipement: plan.equipement.clone(),
+            session: SessionStub {
+                fail_on: Some("annuler_commit"),
+                ..Default::default()
+            },
+            etat: EtatEquipement::CommitProvisoire,
+            relue: None,
+            envoye: Vec::new(),
+            chronologie: Vec::new(),
+        };
+        assert!(matches!(
+            annuler_equipement(&mut pret, &params).await,
+            Err(ErreurTxn::EchecEquipement { etape, .. }) if etape == "abandon"
+        ));
+
+        let mut session = SessionStub {
+            fail_on: Some("lire_config"),
+            ..Default::default()
+        };
+        assert!(matches!(
+            restaurer_copie(&mut session, &params).await,
+            Err(ErreurTxn::ApplicationNonVerifiee { .. })
+        ));
+        assert!(session.est_utilisable());
+        assert!(session.reglages().is_none());
+        assert!(session.lire_etat(None).await.unwrap().is_empty());
+        assert!(
+            session
+                .obtenir_schema("m", None, "yang")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-CONFIRME-04
+    #[tokio::test]
+    async fn application_operations_hors_transaction_avec_jeton() {
+        use crate::transaction::ModeProtection;
+
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let equipement = gabarit_equipement();
+        let copie = copie_vide(&schema);
+        let mut reglages = reglages_test();
+        reglages.filtres_lecture = vec!["<conf xmlns=\"urn:test\"/>".into()];
+        let cible = stub_cible();
+        let params = ParametresReprise {
+            equipement: &equipement,
+            cible: &cible,
+            copie: &copie,
+            schema: &schema,
+            reglages: &reglages,
+            jeton: "nos-test",
+            mode: ModeProtection::RunningSeul,
+            cible_hachage: None,
+            ecraser: false,
+            delai: Duration::from_secs(1),
+        };
+        let connecteur = ConnecteurStub::avec_session(SessionStub::default());
+
+        assert_eq!(
+            retour_a_la_copie_avec_cible(&connecteur, &params, &cible)
+                .await
+                .unwrap(),
+            IssueEquipement::DejaALaCopie
+        );
+        let relue = confirmer_par_jeton_avec_cible(&connecteur, &params, &cible)
+            .await
+            .unwrap();
+        assert_eq!(relue.taille(), 0);
+        prolonger_par_jeton_avec_cible(&connecteur, &params, Duration::from_secs(30), &cible)
+            .await
+            .unwrap();
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01, RFC6241-7.6-MUST-1
+    #[tokio::test]
+    async fn application_plan_malforme_rend_une_erreur_de_relecture_nverifiee() {
+        const NOM: &str =
+            "application::tests::application_plan_malforme_rend_une_erreur_de_relecture_nverifiee";
+        const UTILISATEUR: &str = "NOS_WP216_APP_TEST_USER";
+        const MOT_DE_PASSE: &str = "NOS_WP216_APP_TEST_PASSWORD";
+        if std::env::var("NOS_WP216_APP_TEST_CHILD").as_deref() != Ok(NOM) {
+            let sortie = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NOM, "--exact", "--nocapture", "--test-threads=1"])
+                .env("NOS_WP216_APP_TEST_CHILD", NOM)
+                .env(UTILISATEUR, "test-user")
+                .env(MOT_DE_PASSE, "test-password")
+                .output()
+                .unwrap();
+            let texte = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&sortie.stdout),
+                String::from_utf8_lossy(&sortie.stderr)
+            );
+            assert!(
+                sortie.status.success(),
+                "le scénario enfant échoue : {texte}"
+            );
+            return;
+        }
+
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let autre_schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module autre { yang-version 1.1; namespace \"urn:autre\"; prefix a; leaf x { type string; } }",
+                    FormatSource::Yang,
+                )
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let mut equipement = gabarit_equipement();
+        equipement.identifiants = SourceIdentifiants::Environnement {
+            utilisateur: UTILISATEUR.into(),
+            mot_de_passe: MOT_DE_PASSE.into(),
+        };
+        let magasin = Magasin::en_memoire().unwrap();
+        initialiser_magasin_equipement(&magasin, &equipement.id, schema.clone());
+        let mut reglages = reglages_test();
+        reglages.filtres_lecture = vec!["<conf xmlns=\"urn:test\"/>".into()];
+        let options =
+            OptionsApplication::nouvelles("alice", "test", Horodatage(2), schema.clone(), reglages);
+        let connecteur = ConnecteurStub::avec_session(SessionStub::default());
+
+        let mut sans_point_effet = gabarit_plan(schema.clone());
+        sans_point_effet.id = IdTransaction::depuis_valeur(10);
+        sans_point_effet.etapes = vec![EtapePlan::ControlerSynchro];
+        let erreur = appliquer_plan(
+            &sans_point_effet,
+            &connecteur,
+            &equipement,
+            &magasin,
+            &options,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&erreur, ErreurTxn::ApplicationNonVerifiee { .. }),
+            "erreur inattendue pour le plan sans relecture: {erreur}"
+        );
+
+        let mut schema_incoherent = gabarit_plan(schema.clone());
+        schema_incoherent.id = IdTransaction::depuis_valeur(11);
+        schema_incoherent.voulue = ArbreDonnees::nouveau(autre_schema.clone());
+        let magasin_incoherent = Magasin::en_memoire().unwrap();
+        initialiser_magasin_equipement(&magasin_incoherent, &equipement.id, schema.clone());
+        let erreur = appliquer_plan(
+            &schema_incoherent,
+            &connecteur,
+            &equipement,
+            &magasin_incoherent,
+            &options,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&erreur, ErreurTxn::ApplicationNonVerifiee { .. }),
+            "erreur inattendue pour le schéma incohérent: {erreur}"
+        );
+
+        let magasin_schema_ancien = Magasin::en_memoire().unwrap();
+        initialiser_magasin_equipement(&magasin_schema_ancien, &equipement.id, schema.clone());
+        let plan_schema_incompatible = gabarit_plan(autre_schema.clone());
+        let options_schema_incompatible = OptionsApplication::nouvelles(
+            "alice",
+            "schema incompatible",
+            Horodatage(2),
+            autre_schema,
+            reglages_test(),
+        );
+        assert!(matches!(
+            appliquer_plan(
+                &plan_schema_incompatible,
+                &connecteur,
+                &equipement,
+                &magasin_schema_ancien,
+                &options_schema_incompatible,
+            )
+            .await,
+            Err(ErreurTxn::Stockage(_))
+        ));
+
+        let copie = copie_vide(&schema);
+        let cible = stub_cible();
+        let params_reprise = ParametresReprise {
+            equipement: &equipement,
+            cible: &cible,
+            copie: &copie,
+            schema: &schema,
+            reglages: &options.reglages,
+            jeton: "nos-test",
+            mode: crate::transaction::ModeProtection::RunningSeul,
+            cible_hachage: None,
+            ecraser: false,
+            delai: Duration::from_secs(1),
+        };
+        assert_eq!(
+            retour_a_la_copie(&connecteur, &params_reprise)
+                .await
+                .unwrap(),
+            IssueEquipement::DejaALaCopie
+        );
+        assert_eq!(
+            confirmer_par_jeton(&connecteur, &params_reprise)
+                .await
+                .unwrap()
+                .taille(),
+            0
+        );
+        prolonger_par_jeton(&connecteur, &params_reprise, Duration::from_secs(30))
+            .await
+            .unwrap();
     }
 
     // exigence: RFC6241-7.5-MUST-1, RFC6241-7.6-MUST-1
@@ -2266,5 +3949,50 @@ mod tests {
             OptionsApplication::nouvelles("alice", "msg", Horodatage(2), schema, reglages_test());
         let res = appliquer_plan(&plan, &connecteur_test(), &eq, &magasin, &options).await;
         assert!(matches!(res, Err(ErreurTxn::Equipement(_))));
+    }
+
+    // exigence: RFC6241-7.6-MUST-1
+    #[test]
+    fn cause_connexion_enveloppee_est_extraite_et_span_inconnu_est_nomme_autre() {
+        let cause = ErreurConnexion::DelaiDepasse {
+            operation: "get-config".into(),
+            duree: std::time::Duration::from_secs(2),
+        };
+        let enveloppee = ErreurConnexion::Operation {
+            equipement: "r1".into(),
+            operation: "get-config".into(),
+            source: Box::new(cause.clone()),
+        };
+        assert_eq!(extraire_cause_connexion(enveloppee), cause);
+
+        let span = creer_span_etape(&tracing::Span::none(), "etape-inconnue");
+        assert!(
+            span.is_disabled(),
+            "sans abonné, un span créé reste désactivé"
+        );
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-05
+    #[tokio::test]
+    async fn controle_synchro_ouvre_apres_tous_les_arrivees_et_se_reveille_en_echec() {
+        let barriere = Arc::new(ControleSynchroTransaction::nouvelle(2));
+        let premiere = {
+            let barriere = Arc::clone(&barriere);
+            tokio::spawn(async move { barriere.attendre().await })
+        };
+        tokio::task::yield_now().await;
+        assert!(
+            !premiere.is_finished(),
+            "la première arrivée attend la seconde"
+        );
+        assert!(barriere.attendre().await);
+        assert!(premiere.await.unwrap());
+
+        let echouee = ControleSynchroTransaction::nouvelle(2);
+        echouee.echouer();
+        assert!(
+            !echouee.attendre().await,
+            "un échec libère la barrière sans l'ouvrir"
+        );
     }
 }
