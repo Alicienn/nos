@@ -981,7 +981,7 @@ impl Serveur {
         })
     }
 
-    fn verifier_synchro_service_interne(
+    async fn verifier_synchro_service_interne(
         &self,
         point: &str,
         cle: &str,
@@ -1049,9 +1049,85 @@ impl Serveur {
             let id = IdEquipement::nouveau(&equipement).map_err(|e| ErreurNord::Usage {
                 message: e.to_string(),
             })?;
-            if let Some(config) = self.lire_config_interne(&id, None)? {
-                reelles.insert(equipement, config);
+            let (fiche, profil) = self
+                .equipement_et_profil(&id)
+                .map_err(ErreurNord::Equipement)?;
+            let schema_equipement = self
+                .obtenir_ou_reconstruire_schema(&fiche, profil)
+                .map_err(ErreurNord::Equipement)?;
+            let cible =
+                Inventaire::cible_ssh(&fiche).map_err(|e| ErreurNord::Equipement(Box::new(e)))?;
+            let connecteur = ConnecteurNetconf::pour_profil(profil.clone());
+            let duree_connexion = profil.delais.connexion;
+            let mut session =
+                tokio::time::timeout(duree_connexion, connecteur.ouvrir(&cible, None))
+                    .await
+                    .map_err(|_| {
+                        ErreurNord::Equipement(Box::new(ErreurEquipement::depuis_connexion(
+                            id.clone(),
+                            nos_connect::erreurs::ErreurConnexion::DelaiDepasse {
+                                operation: "connexion".to_owned(),
+                                duree: duree_connexion,
+                            },
+                        )))
+                    })?
+                    .map_err(|e| {
+                        ErreurNord::Equipement(Box::new(ErreurEquipement::depuis_connexion(
+                            id.clone(),
+                            e,
+                        )))
+                    })?;
+            let reglages = match session.reglages() {
+                Some(reglages) => reglages.clone(),
+                None => fiche
+                    .reglages_hors_ligne(profil)
+                    .map_err(|e| ErreurNord::Equipement(Box::new(e)))?,
+            };
+            let delai_lecture = profil.delais.reponse;
+            let resultat = tokio::time::timeout(
+                delai_lecture,
+                nos_devices::synchro::lire_config_equipement(
+                    &id,
+                    &mut session,
+                    &reglages,
+                    &schema_equipement,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                ErreurNord::Equipement(Box::new(ErreurEquipement::depuis_connexion(
+                    id.clone(),
+                    nos_connect::erreurs::ErreurConnexion::DelaiDepasse {
+                        operation: "get-config".to_owned(),
+                        duree: delai_lecture,
+                    },
+                )))
+            })?
+            .map_err(|e| ErreurNord::Equipement(Box::new(e)));
+            let delai_fermeture = profil.delais.reponse;
+            let fermeture = tokio::time::timeout(delai_fermeture, session.fermer()).await;
+            if resultat.is_ok() {
+                match fermeture {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        return Err(ErreurNord::Equipement(Box::new(
+                            ErreurEquipement::depuis_connexion(id, e),
+                        )));
+                    }
+                    Err(_) => {
+                        return Err(ErreurNord::Equipement(Box::new(
+                            ErreurEquipement::depuis_connexion(
+                                id,
+                                nos_connect::erreurs::ErreurConnexion::DelaiDepasse {
+                                    operation: "close-session".to_owned(),
+                                    duree: delai_fermeture,
+                                },
+                            ),
+                        )));
+                    }
+                }
             }
+            reelles.insert(equipement, resultat?);
         }
         let configs = reelles.clone();
         let operations = [];
@@ -1561,7 +1637,7 @@ impl MoteurServices for Serveur {
     ) -> impl std::future::Future<
         Output = Result<nos_services::redeploiement::EtatSynchroService, ErreurNord>,
     > + Send {
-        std::future::ready(self.verifier_synchro_service_interne(point, cle))
+        self.verifier_synchro_service_interne(point, cle)
     }
 
     fn modifications_service(
@@ -2597,6 +2673,133 @@ mod tests {
         Simulateur::demarrer(config_sim)
             .await
             .expect("simulateur démarré")
+    }
+
+    struct RappelEquipementFixture {
+        effet: nos_services::template::evaluation::EffetEquipement,
+    }
+
+    impl RappelService for RappelEquipementFixture {
+        fn creer(
+            &self,
+            _: &ContexteTemplate<'_>,
+        ) -> Result<Effets, nos_services::erreurs::ErreurService> {
+            Ok(Effets::nouveau(vec![self.effet.clone()]))
+        }
+
+        fn dependances(&self) -> Vec<String> {
+            vec!["/".to_owned()]
+        }
+    }
+
+    #[tokio::test]
+    async fn check_sync_service_relit_la_configuration_reelle_par_netconf() {
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let utilisateur = std::env::var(var_u).expect("variable utilisateur définie");
+        let secret = std::env::var(var_p).expect("variable du secret définie");
+        let sim = demarrer_simulateur_nokia(&utilisateur, &secret).await;
+        let port = sim.adresse().port().to_string();
+        let empreinte_hote = sim.empreinte_cle_hote();
+        let dossier = dossier_test("check-sync-netconf-service");
+        let config = Configuration {
+            donnees: dossier.join("donnees"),
+            cache_schemas: dossier.join("cache"),
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let serveur = Serveur::ouvrir(&config).expect("serveur ouvert");
+        let (code, _, erreurs) = executer_sans_secret(
+            &[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "127.0.0.1",
+                "--port",
+                &port,
+                "--profil",
+                "nokia-sros",
+                "--empreinte-hote",
+                &empreinte_hote,
+                "--var-utilisateur",
+                var_u,
+                "--var-mot-de-passe",
+                var_p,
+            ],
+            &serveur,
+            &secret,
+        )
+        .await;
+        assert_eq!(code, CodeSortie::Succes, "{erreurs}");
+        let (code, _, erreurs) =
+            executer_sans_secret(&["equipement", "r1", "sync-from"], &serveur, &secret).await;
+        assert_eq!(code, CodeSortie::Succes, "{erreurs}");
+
+        let yang_ncs = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs; extension servicepoint { argument name; } }"#;
+        let yang_service = r#"module service-fixture { yang-version 1.1; namespace "urn:service:fixture"; prefix sf;
+            import tailf-ncs { prefix ncs; }
+            list service { key name; ncs:servicepoint "vpn-service"; leaf name { type string; } }
+        }"#;
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(yang_ncs, nos_yang::contexte::FormatSource::Yang)
+                .and_then(|c| {
+                    c.ajouter_module_texte(yang_service, nos_yang::contexte::FormatSource::Yang)
+                })
+                .and_then(ConstructeurContexte::compiler)
+                .expect("schéma de service compilé"),
+        );
+        serveur
+            .schemas_services
+            .par_nom
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("service-fixture".to_owned(), schema);
+        let effet = nos_services::template::evaluation::EffetEquipement {
+            equipement: "r1".to_owned(),
+            chemin: nos_data::chemin::CheminDonnees::analyser(
+                "/nokia-conf:configure/nokia-conf:system/nokia-conf:name",
+            )
+            .expect("chemin de configuration valide"),
+            operation: nos_services::template::OperationTemplate::Remplacement,
+            valeur: Some(nos_data::valeur::Valeur::Chaine("sr-service".to_owned())),
+            insertion: None,
+        };
+        serveur
+            .registre_services
+            .enregistrer(
+                "vpn-service",
+                Implementation::Rappel(Arc::new(RappelEquipementFixture { effet })),
+            )
+            .expect("rappel enregistré");
+        let demande = nos_north::commandes::DemandeService::Creer {
+            point: "vpn-service".to_owned(),
+            donnees_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>"
+                .to_owned(),
+        };
+        let projet = serveur
+            .calculer_service(
+                &demande,
+                nos_services::previsualisation::FormatPrevisualisation::Diff,
+                false,
+            )
+            .await
+            .expect("service planifié");
+        assert!(!projet.vide);
+        serveur
+            .appliquer_service(&demande, projet.empreinte, "création", "alice")
+            .await
+            .expect("service appliqué via la transaction");
+        assert!(matches!(
+            serveur
+                .verifier_synchro_service("vpn-service", "x")
+                .await
+                .expect("check-sync relit l'équipement"),
+            nos_services::redeploiement::EtatSynchroService::Synchronise
+        ));
+        sim.arreter().await;
+        let _ = std::fs::remove_dir_all(dossier);
     }
 
     // exigence: BRIEF-TEST-1
