@@ -519,86 +519,11 @@ pub fn transactions_inachevees(
     magasin: &Magasin,
     equipement: Option<&IdEquipement>,
 ) -> Result<Vec<TransactionInachevee>, ErreurTxn> {
-    let journal = magasin
-        .journal(&nos_store::historique::FiltreJournal::default())
-        .map_err(ErreurTxn::Stockage)?;
-
-    // L'état est commun à la transaction, mais son marqueur de début est écrit une fois
-    // par équipement. Ne consommer l'état qu'au premier début perdrait les autres cibles.
-    let mut etats: std::collections::HashMap<IdTransaction, Option<EtatTransaction>> =
-        std::collections::HashMap::new();
-    let mut inachevees = Vec::new();
-    let mut fins_par_equipement = std::collections::HashSet::new();
-
-    for commit in journal {
-        if let Some(marque) = crate::transaction::analyser_message_equipement(&commit.message) {
-            let cle = (marque.id, marque.equipement.clone());
-            match marque.genre {
-                crate::transaction::GenreMarqueEquipement::Cloture { .. } => {
-                    fins_par_equipement.insert(cle);
-                }
-                crate::transaction::GenreMarqueEquipement::Echec { ref effet }
-                    if effet == "inchange" =>
-                {
-                    fins_par_equipement.insert(cle);
-                }
-                _ => {}
-            }
-        }
-        let Some(marque) = analyser_message(&commit.message) else {
-            continue;
-        };
-        let id = marque.id;
-        match marque.genre {
-            GenreMarque::Succes | GenreMarque::Cloture { .. } => {
-                etats.entry(id).or_insert(None);
-            }
-            GenreMarque::Echec { ref effet } => {
-                if effet == "inchange" {
-                    etats.entry(id).or_insert(None);
-                } else if effet == "incertain" {
-                    etats
-                        .entry(id)
-                        .or_insert(Some(EtatTransaction::EchecIncertain));
-                } else if effet == "modifie" {
-                    etats
-                        .entry(id)
-                        .or_insert(Some(EtatTransaction::EchecModifie));
-                }
-            }
-            GenreMarque::Debut {
-                equipement: ref eq_nom,
-                empreinte: ref emp_str,
-            } => {
-                let etat_opt = *etats.entry(id).or_insert(Some(EtatTransaction::Ouverte));
-
-                if let Some(etat) = etat_opt {
-                    let Ok(eq_id) = IdEquipement::nouveau(eq_nom) else {
-                        continue;
-                    };
-                    let Ok(empreinte) = emp_str.parse::<EmpreintePlan>() else {
-                        continue;
-                    };
-
-                    if !fins_par_equipement.contains(&(id, eq_id.clone()))
-                        && (equipement.is_none() || equipement == Some(&eq_id))
-                    {
-                        inachevees.push(TransactionInachevee {
-                            id,
-                            equipement: eq_id,
-                            empreinte,
-                            commit: commit.numero,
-                            auteur: commit.auteur,
-                            horodatage: commit.horodatage,
-                            etat,
-                        });
-                    }
-                }
-            }
-        }
+    let mut transactions = crate::transaction::transactions_multiples_inachevees(magasin)?;
+    if let Some(equipement) = equipement {
+        transactions.retain(|transaction| &transaction.equipement == equipement);
     }
-
-    Ok(inachevees)
+    Ok(transactions)
 }
 
 /// Clôture **explicitement** toutes les transactions à résoudre de `equipement` : un commit sans
@@ -910,6 +835,90 @@ mod tests {
         assert!(inachevees.iter().any(|t| t.equipement == r2));
     }
 
+    // exigence: NSO-TXN-ATOMIQUE-01, NSO-TXN-HORSBANDE-01
+    #[test]
+    fn suivi_filtre_les_marqueurs_j2_par_equipement_et_garde_les_echecs_a_effet() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let r2 = IdEquipement::nouveau("r2").unwrap();
+        let id = IdTransaction::depuis_valeur(216);
+        let empreinte = EmpreintePlan::depuis_octets([8; 32]);
+        for (equipement, horodatage) in [(&r1, 1), (&r2, 2)] {
+            magasin
+                .valider_commit(NouveauCommit {
+                    auteur: "alice".into(),
+                    message: crate::transaction::message_debut_cible(
+                        id, equipement, &empreinte, &empreinte,
+                    ),
+                    horodatage: Horodatage(horodatage),
+                    changements: Vec::new(),
+                })
+                .unwrap();
+        }
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: crate::transaction::message_echec_equipement(
+                    id,
+                    &r1,
+                    crate::erreurs::EffetSurEquipement::Modifie,
+                ),
+                horodatage: Horodatage(3),
+                changements: Vec::new(),
+            })
+            .unwrap();
+
+        let r1_inachevees = transactions_inachevees(&magasin, Some(&r1)).unwrap();
+        assert_eq!(r1_inachevees.len(), 1);
+        assert_eq!(r1_inachevees[0].etat, EtatTransaction::EchecModifie);
+        assert!(
+            transactions_inachevees(&magasin, Some(&r2)).unwrap()[0].etat
+                == EtatTransaction::Ouverte
+        );
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn succes_final_emporte_sur_un_echec_par_equipement_plus_recent() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let r1 = IdEquipement::nouveau("r1").unwrap();
+        let id = IdTransaction::depuis_valeur(217);
+        let empreinte = EmpreintePlan::depuis_octets([9; 32]);
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: crate::transaction::message_debut_cible(id, &r1, &empreinte, &empreinte),
+                horodatage: Horodatage(1),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: crate::suivi::message_de_commit("ok", id),
+                horodatage: Horodatage(2),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: crate::transaction::message_echec_equipement(
+                    id,
+                    &r1,
+                    crate::erreurs::EffetSurEquipement::Incertain,
+                ),
+                horodatage: Horodatage(3),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        assert!(
+            transactions_inachevees(&magasin, Some(&r1))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     // exigence: BRIEF-SIG-3, BRIEF-SIG-4
     #[test]
     fn test_id_transaction_methodes_et_messages() {
@@ -943,5 +952,34 @@ mod tests {
         assert_eq!(IdTransaction::depuis_message(&msg_clo), None);
 
         assert_eq!(IdTransaction::depuis_message("message quelconque"), None);
+    }
+
+    // exigence: NSO-TXN-PROGRESSION-03
+    #[test]
+    fn chronologie_preserve_ordre_et_issue_sans_restituer_le_detail_du_message() {
+        let chronologie = Chronologie(vec![
+            EvenementSuivi {
+                etape: "connexion",
+                debut: Duration::ZERO,
+                duree: Duration::from_millis(2),
+                resultat: Ok(()),
+            },
+            EvenementSuivi {
+                etape: "envoi",
+                debut: Duration::from_millis(2),
+                duree: Duration::from_millis(5),
+                resultat: Err("edit-config refusé".into()),
+            },
+        ]);
+        assert_eq!(chronologie.etapes(), vec!["connexion", "envoi"]);
+        assert!(matches!(chronologie.0[0].resultat, Ok(())));
+        assert_eq!(chronologie.0[1].duree, Duration::from_millis(5));
+        assert!(
+            chronologie.0[1]
+                .resultat
+                .as_ref()
+                .unwrap_err()
+                .contains("refusé")
+        );
     }
 }
