@@ -367,6 +367,7 @@ fn plan_transaction_r1(avant: &ArbreDonnees, apres: &ArbreDonnees) -> PlanTransa
         confirme: None,
         jeton: "nos-test".to_owned(),
         delai_decision: Duration::from_secs(120),
+        annexes: std::collections::BTreeMap::new(),
     }
 }
 
