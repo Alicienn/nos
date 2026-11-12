@@ -2301,8 +2301,33 @@ pub fn decoder_xml_detaille(
 
     let mut racines_vues = HashSet::new();
     for racine in dec.racines_arbres {
-        let ch =
-            CheminDonnees::racine().joindre(Etape::simple(Some(racine.module()), racine.nom()));
+        // Une liste (ou liste de feuilles) de premier niveau a plusieurs entrées : le doublon se
+        // juge sur les clés (ou la valeur), comme sous un parent (`verifier_choix_et_doublon`).
+        let etape = match &racine {
+            DonneeLue::EntreeListe {
+                module, nom, cles, ..
+            } => Etape::nouvelle(
+                Some(module.as_str()),
+                nom.as_str(),
+                Predicat::Cles(
+                    cles.iter()
+                        .map(|(k, v)| (k.clone(), v.canonique()))
+                        .collect(),
+                ),
+            ),
+            DonneeLue::ListeFeuilles {
+                module,
+                nom,
+                valeur,
+                ..
+            } => Etape::nouvelle(
+                Some(module.as_str()),
+                nom.as_str(),
+                Predicat::Valeur(valeur.canonique()),
+            ),
+            _ => Etape::simple(Some(racine.module()), racine.nom()),
+        };
+        let ch = CheminDonnees::racine().joindre(etape);
         if racines_vues.contains(&ch) {
             return Err(ErreurDonnees::ElementDuplique { chemin: ch });
         }
@@ -3097,6 +3122,35 @@ mod tests {
 
         let attr_ech = echapper_attribut(brut);
         assert_eq!(attr_ech, "a &amp; b &lt; c > d &quot; e ' f &#13;\n");
+    }
+
+    // exigence: RFC7950-7.8.6-MUST-1
+    #[test]
+    fn test_liste_de_premier_niveau_plusieurs_entrees() {
+        let yang = r#"module t-racines { yang-version 1.1; namespace "urn:t-racines"; prefix tr;
+            list vpn { key name; leaf name { type string; } leaf desc { type string; } }
+            leaf-list tag { type string; } }"#;
+        let ctx = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(yang, nos_yang::contexte::FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        let ctx = Arc::new(ctx);
+        let deux = r#"<vpn xmlns="urn:t-racines"><name>a</name><desc>x</desc></vpn><vpn xmlns="urn:t-racines"><name>b</name></vpn><tag xmlns="urn:t-racines">p</tag><tag xmlns="urn:t-racines">q</tag>"#;
+        let arbre = decoder_xml(&ctx, deux.as_bytes(), &OptionsDecodage::default()).unwrap();
+        // 2 entrées (clé + desc pour a, clé pour b) et 2 valeurs de liste de feuilles
+        assert_eq!(arbre.taille(), 7);
+
+        let meme_cle = r#"<vpn xmlns="urn:t-racines"><name>a</name></vpn><vpn xmlns="urn:t-racines"><name>a</name></vpn>"#;
+        assert!(matches!(
+            decoder_xml(&ctx, meme_cle.as_bytes(), &OptionsDecodage::default()),
+            Err(ErreurDonnees::ElementDuplique { .. })
+        ));
+        let meme_valeur = r#"<tag xmlns="urn:t-racines">p</tag><tag xmlns="urn:t-racines">p</tag>"#;
+        assert!(matches!(
+            decoder_xml(&ctx, meme_valeur.as_bytes(), &OptionsDecodage::default()),
+            Err(ErreurDonnees::ElementDuplique { .. })
+        ));
     }
 
     // exigence: RFC7950-9.10.3-MUST-1
