@@ -140,12 +140,47 @@ impl Drop for GardeInterruptionTransaction {
 
 async fn annuler_ou_reprendre<C: Connecteur>(
     ctx: &ContexteTransaction<'_, C>,
-    pret: &mut crate::application::EquipementPret<C::Session>,
+    mut pret: crate::application::EquipementPret<C::Session>,
     params: &crate::application::ParametresEquipement<'_>,
     delai: Duration,
 ) -> Result<(), ErreurTxn> {
+    if pret.etat == crate::application::EtatEquipement::CommitProvisoire
+        && matches!(
+            params.sequence.mode,
+            ModeProtection::CandidateConfirme {
+                avec_persist: false
+            }
+        )
+    {
+        // confirmed-commit 1.0 revient à l'état précédent à la fermeture de la session ; il ne
+        // possède ni persist-id ni cancel-commit intersession.
+        let _ = pret.session.fermer().await;
+        let cible = Inventaire::cible_ssh(params.equipement)
+            .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+        let reprise = crate::application::ParametresReprise {
+            equipement: params.equipement,
+            cible: &cible,
+            copie: params.copie,
+            schema: params.schema,
+            reglages: params.reglages,
+            jeton: params.jeton,
+            mode: params.sequence.mode,
+            cible_hachage: Some(crate::application::empreinte_configuration_locale(
+                &params.plan.voulue,
+                params.plan.mode_defauts,
+            )),
+            ecraser: false,
+            delai,
+        };
+        let _ = crate::confirme::vider_candidate(ctx, params.equipement).await;
+        return crate::application::retour_a_la_copie(ctx.connecteur, &reprise)
+            .await
+            .map(|_| ());
+    }
     if pret.session.est_utilisable() {
-        return crate::application::annuler_equipement(pret, params).await;
+        let resultat = crate::application::annuler_equipement(&mut pret, params).await;
+        let _ = pret.session.fermer().await;
+        return resultat;
     }
 
     let cible =
@@ -1337,7 +1372,7 @@ impl Transaction {
             for etape in &mut equipement.sequence.preparation {
                 if matches!(etape, EtapeTransaction::CommitConfirme { .. }) {
                     *etape = EtapeTransaction::CommitConfirme {
-                        delai: effectif,
+                        delai: options.confirme.unwrap_or(effectif),
                         avec_persist: matches!(
                             equipement.sequence.mode,
                             ModeProtection::CandidateConfirme { avec_persist: true }
@@ -1404,6 +1439,7 @@ impl Transaction {
         use crate::application::{
             EquipementPret, ParametresEquipement, confirmer_equipement, preparer_equipement,
         };
+        use crate::confirme::{MarqueAttente, message_attente};
         use nos_data::diff::diff;
         use nos_store::moteur::{ChangementEquipement, NouveauCommit};
         use std::collections::BTreeSet;
@@ -1617,6 +1653,37 @@ impl Transaction {
             equipements: lignes.iter().map(|l| l.0.plan.equipement.clone()).collect(),
             active: true,
         };
+        let attente_confirmation = if let Some(delai) = plan.confirme {
+            let maintenant = ctx.horloge.maintenant();
+            let jusqu_a = Horodatage(
+                maintenant
+                    .0
+                    .saturating_add(delai.as_millis().min(u64::MAX as u128) as u64),
+            );
+            let mut equipements: Vec<_> = lignes
+                .iter()
+                .map(|ligne| ligne.0.plan.equipement.clone())
+                .collect();
+            equipements.sort();
+            let marque = MarqueAttente {
+                id: plan.id,
+                jusqu_a,
+                jeton: plan.jeton.clone(),
+                equipements,
+                message: options.message.clone(),
+            };
+            ctx.magasin
+                .valider_commit(NouveauCommit {
+                    auteur: options.auteur.clone(),
+                    message: message_attente(&marque),
+                    horodatage: maintenant,
+                    changements: Vec::new(),
+                })
+                .map_err(ErreurTxn::Stockage)?;
+            Some((jusqu_a, plan.jeton.clone()))
+        } else {
+            None
+        };
         let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
         let mut echecs_abandon = BTreeSet::new();
         let controle_synchro = Arc::new(
@@ -1682,7 +1749,7 @@ impl Transaction {
                         cause = Some(erreur);
                     }
                     if let Some(session) = session {
-                        let mut pret = EquipementPret {
+                        let pret = EquipementPret {
                             equipement: pe.plan.equipement.clone(),
                             session,
                             etat,
@@ -1703,20 +1770,12 @@ impl Transaction {
                             controle_synchro: None,
                         };
                         let modifiant_commence = etat != crate::application::EtatEquipement::Intact;
-                        if annuler_ou_reprendre(
-                            ctx,
-                            &mut pret,
-                            &params,
-                            ctx.reglages.delai_preparation,
-                        )
-                        .await
-                        .is_err()
+                        if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
+                            .await
+                            .is_err()
                             && modifiant_commence
                         {
                             echecs_abandon.insert(pe.plan.equipement.clone());
-                        }
-                        if pret.session.est_utilisable() {
-                            let _ = pret.session.fermer().await;
                         }
                     }
                 }
@@ -1778,7 +1837,7 @@ impl Transaction {
             cause = decisions_simples
                 .into_iter()
                 .find_map(|(_, resultat)| resultat.err());
-            if cause.is_none() {
+            if cause.is_none() && attente_confirmation.is_none() {
                 let decisions_confirmees = joindre_tout(
                     prepares
                         .iter_mut()
@@ -1847,7 +1906,7 @@ impl Transaction {
             }
         }
         if let Some(cause) = cause {
-            for (pe, eq, cible, copie, schema, reglages, mut pret) in prepares {
+            for (pe, eq, cible, copie, schema, reglages, pret) in prepares {
                 let params = ParametresEquipement {
                     equipement: &eq,
                     cible: &cible,
@@ -1860,14 +1919,11 @@ impl Transaction {
                     delai_preparation: ctx.reglages.delai_preparation,
                     controle_synchro: None,
                 };
-                if annuler_ou_reprendre(ctx, &mut pret, &params, ctx.reglages.delai_preparation)
+                if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
                     .await
                     .is_err()
                 {
                     echecs_abandon.insert(pe.plan.equipement.clone());
-                }
-                if pret.session.est_utilisable() {
-                    let _ = pret.session.fermer().await;
                 }
             }
             for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
@@ -1896,6 +1952,38 @@ impl Transaction {
             }
             garde_interruption.active = false;
             return Err(cause);
+        }
+        if let Some((jusqu_a, persist_id)) = attente_confirmation {
+            for (pe, _, _, _, _, _, mut pret) in prepares {
+                // Le commit provisoire applique running, mais certains équipements laissent encore
+                // candidate marqué comme modifié. Le vider avant fermeture permet à la reprise de
+                // reprendre son verrou et d'annuler proprement la confirmation.
+                let _ = pret.session.abandonner().await;
+                for step in &pe.sequence.fin {
+                    if let EtapeTransaction::Deverrouiller(ds) = step {
+                        let _ = pret.session.deverrouiller(*ds).await;
+                    }
+                }
+                let _ = pret.session.fermer().await;
+            }
+            span_racine.in_scope(|| drop(_garde));
+            garde_interruption.active = false;
+            return Ok(RapportTransaction {
+                id: plan.id,
+                resultat: ResultatTransaction::EnAttente {
+                    jusqu_a,
+                    persist_id,
+                },
+                equipements: plan
+                    .equipements
+                    .iter()
+                    .map(|e| e.sequence.equipement.clone())
+                    .collect(),
+                envoye: BTreeMap::new(),
+                chronologie: Chronologie(Vec::new()),
+                chronologies: BTreeMap::new(),
+                avertissements: Vec::new(),
+            });
         }
         let mut changements = Vec::new();
         let mut envoye = BTreeMap::new();
@@ -1968,7 +2056,7 @@ impl Transaction {
                     return Err(cause);
                 }
                 let mut echoues = BTreeSet::new();
-                for (pe, eq, cible, mut copie, schema, reglages, mut pret) in prepares {
+                for (pe, eq, cible, mut copie, schema, reglages, pret) in prepares {
                     let lecture_invalide = lire_copie_courante_ou_garder_a(
                         ctx.magasin.lire_config(&pe.plan.equipement, &schema),
                         &mut copie,
@@ -1988,13 +2076,12 @@ impl Transaction {
                         delai_preparation: ctx.reglages.delai_preparation,
                         controle_synchro: None,
                     };
-                    if annuler_ou_reprendre(ctx, &mut pret, &params, ctx.reglages.delai_preparation)
+                    if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
                         .await
                         .is_err()
                     {
                         echoues.insert(pe.plan.equipement.clone());
                     }
-                    let _ = pret.session.fermer().await;
                 }
                 for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
                     let effet = if echoues.contains(&pe.plan.equipement) {
@@ -2032,19 +2119,7 @@ impl Transaction {
             }
             let _ = pret.session.fermer().await;
         }
-        let resultat = if let Some(d) = plan.confirme {
-            ResultatTransaction::EnAttente {
-                jusqu_a: Horodatage(
-                    ctx.horloge
-                        .maintenant()
-                        .0
-                        .saturating_add(d.as_millis().min(u64::MAX as u128) as u64),
-                ),
-                persist_id: plan.jeton.clone(),
-            }
-        } else {
-            ResultatTransaction::Appliquee { version }
-        };
+        let resultat = ResultatTransaction::Appliquee { version };
         span_racine.in_scope(|| drop(_garde));
         garde_interruption.active = false;
         Ok(RapportTransaction {
@@ -2427,9 +2502,18 @@ pub async fn reprendre_transactions<C: Connecteur>(
 ) -> Result<RapportReprise, ErreurTxn> {
     use crate::application::ParametresReprise;
     use nos_store::moteur::NouveauCommit;
+    let etats_confirmation =
+        crate::confirme::etat_confirmations(ctx.magasin, ctx.horloge.maintenant())?;
     let ouvertes = transactions_multiples_inachevees(ctx.magasin)?;
     if ouvertes.is_empty() {
-        return Ok(RapportReprise::default());
+        return Ok(RapportReprise {
+            en_attente: etats_confirmation
+                .into_iter()
+                .filter(|etat| etat.etat == crate::confirme::EtatConfirmation::EnAttente)
+                .map(|etat| etat.marque.id)
+                .collect(),
+            ..RapportReprise::default()
+        });
     }
     let journal = ctx
         .magasin
@@ -2441,9 +2525,21 @@ pub async fn reprendre_transactions<C: Connecteur>(
     }
     let mut rapport = RapportReprise::default();
     for (id, cibles) in groupes.into_iter().rev() {
+        if etats_confirmation.iter().any(|etat| {
+            etat.marque.id == id && etat.etat == crate::confirme::EtatConfirmation::EnAttente
+        }) {
+            rapport.en_attente.push(id);
+            continue;
+        }
         let mut resultats = Vec::new();
         let mut clotures = Vec::new();
-        let mut raison = "reprise : retour à la copie".to_owned();
+        let mut raison = if etats_confirmation.iter().any(|etat| {
+            etat.marque.id == id && etat.etat == crate::confirme::EtatConfirmation::Expiree
+        }) {
+            "expirée".to_owned()
+        } else {
+            "reprise : retour à la copie".to_owned()
+        };
         for t in cibles {
             let eq = match ctx
                 .inventaire
@@ -2511,7 +2607,7 @@ pub async fn reprendre_transactions<C: Connecteur>(
             };
             let cible = nos_devices::inventaire::Inventaire::cible_ssh(&eq)
                 .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
-            let jeton = format!("nos-{id}");
+            let jeton = jeton_reprise(&etats_confirmation, id);
             let pr = ParametresReprise {
                 equipement: &eq,
                 cible: &cible,
@@ -2524,6 +2620,12 @@ pub async fn reprendre_transactions<C: Connecteur>(
                 ecraser,
                 delai: ctx.reglages.delai_preparation,
             };
+            if !matches!(mode, ModeProtection::RunningSeul)
+                && !crate::confirme::vider_candidate(ctx, &eq).await
+            {
+                resultats.push((t.equipement, IssueReprise::AResoudre));
+                continue;
+            }
             match crate::application::retour_a_la_copie(ctx.connecteur, &pr).await {
                 Ok(crate::application::IssueEquipement::DejaALaCopie) => {
                     let no = ctx
@@ -2586,6 +2688,40 @@ pub async fn reprendre_transactions<C: Connecteur>(
         });
     }
     Ok(rapport)
+}
+
+fn jeton_reprise(etats: &[crate::confirme::ConfirmationEnCours], id: IdTransaction) -> String {
+    etats
+        .iter()
+        .find(|etat| etat.marque.id == id)
+        .map(|etat| etat.marque.jeton.clone())
+        .unwrap_or_else(|| format!("nos-{id}"))
+}
+
+#[cfg(test)]
+mod tests_reprise_wp217 {
+    use super::*;
+
+    // exigence: RFC6241-8.4.4.1-MUST-2
+    #[test]
+    fn reprise_garde_le_jeton_persist_du_marqueur() {
+        let id = IdTransaction::depuis_valeur(217);
+        let confirmation = crate::confirme::ConfirmationEnCours {
+            marque: crate::confirme::MarqueAttente {
+                id,
+                jusqu_a: Horodatage(1),
+                jeton: "mon-jeton-x".to_owned(),
+                equipements: vec![IdEquipement::nouveau("r1").expect("id valide")],
+                message: String::new(),
+            },
+            auteur: "alice".to_owned(),
+            commit: NumeroCommit(1),
+            etat: crate::confirme::EtatConfirmation::Expiree,
+        };
+
+        assert_eq!(jeton_reprise(&[confirmation], id), "mon-jeton-x");
+        assert_eq!(jeton_reprise(&[], id), format!("nos-{id}"));
+    }
 }
 
 #[cfg(test)]

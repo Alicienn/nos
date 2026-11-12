@@ -2541,9 +2541,14 @@ async fn confirmer_par_jeton_avec_cible<C: Connecteur>(
         session.confirmer_commit(Some(parametres.jeton)),
     )
     .await;
-    let rien_en_attente = confirmation
-        .as_ref()
-        .is_err_and(rpc_aucune_operation_en_attente_application);
+    let rattrapage_permis = matches!(
+        parametres.mode,
+        crate::transaction::ModeProtection::CandidateConfirme { avec_persist: true }
+    );
+    let rien_en_attente = rattrapage_permis
+        && confirmation
+            .as_ref()
+            .is_err_and(rpc_aucune_operation_en_attente_application);
     let arbre = if confirmation.is_ok() || rien_en_attente {
         match tokio::time::timeout(parametres.delai, relire_equipement(&mut session, &params)).await
         {
