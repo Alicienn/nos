@@ -11,7 +11,7 @@
 //! - Équipements : `r1` et `r3` n'ont que le module `ex-dev`, `r2` a `ex-dev` et `ex-dev2`.
 //! - Instance de service : `/ex-svc:serv[name='s1']`.
 //!
-//! Les positions sont écrites à la main : `sur(..)` place le premier élément du corps à la **ligne 5**,
+//! Les positions sont écrites à la main : `sur(..)` place le premier élément du corps à la **ligne 6** (les cinq lignes d'en-tête sont : racine, `devices`, `device`, `name`, `config`),
 //! les documents écrits en entier (`doc(&[..])`) comptent leurs lignes à partir de 1 ; la colonne compte
 //! des caractères (`<description>` fait 13 caractères, donc l'accolade qui suit est à la colonne 14).
 //!
@@ -179,7 +179,7 @@ fn refs(lignes: &[String]) -> Vec<&str> {
     lignes.iter().map(String::as_str).collect()
 }
 
-/// Document pour un seul équipement : le premier élément de `corps` est à la ligne 5.
+/// Document pour un seul équipement : le premier élément de `corps` est à la ligne 6 (après l'en-tête de cinq lignes).
 fn sur(equipement: &str, corps: &[&str]) -> String {
     let nom = format!("<name>{equipement}</name>");
     let mut lignes = vec![RACINE, DEVICES, "<device>", nom.as_str(), "<config>"];
@@ -196,7 +196,7 @@ fn lire(nom: &str, source: &str) -> Template {
     )
 }
 
-/// Lit un template sur l'équipement `r1` ; `corps` commence à la ligne 5.
+/// Lit un template sur l'équipement `r1` ; `corps` commence à la ligne 6.
 fn lire_sur(corps: &[&str]) -> Template {
     lire("t.xml", &sur("r1", corps))
 }
@@ -512,7 +512,7 @@ fn valeur_invalide_refusee() {
             chemin,
             raison,
         } => {
-            assert_eq!(position, &pos(8, 1));
+            assert_eq!(position, &pos(9, 1));
             assert_eq!(chemin.to_string(), "/ex-dev:interface[name='eth0']/mtu");
             assert!(
                 !raison.contains("abc"),
@@ -536,7 +536,7 @@ fn valeur_invalide_refusee() {
         ErreurTemplate::ValeurInvalide {
             position, raison, ..
         } => {
-            assert_eq!(position, &pos(8, 1));
+            assert_eq!(position, &pos(9, 1));
             assert!(!raison.contains("70000"));
         }
         autre => panic!("ValeurInvalide attendue : {autre:?}"),
@@ -683,7 +683,7 @@ fn variables_predefinies() {
         let e = erreur(rendre(&[affectation.as_str()], &[]));
         assert!(
             matches!(&e, ErreurTemplate::VariableReservee { position, nom: n }
-                if position == &pos(5, 1) && n == nom),
+                if position == &pos(6, 1) && n == nom),
             "VariableReservee attendue pour {nom} : {e:?}"
         );
     }
@@ -814,7 +814,7 @@ fn chemins_absolus_et_relatifs() {
     ));
     match e {
         ErreurTemplate::ExpressionXPath { position, erreur } => {
-            assert_eq!(position, pos(7, 14));
+            assert_eq!(position, pos(8, 14));
             assert!(matches!(*erreur, ErreurXPath::NoeudInconnu { .. }));
         }
         autre => panic!("ExpressionXPath attendue : {autre:?}"),
@@ -884,7 +884,7 @@ fn conditions_si_elif_sinon() {
     ));
     match e {
         ErreurTemplate::ExpressionXPath { position, erreur } => {
-            assert_eq!(position, pos(7, 8));
+            assert_eq!(position, pos(8, 8));
             assert!(matches!(*erreur, ErreurXPath::Syntaxe { .. }));
         }
         autre => panic!("ExpressionXPath attendue : {autre:?}"),
@@ -975,7 +975,7 @@ fn foreach_union_et_valeur_refusee() {
     ));
     match e {
         ErreurTemplate::ExpressionXPath { position, erreur } => {
-            assert_eq!(position, pos(5, 11));
+            assert_eq!(position, pos(6, 11));
             assert!(matches!(*erreur, ErreurXPath::Type { .. }));
         }
         autre => panic!("ExpressionXPath attendue : {autre:?}"),
@@ -1014,7 +1014,7 @@ fn boucle_for_et_variables() {
     ));
     assert!(
         matches!(&e, ErreurTemplate::VariableAbsente { position, nom }
-            if position == &pos(9, 14) && nom == "tmp"),
+            if position == &pos(10, 14) && nom == "tmp"),
         "VariableAbsente attendue : {e:?}"
     );
 
@@ -1033,7 +1033,7 @@ fn boucle_for_et_variables() {
     ));
     assert!(
         matches!(&e, ErreurTemplate::VariableAbsente { position, nom }
-            if position == &pos(10, 14) && nom == "i"),
+            if position == &pos(11, 14) && nom == "i"),
         "VariableAbsente attendue : {e:?}"
     );
 
@@ -1109,7 +1109,7 @@ fn set_variable_portee() {
     ));
     assert!(
         matches!(&e, ErreurTemplate::VariableAbsente { position, nom }
-            if position == &pos(12, 14) && nom == "v"),
+            if position == &pos(13, 14) && nom == "v"),
         "VariableAbsente attendue : {e:?}"
     );
 
@@ -1180,7 +1180,7 @@ fn changer_racine() {
         let e = erreur(rendre(&[instruction.as_str()], &params));
         assert!(
             matches!(&e, ErreurTemplate::EnsembleNonUnique { position, instruction, trouves }
-                if position == &pos(5, 1) && instruction == "set-root-node" && *trouves == n),
+                if position == &pos(6, 1) && instruction == "set-root-node" && *trouves == n),
             "EnsembleNonUnique attendue : {e:?}"
         );
     }
@@ -1225,7 +1225,7 @@ fn changer_contexte() {
         let e = erreur(rendre(&[instruction.as_str()], &params));
         assert!(
             matches!(&e, ErreurTemplate::EnsembleNonUnique { position, instruction, trouves }
-                if position == &pos(5, 1) && instruction == "set-context-node" && *trouves == n),
+                if position == &pos(6, 1) && instruction == "set-context-node" && *trouves == n),
             "EnsembleNonUnique attendue : {e:?}"
         );
     }
@@ -1299,7 +1299,7 @@ fn sauver_et_basculer_contexte() {
     let e = erreur(rendre(&["<?switch-context zz?>"], &params));
     assert!(
         matches!(&e, ErreurTemplate::ContexteInconnu { position, nom }
-            if position == &pos(5, 1) && nom == "zz"),
+            if position == &pos(6, 1) && nom == "zz"),
         "ContexteInconnu attendue : {e:?}"
     );
 }
@@ -1501,7 +1501,7 @@ fn copie_arbre() {
         let e = erreur(copier(source));
         assert!(
             matches!(&e, ErreurTemplate::EnsembleNonUnique { position, instruction, trouves }
-                if position == &pos(6, 1) && instruction == "copy-tree" && *trouves == n),
+                if position == &pos(7, 1) && instruction == "copy-tree" && *trouves == n),
             "EnsembleNonUnique attendue : {e:?}"
         );
     }
@@ -1654,7 +1654,7 @@ fn creation_sur_entree_existante_refusee() {
     ));
     match e {
         ErreurTemplate::CreationExistante { position, chemin } => {
-            assert_eq!(position, pos(8, 1));
+            assert_eq!(position, pos(9, 1));
             assert_eq!(chemin.to_string(), "/ex-dev:interface[name='eth0']");
         }
         autre => panic!("CreationExistante attendue : {autre:?}"),
@@ -1672,7 +1672,7 @@ fn creation_sur_entree_existante_refusee() {
     ));
     match e {
         ErreurTemplate::CreationExistante { position, chemin } => {
-            assert_eq!(position, pos(7, 1));
+            assert_eq!(position, pos(8, 1));
             assert_eq!(chemin.to_string(), "/ex-dev:interface[name='eth0']/mtu");
         }
         autre => panic!("CreationExistante attendue : {autre:?}"),
@@ -1699,7 +1699,7 @@ fn vue_superposee_create_et_nocreate() {
         &[],
     ));
     assert!(
-        matches!(&e, ErreurTemplate::CreationExistante { position, .. } if position == &pos(8, 1)),
+        matches!(&e, ErreurTemplate::CreationExistante { position, .. } if position == &pos(9, 1)),
         "CreationExistante attendue : {e:?}"
     );
 
@@ -2070,7 +2070,7 @@ fn fonctions_nso_sort_by_compare_max_min() {
     ));
     match e {
         ErreurTemplate::ExpressionXPath { position, erreur } => {
-            assert_eq!(position, pos(7, 14));
+            assert_eq!(position, pos(8, 14));
             assert!(matches!(*erreur, ErreurXPath::Type { .. }));
         }
         autre => panic!("ExpressionXPath attendue : {autre:?}"),
@@ -2164,7 +2164,7 @@ fn espace_de_noms_ignore_ou_inconnu() {
     ));
     match e {
         ErreurTemplate::EspaceDeNomsInconnu { position, espace } => {
-            assert_eq!(position, pos(7, 1));
+            assert_eq!(position, pos(8, 1));
             assert_eq!(espace, "urn:ex314:rien");
         }
         autre => panic!("EspaceDeNomsInconnu attendue : {autre:?}"),
@@ -2251,7 +2251,7 @@ fn noeuds_hors_config_ou_hors_schema() {
     ));
     match e {
         ErreurTemplate::NoeudInconnu { position, chemin } => {
-            assert_eq!(position, pos(7, 1));
+            assert_eq!(position, pos(8, 1));
             assert!(chemin.contains("inexistant"), "{chemin}");
         }
         autre => panic!("NoeudInconnu attendue : {autre:?}"),
@@ -2272,7 +2272,7 @@ fn if_ned_id_non_supporte() {
     ));
     assert!(
         matches!(&e, ErreurTemplate::InstructionNonSupportee { position, nom }
-            if position == &pos(6, 1) && nom == "if-ned-id"),
+            if position == &pos(7, 1) && nom == "if-ned-id"),
         "InstructionNonSupportee attendue : {e:?}"
     );
     let e = erreur(rendre(
@@ -2317,7 +2317,7 @@ fn erreurs_xpath_de_template() {
     // Syntaxe.
     match evaluer("/a/") {
         ErreurTemplate::ExpressionXPath { position, erreur } => {
-            assert_eq!(position, pos(7, 14));
+            assert_eq!(position, pos(8, 14));
             assert!(matches!(*erreur, ErreurXPath::Syntaxe { .. }));
         }
         autre => panic!("ExpressionXPath attendue : {autre:?}"),
@@ -2325,7 +2325,7 @@ fn erreurs_xpath_de_template() {
     // Préfixe inconnu.
     match evaluer("x:a") {
         ErreurTemplate::ExpressionXPath { position, erreur } => {
-            assert_eq!(position, pos(7, 14));
+            assert_eq!(position, pos(8, 14));
             assert!(
                 matches!(&*erreur, ErreurXPath::PrefixeInconnu { prefixe } if prefixe == "x"),
                 "{erreur:?}"
@@ -2337,13 +2337,13 @@ fn erreurs_xpath_de_template() {
     let e = evaluer("$absente");
     assert!(
         matches!(&e, ErreurTemplate::VariableAbsente { position, nom }
-            if position == &pos(7, 14) && nom == "absente"),
+            if position == &pos(8, 14) && nom == "absente"),
         "VariableAbsente attendue : {e:?}"
     );
     // Type incompatible.
     match evaluer("count(1)") {
         ErreurTemplate::ExpressionXPath { position, erreur } => {
-            assert_eq!(position, pos(7, 14));
+            assert_eq!(position, pos(8, 14));
             assert!(matches!(*erreur, ErreurXPath::Type { .. }));
         }
         autre => panic!("ExpressionXPath attendue : {autre:?}"),
@@ -2365,12 +2365,12 @@ fn trace_debug_template() {
     let avec = succes(t.appliquer(&contexte));
     let trace = avec.trace();
     assert_eq!(trace.len(), 2);
-    assert_eq!(trace[0].position, pos(7, 14));
+    assert_eq!(trace[0].position, pos(8, 14));
     assert_eq!(trace[0].expression, "string(/nom)");
     assert_eq!(trace[0].resultat, "central");
     assert_eq!(trace[0].noeud_contexte, instance(&d));
     assert_eq!(trace[0].operation, Some(OperationTemplate::Fusion));
-    assert_eq!(trace[1].position, pos(8, 6));
+    assert_eq!(trace[1].position, pos(9, 6));
     assert_eq!(trace[1].expression, "/mtu");
     assert_eq!(trace[1].resultat, "/ex-svc:serv[name='s1']/mtu");
     assert_eq!(trace[1].noeud_contexte, instance(&d));
@@ -2618,4 +2618,108 @@ proptest! {
         let obtenu: Vec<String> = a.iter().filter(|x| !est_cle(&x.chemin)).map(ligne).collect();
         prop_assert_eq!(obtenu, attendu);
     }
+}
+
+// exigence: NSO-TEMPLATE-CONTEXTE-06, NSO-TEMPLATE-OPERATION-06
+#[test]
+fn cle_de_liste_sans_effet_propre() {
+    // Aucun filtrage : une feuille clé n'a jamais d'effet propre (contrat §3.6), ni statique, ni donnée
+    // par un ensemble de nœuds à plusieurs éléments.
+    let params = [
+        ("/ep[id='a']/ifnom", "ifa"),
+        ("/ep[id='a']/mtu", "1400"),
+        ("/ep[id='b']/ifnom", "ifb"),
+        ("/ep[id='b']/mtu", "9000"),
+    ];
+    let e = succes(rendre(
+        &[
+            IF,
+            "<name>{/ep/ifnom}</name>",
+            "<mtu>{mtu}</mtu>",
+            "</interface>",
+        ],
+        &params,
+    ));
+    let lignes: Vec<String> = e.effets().iter().map(ligne).collect();
+    assert_eq!(
+        lignes,
+        [
+            "r1 Fusion /ex-dev:interface[name='ifa']",
+            "r1 Fusion /ex-dev:interface[name='ifa']/mtu = 1400",
+            "r1 Fusion /ex-dev:interface[name='ifb']",
+            "r1 Fusion /ex-dev:interface[name='ifb']/mtu = 9000",
+        ]
+    );
+    let e = succes(rendre(
+        &[IF, "<name>eth0</name>", "<mtu>1500</mtu>", "</interface>"],
+        &[],
+    ));
+    let lignes: Vec<String> = e.effets().iter().map(ligne).collect();
+    assert_eq!(
+        lignes,
+        [
+            "r1 Fusion /ex-dev:interface[name='eth0']",
+            "r1 Fusion /ex-dev:interface[name='eth0']/mtu = 1500",
+        ]
+    );
+    // Listes à plusieurs clés : aucun effet pour `groupe` ni `seq`.
+    let e = succes(rendre(
+        &[
+            r#"<acl xmlns="urn:ex314:dev">"#,
+            "<groupe>g1</groupe>",
+            "<seq>10</seq>",
+            "<texte>t</texte>",
+            "</acl>",
+        ],
+        &[],
+    ));
+    let lignes: Vec<String> = e.effets().iter().map(ligne).collect();
+    assert_eq!(
+        lignes,
+        [
+            "r1 Fusion /ex-dev:acl[groupe='g1'][seq='10']",
+            "r1 Fusion /ex-dev:acl[groupe='g1'][seq='10']/texte = t",
+        ]
+    );
+}
+
+/// Borne large du test de coût (build de test) : un code linéaire passe, un code quadratique non.
+const BORNE_COUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+// exigence: BRIEF-PERF-4, BRIEF-TEST-1
+#[test]
+fn cout_foreach_de_20000_tours_avec_create() {
+    let mut d = vue(&[]);
+    for i in 0..20_000 {
+        poser(&mut d, &format!("{S1}/ep[id='e{i:05}']/ifnom"), "x");
+    }
+    let t = lire_sur(&[
+        FOREACH_EP,
+        r#"<interface xmlns="urn:ex314:dev" tags="create">"#,
+        "<name>{id}</name>",
+        "</interface>",
+        "<?end?>",
+    ]);
+    let debut = std::time::Instant::now();
+    let e = succes(lancer(&t, &d, None, &[]));
+    let duree = debut.elapsed();
+    assert_eq!(e.effets().len(), 20_000);
+    assert!(duree < BORNE_COUT, "trop lent : {duree:?}");
+}
+
+// exigence: BRIEF-PERF-4, BRIEF-TEST-1
+#[test]
+fn cout_template_de_20000_elements() {
+    let mut lignes: Vec<String> = Vec::new();
+    for i in 0..20_000 {
+        lignes.push(format!(r#"<dns xmlns="urn:ex314:dev">v{i}</dns>"#));
+    }
+    let source = sur("r1", &refs(&lignes));
+    let d = vue(&[]);
+    let debut = std::time::Instant::now();
+    let t = lire("t.xml", &source);
+    let e = succes(lancer(&t, &d, None, &[]));
+    let duree = debut.elapsed();
+    assert_eq!(e.effets().len(), 20_000);
+    assert!(duree < BORNE_COUT, "trop lent : {duree:?}");
 }
