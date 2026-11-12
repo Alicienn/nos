@@ -1,7 +1,7 @@
 //! Arbre de schéma YANG exposé sans type libyang (contrat de WP101).
 //!
 //! Un [`NoeudSchema`] est une **poignée empruntée** (`Copy`) à un
-//! [`ContexteYang`] ; son identité stockable est
+//! [`crate::contexte::ContexteYang`] ; son identité stockable est
 //! [`IdNoeudSchema`]. Le schéma est copié une fois pour toutes à la compilation du contexte dans
 //! une arène de données Rust (aucun pointeur libyang n'en sort).
 //!
