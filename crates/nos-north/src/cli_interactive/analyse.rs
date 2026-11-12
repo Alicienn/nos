@@ -297,8 +297,21 @@ pub fn equipement_vise(
     let corps = premier_tube_non_cite(ligne)
         .map(|position| &ligne[..position])
         .unwrap_or(ligne);
-    let ts = lex(corps)?;
-    if let Some(debut) = debut_prefixe_equipement(&ts) {
+    let mut ts = lex(corps)?;
+    // `n` est l'abréviation de `no` (seule commande qui commence par `n`) : mêmes jetons que l'analyse.
+    if let Some(premier) = ts.first_mut()
+        && premier.texte == "n"
+    {
+        premier.texte = "no".to_owned();
+    }
+    equipement_depuis_jetons(&ts, contexte)
+}
+
+fn equipement_depuis_jetons(
+    ts: &[Jeton],
+    contexte: &ContexteCli,
+) -> Result<Option<IdEquipement>, ErreurAnalyse> {
+    if let Some(debut) = debut_prefixe_equipement(ts) {
         return IdEquipement::nouveau(&ts[debut + 2].texte)
             .map(Some)
             .map_err(|_| {
@@ -446,6 +459,13 @@ fn analyser_interne(
         }
     }
     let mot = |i: usize| ts.get(i).map(|x| x.texte.as_str()).unwrap_or("");
+    if cible_show && ["no", "do", "show"].contains(&mot(0)) {
+        return Err(erreur(
+            ts[0].debut,
+            "commande intégrée interdite dans une cible show",
+            vec![],
+        ));
+    }
     let commande_show = mot(0) == "show" || (mot(0) == "do" && mot(1) == "show");
     if !filtres.is_empty() && !commande_show {
         return Err(erreur(
@@ -548,7 +568,7 @@ fn analyser_interne(
         debut = 1;
     }
     let prefixe_equipement = debut_prefixe_equipement(&ts).is_some();
-    let equip = equipement_vise(corps, contexte)?.or_else(|| {
+    let equip = equipement_depuis_jetons(&ts, contexte)?.or_else(|| {
         contexte
             .position
             .as_ref()
@@ -660,6 +680,8 @@ fn analyser_interne(
                         return parse_multi(
                             CiblePlage {
                                 base: base.clone(),
+                                chemin: chemin.clone(),
+                                montrer: cible_show,
                                 node,
                                 module,
                                 cle: key,
@@ -721,7 +743,13 @@ fn analyser_interne(
                             .collect::<Result<Vec<_>, _>>()?
                             .join(" ")
                     } else if ts[idx].texte.starts_with('[') {
-                        let mut values = vec![ts[idx].texte.trim_start_matches('[').to_owned()];
+                        let mut values = vec![
+                            ts[idx]
+                                .texte
+                                .trim_start_matches('[')
+                                .trim_end_matches(']')
+                                .to_owned(),
+                        ];
                         idx += 1;
                         while idx < ts.len() && !ts[idx - 1].texte.ends_with(']') {
                             values.push(ts[idx].texte.trim_end_matches(']').to_owned());
@@ -1107,6 +1135,17 @@ pub fn completer(
         return props;
     }
     let has_do = ts.first().is_some_and(|t| t.texte == "do");
+    if has_do && complet.len() == 1 {
+        return prop_mots(
+            ["configure", "exit", "help", "quit", "show"]
+                .into_iter()
+                .filter(|x| x.starts_with(&prefixe))
+                .map(str::to_owned)
+                .collect(),
+            "Commande CLI",
+            GenreProposition::Commande,
+        );
+    }
     if (ts.first().is_some_and(|t| t.texte == "show")
         || (has_do && ts.get(1).is_some_and(|t| t.texte == "show")))
         && complet.len() == 1 + usize::from(has_do)
@@ -2132,6 +2171,10 @@ fn parse_show(
 }
 struct CiblePlage<'a> {
     base: CibleNord,
+    /// Chemin déjà accumulé avant la liste (position courante comprise).
+    chemin: CheminDonnees,
+    /// Vrai dans la cible d'un `show` : clés et valeur de feuille peuvent rester partielles.
+    montrer: bool,
     node: NoeudSchema<'a>,
     module: Option<&'a str>,
     cle: NoeudSchema<'a>,
@@ -2146,6 +2189,8 @@ fn parse_multi(
 ) -> Result<CommandeCli, ErreurAnalyse> {
     let CiblePlage {
         base,
+        chemin: chemin_parent,
+        montrer,
         node,
         module,
         cle,
@@ -2209,6 +2254,9 @@ fn parse_multi(
         let liste_cles = node.cles();
         while cles.len() < liste_cles.len() {
             let Some(val) = reste.get(reste_idx) else {
+                if montrer {
+                    break;
+                }
                 return Err(erreur(
                     pos,
                     "clé de liste manquante après l'intervalle",
@@ -2223,7 +2271,7 @@ fn parse_multi(
             cles.push((key.nom().to_owned(), canon));
             reste_idx += 1;
         }
-        let mut etapes = base.chemin().etapes().to_vec();
+        let mut etapes = chemin_parent.etapes().to_vec();
         etapes.push(Etape::nouvelle(module, node.nom(), Predicat::Cles(cles)));
         let mut chemin = CheminDonnees::depuis_etapes(etapes);
         let mut parent = Some(node);
@@ -2248,7 +2296,9 @@ fn parse_multi(
                     })?;
                     valeur_feuille = Some(canon.texte);
                     i += 1;
-                } else if enfant.type_feuille().map(|t| t.genre()) != Some(GenreType::Vide) {
+                } else if !montrer
+                    && enfant.type_feuille().map(|t| t.genre()) != Some(GenreType::Vide)
+                {
                     return Err(erreur(pos, "valeur manquante après l'intervalle", vec![]));
                 }
                 if i < reste.len() {
@@ -2412,11 +2462,11 @@ mod tests {
             panic!("position YANG attendue");
         };
         nested.position = Some(cible);
-        assert!(
-            completer("do ", &nested, schema(), None)
-                .iter()
-                .any(|p| p.texte == "top")
-        );
+        let apres_do = completer("do ", &nested, schema(), None);
+        for attendu in ["show", "configure", "exit"] {
+            assert!(apres_do.iter().any(|p| p.texte == attendu), "{apres_do:?}");
+        }
+        assert!(apres_do.iter().all(|p| p.texte != "top"), "{apres_do:?}");
         assert!(
             completer("", &cfg(), schema(), None)
                 .iter()
@@ -2453,6 +2503,182 @@ mod tests {
             panic!("affectation attendue");
         };
         assert!(cible.chemin().to_string().contains("1"));
+    }
+
+    fn chemin_t(etapes: Vec<(&str, Predicat)>) -> CheminDonnees {
+        CheminDonnees::depuis_etapes(
+            etapes
+                .into_iter()
+                .map(|(nom, predicat)| Etape::nouvelle(Some("t"), nom, predicat))
+                .collect(),
+        )
+    }
+
+    fn cles(valeurs: &[(&str, &str)]) -> Predicat {
+        Predicat::Cles(
+            valeurs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        )
+    }
+
+    fn position_r1(chemin: CheminDonnees) -> ContexteCli {
+        let mut ctx = cfg();
+        ctx.position = Some(CibleNord::Equipement {
+            id: IdEquipement::nouveau("r1").expect("id"),
+            chemin,
+        });
+        ctx
+    }
+
+    fn chemins(cibles: &[CibleNord]) -> Vec<CheminDonnees> {
+        cibles.iter().map(|c| c.chemin().clone()).collect()
+    }
+
+    #[test]
+    fn leaf_list_crochet_colle_perd_le_crochet_final() {
+        // exigence: NSO-CLI-CONFIG-01
+        for (ligne, nom) in [("top nums [1]", "nums"), ("top tags [1]", "tags")] {
+            let CommandeCli::Definir { cible, .. } = analyse(ligne, &cfg()).expect(ligne) else {
+                panic!("affectation attendue");
+            };
+            assert_eq!(
+                cible.chemin(),
+                &chemin_t(vec![
+                    ("top", Predicat::Aucun),
+                    (nom, Predicat::Valeur("1".into()))
+                ]),
+                "{ligne}"
+            );
+        }
+    }
+
+    #[test]
+    fn plage_garde_le_chemin_accumule() {
+        // exigence: NSO-CLI-INTERVALLE-02
+        let CommandeCli::CiblesMultiples { cibles, .. } =
+            analyse("top link A1..A3 B cost 5", &cfg()).expect("plage")
+        else {
+            panic!("cibles multiples attendues");
+        };
+        let attendu = (1..=3)
+            .map(|n| {
+                chemin_t(vec![
+                    ("top", Predicat::Aucun),
+                    ("link", cles(&[("src", &format!("A{n}")), ("dst", "B")])),
+                    ("cost", Predicat::Aucun),
+                ])
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(chemins(&cibles), attendu);
+        let ligne = "devices device r2 config top port 1..2 mtu 5";
+        let CommandeCli::CiblesMultiples { cibles, .. } =
+            analyser_ligne(ligne, &cfg(), schema(), Some(schema())).expect("plage équipement")
+        else {
+            panic!("cibles multiples attendues");
+        };
+        assert_eq!(
+            cibles,
+            (1..=2)
+                .map(|n| CibleNord::Equipement {
+                    id: IdEquipement::nouveau("r2").expect("id"),
+                    chemin: chemin_t(vec![
+                        ("top", Predicat::Aucun),
+                        ("port", cles(&[("id", &n.to_string())])),
+                        ("mtu", Predicat::Aucun),
+                    ]),
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn show_plage_garde_le_chemin_et_accepte_cles_partielles() {
+        // exigence: NSO-CLI-INTERVALLE-02
+        let CommandeCli::Show {
+            cibles_multiples, ..
+        } = analyse("show top port 1..3", &op()).expect("show plage")
+        else {
+            panic!("show attendu");
+        };
+        assert_eq!(
+            chemins(&cibles_multiples),
+            (1..=3)
+                .map(|n| chemin_t(vec![
+                    ("top", Predicat::Aucun),
+                    ("port", cles(&[("id", &n.to_string())])),
+                ]))
+                .collect::<Vec<_>>()
+        );
+        let CommandeCli::Show {
+            cibles_multiples, ..
+        } = analyse("show top link A1..A3", &op()).expect("clé partielle dans un show")
+        else {
+            panic!("show attendu");
+        };
+        assert_eq!(
+            chemins(&cibles_multiples),
+            (1..=3)
+                .map(|n| chemin_t(vec![
+                    ("top", Predicat::Aucun),
+                    ("link", cles(&[("src", &format!("A{n}"))])),
+                ]))
+                .collect::<Vec<_>>()
+        );
+        assert!(analyse("top link A1..A3", &cfg()).is_err());
+    }
+
+    #[test]
+    fn abreviation_de_no_vise_lequipement_ecrit() {
+        // exigence: NSO-CLI-AFFICHAGE-04
+        let ctx = position_r1(CheminDonnees::racine());
+        let ligne = "n devices device r2 config top port 1";
+        assert_eq!(
+            equipement_vise(ligne, &ctx).expect("équipement"),
+            Some(IdEquipement::nouveau("r2").expect("id"))
+        );
+        assert_eq!(
+            analyser_ligne(ligne, &ctx, schema(), Some(schema())).expect("suppression"),
+            CommandeCli::Supprimer {
+                cible: CibleNord::Equipement {
+                    id: IdEquipement::nouveau("r2").expect("id"),
+                    chemin: chemin_t(vec![
+                        ("top", Predicat::Aucun),
+                        ("port", cles(&[("id", "1")])),
+                    ]),
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn show_refuse_no_meme_suivi_de_mots() {
+        // exigence: NSO-CLI-AFFICHAGE-04
+        for ligne in ["show no port 1", "show no top port 1"] {
+            let e = analyse(ligne, &op()).expect_err(ligne);
+            assert_eq!(e.message, "commande intégrée interdite dans une cible show");
+            assert_eq!(e.position, 5);
+        }
+    }
+
+    #[test]
+    fn prefixe_ecrit_lemporte_sur_la_position_pour_la_completion() {
+        // exigence: NSO-CLI-COMPLETION-01
+        let ctx = position_r1(chemin_t(vec![("top", Predicat::Aucun)]));
+        let props = completer("devices device r2 config ", &ctx, schema(), Some(schema()));
+        let noms = props.iter().map(|p| p.texte.as_str()).collect::<Vec<_>>();
+        assert_eq!(noms, ["top", "zone"]);
+    }
+
+    #[test]
+    fn entete_equipement_seul_avec_schema_fourni() {
+        // exigence: NSO-CLI-PIPE-03
+        let e = analyser_ligne("devices device r2 config", &cfg(), schema(), Some(schema()))
+            .expect_err("chemin manquant");
+        assert_ne!(e.message, "schéma d'équipement requis");
+        assert_eq!(e.message, "commande inconnue");
+        assert_eq!(e.attendus, ["top", "zone"]);
     }
 
     #[test]
@@ -2697,7 +2923,7 @@ mod tests {
         assert!(
             completer("do ", &cfg(), schema(), None)
                 .iter()
-                .any(|x| x.texte == "top")
+                .any(|x| x.texte == "show")
         );
         assert!(
             completer("rollback ", &cfg(), schema(), None)
