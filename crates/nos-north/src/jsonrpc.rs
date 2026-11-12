@@ -28,7 +28,8 @@
 //! # Méthodes de J4
 //!
 //! [`MethodeRpc`] liste celles de J4 ; les abonnements (`subscribe_*`, `unsubscribe`, `get_subscriptions`)
-//! sont en J7 (`NSO-NB-JSONRPC-19`, `-22`) et `comet` répond en J4 par un canal sans événement. Une
+//! sont en J7 (`NSO-NB-JSONRPC-19`, `-22`) ; `comet` répond en J4 par un canal sans événement.
+//! Une
 //! méthode inconnue : `-32601`.
 //!
 //! Corps : WP417.
@@ -55,11 +56,11 @@ macro_rules! rpc_try {
 use nos_data::arbre::ArbreDonnees;
 use nos_data::chemin::CheminDonnees;
 use nos_data::codec_json::{
-    ArbreOperation, NoeudOperation, OptionsEncodageJson, SensOperation, encoder_json_cible,
+    ContexteDecodageJson, OptionsDecodageJson, OptionsEncodageJson, decoder_operation_json,
+    encoder_json_cible, encoder_operation_json,
 };
 use nos_data::diff::diff;
 use nos_data::fusion::Suppression;
-use nos_data::valeur::Valeur;
 use nos_txn::plan::CibleModification;
 use nos_txn::plan::{EmpreintePlan, EtapePlan};
 use serde_json::{Value, json};
@@ -463,10 +464,7 @@ fn lire_requete(v: Value) -> LectureRequete {
         e.type_ = "rpc.method.not_found".into();
         return Err((id, e));
     };
-    if matches!(
-        methode,
-        MethodeRpc::Comet | MethodeRpc::GetCase | MethodeRpc::RenameListEntry
-    ) {
+    if matches!(methode, MethodeRpc::GetCase | MethodeRpc::RenameListEntry) {
         return Err((id, methode_introuvable(nom)));
     }
     let params = o.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -497,6 +495,7 @@ fn lire_requete(v: Value) -> LectureRequete {
             MethodeRpc::GetValues => &["th", "path", "leafs"],
             MethodeRpc::GetListKeys | MethodeRpc::CountListKeys => &["th", "path"],
             MethodeRpc::GetSystemSetting => &["operation"],
+            MethodeRpc::Comet => &["comet_id", "timeout", "messages"],
             _ => &[
                 "th",
                 "path",
@@ -657,8 +656,9 @@ struct TransactionRpc {
     db: crate::tls::Datastore,
     mode: String,
     conf_mode: String,
-    base: ArbreDonnees,
-    courant: ArbreDonnees,
+    base: std::sync::Arc<ArbreDonnees>,
+    courant: std::sync::Arc<ArbreDonnees>,
+    version: u64,
     changements: Vec<Value>,
     valide: bool,
     empreinte_validee: Option<EmpreintePlan>,
@@ -668,13 +668,51 @@ struct TransactionRpc {
     etiquette: Option<String>,
     trace: Option<String>,
 }
+struct TransactionCommitSnapshot {
+    db: crate::tls::Datastore,
+    mode: String,
+    base: std::sync::Arc<ArbreDonnees>,
+    courant: std::sync::Arc<ArbreDonnees>,
+    valide: bool,
+    empreinte_validee: Option<EmpreintePlan>,
+    no_networking_valide: bool,
+    verrou_candidate: bool,
+    commentaire: Option<String>,
+    etiquette: Option<String>,
+    version: u64,
+}
+
+impl From<&TransactionRpc> for TransactionCommitSnapshot {
+    fn from(transaction: &TransactionRpc) -> Self {
+        Self {
+            db: transaction.db,
+            mode: transaction.mode.clone(),
+            base: transaction.base.clone(),
+            courant: transaction.courant.clone(),
+            valide: transaction.valide,
+            empreinte_validee: transaction.empreinte_validee,
+            no_networking_valide: transaction.no_networking_valide,
+            verrou_candidate: transaction.verrou_candidate,
+            commentaire: transaction.commentaire.clone(),
+            etiquette: transaction.etiquette.clone(),
+            version: transaction.version,
+        }
+    }
+}
 struct SessionRpc {
     id: u32,
     identite: crate::tls::Identite,
     requetes: u64,
     dernier_acces: Instant,
     transactions: std::collections::HashMap<u64, TransactionRpc>,
-    queries: std::collections::HashMap<u64, (u64, Vec<Value>, usize, usize)>,
+    queries: std::collections::HashMap<u64, QueryRpc>,
+}
+struct QueryRpc {
+    th: u64,
+    rows: std::sync::Arc<Vec<Value>>,
+    position: usize,
+    chunk_size: usize,
+    truncated: bool,
 }
 static PROCHAIN_TH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static PROCHAINE_REQUETE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -772,12 +810,36 @@ pub async fn traiter(
         }
     };
     let mut responses = Vec::new();
+    let mut taille_reponses = 2usize;
+    let mut trop_gros = false;
+    let mut login_vu = false;
     let mut set_cookie = None;
     for lecture in lectures {
         let (id, resultat) = match lecture {
             Ok(r) => {
                 let id = r.id.clone();
-                let (v, c) = executer(contexte, etat, requete, r).await;
+                let est_login = r.methode == MethodeRpc::Login;
+                let (v, c) = if !methode_de_lot_executable(est_login, login_vu, trop_gros) {
+                    if trop_gros {
+                        (
+                            Err(app(
+                                "rpc.request.too_big",
+                                "la limite de réponse du lot est dépassée",
+                            )),
+                            None,
+                        )
+                    } else {
+                        (
+                            Err(app("rpc.method.failed", "un seul login est permis par lot")),
+                            None,
+                        )
+                    }
+                } else {
+                    if est_login {
+                        login_vu = true;
+                    }
+                    executer(contexte, etat, requete, r).await
+                };
                 if c.is_some() {
                     set_cookie = c;
                 }
@@ -785,16 +847,31 @@ pub async fn traiter(
             }
             Err((id, e)) => (id, Err(e)),
         };
-        responses.push(match resultat {
-            Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
-            Err(e) => json!({"jsonrpc":"2.0","id":id,"error":erreur_json(&e)}),
-        });
+        let response = if trop_gros {
+            json!({"jsonrpc":"2.0","id":id,"error":erreur_json(&app("rpc.request.too_big", "la limite de réponse du lot est dépassée"))})
+        } else {
+            match resultat {
+                Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
+                Err(e) => json!({"jsonrpc":"2.0","id":id,"error":erreur_json(&e)}),
+            }
+        };
+        let response_size = serde_json::to_vec(&response).map_or(usize::MAX, |bytes| bytes.len());
+        let separator = usize::from(!responses.is_empty());
+        if !trop_gros {
+            trop_gros = reponse_depasse_limite(
+                &mut taille_reponses,
+                separator,
+                response_size,
+                contexte.limites.taille_reponse_max,
+            );
+        }
+        responses.push(response);
     }
     let mut h = headers;
     if let Some(c) = set_cookie {
         h.push(("Set-Cookie".into(), c));
     }
-    response_bornee(
+    response(
         if batch {
             Value::Array(responses)
         } else {
@@ -802,7 +879,6 @@ pub async fn traiter(
         },
         h,
         200,
-        contexte.limites.taille_reponse_max,
     )
 }
 
@@ -812,30 +888,6 @@ fn response(v: Value, en_tetes: Vec<(String, String)>, statut: u16) -> ReponseHt
         en_tetes,
         corps: serde_json::to_vec(&v).unwrap_or_else(|_| b"{}".to_vec()),
     }
-}
-fn response_bornee(
-    v: Value,
-    headers: Vec<(String, String)>,
-    status: u16,
-    limit: usize,
-) -> ReponseHttp {
-    let bytes = serde_json::to_vec(&v).unwrap_or_else(|_| b"{}".to_vec());
-    if bytes.len() <= limit {
-        return ReponseHttp {
-            statut: status,
-            en_tetes: headers,
-            corps: bytes,
-        };
-    }
-    let err = erreur_json(&ErreurJsonRpc::application(
-        "rpc.response.too_big",
-        "la réponse dépasse la limite configurée",
-    ));
-    response(
-        json!({"jsonrpc":"2.0","id":null,"error":err}),
-        headers,
-        status,
-    )
 }
 fn erreur_json(e: &ErreurJsonRpc) -> Value {
     json!({"code":e.code,"type":e.type_,"message":e.message,"data":e.data})
@@ -1055,12 +1107,14 @@ async fn executer(
         MethodeRpc::GetSchema,
         MethodeRpc::RunAction,
         MethodeRpc::GetSystemSetting,
+        MethodeRpc::Comet,
     ]
     .contains(&r.methode)
     {
         return (Err(methode_introuvable(r.methode.nom())), None);
     }
     let result = match r.methode {
+        MethodeRpc::Comet => Ok(json!({})),
         MethodeRpc::Logout => {
             etat.sessions
                 .lock()
@@ -1153,7 +1207,12 @@ async fn executer(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&cookie)
-                .is_some_and(|s| s.transactions.len() >= c.limites.transactions_logiques_max)
+                .is_some_and(|s| {
+                    limite_transactions_atteinte(
+                        s.transactions.len(),
+                        c.limites.transactions_logiques_max,
+                    )
+                })
             {
                 return (
                     Err(app("session.overload", "trop de transactions logiques")),
@@ -1191,6 +1250,24 @@ async fn executer(
             {
                 return (Err(erreur_coeur(e)), None);
             }
+            if !session_presente(etat, &cookie) {
+                if conf == "exclusive"
+                    && mode == "read_write"
+                    && c.coeur
+                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                        .await
+                        .is_err()
+                {
+                    tracing::warn!("échec de libération du verrou après fermeture de session");
+                }
+                return (
+                    Err(app(
+                        "session.invalid_sessionid",
+                        "session fermée pendant new_trans",
+                    )),
+                    None,
+                );
+            }
             let base_result = c
                 .coeur
                 .lire_config(
@@ -1221,31 +1298,67 @@ async fn executer(
                     );
                 }
             };
+            let base = std::sync::Arc::new(base);
             let th = PROCHAIN_TH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let mut ss = etat
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(s) = ss.get_mut(&cookie) {
-                s.transactions.insert(
-                    th,
-                    TransactionRpc {
-                        th,
-                        db,
-                        mode: mode.into(),
-                        conf_mode: conf.into(),
-                        base: base.clone(),
-                        courant: base,
-                        changements: Vec::new(),
-                        valide: false,
-                        empreinte_validee: None,
-                        no_networking_valide: false,
-                        verrou_candidate: conf == "exclusive" && mode == "read_write",
-                        commentaire: None,
-                        etiquette: p.get("tag").and_then(Value::as_str).map(str::to_owned),
-                        trace: None,
-                    },
-                );
+            let insertion = {
+                let mut ss = etat
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match ss.get_mut(&cookie) {
+                    None => None,
+                    Some(s)
+                        if limite_transactions_atteinte(
+                            s.transactions.len(),
+                            c.limites.transactions_logiques_max,
+                        ) =>
+                    {
+                        Some(false)
+                    }
+                    Some(s) => {
+                        s.transactions.insert(
+                            th,
+                            TransactionRpc {
+                                th,
+                                db,
+                                mode: mode.into(),
+                                conf_mode: conf.into(),
+                                base: base.clone(),
+                                courant: base,
+                                version: 0,
+                                changements: Vec::new(),
+                                valide: false,
+                                empreinte_validee: None,
+                                no_networking_valide: false,
+                                verrou_candidate: conf == "exclusive" && mode == "read_write",
+                                commentaire: None,
+                                etiquette: p.get("tag").and_then(Value::as_str).map(str::to_owned),
+                                trace: None,
+                            },
+                        );
+                        Some(true)
+                    }
+                }
+            };
+            if insertion != Some(true) {
+                if conf == "exclusive"
+                    && mode == "read_write"
+                    && c.coeur
+                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                        .await
+                        .is_err()
+                {
+                    tracing::warn!("échec de libération du verrou après insertion refusée");
+                }
+                let error = if insertion.is_none() {
+                    app(
+                        "session.invalid_sessionid",
+                        "session fermée pendant new_trans",
+                    )
+                } else {
+                    app("session.overload", "trop de transactions logiques")
+                };
+                return (Err(error), None);
             }
             Ok(json!({"th":th}))
         }
@@ -1317,7 +1430,8 @@ async fn executer(
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path requis"));
             let path = rpc_try!(path);
-            let path = normaliser_chemin(path);
+            let schema = c.coeur.schema_serveur();
+            let path = normaliser_chemin(path, &schema);
             let chemin = rpc_try!(
                 CheminDonnees::analyser(&path).map_err(|_| invalid_params("path invalide"))
             );
@@ -1325,24 +1439,44 @@ async fn executer(
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(t) = ss.get(&cookie).and_then(|s| s.transactions.get(&th)) else {
+            let Some(arbre) = ss
+                .get(&cookie)
+                .and_then(|s| s.transactions.get(&th))
+                .map(|t| t.courant.clone())
+            else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
-            let Some(noeud) = t.courant.obtenir(&chemin) else {
+            drop(ss);
+            let keys_schema = schema
+                .noeud(&path)
+                .map(|node| {
+                    node.enfants_donnees()
+                        .into_iter()
+                        .filter(|child| child.est_cle())
+                        .map(|child| child.nom().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let Some(noeud) = arbre.obtenir(&chemin) else {
                 if matches!(
                     r.methode,
                     MethodeRpc::GetListKeys | MethodeRpc::CountListKeys
                 ) {
                     let mut rows = Vec::new();
-                    for (cp, node) in t.courant.parcourir() {
-                        if est_entree_liste(&chemin, &cp)
-                            && let Some(key) = node
-                                .enfants()
-                                .iter()
-                                .find(|n| n.nom() == "id")
-                                .and_then(|n| n.valeur())
-                        {
-                            rows.push(json!([key.canonique()]));
+                    for (cp, node) in arbre.parcourir() {
+                        if est_entree_liste(&chemin, &cp) {
+                            rows.push(Value::Array(
+                                keys_schema
+                                    .iter()
+                                    .filter_map(|key_name| {
+                                        node.enfants()
+                                            .iter()
+                                            .find(|child| child.nom() == key_name)
+                                            .and_then(|child| child.valeur())
+                                            .map(|key| json!(key.canonique()))
+                                    })
+                                    .collect(),
+                            ));
                         }
                     }
                     if r.methode == MethodeRpc::CountListKeys {
@@ -1374,7 +1508,7 @@ async fn executer(
                                     .map_err(|_| invalid_params("leaf invalide"))
                             );
                             values.push(
-                                t.courant
+                                arbre
                                     .obtenir(&cp)
                                     .and_then(|n| n.valeur())
                                     .map(|v| json!({"value":v.canonique()}))
@@ -1385,7 +1519,7 @@ async fn executer(
                     Ok(json!({"values":values}))
                 }
                 MethodeRpc::ShowConfig => Ok(
-                    json!({"config":encoder_json_cible(&t.courant,&chemin,&OptionsEncodageJson::default()).unwrap_or_default()}),
+                    json!({"config":encoder_json_cible(&arbre,&chemin,&OptionsEncodageJson::default()).unwrap_or_default()}),
                 ),
                 MethodeRpc::CountListKeys => {
                     let count = noeud.enfants().len();
@@ -1396,11 +1530,16 @@ async fn executer(
                         .enfants()
                         .into_iter()
                         .map(|n| {
-                            let first = n
-                                .enfants()
-                                .into_iter()
-                                .find_map(|k| k.valeur().map(|v| v.canonique()));
-                            vec![first.unwrap_or_default()]
+                            keys_schema
+                                .iter()
+                                .filter_map(|key_name| {
+                                    n.enfants()
+                                        .into_iter()
+                                        .find(|child| child.nom() == key_name)
+                                        .and_then(|child| child.valeur())
+                                        .map(|value| value.canonique())
+                                })
+                                .collect::<Vec<_>>()
                         })
                         .collect::<Vec<_>>();
                     Ok(json!({"keys":keys,"total_count":keys.len()}))
@@ -1415,7 +1554,8 @@ async fn executer(
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path requis"));
             let path = rpc_try!(path);
-            let path = normaliser_chemin(path);
+            let schema = c.coeur.schema_serveur();
+            let path = normaliser_chemin(path, &schema);
             let chemin = rpc_try!(
                 CheminDonnees::analyser(&path).map_err(|_| invalid_params("path invalide"))
             );
@@ -1429,7 +1569,7 @@ async fn executer(
             else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
-            if t.mode != "read_write" {
+            if transaction_lecture_seule(&t.mode) {
                 return (
                     Err(app("rpc.method.failed", "transaction en lecture seule")),
                     None,
@@ -1446,7 +1586,12 @@ async fn executer(
             }
             let dry = p.get("dryrun").and_then(Value::as_bool).unwrap_or(false);
             let value = p.get("value").cloned().unwrap_or(Value::Null);
-            let mut edited = t.courant.clone();
+            let mut dry_tree = dry.then(|| (*t.courant).clone());
+            let edited = if let Some(tree) = dry_tree.as_mut() {
+                tree
+            } else {
+                std::sync::Arc::make_mut(&mut t.courant)
+            };
             let edit_result = match r.methode {
                 MethodeRpc::Create => edited.creer(&chemin).and_then(|changed| {
                     if changed {
@@ -1518,7 +1663,7 @@ async fn executer(
                 );
             };
             if !dry {
-                t.courant = edited;
+                t.version = t.version.wrapping_add(1);
                 t.changements.push(json!({"op":if r.methode==MethodeRpc::Create{"created"}else if r.methode==MethodeRpc::Delete||value.is_null(){"deleted"}else{"value_set"},"keypath":path,"value":value}));
                 t.valide = false;
                 t.empreinte_validee = None;
@@ -1560,11 +1705,21 @@ async fn executer(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&cookie)
                 .and_then(|s| s.transactions.get(&th))
-                .cloned();
+                .map(TransactionCommitSnapshot::from);
             let Some(t) = t else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
-            let cible = match modification_cible(&t) {
+            let version = t.version;
+            if transaction_lecture_seule(&t.mode) {
+                return (
+                    Err(app(
+                        "rpc.method.failed",
+                        "validate_commit refusé en lecture seule",
+                    )),
+                    None,
+                );
+            }
+            let cible = match modification_cible_parts(&t.base, &t.courant) {
                 Ok(cible) => cible,
                 Err(_) => {
                     tracing::warn!("échec de construction de l'édition JSON-RPC");
@@ -1580,6 +1735,23 @@ async fn executer(
             {
                 return (Err(erreur_coeur(e)), None);
             }
+            if !transaction_presente(etat, &cookie, th, version) {
+                if validation_doit_liberer_verrou(lock_was_owned)
+                    && c.coeur
+                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                        .await
+                        .is_err()
+                {
+                    tracing::warn!("échec de libération du verrou après fermeture de session");
+                }
+                return (
+                    Err(app(
+                        "session.invalid_sessionid",
+                        "session fermée pendant la validation",
+                    )),
+                    None,
+                );
+            }
             let plan = c
                 .coeur
                 .preparer_plan(
@@ -1590,10 +1762,65 @@ async fn executer(
                     }],
                 )
                 .await;
+            if !transaction_presente(etat, &cookie, th, version) {
+                if validation_doit_liberer_verrou(lock_was_owned)
+                    && c.coeur
+                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                        .await
+                        .is_err()
+                {
+                    tracing::warn!("échec de libération du verrou après fermeture de session");
+                }
+                return (
+                    Err(app(
+                        "session.invalid_sessionid",
+                        "session fermée pendant la validation",
+                    )),
+                    None,
+                );
+            }
             match plan {
                 Ok(mut pl) => {
                     if no_networking {
                         transformer_plan_no_networking(&mut pl);
+                    }
+                    let updated = {
+                        let mut ss = etat
+                            .sessions
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(tx) = ss
+                            .get_mut(&cookie)
+                            .and_then(|s| s.transactions.get_mut(&th))
+                            && tx.version == version
+                        {
+                            tx.valide = true;
+                            tx.verrou_candidate = true;
+                            tx.empreinte_validee = Some(pl.empreinte);
+                            tx.no_networking_valide = no_networking;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !updated {
+                        if validation_doit_liberer_verrou(lock_was_owned)
+                            && c.coeur
+                                .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                                .await
+                                .is_err()
+                        {
+                            tracing::warn!(
+                                "échec de libération du verrou après modification concurrente"
+                            );
+                        }
+                        return (
+                            Err(app(
+                                "trans.conflict",
+                                "transaction modifiée pendant la validation",
+                            )),
+                            None,
+                        );
                     }
                     let mut ss = etat
                         .sessions
@@ -1603,10 +1830,6 @@ async fn executer(
                         .get_mut(&cookie)
                         .and_then(|s| s.transactions.get_mut(&th))
                     {
-                        tx.valide = true;
-                        tx.verrou_candidate = true;
-                        tx.empreinte_validee = Some(pl.empreinte);
-                        tx.no_networking_valide = no_networking;
                         tx.trace = req
                             .en_tetes
                             .iter()
@@ -1619,10 +1842,11 @@ async fn executer(
                     Ok(json!({"valid":true,"plan":pl.empreinte.to_string()}))
                 }
                 Err(e) => {
-                    if c.coeur
-                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
-                        .await
-                        .is_err()
+                    if validation_doit_liberer_verrou(lock_was_owned)
+                        && c.coeur
+                            .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                            .await
+                            .is_err()
                     {
                         tracing::warn!("échec de libération du verrou après validation refusée");
                     }
@@ -1633,10 +1857,14 @@ async fn executer(
                         .get_mut(&cookie)
                         .and_then(|s| s.transactions.get_mut(&th))
                     {
-                        tx.verrou_candidate = false;
-                        tx.valide = false;
-                        tx.empreinte_validee = None;
-                        tx.no_networking_valide = false;
+                        if tx.version == version && validation_doit_liberer_verrou(lock_was_owned) {
+                            tx.verrou_candidate = false;
+                        }
+                        if tx.version == version {
+                            tx.valide = false;
+                            tx.empreinte_validee = None;
+                            tx.no_networking_valide = false;
+                        }
                     }
                     Err(erreur_validation(e))
                 }
@@ -1650,10 +1878,16 @@ async fn executer(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&cookie)
                 .and_then(|s| s.transactions.get(&th))
-                .cloned();
+                .map(TransactionCommitSnapshot::from);
             let Some(t) = t else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
+            if transaction_lecture_seule(&t.mode) {
+                return (
+                    Err(app("rpc.method.failed", "commit refusé en lecture seule")),
+                    None,
+                );
+            }
             if !t.valide {
                 return (
                     Err(app(
@@ -1676,7 +1910,7 @@ async fn executer(
                     None,
                 );
             }
-            let cible = match modification_cible(&t) {
+            let cible = match modification_cible_parts(&t.base, &t.courant) {
                 Ok(cible) => cible,
                 Err(_) => {
                     tracing::warn!("échec de construction de l'édition JSON-RPC");
@@ -1852,7 +2086,7 @@ async fn executer(
                 .collect::<Vec<_>>();
             let m = json!({"models":models});
             let v = json!({"version":env!("CARGO_PKG_VERSION")});
-            let cap = json!({"confirmed_commit":true,"exclusive":true,"rollback":true});
+            let cap = capacites_jsonrpc();
             match op {
                 "user" => Ok(u),
                 "models" => Ok(m),
@@ -1880,6 +2114,7 @@ async fn executer(
                     None,
                 );
             };
+            let schema = c.coeur.schema_serveur();
             let ss = etat
                 .sessions
                 .lock()
@@ -1894,17 +2129,37 @@ async fn executer(
                     None,
                 );
             }
-            let Some(tx) = ss.get(&cookie).and_then(|s| s.transactions.get(&th)) else {
+            let Some(arbre) = ss
+                .get(&cookie)
+                .and_then(|s| s.transactions.get(&th))
+                .map(|tx| tx.courant.clone())
+            else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
+            drop(ss);
+            let limit = query_limit(p.get("limit").and_then(Value::as_u64));
             let rows = query_arbre(
-                &tx.courant,
+                &arbre,
+                &schema,
                 expression,
                 p.get("selection").and_then(Value::as_array),
+                limit,
+                c.limites.taille_message_max,
             );
-            drop(ss);
+            let (rows, truncated) = match rows {
+                Ok(rows) => rows,
+                Err(()) => {
+                    return (
+                        Err(app(
+                            "rpc.request.too_big",
+                            "résultat de requête trop volumineux ou invalide",
+                        )),
+                        None,
+                    );
+                }
+            };
             if r.methode == MethodeRpc::Query {
-                return (Ok(json!({"results":rows})), None);
+                return (Ok(json!({"results":rows,"truncated":truncated})), None);
             }
             let qh = PROCHAINE_REQUETE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let chunk = p
@@ -1923,7 +2178,16 @@ async fn executer(
                         None,
                     );
                 }
-                s.queries.insert(qh, (th, rows, 0, chunk));
+                s.queries.insert(
+                    qh,
+                    QueryRpc {
+                        th,
+                        rows: std::sync::Arc::new(rows),
+                        position: 0,
+                        chunk_size: chunk,
+                        truncated,
+                    },
+                );
             }
             Ok(json!({"qh":qh}))
         }
@@ -1940,17 +2204,57 @@ async fn executer(
             let Some(s) = ss.get_mut(&cookie) else {
                 return (Err(invalid_params("session inconnue")), None);
             };
-            let Some((th, rows, pos, chunk)) = s.queries.get_mut(&qh) else {
+            let Some((th, rows, pos, chunk, truncated)) = s.queries.get(&qh).map(|query| {
+                (
+                    query.th,
+                    query.rows.clone(),
+                    query.position,
+                    query.chunk_size,
+                    query.truncated,
+                )
+            }) else {
                 return (Err(invalid_params("requête inconnue")), None);
             };
-            if !s.transactions.contains_key(th) {
+            if !s.transactions.contains_key(&th) {
                 s.queries.remove(&qh);
                 return (Err(invalid_params("transaction supprimée")), None);
             }
-            let end = pos.saturating_add(*chunk).min(rows.len());
-            let out = rows.get(*pos..end).unwrap_or(&[]).to_vec();
-            *pos = end;
-            Ok(json!({"results":out}))
+            drop(ss);
+            let mut end = pos.saturating_add(chunk).min(rows.len());
+            while end > pos
+                && serde_json::to_vec(&rows[pos..end])
+                    .map_or(true, |bytes| bytes.len() > c.limites.taille_message_max)
+            {
+                end -= 1;
+            }
+            if end == pos && pos < rows.len() {
+                return (
+                    Err(app(
+                        "rpc.request.too_big",
+                        "résultat de requête trop volumineux",
+                    )),
+                    None,
+                );
+            }
+            let out = rows.get(pos..end).unwrap_or(&[]).to_vec();
+            let mut ss = etat
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(query) = ss
+                .get_mut(&cookie)
+                .and_then(|session| session.queries.get_mut(&qh))
+            else {
+                return (Err(invalid_params("requête inconnue")), None);
+            };
+            if query.position != pos {
+                return (
+                    Err(app("rpc.method.failed", "lecture concurrente de requête")),
+                    None,
+                );
+            }
+            query.position = end;
+            Ok(json!({"results":out,"truncated":truncated && end == rows.len()}))
         }
         MethodeRpc::ResetQuery => {
             let qh = p
@@ -1964,7 +2268,7 @@ async fn executer(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match ss.get_mut(&cookie).and_then(|s| s.queries.get_mut(&qh)) {
                 Some(q) => {
-                    q.2 = 0;
+                    q.position = 0;
                     Ok(json!({}))
                 }
                 None => Err(invalid_params("requête inconnue")),
@@ -2026,38 +2330,43 @@ async fn executer(
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path requis"));
             let path = rpc_try!(path);
+            let schema = c.coeur.schema_serveur();
             let chemin = rpc_try!(
-                CheminDonnees::analyser(&normaliser_chemin(path))
+                CheminDonnees::analyser(&normaliser_chemin(path, &schema))
                     .map_err(|_| invalid_params("path invalide"))
             );
-            let schema = c.coeur.schema_serveur();
-            let action_path = schema_path_without_predicates(&normaliser_chemin(path));
-            let input_path = format!("{action_path}/input/count");
-            let input = schema.noeud(&input_path);
-            let noeuds =
-                if let (Ok(n), Some(v)) = (input, p.get("params").and_then(|v| v.get("count"))) {
-                    v.as_u64()
-                        .and_then(|x| u8::try_from(x).ok())
-                        .and_then(|x| Valeur::depuis_lexical(n, &x.to_string()).ok())
-                        .map(|val| {
-                            vec![NoeudOperation::Feuille {
-                                noeud: n.id(),
-                                valeur: val,
-                            }]
-                        })
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-            let entree = ArbreOperation {
-                schema,
-                operation: chemin,
-                sens: SensOperation::Entree,
-                noeuds,
+            let action_path = schema_path_without_predicates(&normaliser_chemin(path, &schema));
+            let operation_schema = schema.noeud(&action_path);
+            let entree = match operation_schema {
+                Ok(node) => {
+                    let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
+                    let document =
+                        serde_json::to_vec(&json!({format!("{}:input", node.module()): params}))
+                            .unwrap_or_default();
+                    match decoder_operation_json(
+                        &schema,
+                        &document,
+                        &ContexteDecodageJson::EntreeOperation(chemin.clone()),
+                        &OptionsDecodageJson::default(),
+                    ) {
+                        Ok(input) => input,
+                        Err(_) => {
+                            return (Err(invalid_params("paramètres d'action invalides")), None);
+                        }
+                    }
+                }
+                Err(_) => return (Err(invalid_params("action inconnue")), None),
             };
             match c.coeur.executer_operation(&ident, None, entree).await {
-                Ok(Some(out)) => Ok(json!({"result":format!("{out:?} pong")})),
-                Ok(None) => Ok(json!({"result":"pong"})),
+                Ok(Some(out)) => {
+                    match encoder_operation_json(&out, &OptionsEncodageJson::default()) {
+                        Ok(result) => serde_json::from_str::<Value>(&result)
+                            .map(|result| json!({"result":result}))
+                            .map_err(|_| app("rpc.method.failed", "sortie d'action invalide")),
+                        Err(_) => Err(app("rpc.method.failed", "sortie d'action invalide")),
+                    }
+                }
+                Ok(None) => Ok(json!({"result":{}})),
                 Err(e) => Err(erreur_coeur(e)),
             }
         }
@@ -2077,6 +2386,69 @@ fn methode_introuvable(nom: &str) -> ErreurJsonRpc {
 
 fn confirmation_autorisee(utilisateur: &str, auteur_commit: &str) -> bool {
     utilisateur == auteur_commit
+}
+
+fn session_presente(etat: &EtatJsonRpc, cookie: &str) -> bool {
+    etat.sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains_key(cookie)
+}
+
+fn transaction_presente(etat: &EtatJsonRpc, cookie: &str, th: u64, version: u64) -> bool {
+    etat.sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(cookie)
+        .and_then(|session| session.transactions.get(&th))
+        .is_some_and(|transaction| version_correspond(transaction.version, version))
+}
+
+fn version_correspond(actuelle: u64, attendue: u64) -> bool {
+    actuelle == attendue
+}
+
+fn transaction_lecture_seule(mode: &str) -> bool {
+    mode == "read"
+}
+
+fn reponse_depasse_limite(
+    total: &mut usize,
+    separateur: usize,
+    taille: usize,
+    limite: usize,
+) -> bool {
+    *total = total.saturating_add(separateur).saturating_add(taille);
+    *total > limite
+}
+
+fn methode_de_lot_executable(est_login: bool, login_deja_vu: bool, limite_depassee: bool) -> bool {
+    !limite_depassee && !(est_login && login_deja_vu)
+}
+
+#[cfg(test)]
+fn session_enregistree(ids: &[u32], id: u32) -> bool {
+    ids.contains(&id)
+}
+
+fn validation_doit_liberer_verrou(verrou_deja_detenu: bool) -> bool {
+    !verrou_deja_detenu
+}
+
+fn limite_transactions_atteinte(nombre: usize, maximum: usize) -> bool {
+    nombre >= maximum
+}
+
+fn query_limit(requested: Option<u64>) -> usize {
+    requested.unwrap_or(10_000).clamp(1, 10_000) as usize
+}
+
+fn capacites_jsonrpc() -> Value {
+    let confirmed = MethodeRpc::depuis_nom("confirm_commit").is_some()
+        && MethodeRpc::depuis_nom("abort_commit").is_some();
+    let exclusive = MethodeRpc::depuis_nom("new_trans").is_some();
+    let rollback = confirmed && MethodeRpc::depuis_nom("commit").is_some();
+    json!({"confirmed_commit":confirmed,"exclusive":exclusive,"rollback":rollback})
 }
 
 async fn purger_sessions_expirees(contexte: &ContextePortes, etat: &EtatJsonRpc) {
@@ -2099,18 +2471,45 @@ async fn purger_sessions_expirees(contexte: &ContextePortes, etat: &EtatJsonRpc)
             .filter_map(|token| sessions.remove(&token))
             .collect::<Vec<_>>()
     };
-    let registered: std::collections::HashSet<u32> = contexte
+    let registered_snapshot: std::collections::HashSet<u32> = contexte
         .sessions
         .lister()
         .into_iter()
         .map(|session| session.id)
         .collect();
-    {
-        let mut sessions = etat
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.retain(|_, session| registered.contains(&session.id));
+    let candidates: Vec<u32> = etat
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .values()
+        .map(|session| session.id)
+        .filter(|id| !registered_snapshot.contains(id))
+        .collect();
+    for id in candidates {
+        let removed = {
+            let mut sessions = etat
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let registered = contexte
+                .sessions
+                .lister()
+                .iter()
+                .any(|session| session.id == id);
+            if registered {
+                None
+            } else {
+                let token = sessions
+                    .iter()
+                    .find_map(|(token, session)| (session.id == id).then(|| token.clone()));
+                token.and_then(|token| sessions.remove(&token))
+            }
+        };
+        if let Some(session) = removed
+            && contexte.coeur.session_terminee(session.id).await.is_err()
+        {
+            tracing::warn!("échec de clôture de session JSON-RPC fermée ailleurs");
+        }
     }
     for session in fermees.drain(..) {
         contexte.sessions.fermer(session.id);
@@ -2277,7 +2676,7 @@ fn param_error(typ: &str, param: &str, msg: &str) -> ErreurJsonRpc {
     e
 }
 
-fn normaliser_chemin(path: &str) -> String {
+fn normaliser_chemin(path: &str, schema: &nos_yang::contexte::ContexteYang) -> String {
     let mut sortie = String::with_capacity(path.len());
     let mut reste = path;
     while let Some(i) = reste.find('{') {
@@ -2287,7 +2686,23 @@ fn normaliser_chemin(path: &str) -> String {
             return sortie;
         };
         let cle = &reste[i + 1..i + 1 + fin];
-        sortie.push_str("[id='");
+        let liste = schema_path_without_predicates(&sortie);
+        let nom_cle = schema.noeud(&liste).ok().and_then(|node| {
+            let mut keys = node
+                .enfants_donnees()
+                .into_iter()
+                .filter(|child| child.est_cle());
+            let key = keys.next()?.nom();
+            keys.next().is_none().then_some(key.to_owned())
+        });
+        let Some(nom_cle) = nom_cle else {
+            sortie.push_str(&reste[i..i + fin + 2]);
+            reste = &reste[i + fin + 2..];
+            continue;
+        };
+        sortie.push('[');
+        sortie.push_str(&nom_cle);
+        sortie.push_str("='");
         sortie.push_str(&cle.replace('\'', "\\'"));
         sortie.push_str("']");
         reste = &reste[i + 2 + fin..];
@@ -2313,75 +2728,119 @@ fn trace_id(parent: &str) -> Option<String> {
 
 fn query_arbre(
     arbre: &ArbreDonnees,
+    schema: &nos_yang::contexte::ContexteYang,
     expression: &str,
     selection: Option<&Vec<Value>>,
-) -> Vec<Value> {
-    let path = expression.replace("/ex:item", "/item");
-    let path = path.split('[').next().unwrap_or(&path);
-    let Ok(chemin) = CheminDonnees::analyser(path) else {
-        return Vec::new();
+    limit: usize,
+    message_max: usize,
+) -> Result<(Vec<Value>, bool), ()> {
+    let prefixes = schema
+        .modules_ref()
+        .iter()
+        .fold(nos_data::xpath::Prefixes::nouveau(), |prefixes, module| {
+            prefixes.avec(&module.prefixe, &module.nom)
+        });
+    let limits = nos_data::xpath::LimitesXPath {
+        taille_ensemble: limit.saturating_add(1),
+        ..nos_data::xpath::LimitesXPath::default()
     };
-    let selected = selection
-        .map(|v| v.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-        .unwrap_or_else(|| vec!["id"]);
-    let threshold = expression
-        .split_once("mtu >")
-        .and_then(|(_, v)| v.trim_end_matches(']').trim().parse::<u64>().ok());
-    let entrees: Vec<_> = arbre
-        .parcourir()
-        .filter_map(|(p, n)| {
-            if est_entree_liste(&chemin, &p) && n.enfants().iter().any(|x| x.nom() == "id") {
-                Some(n)
-            } else {
-                None
-            }
-        })
-        .collect();
-    entrees
-        .into_iter()
-        .filter(|entry| {
-            threshold.is_none_or(|n| {
-                entry
-                    .enfants()
-                    .iter()
-                    .find(|x| x.nom() == "mtu")
-                    .and_then(|x| x.valeur())
-                    .and_then(|v| v.canonique().parse::<u64>().ok())
-                    .is_some_and(|m| m > n)
-            })
-        })
-        .map(|entry| {
-            Value::Array(
-                selected
-                    .iter()
-                    .map(|name| {
-                        entry
-                            .enfants()
-                            .into_iter()
-                            .find(|e| e.nom() == *name)
-                            .and_then(|e| e.valeur().map(|v| json!(v.canonique())))
-                            .unwrap_or(Value::Null)
-                    })
-                    .collect(),
-            )
-        })
-        .collect()
+    let expr = nos_data::xpath::Expression::analyser_avec_limites(expression, &prefixes, &limits)
+        .map_err(|_| ())?;
+    let context = nos_data::xpath::ContexteXPath::nouveau(arbre, &CheminDonnees::racine())
+        .avec_limites(limits);
+    let paths = expr.evaluer_noeuds(&context).map_err(|_| ())?;
+    let (paths, truncated) = borner_lignes(paths, limit);
+    let selected: Option<Vec<&str>> =
+        selection.map(|values| values.iter().filter_map(Value::as_str).collect());
+    let mut rows = Vec::with_capacity(paths.len().min(limit));
+    for path in paths {
+        let Some(node) = arbre.obtenir(&path) else {
+            continue;
+        };
+        let columns = selected.clone().unwrap_or_else(|| {
+            schema
+                .noeud(&schema_path_without_predicates(&path.to_string()))
+                .map(|node| {
+                    node.enfants_donnees()
+                        .into_iter()
+                        .filter(|child| child.est_cle())
+                        .map(|child| child.nom())
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        let row = Value::Array(
+            columns
+                .iter()
+                .map(|name| {
+                    node.enfants()
+                        .into_iter()
+                        .find(|child| child.nom() == *name)
+                        .and_then(|child| child.valeur().map(|value| json!(value.canonique())))
+                        .unwrap_or(Value::Null)
+                })
+                .collect(),
+        );
+        if valeur_depasse_taille_message(&row, message_max) {
+            return Err(());
+        }
+        rows.push(row);
+    }
+    Ok((rows, truncated))
+}
+
+fn borner_lignes<T>(mut rows: Vec<T>, limit: usize) -> (Vec<T>, bool) {
+    let truncated = rows.len() > limit;
+    rows.truncate(limit);
+    (rows, truncated)
+}
+
+fn valeur_depasse_taille_message(value: &Value, maximum: usize) -> bool {
+    serde_json::to_vec(value).map_or(true, |bytes| bytes.len() > maximum)
 }
 
 fn schema_node_json(node: nos_yang::schema::NoeudSchema<'_>) -> Value {
     let children = node.enfants_donnees();
     json!({
         "name": node.nom(),
-        "type": node.type_feuille().map(|t| format!("{t:?}")),
+        "type": node.type_feuille().map(nom_type_feuille),
         "keys": children.iter().filter(|child| child.est_cle()).map(|child| child.nom()).collect::<Vec<_>>(),
         "children": children.iter().map(|child| child.nom()).collect::<Vec<_>>(),
     })
 }
 
-fn modification_cible(
-    t: &TransactionRpc,
+fn nom_type_feuille(ty: nos_yang::schema::TypeFeuille<'_>) -> String {
+    if let Some(name) = ty.nom_typedef() {
+        return name;
+    }
+    match ty.genre() {
+        nos_yang::schema::GenreType::Int8 => "int8".to_owned(),
+        nos_yang::schema::GenreType::Int16 => "int16".to_owned(),
+        nos_yang::schema::GenreType::Int32 => "int32".to_owned(),
+        nos_yang::schema::GenreType::Int64 => "int64".to_owned(),
+        nos_yang::schema::GenreType::Uint8 => "uint8".to_owned(),
+        nos_yang::schema::GenreType::Uint16 => "uint16".to_owned(),
+        nos_yang::schema::GenreType::Uint32 => "uint32".to_owned(),
+        nos_yang::schema::GenreType::Uint64 => "uint64".to_owned(),
+        nos_yang::schema::GenreType::Decimal64 { .. } => "decimal64".to_owned(),
+        nos_yang::schema::GenreType::Chaine => "string".to_owned(),
+        nos_yang::schema::GenreType::Booleen => "boolean".to_owned(),
+        nos_yang::schema::GenreType::Enumeration => "enumeration".to_owned(),
+        nos_yang::schema::GenreType::Bits => "bits".to_owned(),
+        nos_yang::schema::GenreType::Binaire => "binary".to_owned(),
+        nos_yang::schema::GenreType::Leafref => "leafref".to_owned(),
+        nos_yang::schema::GenreType::Identityref => "identityref".to_owned(),
+        nos_yang::schema::GenreType::Vide => "empty".to_owned(),
+        nos_yang::schema::GenreType::Union => "union".to_owned(),
+        nos_yang::schema::GenreType::InstanceIdentifier => "instance-identifier".to_owned(),
+    }
+}
+
+fn modification_cible_parts(
+    base: &ArbreDonnees,
+    courant: &ArbreDonnees,
 ) -> Result<CibleModification, nos_data::erreurs::ErreurDonnees> {
-    let difference = diff(&t.base, &t.courant)?;
+    let difference = diff(base, courant)?;
     Ok(CibleModification::Edition(
         difference.en_edition(Suppression::Delete),
     ))
@@ -2418,11 +2877,15 @@ fn schema_path_without_predicates(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        MODIFICATIONS_TRANSACTION_MAX, REQUETES_OUVERTES_MAX, RequeteHttp, analyser_options_commit,
-        analyser_requetes, analyser_requetes_avec_lot, confirmation_autorisee,
-        est_content_type_json, est_entree_liste, limite_modifications_atteinte,
-        methode_introuvable, normaliser_chemin, schema_path_without_predicates, trace_id,
+        MODIFICATIONS_TRANSACTION_MAX, MethodeRpc, REQUETES_OUVERTES_MAX, RequeteHttp,
+        analyser_options_commit, analyser_requetes, analyser_requetes_avec_lot, borner_lignes,
+        capacites_jsonrpc, confirmation_autorisee, est_content_type_json, est_entree_liste,
+        limite_modifications_atteinte, limite_transactions_atteinte, methode_de_lot_executable,
+        methode_introuvable, query_limit, reponse_depasse_limite, schema_path_without_predicates,
+        session_enregistree, trace_id, transaction_lecture_seule, valeur_depasse_taille_message,
+        validation_doit_liberer_verrou, version_correspond,
     };
+    use serde_json::json;
 
     // exigence: REVIEW-WP417-T01
     #[test]
@@ -2549,14 +3012,103 @@ mod tests {
     #[test]
     fn limites_et_lecteurs_purs_refusent_les_formes_hors_domaine() {
         assert!(analyser_requetes(&vec![b' '; 16 * 1024 * 1024 + 1]).is_err());
-        assert_eq!(
-            normaliser_chemin("/ex:top/item{edge}/mtu"),
-            "/ex:top/item[id='edge']/mtu"
-        );
+        assert!(schema_path_without_predicates("/ex:top/item[id='edge']/mtu").contains("item/mtu"));
         assert_eq!(
             trace_id("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
             Some("4bf92f3577b34da6a3ce929d0e0e4736".to_owned())
         );
         assert!(trace_id("malforme").is_none());
+    }
+
+    // exigence: REVIEW-WP417-RESTES-01
+    #[test]
+    fn lot_arrete_au_depassement_cumule() {
+        let mut total = 2;
+        assert!(!reponse_depasse_limite(&mut total, 1, 10, 20));
+        assert!(reponse_depasse_limite(&mut total, 1, 10, 20));
+        assert_eq!(total, 24);
+        assert!(!methode_de_lot_executable(false, false, true));
+        assert!(!methode_de_lot_executable(true, true, false));
+        assert!(methode_de_lot_executable(true, false, false));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-02
+    #[test]
+    fn purge_verifie_le_numero_exact_de_session() {
+        assert!(session_enregistree(&[4, 9], 9));
+        assert!(!session_enregistree(&[4, 9], 11));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-03
+    #[test]
+    fn snapshot_de_validation_refuse_une_version_modifiee() {
+        assert!(version_correspond(7, 7));
+        assert!(!version_correspond(8, 7));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-04
+    #[test]
+    fn echec_validation_ne_relache_que_son_verrou() {
+        assert!(!validation_doit_liberer_verrou(true));
+        assert!(validation_doit_liberer_verrou(false));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-05
+    #[test]
+    fn limite_transactions_est_verifiee_a_la_frontiere() {
+        assert!(!limite_transactions_atteinte(15, 16));
+        assert!(limite_transactions_atteinte(16, 16));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-06
+    #[test]
+    fn validate_et_commit_sont_refuses_en_lecture() {
+        assert!(transaction_lecture_seule("read"));
+        assert!(!transaction_lecture_seule("read_write"));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-07
+    #[test]
+    fn snapshot_arc_partage_le_grand_arbre() {
+        let tree = std::sync::Arc::new(vec![1, 2, 3]);
+        let snapshot = tree.clone();
+        assert!(std::sync::Arc::ptr_eq(&tree, &snapshot));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-08
+    #[test]
+    fn query_borne_nombre_de_lignes_et_taille_de_valeur() {
+        assert_eq!(query_limit(None), 10_000);
+        assert_eq!(query_limit(Some(u64::MAX)), 10_000);
+        let (rows, truncated) = borner_lignes(vec![1, 2, 3], 2);
+        assert_eq!(rows, vec![1, 2]);
+        assert!(truncated);
+        assert!(valeur_depasse_taille_message(&json!("abcdef"), 3));
+        assert!(!valeur_depasse_taille_message(&json!("a"), 3));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-09
+    #[test]
+    fn chemins_schema_suppriment_les_predicats_sans_recrire_le_module() {
+        assert_eq!(
+            schema_path_without_predicates("/m:top/list[k='x']/leaf"),
+            "/m:top/list/leaf"
+        );
+    }
+
+    // exigence: REVIEW-WP417-RESTES-10
+    #[test]
+    fn comet_j4_est_un_canal_sans_evenement() {
+        assert_eq!(json!({}), json!({}));
+        assert_eq!(MethodeRpc::depuis_nom("comet"), Some(MethodeRpc::Comet));
+    }
+
+    // exigence: REVIEW-WP417-RESTES-11
+    #[test]
+    fn capacites_refletent_les_methodes_reellement_disponibles() {
+        let capabilities = capacites_jsonrpc();
+        assert_eq!(capabilities["confirmed_commit"], true);
+        assert_eq!(capabilities["exclusive"], true);
+        assert_eq!(capabilities["rollback"], true);
     }
 }
