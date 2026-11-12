@@ -43,7 +43,13 @@ async fn lancer() -> anyhow::Result<u8> {
         println!("{}{}", aide_j2(), aide_j3());
         return Ok(0);
     }
-    let serveur = Serveur::ouvrir(&configuration)?;
+    let service = est_commande_service(&commande);
+    let mut configuration_serveur = configuration.clone();
+    if !service {
+        configuration_serveur.paquets = None;
+        configuration_serveur.substitut = None;
+    }
+    let serveur = Serveur::ouvrir(&configuration_serveur)?;
     let _serveur_metriques = if let Some(adresse) = configuration.metriques {
         Some(observabilite::servir_metriques(adresse).await?)
     } else {
@@ -60,7 +66,12 @@ async fn lancer() -> anyhow::Result<u8> {
         }
     };
     if let Some(chemin) = configuration.metriques_fichier.as_ref() {
-        observabilite::ecrire_metriques(chemin)?;
+        let instances = if service {
+            serveur.instances_services_actives()?
+        } else {
+            Default::default()
+        };
+        observabilite::ecrire_metriques_services(chemin, &instances)?;
     }
     Ok(code)
 }
@@ -74,8 +85,7 @@ async fn executer_commande(
     if est_commande_service(commande) {
         let operation = commande.get(1).map(String::as_str).unwrap_or("aide");
         let point = commande.get(2).map(String::as_str).unwrap_or("-");
-        let identifiant = nos_txn::suivi::IdTransaction::nouveau().to_string();
-        let span = observabilite::span_service(operation, &identifiant, point);
+        let span = observabilite::span_service(operation, point);
         use tracing::Instrument;
         async {
             executer_services(commande, serveur, sortie, erreurs)
