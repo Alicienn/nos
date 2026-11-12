@@ -46,7 +46,7 @@ pub async fn executer_action(
     if requete.methode != MethodeHttp::Post {
         return methode_interdite();
     }
-    let cible_operation = cible_action_equipement(cible).unwrap_or_else(|| cible.clone());
+    let cible_operation = cible_action_serveur(cible).unwrap_or_else(|| cible.clone());
     if let Err(e) = contexte.coeur.autoriser(
         &requete.identite,
         crate::tls::ActionAcces::Execution,
@@ -54,19 +54,7 @@ pub async fn executer_action(
     ) {
         return reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete));
     }
-    if let Some(id) = cible_operation.equipement()
-        && let Err(e) = contexte.coeur.schema_equipement(id).await
-    {
-        let mut rep = reponse_erreur(
-            &e,
-            SituationHttp::RessourceCibleAbsente,
-            format_sortie(requete),
-        );
-        rep.statut = 404;
-        return rep;
-    }
-    // Les actions `ncs:devices/device` sont déclarées dans le schéma serveur ; le schéma
-    // d'équipement est chargé ci-dessus uniquement pour vérifier l'existence de la cible.
+    // Les actions `ncs:devices/device` sont déclarées et exécutées sur le schéma serveur.
     executer_autorisee(
         contexte,
         requete,
@@ -76,7 +64,7 @@ pub async fn executer_action(
     .await
 }
 
-fn cible_action_equipement(cible: &CibleNord) -> Option<CibleNord> {
+fn cible_action_serveur(cible: &CibleNord) -> Option<CibleNord> {
     let CibleNord::Serveur(chemin) = cible else {
         return Some(cible.clone());
     };
@@ -87,12 +75,10 @@ fn cible_action_equipement(cible: &CibleNord) -> Option<CibleNord> {
     let Predicat::Cles(cles) = &etape.predicat else {
         return None;
     };
-    let nom = cles.iter().find(|(cle, _)| cle == "name")?.1.as_str();
-    let id = nos_store::moteur::IdEquipement::nouveau(nom).ok()?;
-    Some(CibleNord::Equipement {
-        id,
-        chemin: chemin.clone(),
-    })
+    if !cles.iter().any(|(cle, _)| cle == "name") {
+        return None;
+    }
+    Some(CibleNord::Serveur(chemin.clone()))
 }
 
 async fn traiter_liste(contexte: &ContextePortes, requete: &RequeteRestconf) -> ReponseRestconf {
@@ -111,8 +97,9 @@ async fn traiter_liste(contexte: &ContextePortes, requete: &RequeteRestconf) -> 
     }
     let mut operations = serde_json::Map::new();
     let schema = contexte.coeur.schema_serveur();
-    // L'API publique `racines()` exclut les RPC. On parcourt donc les déclarations de premier
-    // niveau des sources chargées, puis on confirme chaque nom contre le schéma compilé.
+    // Les RPC de premier niveau ne sont pas accessibles par `racines()`. Le parcours des sources
+    // est provisoirement conservé comme solution de repli du contrat M1, puis validé contre le
+    // schéma compilé avant toute annonce.
     for module in schema.modules_ref().iter().filter(|m| m.implemente) {
         let Ok(Ok(source)) = tokio::time::timeout(
             std::time::Duration::from_secs(5),

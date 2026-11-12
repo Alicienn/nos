@@ -47,6 +47,8 @@ pub async fn traiter(contexte: &ContextePortes, requete: &RequeteRestconf) -> Re
         if chemin == "/restconf"
             || chemin == "/restconf/"
             || chemin == "/restconf/yang-library-version"
+            || chemin == "/restconf/data"
+            || chemin == "/restconf/data/"
             || chemin.starts_with("/restconf/yang/")
             || chemin.starts_with("/restconf/data/ietf-yang-library:")
             || chemin == "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities"
@@ -107,6 +109,14 @@ pub async fn traiter(contexte: &ContextePortes, requete: &RequeteRestconf) -> Re
                 head,
             )
         }
+        "/restconf/data" | "/restconf/data/" => reponse_valeur(
+            json!({
+                "ietf-yang-library:yang-library": yang_library(&schema),
+                "ietf-yang-library:modules-state": modules_state(&schema)
+            }),
+            format_sortie(requete),
+            head,
+        ),
         "/restconf/data/ietf-yang-library:modules-state" => reponse_valeur(
             json!({"ietf-yang-library:modules-state": modules_state(&schema)}),
             format_sortie(requete),
@@ -317,7 +327,7 @@ fn yang_library(schema: &ContexteYang) -> Value {
         })
         .collect();
     let id = schema.empreinte().to_string();
-    json!({"content-id":id,"module-set":[{"name":"nos-server","module":modules}],"schema":[{"name":"nos-server-schema","module-set":["nos-server"]}],"datastore":[{"name":"ietf-datastores:running","schema":"nos-server-schema"},{"name":"ietf-datastores:candidate","schema":"nos-server-schema"},{"name":"ietf-datastores:operational","schema":"nos-server-schema"}]})
+    json!({"content-id":id,"module-set":[{"name":"nos-server","module":modules}],"schema":[{"name":"nos-server-schema","module-set":["nos-server"]}],"datastore":[{"name":"ietf-datastores:running","schema":"nos-server-schema"},{"name":"ietf-datastores:candidate","schema":"nos-server-schema"}]})
 }
 
 fn schema_servi(m: &InfoModule) -> bool {
