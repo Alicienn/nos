@@ -1255,23 +1255,28 @@ impl MemoireService {
         for (equipement, arbre) in travail {
             configs.insert(equipement, arbre);
         }
+        let mut ordres_a_transmettre = BTreeMap::<CleListe, Vec<CheminDonnees>>::new();
         for entree in &entrees {
-            if entree.ordre_freres_origine.is_empty() {
-                continue;
+            if !entree.ordre_freres_origine.is_empty()
+                && let Some(cle) = cle_liste(&entree.equipement, &entree.chemin)
+            {
+                ordres_a_transmettre
+                    .entry(cle)
+                    .or_insert_with(|| entree.ordre_freres_origine.clone());
             }
-            if let Some(cle) = cle_liste(&entree.equipement, &entree.chemin) {
-                let ids = self.index_listes.get(&cle).cloned().unwrap_or_default();
-                for id in ids.into_iter().filter(|id| id != instance) {
-                    if let Some(autres) = self.instances.get_mut(&id) {
-                        for chemin in &entree.ordre_freres_origine {
-                            if let Some(autre) = autres.iter_mut().find(|autre| {
-                                autre.equipement == entree.equipement && autre.chemin == *chemin
-                            }) && autre.ordre_freres_origine.is_empty()
-                            {
-                                autre.ordre_freres_origine = entree.ordre_freres_origine.clone();
-                            }
-                        }
+        }
+        for (cle, ordre) in ordres_a_transmettre {
+            let ids = self.index_listes.get(&cle).cloned().unwrap_or_default();
+            for id in ids.into_iter().filter(|id| id != instance) {
+                if let Some(autres) = self.instances.get_mut(&id)
+                    && let Some(autre) = autres.iter_mut().find(|autre| {
+                        cle_liste(&autre.equipement, &autre.chemin).as_ref() == Some(&cle)
+                    })
+                {
+                    if autre.ordre_freres_origine.is_empty() {
+                        autre.ordre_freres_origine = ordre;
                     }
+                    break;
                 }
             }
         }
@@ -2350,6 +2355,106 @@ mod tests {
             .inverse(&i2, &mut configs)
             .expect("inverse dernière instance");
         assert_eq!(memoire.compteur("r1", &entree), None);
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    // exigence: NSO-TEMPLATE-ORDRE-02, BRIEF-SIG-1
+    #[test]
+    fn ordre_liste_user_restitue_apres_inverses_du_cas_proptest() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [2, 4] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let ids = (0..4)
+            .map(|n| IdInstance::depuis_chemin(&chemin_test(&format!("/service:x[id='{n}']"))))
+            .collect::<Vec<_>>();
+
+        let mut seq2 = effet_test("/memoire-test:regle[seq='2']", None);
+        seq2.insertion = Some(PositionInsertion::Dernier);
+        memoire
+            .enregistrer(&ids[0], &mut configs, &Effets::nouveau(vec![seq2]))
+            .expect("instance 0 déplace la règle 2 en queue");
+        let seq3 = effet_test("/memoire-test:regle[seq='3']", None);
+        memoire
+            .enregistrer(&ids[1], &mut configs, &Effets::nouveau(vec![seq3]))
+            .expect("instance 1 crée la règle 3");
+        memoire
+            .enregistrer(&ids[2], &mut configs, &Effets::nouveau(Vec::new()))
+            .expect("instance 2 sans règle");
+        let mut seq4 = effet_test("/memoire-test:regle[seq='4']", None);
+        seq4.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(&ids[3], &mut configs, &Effets::nouveau(vec![seq4]))
+            .expect("instance 3 remet la règle 4 en tête");
+
+        let cles: [u32; 5] = [
+            749_115_782,
+            2_116_876_601,
+            2_165_707_115,
+            1_689_677_792,
+            3_550_014_260,
+        ];
+        let mut ordre = (0..ids.len()).collect::<Vec<_>>();
+        ordre.sort_by_key(|index| (cles[*index], *index));
+        assert_eq!(ordre, vec![0, 3, 1, 2]);
+        for index in ordre {
+            memoire
+                .inverse(&ids[index], &mut configs)
+                .expect("inverse dans l'ordre des clés réduites");
+        }
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    // exigence: NSO-TEMPLATE-ORDRE-02, BRIEF-SIG-1
+    #[test]
+    fn nouvelle_entree_herite_l_ordre_a_restituer_de_sa_liste() {
+        let mut arbre = ArbreDonnees::nouveau(schema_test());
+        for seq in [3, 4, 1] {
+            arbre
+                .creer(&chemin_test(&format!("/memoire-test:regle[seq='{seq}']")))
+                .expect("création initiale");
+        }
+        let initial = arbre.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), arbre)]);
+        let mut memoire = MemoireService::nouvelle();
+        let ids = (0..5)
+            .map(|n| IdInstance::depuis_chemin(&chemin_test(&format!("/service:x[id='{n}']"))))
+            .collect::<Vec<_>>();
+
+        let mut sans_creation = effet_test("/memoire-test:regle[seq='1']", None);
+        sans_creation.operation = OperationTemplate::SansCreation;
+        memoire
+            .enregistrer(&ids[0], &mut configs, &Effets::nouveau(vec![sans_creation]))
+            .expect("enregistrer l'effet sans création");
+        memoire
+            .enregistrer(&ids[1], &mut configs, &Effets::nouveau(Vec::new()))
+            .expect("instance vide");
+        let mut deplacement = effet_test("/memoire-test:regle[seq='1']", None);
+        deplacement.insertion = Some(PositionInsertion::Premier);
+        memoire
+            .enregistrer(&ids[2], &mut configs, &Effets::nouveau(vec![deplacement]))
+            .expect("déplacer l'entrée préexistante en tête");
+        memoire
+            .enregistrer(&ids[3], &mut configs, &Effets::nouveau(Vec::new()))
+            .expect("instance vide");
+        memoire
+            .enregistrer(
+                &ids[4],
+                &mut configs,
+                &Effets::nouveau(vec![effet_test("/memoire-test:regle[seq='5']", None)]),
+            )
+            .expect("créer une entrée sur la liste dont l'ordre doit être restauré");
+
+        for index in [2, 3, 1, 0, 4] {
+            memoire
+                .inverse(&ids[index], &mut configs)
+                .expect("inverse dans l'ordre réduit du cas proptest");
+        }
         assert_eq!(configs.get("r1"), Some(&initial));
     }
 
