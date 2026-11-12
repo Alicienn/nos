@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Mesure 20 applications CLI nos-server sur un simulateur NETCONF local sans latence."""
+"""Mesure 20 applications CLI nos-server sur un simulateur NETCONF local sans latence.
+
+Linux/WSL seulement. L'identifiant NOS_SIM_UTILISATEUR et le secret
+NOS_SIM_MOT_DE_PASSE sont lus dans l'environnement. Les valeurs de repli
+"bench" et "local-only" sont factices et réservées au simulateur local.
+Le champ JSON `version` est le commit HEAD au démarrage de la mesure.
+"""
 
 from __future__ import annotations
 
@@ -20,9 +26,10 @@ COUNT = 20
 NS = "urn:wp128:petite-transaction"
 
 
-def run(args: list[str], *, cwd: pathlib.Path = ROOT, env: dict[str, str] | None = None) -> str:
+def run(args: list[str], *, cwd: pathlib.Path = ROOT, env: dict[str, str] | None = None,
+        timeout: int = 180) -> str:
     result = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True,
-                            check=False, timeout=180)
+                            check=False, timeout=timeout)
     if result.returncode:
         raise RuntimeError(
             f"commande en échec ({result.returncode}): {' '.join(args)}\n"
@@ -64,12 +71,16 @@ def mediane(values: list[float]) -> float:
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="wp128-petite-transaction-") as temp_name:
+    version = run(["git", "rev-parse", "HEAD"]).strip()
+    with tempfile.TemporaryDirectory(
+        prefix="wp128-petite-transaction-", dir=ROOT / "bench/resultats/j1"
+    ) as temp_name:
         temp = pathlib.Path(temp_name)
         harness = temp / "simulateur"
         (harness / "src").mkdir(parents=True)
         (harness / "Cargo.toml").write_text(
             "[package]\nname = \"wp128-simulateur\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n"
+            "[workspace]\n\n"
             "[[bin]]\nname = \"nos-sim\"\npath = \"src/main.rs\"\n\n"
             f"[dependencies]\nnos-testkit = {{ path = {json.dumps(str(ROOT / 'crates/nos-testkit'))} }}\n"
             "tokio = { version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"time\"] }\n"
@@ -80,7 +91,8 @@ def main() -> None:
             "sim_store::{NoeudXml, SchemaLeger}};\n"
             "#[tokio::main]\nasync fn main() {\n"
             " let mut c = ConfigSimulateur::nouvelle(\"wp128-local\", Authentification::MotDePasse {"
-            " utilisateur: \"bench\".into(), mot_de_passe: \"local-only\".into() });\n"
+            f" utilisateur: {json.dumps(os.environ.get('NOS_SIM_UTILISATEUR', 'bench'))}.into(),"
+            f" mot_de_passe: {json.dumps(os.environ.get('NOS_SIM_MOT_DE_PASSE', 'local-only'))}.into() }});\n"
             " c.ecoute = SocketAddr::from(([127,0,0,1], std::env::args().nth(1).unwrap().parse().unwrap()));\n"
             " c.comportements = Comportements::default();\n"
             f" c.capacites_supplementaires.push({json.dumps(NS)}.into());\n"
@@ -107,6 +119,7 @@ def main() -> None:
             text=True,
             env={**os.environ, "CARGO_BUILD_JOBS": "3"},
         )
+        cache_temp = tempfile.TemporaryDirectory(prefix="wp128-cache-", dir=ROOT.parent)
         try:
             deadline = time.monotonic() + 180
             fingerprint = None
@@ -129,7 +142,7 @@ def main() -> None:
                 raise RuntimeError("le simulateur local n'a pas démarré dans les 180 secondes")
 
             data = temp / "donnees"
-            cache = temp / "cache"
+            cache = pathlib.Path(cache_temp.name)
             profils = temp / "profils"
             profile = profils / "wp128-local"
             profile.mkdir(parents=True)
@@ -140,10 +153,12 @@ def main() -> None:
                 "verrouiller: true\nvalider_avant_commit: true\n"
                 f"filtres_lecture: ['<configure xmlns=\"{NS}\"/>']\n"
             )
-            env = {**os.environ, "NOS_SIM_UTILISATEUR": "bench", "NOS_SIM_MOT_DE_PASSE": "local-only"}
+            env = os.environ.copy()
+            env.setdefault("NOS_SIM_UTILISATEUR", "bench")
+            env.setdefault("NOS_SIM_MOT_DE_PASSE", "local-only")
             common = ["--donnees", str(data), "--profils", str(profils), "--cache-schemas", str(cache)]
             run(["cargo", "build", "--release", "-p", "nos-server", "-p", "nos-testkit"],
-                env={**env, "CARGO_BUILD_JOBS": "3"})
+                env={**env, "CARGO_BUILD_JOBS": "3"}, timeout=600)
             target_dir = pathlib.Path(env.get("CARGO_TARGET_DIR", ROOT / "target"))
             serveur = target_dir / "release/nos-server"
 
@@ -169,7 +184,6 @@ def main() -> None:
                        "--auteur", "wp128-bench", "--message", f"petite transaction {index + 1}")
                 times.append((time.perf_counter_ns() - started) / 1_000_000)
 
-            version = run(["git", "rev-parse", "HEAD"]).strip()
             ordered = sorted(times)
             result = {
                 "repetitions": len(times),
@@ -177,6 +191,7 @@ def main() -> None:
                 "p90_ms": ordered[math.ceil(0.9 * len(ordered)) - 1],
                 "min_ms": min(times),
                 "max_ms": max(times),
+                "echantillons_ms": times,
                 "machine": machine(),
                 "version": version,
                 "date": datetime.now(timezone.utc).isoformat(),
@@ -191,6 +206,7 @@ def main() -> None:
                 sim_build.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 sim_build.kill()
+            cache_temp.cleanup()
 
 
 if __name__ == "__main__":
