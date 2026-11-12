@@ -3101,6 +3101,154 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine);
     }
 
+    #[test]
+    fn charge_schemas_templates_et_isole_les_erreurs_de_paquet() {
+        let racine = dossier_test("chargement-complet");
+        let paquets = racine.join("paquets");
+        let xml_template = "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"paquet-point\"><configure/></config-template>";
+        for nom in [
+            "a-yang-ok",
+            "yang-invalide",
+            "template-invalide",
+            "z-doublon",
+        ] {
+            let paquet = paquets.join(nom);
+            std::fs::create_dir_all(&paquet).expect("paquet créé");
+            std::fs::write(
+                paquet.join("package-meta-data.xml"),
+                format!("<ncs-package><name>{nom}</name></ncs-package>"),
+            )
+            .expect("descripteur écrit");
+            if nom == "a-yang-ok" {
+                let yang = paquet.join("src/yang");
+                std::fs::create_dir_all(&yang).expect("dossier YANG créé");
+                std::fs::write(
+                    yang.join("paquet-test.yang"),
+                    r#"module paquet-test { yang-version 1.1; namespace "urn:paquet:test"; prefix pt; revision 2025-01-01; container configure { leaf name { type string; } } }"#,
+                )
+                .expect("modèle YANG écrit");
+                let templates = paquet.join("templates");
+                std::fs::create_dir_all(&templates).expect("dossier templates créé");
+                std::fs::write(templates.join("service.xml"), xml_template)
+                    .expect("template de service écrit");
+                std::fs::write(
+                    templates.join("commun.xml"),
+                    "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"><configure/></config-template>",
+                )
+                .expect("template sans point écrit");
+            } else if nom == "yang-invalide" {
+                let yang = paquet.join("src/yang");
+                std::fs::create_dir_all(&yang).expect("dossier YANG créé");
+                std::fs::write(
+                    yang.join("casse.yang"),
+                    "module casse { ceci n'est pas du YANG",
+                )
+                .expect("modèle invalide écrit");
+            } else {
+                let templates = paquet.join("templates");
+                std::fs::create_dir_all(&templates).expect("dossier templates créé");
+                let contenu = if nom == "z-doublon" {
+                    xml_template
+                } else {
+                    "<config-template"
+                };
+                std::fs::write(templates.join("service.xml"), contenu).expect("template écrit");
+            }
+        }
+        let substitut = racine.join("substitut.yaml");
+        std::fs::write(
+            &substitut,
+            "version: 1\npoint_de_service: paquet-point\nregles: [{profil: p, template: absent, equipements: '/device'}]\n",
+        )
+        .expect("substitut écrit");
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        let schemas = Arc::new(SchemaServices::default());
+        let etats = charger_services(
+            &Configuration {
+                paquets: Some(paquets),
+                substitut: Some(substitut),
+                ..Configuration::default()
+            },
+            &registre,
+            &schemas,
+        )
+        .expect("les erreurs individuelles restent isolées");
+        assert!(
+            etats
+                .iter()
+                .any(|etat| etat.nom == "a-yang-ok" && etat.erreur.is_none())
+        );
+        assert!(
+            etats
+                .iter()
+                .any(|etat| etat.nom == "yang-invalide" && etat.erreur.is_some())
+        );
+        assert!(
+            etats
+                .iter()
+                .any(|etat| etat.nom == "template-invalide" && etat.erreur.is_some())
+        );
+        assert!(
+            etats
+                .iter()
+                .any(|etat| etat.nom == "z-doublon" && etat.erreur.is_some())
+        );
+        assert!(
+            schemas
+                .par_paquet
+                .lock()
+                .expect("schémas accessibles")
+                .contains_key("a-yang-ok")
+        );
+        assert!(matches!(
+            registre.obtenir("paquet-point"),
+            Ok(Implementation::TemplateSeul(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(racine);
+    }
+
+    #[test]
+    fn substitut_en_conflit_garde_le_template_deja_enregistre() {
+        let racine = dossier_test("substitut-conflit");
+        let paquet = racine.join("paquets").join("vpn");
+        std::fs::create_dir_all(paquet.join("templates")).expect("dossier templates créé");
+        std::fs::write(
+            paquet.join("package-meta-data.xml"),
+            "<ncs-package><name>vpn</name></ncs-package>",
+        )
+        .expect("descripteur écrit");
+        std::fs::write(
+            paquet.join("templates/t.xml"),
+            "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"><configure/></config-template>",
+        )
+        .expect("template écrit");
+        let substitut = racine.join("substitut.yaml");
+        std::fs::write(
+            &substitut,
+            "version: 1\npoint_de_service: vpn-service\nregles: [{profil: p, template: t, equipements: '/device'}]\n",
+        )
+        .expect("substitut écrit");
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        let etats = charger_services(
+            &Configuration {
+                paquets: Some(racine.join("paquets")),
+                substitut: Some(substitut),
+                ..Configuration::default()
+            },
+            &registre,
+            &Arc::new(SchemaServices::default()),
+        )
+        .expect("le conflit de rappel reste un avertissement");
+        assert_eq!(etats.len(), 1);
+        assert_eq!(etats[0].erreur, None);
+        assert!(matches!(
+            registre.obtenir("vpn-service"),
+            Ok(Implementation::TemplateSeul(_))
+        ));
+        let _ = std::fs::remove_dir_all(racine);
+    }
+
     // exigence: NSO-PKG-CHARGEMENT-01
     #[test]
     fn echec_du_second_template_ne_publie_pas_le_premier() {

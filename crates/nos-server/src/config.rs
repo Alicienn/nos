@@ -582,6 +582,32 @@ mod tests {
             ])
             .is_err()
         );
+        let fichier = dossier_test.join("pas-un-dossier");
+        std::fs::write(&fichier, "contenu").expect("fichier temporaire créé");
+        assert!(
+            charger_j2(&[
+                String::from("--paquets"),
+                fichier.to_string_lossy().into_owned()
+            ])
+            .is_err()
+        );
+        let (avec_j2, _) = charger_j2(&[
+            String::from("--parallelisme"),
+            String::from("3"),
+            String::from("service"),
+            String::from("lister"),
+        ])
+        .expect("option J2 transmise au parseur global");
+        assert_eq!(avec_j2.transactions.parallelisme, 3);
+        assert!(
+            charger_j2(&[
+                String::from("--otlp"),
+                String::from("https://collector.example"),
+                String::from("--otlp"),
+                String::from("https://collector.example"),
+            ])
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(dossier_test);
         let globales = OptionsGlobalesJ2::default();
         for (nom, valeur) in [
@@ -615,5 +641,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn charger_retourne_les_arguments_de_commande_apres_les_options_globales() {
+        let racine =
+            std::env::temp_dir().join(format!("nos-config-charger-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&racine);
+        std::fs::create_dir_all(&racine).expect("dossier temporaire créé");
+        let args = [
+            "--donnees".to_owned(),
+            racine.join("donnees").to_string_lossy().into_owned(),
+            "--cache-schemas".to_owned(),
+            racine.join("cache").to_string_lossy().into_owned(),
+            "--profils".to_owned(),
+            "profils".to_owned(),
+            "service".to_owned(),
+            "lister".to_owned(),
+        ];
+        let (configuration, reste) = charger(&args).expect("options globales valides");
+        assert_eq!(configuration.donnees, racine.join("donnees"));
+        assert_eq!(reste, &["service".to_owned(), "lister".to_owned()]);
+        assert!(charger(&["--delai-verrou".to_owned(), "invalide".to_owned()]).is_err());
+        let _ = std::fs::remove_dir_all(racine);
     }
 }
