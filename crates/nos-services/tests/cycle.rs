@@ -937,15 +937,15 @@ impl Banc {
         }
     }
 
-    /// Condition « l'équipement a fini sa préparation » : deux `get-config` reçus.
+    /// Condition « l'équipement a fini sa préparation » : le contrôle de synchro est fait (une
+    /// lecture `get-config` de `running` ; le journal est vidé après la synchronisation initiale,
+    /// et la transaction attend tous les équipements avant d'écrire).
     fn condition_prepare(&'static self, nom: &str) -> Condition {
         let sim = self.sim(nom);
         Arc::new(move || {
             ops_de(sim)
                 .iter()
-                .filter(|o| o.as_str() == "get-config:running")
-                .count()
-                >= 2
+                .any(|o| o.as_str() == "get-config:running")
         })
     }
 
