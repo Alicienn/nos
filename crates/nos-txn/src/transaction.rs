@@ -779,7 +779,10 @@ pub struct PlanTransaction {
     /// Délai de décision **effectif** (`<confirm-timeout>` du commit confirmé de sécurité) calculé par
     /// `planifier` d'après le nombre d'équipements (voir `ReglagesTransaction`).
     pub delai_decision: Duration,
-    annexes: BTreeMap<String, Option<Vec<u8>>>,
+    /// Annexes à écrire avec le commit final, par clé (`None` : annexe retirée), reprises de la
+    /// [`Transaction`] par `planifier` (clés déjà validées). Public comme les autres champs : un
+    /// plan construit à la main (tests, prévisualisation) les fixe lui-même, en général vides.
+    pub annexes: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl fmt::Debug for PlanTransaction {
