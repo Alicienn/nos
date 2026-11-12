@@ -298,6 +298,34 @@ mod tests {
     fn niveau_invalide_indique_la_valeur() {
         let erreur = valider_niveau("[").expect_err("filtre invalide attendu");
         assert!(erreur.to_string().contains("["));
+        let erreur = installer_avec_niveau("[").expect_err("installation invalide refusée");
+        assert!(erreur.to_string().contains("NOS_LOG"));
+    }
+
+    #[test]
+    fn echantillons_j2_gardent_une_fenetre_bornee() {
+        let mut echantillons = std::collections::VecDeque::new();
+        for valeur in 0..FENETRE_ECHANTILLONS {
+            ajouter_echantillon(&mut echantillons, valeur as f64);
+        }
+        ajouter_echantillon(&mut echantillons, FENETRE_ECHANTILLONS as f64);
+        assert_eq!(echantillons.len(), FENETRE_ECHANTILLONS);
+        assert_eq!(echantillons.front(), Some(&1.0));
+        assert_eq!(echantillons.back(), Some(&(FENETRE_ECHANTILLONS as f64)));
+    }
+
+    #[test]
+    fn transaction_en_echec_incremente_le_compteur_dedie() {
+        let avant = mesures_j2()
+            .lock()
+            .expect("mesures accessibles")
+            .transactions_echec;
+        observer_transaction_j2(false, std::time::Duration::from_millis(2));
+        let apres = mesures_j2()
+            .lock()
+            .expect("mesures accessibles")
+            .transactions_echec;
+        assert_eq!(apres, avant.saturating_add(1));
     }
 
     #[test]
@@ -420,6 +448,18 @@ mod tests {
         let texte = String::from_utf8(resultat).expect("réponse UTF-8");
         assert!(texte.contains("200 OK"));
         assert!(!texte.contains("nos_services_equipements_touches_total"));
+    }
+
+    #[tokio::test]
+    async fn endpoint_refuse_une_adresse_deja_occupee() {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port local réservé");
+        let adresse = socket.local_addr().expect("adresse lue");
+        let erreur = servir_metriques(adresse)
+            .await
+            .expect_err("un port occupé ne peut pas héberger les métriques");
+        assert!(erreur.to_string().contains("écoute des métriques"));
     }
 
     // exigence: BRIEF-SIG-4
