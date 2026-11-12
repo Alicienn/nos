@@ -21,12 +21,12 @@
 //! | `Equipement(..)` | [`code_sortie_equipement`] |
 //! | `Transaction(..)` | [`code_sortie_transaction`] |
 //!
-//! `ErreurEquipement` (14 variantes, WP105 §6) : `EquipementInconnu`, `Doublon`, `ProfilInconnu`,
+//! `ErreurEquipement` (14 variantes de J1, WP105 §6, plus 4 de J2) : `EquipementInconnu`, `Doublon`, `ProfilInconnu`,
 //! `CapacitesInconnues` → 3 (comme `ErreurTxn::Equipement`, code unique) ; `InventaireInvalide`, `NomInvalide` → 2 ; `IdentifiantsAbsents`,
 //! `Connexion`, `ProfilIncompatible`, `Donnees` → 3 ; `Modeles` → 8 ; `Stockage`,
 //! `StockageInventaire`, `FicheCorrompue` → 6.
 //!
-//! `ErreurTxn` (17 variantes, WP106 §6) : voir [`code_sortie_transaction`].
+//! `ErreurTxn` (17 variantes de J1, WP106 §6, plus 14 de J2, WP203 §9) : voir [`code_sortie_transaction`].
 //!
 //! # Aucun secret
 //!
@@ -149,12 +149,12 @@ impl ErreurNord {
     }
 }
 
-/// Code de sortie d'une [`ErreurTxn`] : la table complète des 17 variantes (§6 de la proposition
-/// WP106). `match` exhaustif.
+/// Code de sortie d'une [`ErreurTxn`] : la table complète des 30 variantes (17 de J1, §6 de la
+/// proposition WP106, et 14 de J2, §9 de WP203). `match` exhaustif.
 ///
 /// | Variante | Code | Sens |
 /// |---|---|---|
-/// | `ValidationRefusee`, `Donnees` | 7 | validation refusée, rien d'envoyé |
+/// | `ValidationRefusee`, `Donnees`, **J2** `ValidationRefuseeEquipement` | 7 | validation refusée, rien d'envoyé |
 /// | `EmpreinteDifferente`, `PlanPerime`, `TransactionInachevee` | 5 | recalculer le plan (après `sync-from` pour la dernière) |
 /// | `VerificationEchouee`, `ApplicationNonVerifiee` | 4 | l'équipement a été modifié |
 /// | `HorsSynchro` | 1 | écart détecté, rien envoyé |
@@ -165,6 +165,10 @@ impl ErreurNord {
 /// | `Stockage`, `CopieNonEnregistree` | 6 | `CopieNonEnregistree` : l'équipement est modifié |
 /// | `EquipementInconnu`, `EquipementNonSynchronise` | 9 | |
 /// | `EquipementDifferent`, `EmpreinteInvalide`, `IdentifiantInvalide` | 2 | erreur d'utilisation |
+/// | **J2** `ConflitTransaction`, `VerrouNonObtenu`, `ConfirmationExpiree` | 5 | recalculer le plan, relancer, ou `transaction reprendre` |
+/// | **J2** `AbandonIncomplet`, `ChangementManuelDetecte` | 10 | effet inconnu sur au moins un équipement : `transaction reprendre` (avec `--ecraser` pour le second) |
+/// | **J2** `ConfirmationInconnue` | 9 | aucune confirmation de cet identifiant |
+/// | **J2** `VerrouDejaTenu`, `ConfirmationNonSupportee`, `ConfirmationAmbigue`, `JetonInvalide`, `EquipementDejaModifie`, `TransactionVide`, `ReglagesInvalides` | 2 | erreur d'utilisation |
 ///
 /// `Equipement(e)` rend **3**, quelle que soit `e` : c'est la table du WP106 (« `Equipement` → 3 »).
 /// C'est la variante rangée par `nos-txn` lui-même (identifiants absents, profil incompatible,
@@ -185,7 +189,9 @@ impl ErreurNord {
 /// ```
 pub fn code_sortie_transaction(erreur: &ErreurTxn) -> CodeSortie {
     match erreur {
-        ErreurTxn::ValidationRefusee(_) | ErreurTxn::Donnees(_) => CodeSortie::ValidationRefusee,
+        ErreurTxn::ValidationRefusee(_)
+        | ErreurTxn::ValidationRefuseeEquipement { .. }
+        | ErreurTxn::Donnees(_) => CodeSortie::ValidationRefusee,
         ErreurTxn::EmpreinteDifferente { .. }
         | ErreurTxn::PlanPerime { .. }
         | ErreurTxn::TransactionInachevee { .. } => CodeSortie::PlanPerime,
@@ -206,10 +212,26 @@ pub fn code_sortie_transaction(erreur: &ErreurTxn) -> CodeSortie {
         ErreurTxn::EquipementDifferent { .. }
         | ErreurTxn::EmpreinteInvalide { .. }
         | ErreurTxn::IdentifiantInvalide { .. } => CodeSortie::Usage,
+        // J2 (WP203) : voir la table du § 9 de la proposition.
+        ErreurTxn::ConflitTransaction { .. }
+        | ErreurTxn::VerrouNonObtenu { .. }
+        | ErreurTxn::ConfirmationExpiree { .. } => CodeSortie::PlanPerime,
+        ErreurTxn::AbandonIncomplet { .. } | ErreurTxn::ChangementManuelDetecte { .. } => {
+            CodeSortie::EffetInconnu
+        }
+        ErreurTxn::ConfirmationInconnue { .. } => CodeSortie::EquipementInconnu,
+        ErreurTxn::VerrouDejaTenu { .. }
+        | ErreurTxn::ConfirmationNonSupportee { .. }
+        | ErreurTxn::ConfirmationAmbigue { .. }
+        | ErreurTxn::JetonInvalide { .. }
+        | ErreurTxn::EquipementDejaModifie { .. }
+        | ErreurTxn::TransactionVide
+        | ErreurTxn::ReglagesInvalides { .. } => CodeSortie::Usage,
     }
 }
 
-/// Code de sortie d'une [`ErreurEquipement`] (14 variantes, WP105 §6). `match` exhaustif.
+/// Code de sortie d'une [`ErreurEquipement`] (14 variantes de J1, WP105 §6, plus 4 de J2). `match`
+/// exhaustif.
 ///
 /// | Variante | Code |
 /// |---|---|
@@ -220,6 +242,8 @@ pub fn code_sortie_transaction(erreur: &ErreurTxn) -> CodeSortie {
 /// | `Modeles` | 8 |
 /// | `Stockage`, `StockageInventaire`, `FicheCorrompue` | 6 |
 /// | `InventaireInvalide`, `NomInvalide` | 2 (champ ou nom refusé : erreur d'utilisation) |
+/// | **J2** `CleMaitresseAbsente`, `DechiffrementImpossible` | 3 (les identifiants ne sont pas utilisables) |
+/// | **J2** `CleMaitresseInvalide`, `ModificationInvalide` | 2 (réglage ou valeur refusés) |
 ///
 /// ```
 /// use nos_devices::erreurs::ErreurEquipement;
@@ -246,5 +270,10 @@ pub fn code_sortie_equipement(erreur: &ErreurEquipement) -> CodeSortie {
         ErreurEquipement::InventaireInvalide { .. } | ErreurEquipement::NomInvalide { .. } => {
             CodeSortie::Usage
         }
+        // J2 (WP203).
+        ErreurEquipement::CleMaitresseAbsente { .. }
+        | ErreurEquipement::DechiffrementImpossible { .. } => CodeSortie::Equipement,
+        ErreurEquipement::CleMaitresseInvalide { .. }
+        | ErreurEquipement::ModificationInvalide { .. } => CodeSortie::Usage,
     }
 }
