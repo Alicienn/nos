@@ -794,7 +794,8 @@ async fn commit_confirme_redemarrage_restaure() {
 // validate
 // ---------------------------------------------------------------------------------------
 
-// exigence-na: RFC6241-8.6 aucun MUST extrait
+// RPC <validate> (RFC 6241 section 8.6) : aucun MUST extrait, test du comportement du simulateur.
+// exigence: BRIEF-TEST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn validate_annonce_et_ok() {
     let t = SimTest::j2().await;
@@ -814,7 +815,8 @@ async fn validate_annonce_et_ok() {
     t.arreter().await;
 }
 
-// exigence-na: RFC6241-8.6 aucun MUST extrait
+// RPC <validate> (RFC 6241 section 8.6) : aucun MUST extrait, test du comportement du simulateur.
+// exigence: BRIEF-TEST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn validate_candidate_invalide() {
     let t = SimTest::j2().await;

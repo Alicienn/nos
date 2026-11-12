@@ -1,0 +1,19 @@
+module ex-ext-augment-b {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-augment-b";
+  prefix aub;
+
+  import ex-ext-cible {
+    prefix cib;
+  }
+  import ex-ext-def {
+    prefix def;
+  }
+
+  augment "/cib:cible" {
+    def:marque "b";
+    leaf extra-b {
+      type string;
+    }
+  }
+}
