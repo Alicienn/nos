@@ -983,17 +983,23 @@ impl Banc {
     }
 
     /// Config du simulateur modifiée à la main (hors de l'outil), dans le périmètre du profil.
+    ///
+    /// Une écriture réaliste est le commit d'une autre session : elle change `running` ET
+    /// `candidate`. Changer `running` seul laisserait `candidate` différent, et le simulateur
+    /// refuserait `lock` sur `candidate` (RFC 6241 §7.5) avant le contrôle de synchronisation.
     fn modifier_hors_bande(&self) {
-        self.sim.remplacer_config(
-            Datastore::Running,
-            data(vec![conf(
-                "routeur",
-                &[
-                    ("eth0", "modifiee a la main", 1500),
-                    ("eth1", "fibre", 1500),
-                ],
-            )]),
-        );
+        for ds in [Datastore::Running, Datastore::Candidate] {
+            self.sim.remplacer_config(
+                ds,
+                data(vec![conf(
+                    "routeur",
+                    &[
+                        ("eth0", "modifiee a la main", 1500),
+                        ("eth1", "fibre", 1500),
+                    ],
+                )]),
+            );
+        }
     }
 }
 
