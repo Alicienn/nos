@@ -4,16 +4,40 @@
 //! Aucune `async`, aucune socket, aucune dépendance de connexion dans ce fichier : le bac à sable
 //! appelle **le même** `CycleServices::calculer` que la production.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use nos_data::arbre::ArbreDonnees;
+use nos_data::validation::{OptionsValidationComplete, valider_complet};
 use nos_yang::contexte::ContexteYang;
 
-use crate::cycle::{OperationService, PlanService};
+use crate::cycle::{CycleServices, EntreeCycle, OperationService, PlanService};
 use crate::erreurs::ErreurService;
 use crate::memoire::{EtatEquipements, MemoireService};
 use crate::servicepoint::RegistreServicePoint;
+use crate::template::evaluation::FournisseurSchemas;
+
+struct SchemasBac {
+    equipements: BTreeMap<String, (String, Arc<ContexteYang>)>,
+}
+
+impl FournisseurSchemas for SchemasBac {
+    fn schema(&self, equipement: &str) -> Option<Arc<ContexteYang>> {
+        self.equipements
+            .get(equipement)
+            .map(|(_, schema)| Arc::clone(schema))
+    }
+
+    fn profil(&self, equipement: &str) -> Option<String> {
+        self.equipements
+            .get(equipement)
+            .map(|(profil, _)| profil.clone())
+    }
+
+    fn equipements(&self) -> Vec<String> {
+        self.equipements.keys().cloned().collect()
+    }
+}
 
 /// Résultat d'une exécution du bac à sable.
 ///
@@ -39,22 +63,22 @@ pub struct ResultatBac {
 /// let _m = bac.memoire();
 /// ```
 pub struct BacASable {
-    _registre: Arc<RegistreServicePoint>,
-    _equipements: BTreeMap<String, (String, Arc<ContexteYang>)>,
-    _configs: EtatEquipements,
-    _donnees: Option<ArbreDonnees>,
-    _memoire: MemoireService,
+    registre: Arc<RegistreServicePoint>,
+    equipements: BTreeMap<String, (String, Arc<ContexteYang>)>,
+    configs: EtatEquipements,
+    donnees: Option<ArbreDonnees>,
+    memoire: MemoireService,
 }
 
 impl BacASable {
     /// Bac vide. Fonction écrite.
     pub fn nouveau(registre: Arc<RegistreServicePoint>) -> BacASable {
         BacASable {
-            _registre: registre,
-            _equipements: BTreeMap::new(),
-            _configs: BTreeMap::new(),
-            _donnees: None,
-            _memoire: MemoireService::nouvelle(),
+            registre,
+            equipements: BTreeMap::new(),
+            configs: BTreeMap::new(),
+            donnees: None,
+            memoire: MemoireService::nouvelle(),
         }
     }
 
@@ -69,12 +93,33 @@ impl BacASable {
     /// ```
     pub fn ajouter_equipement(
         &mut self,
-        _id: &str,
-        _profil: &str,
-        _schema: Arc<ContexteYang>,
-        _config: ArbreDonnees,
+        id: &str,
+        profil: &str,
+        schema: Arc<ContexteYang>,
+        config: ArbreDonnees,
     ) -> Result<(), ErreurService> {
-        unimplemented!("WP319")
+        let raison = if id.is_empty() {
+            Some("l'identifiant est vide")
+        } else if self.equipements.contains_key(id) {
+            Some("l'identifiant est déjà utilisé")
+        } else if profil.is_empty() {
+            Some("le profil est vide")
+        } else if !Arc::ptr_eq(config.schema(), &schema) {
+            Some("la configuration n'utilise pas le schéma fourni")
+        } else {
+            None
+        };
+        if let Some(raison) = raison {
+            return Err(ErreurService::EquipementInvalide {
+                equipement: id.to_owned(),
+                raison: raison.to_owned(),
+            });
+        }
+
+        self.equipements
+            .insert(id.to_owned(), (profil.to_owned(), schema));
+        self.configs.insert(id.to_owned(), config);
+        Ok(())
     }
 
     /// Remplace la vue de données (instances de service et `/ncs:devices`). Sans elle, toute
@@ -85,8 +130,8 @@ impl BacASable {
     /// b.charger_donnees(d);
     /// # }
     /// ```
-    pub fn charger_donnees(&mut self, _donnees: ArbreDonnees) {
-        unimplemented!("WP319")
+    pub fn charger_donnees(&mut self, donnees: ArbreDonnees) {
+        self.donnees = Some(donnees);
     }
 
     /// Exécute des opérations : `calculer`, puis validation complète (`valider_complet`, portée config)
@@ -106,9 +151,64 @@ impl BacASable {
     /// ```
     pub fn executer(
         &mut self,
-        _operations: &[OperationService],
+        operations: &[OperationService],
     ) -> Result<ResultatBac, ErreurService> {
-        unimplemented!("WP319")
+        let Some(donnees) = self.donnees.as_ref() else {
+            if operations.len() > 1_000_000 {
+                return Err(ErreurService::LimiteDepassee {
+                    limite: crate::erreurs::LimiteTemplate::Operations,
+                });
+            }
+            let mut instances = BTreeSet::new();
+            for operation in operations {
+                if !instances.insert(operation.instance()) {
+                    return Err(ErreurService::ConflitOperations {
+                        instance: operation.instance().clone(),
+                    });
+                }
+            }
+            if let Some(instance) = instances.first() {
+                return Err(ErreurService::InstanceInconnue {
+                    instance: (*instance).clone(),
+                });
+            }
+            return Ok(ResultatBac {
+                plan: PlanService::depuis_parties(
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                    self.memoire.clone(),
+                    false,
+                    Vec::new(),
+                    BTreeMap::new(),
+                ),
+            });
+        };
+        let fournisseur = Arc::new(SchemasBac {
+            equipements: self.equipements.clone(),
+        });
+        let cycle = CycleServices::nouveau(Arc::clone(&self.registre), fournisseur);
+        let plan = cycle.calculer(&EntreeCycle {
+            donnees,
+            configs: &self.configs,
+            memoire: &self.memoire,
+            operations,
+        })?;
+
+        for cible in plan.cibles().values() {
+            let options = OptionsValidationComplete::default();
+            valider_complet(cible, &options).map_err(|rapport| {
+                ErreurService::Donnees(Box::new(nos_data::erreurs::ErreurDonnees::Validation(
+                    rapport,
+                )))
+            })?;
+        }
+
+        for (id, cible) in plan.cibles() {
+            self.configs.insert(id.clone(), cible.clone());
+        }
+        self.memoire = plan.memoire_apres().clone();
+        Ok(ResultatBac { plan })
     }
 
     /// Config courante d'un équipement.
@@ -118,8 +218,8 @@ impl BacASable {
     /// let _c = b.config("r1");
     /// # }
     /// ```
-    pub fn config(&self, _id: &str) -> Option<&ArbreDonnees> {
-        unimplemented!("WP319")
+    pub fn config(&self, id: &str) -> Option<&ArbreDonnees> {
+        self.configs.get(id)
     }
 
     /// Mémoire de service courante. Fonction écrite.
@@ -130,6 +230,110 @@ impl BacASable {
     /// # }
     /// ```
     pub fn memoire(&self) -> &MemoireService {
-        &self._memoire
+        &self.memoire
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cycle::OperationService;
+    use crate::memoire::IdInstance;
+    use nos_data::chemin::CheminDonnees;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    fn compiler_schema(namespace: &str) -> Arc<ContexteYang> {
+        let source = format!(
+            "module bac-test {{ yang-version 1.1; namespace \"{namespace}\"; prefix bt; leaf valeur {{ type string; }} }}"
+        );
+        Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(&source, FormatSource::Yang)
+                .expect("module de test valide")
+                .compiler()
+                .expect("contexte de test compilable"),
+        )
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn ajout_equipement_refuse_les_entrees_invalides_sans_mutation() {
+        let schema = compiler_schema("urn:nos:test:bac-a");
+        let autre_schema = compiler_schema("urn:nos:test:bac-b");
+        let config = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let mut bac = BacASable::nouveau(Arc::new(RegistreServicePoint::nouveau()));
+
+        assert!(matches!(
+            bac.ajouter_equipement("", "profil", Arc::clone(&schema), config.clone()),
+            Err(ErreurService::EquipementInvalide { .. })
+        ));
+        assert!(matches!(
+            bac.ajouter_equipement("r1", "", Arc::clone(&schema), config.clone()),
+            Err(ErreurService::EquipementInvalide { .. })
+        ));
+        assert!(matches!(
+            bac.ajouter_equipement("r1", "profil", autre_schema, config.clone()),
+            Err(ErreurService::EquipementInvalide { .. })
+        ));
+        assert!(bac.config("r1").is_none());
+
+        bac.ajouter_equipement("r1", "profil", Arc::clone(&schema), config.clone())
+            .expect("premier ajout valide");
+        assert!(matches!(
+            bac.ajouter_equipement("r1", "profil", schema, config),
+            Err(ErreurService::EquipementInvalide { .. })
+        ));
+        assert!(bac.config("r1").is_some());
+
+        let fournisseur = SchemasBac {
+            equipements: bac.equipements.clone(),
+        };
+        assert!(fournisseur.schema("r1").is_some());
+        assert_eq!(fournisseur.profil("r1").as_deref(), Some("profil"));
+        assert_eq!(fournisseur.profil("absent"), None);
+        assert_eq!(fournisseur.equipements(), vec!["r1"]);
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn execution_sans_donnees_refuse_l_instance_et_accepte_le_noop() {
+        let mut bac = BacASable::nouveau(Arc::new(RegistreServicePoint::nouveau()));
+        let chemin = CheminDonnees::analyser("/bac-test:valeur").expect("chemin de test valide");
+        let operation = OperationService::Creer {
+            instance: IdInstance::depuis_chemin(&chemin),
+            point: "p".to_owned(),
+        };
+
+        assert!(matches!(
+            bac.executer(std::slice::from_ref(&operation)),
+            Err(ErreurService::InstanceInconnue { .. })
+        ));
+        assert!(matches!(
+            bac.executer(&[operation.clone(), operation]),
+            Err(ErreurService::ConflitOperations { .. })
+        ));
+        let resultat = bac
+            .executer(&[])
+            .expect("un no-op ne requiert pas de données");
+        assert!(resultat.plan.est_vide());
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn limite_operations_est_verifiee_avant_les_conflits_sans_donnees() {
+        let chemin = CheminDonnees::analyser("/bac-test:valeur").expect("chemin de test valide");
+        let operation = OperationService::Creer {
+            instance: IdInstance::depuis_chemin(&chemin),
+            point: "p".to_owned(),
+        };
+        let operations = vec![operation; 1_000_001];
+        let mut bac = BacASable::nouveau(Arc::new(RegistreServicePoint::nouveau()));
+
+        assert!(matches!(
+            bac.executer(&operations),
+            Err(ErreurService::LimiteDepassee {
+                limite: crate::erreurs::LimiteTemplate::Operations
+            })
+        ));
     }
 }
