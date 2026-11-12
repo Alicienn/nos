@@ -89,7 +89,7 @@ impl EffetSurEquipement {
     }
 
     /// Effet d'un échec de l'étape d'indice `indice` de `etapes` avec l'erreur `source` (fonction
-    /// pure). Le **point d'effet** est [`indice_point_effet`](crate::plan::indice_point_effet) (`ValiderCandidat`, ou `Editer` sur
+    /// pure). Le **point d'effet** est [`crate::plan::indice_point_effet`] (`ValiderCandidat`, ou `Editer` sur
     /// `running`). Règle, dans cet ordre :
     ///
     /// 1. pas de point d'effet, ou `indice` hors de `etapes` : `Inchange` ;
