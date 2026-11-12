@@ -65,3 +65,11 @@ python3 -m pytest -q outils/verif-rouge
 
 `test_rouge.py` fabrique des mini-workspaces Cargo (compilation réelle, `cargo-nextest` requis) ;
 `test_workspace.py` lit les `Cargo.toml` et vérifie les choix techniques du brief.
+
+## `echantillon_mutants.sh` (MVP, décision humaine du 2026-11-12)
+
+Échantillon de mutation de fin de jalon sur le code critique (nos-txn, sécurité, réplication) :
+`outils/verif-rouge/echantillon_mutants.sh <crate> <révision de début du jalon> <seuil> [graine] [taille]`.
+Environ 50 mutants tirés dans le code changé depuis le début du jalon (`--in-diff`, tranche `--shard k/n`
+entrelacée, k = graine mod n), tests de la crate seule. La graine affichée permet de rejouer le tirage.
+Remplace, pour le MVP, la mutation complète par paquet ; une passe complète reste due avant la v1.

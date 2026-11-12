@@ -981,11 +981,14 @@ fn prop_copie_egale_a_la_relecture() {
     };
     let mut runner = TestRunner::new(reglage());
     let resultat = runner.run(&(interfaces(), interfaces()), |(depart, voulue)| {
-        let ex = bloquer(executer(ids.clone(), params_de(&depart), &voulue));
-        prop_assume!(!ex.plan.est_vide());
-        prop_assert!(ex.resultat.is_ok(), "application : {:?}", ex.resultat);
-        let banc = &ex.banc;
-        let (relue, en_phase) = bloquer(async {
+        // Un seul runtime pour les deux étapes : le simulateur lancé par `executer` meurt avec
+        // son runtime.
+        let (ex, relue, en_phase) = bloquer(async {
+            let ex = executer(ids.clone(), params_de(&depart), &voulue).await;
+            if ex.plan.est_vide() || ex.resultat.is_err() {
+                return (ex, None, false);
+            }
+            let banc = &ex.banc;
             let mut session = banc.session().await;
             let relue = ok(
                 lire_config_equipement(&banc.id(), &mut session, &banc.reglages(), &banc.schema)
@@ -1004,8 +1007,17 @@ fn prop_copie_egale_a_la_relecture() {
                 "détection d'écart",
             );
             let _ = session.fermer().await;
-            (relue, rapport.en_phase())
+            let en_phase = rapport.en_phase();
+            (ex, Some(relue), en_phase)
         });
+        prop_assume!(!ex.plan.est_vide());
+        prop_assert!(ex.resultat.is_ok(), "application : {:?}", ex.resultat);
+        let banc = &ex.banc;
+        let Some(relue) = relue else {
+            return Err(proptest::test_runner::TestCaseError::fail(
+                "relecture absente",
+            ));
+        };
         prop_assert!(banc.copie().arbre == relue, "copie = relecture");
         prop_assert!(en_phase, "check-sync : en phase");
         Ok(())
@@ -1178,8 +1190,11 @@ fn prop_hors_synchro_n_ecrit_rien() {
                 if plan.est_vide() {
                     return None;
                 }
-                banc.sim
-                    .remplacer_config(Datastore::Running, config_de(&hors));
+                // Écriture hors outil réaliste (commit d'une autre session) : `running` ET
+                // `candidate` changent, sinon `lock` sur `candidate` est refusé (RFC 6241 §7.5).
+                for ds in [Datastore::Running, Datastore::Candidate] {
+                    banc.sim.remplacer_config(ds, config_de(&hors));
+                }
                 let avant = banc.etat();
                 let res = banc.appliquer(&plan).await;
                 let ops = banc.ops();
