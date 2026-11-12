@@ -18,7 +18,8 @@
 //!
 //! Les nœuds pour lesquels `NoeudSchema::a_condition_when()` est vrai, et leurs descendants, ne sont
 //! **pas** contrôlés (J2, WP211) ; ce comportement n'est pas figé par un test. `must`, `leafref`,
-//! `unique`, `min-elements` et `max-elements` sont hors J1.
+//! `unique`, `min-elements` et `max-elements` sont hors J1 : ils sont traités par la validation
+//! complète de J2 ([`valider_complet`], contrat de WP201, plus bas dans ce fichier).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -30,7 +31,9 @@ use nos_yang::schema::{GenreNoeud, NoeudSchema};
 use crate::arbre::{ArbreDonnees, VueNoeud};
 use crate::chemin::{CheminDonnees, Etape, Predicat};
 use crate::defauts::{cas_a_noeud_present, est_sous_condition_when};
+use crate::diff::Difference;
 use crate::erreurs::{ErreurDonnees, ErreurValidation, GenreValidation, RapportValidation};
+use crate::xpath::LimitesXPath;
 
 /// Quelle part des données est validée.
 ///
@@ -608,6 +611,213 @@ pub fn revalider_dans(
         Err(rapport) => Err(rapport),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// J2 (contrat de WP201) : validation complète. Corps à écrire par WP211.
+// ---------------------------------------------------------------------------------------------
+
+/// Options de [`valider_complet`], [`valider_modifications`] et [`appliquer_suppressions`].
+///
+/// `limites` s'applique **par expression** (voir [`LimitesXPath`]).
+///
+/// [`OptionsValidation`] (J1) ne change pas : elle n'a pas de champ de plus.
+///
+/// ```
+/// use nos_data::validation::{OptionsValidationComplete, Portee};
+///
+/// let o = OptionsValidationComplete::default();
+/// assert_eq!(o.portee, Portee::Config);
+/// assert!(o.suppressions_automatiques);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OptionsValidationComplete {
+    /// Portée du contrôle (comme `OptionsValidation::portee`). En `Config`, les nœuds `config false`
+    /// sont signalés (`NoeudNonConfig`) et aucun `must`, `when`, `leafref`, `unique` ni
+    /// `min/max-elements` n'est contrôlé sur eux ; en `Tout`, ils sont contrôlés comme les autres.
+    pub portee: Portee,
+    /// Limites passées à l'évaluateur XPath pour chaque expression du modèle. Un dépassement donne
+    /// une erreur `ExpressionInvalide` sur le nœud concerné, jamais une panique.
+    pub limites: LimitesXPath,
+    /// Si vrai, [`appliquer_suppressions`] retire les nœuds sous un `when` faux (RFC 7950 §8.2) ; si
+    /// faux, elle ne retire rien et rend `Ok(vec![])`. N'a aucun effet sur [`valider_complet`] ni
+    /// sur [`valider_modifications`] : un nœud présent sous un `when` faux y est toujours une erreur
+    /// `WhenFaux`.
+    pub suppressions_automatiques: bool,
+}
+
+impl Default for OptionsValidationComplete {
+    /// `portee: Config`, limites par défaut, `suppressions_automatiques: true`.
+    ///
+    /// ```
+    /// use nos_data::validation::OptionsValidationComplete;
+    ///
+    /// assert!(OptionsValidationComplete::default().suppressions_automatiques);
+    /// ```
+    fn default() -> OptionsValidationComplete {
+        OptionsValidationComplete {
+            portee: Portee::Config,
+            limites: LimitesXPath::default(),
+            suppressions_automatiques: true,
+        }
+    }
+}
+
+/// Validation complète d'une configuration (RFC 7950 §8.1, §8.3.3 ; RFC 8342 §5.1.3).
+///
+/// Rend `Ok(())` ou un rapport **complet** (toutes les violations, pas la première), trié (ordre
+/// `Ord` de `ErreurValidation`), sans doublon, jamais vide en `Err`. Contrôles, dans cet ordre
+/// (l'ordre n'a pas d'effet sur le résultat, qui est trié) :
+///
+/// 1. ceux de [`valider`] (feuilles et choix obligatoires, nœuds `config false` en portée
+///    `Config`) ;
+/// 2. les feuilles et choix obligatoires **sous un `when` vrai** (que `valider` ignore : J1
+///    saute tout nœud sous `when`) ; sous un `when` faux, ils ne sont pas contrôlés ;
+/// 3. `when` : un nœud présent dont un `when` est faux : `WhenFaux` (`RFC7950-8.1-MUST-10`). Les
+///    `when` sont évalués dans l'ordre de leurs dépendances (`RFC7950-7.21.5-MUST-3`) ; une
+///    dépendance circulaire (`RFC7950-7.21.5-MUST-4`) donne `ExpressionInvalide` sur les nœuds du
+///    cycle. **Évaluation d'un `when` (RFC 7950 §7.21.5)** : l'arbre accessible exclut les nœuds
+///    dont le `when` est faux (`ContexteXPath::avec_noeuds_masques`, d'où l'ordre de
+///    dépendance). Pour un `when` du nœud lui-même, le nœud de contexte est un nœud factice (sans
+///    valeur ni enfant : `avec_noeuds_factices` ; un nœud absent n'est jamais évalué : rien n'est créé).
+///    Pour un `when`
+///    venu d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` (`ConditionWhen::contexte_parent`
+///    vrai), le contexte est le plus proche ancêtre qui est un nœud de données (la racine à défaut) et
+///    les instances des nœuds ajoutés par l'énoncé sont masquées ;
+/// 4. `must` : pour chaque nœud présent (feuille, conteneur, entrée de liste, entrée de liste de
+///    feuilles), chaque `must` faux : `MustViolation` (`RFC7950-7.5.3-MUST-1`,
+///    `RFC7950-8.1-MUST-11`). Un conteneur sans `presence` n'est évalué que s'il est présent dans
+///    l'arbre (donc s'il a des enfants) ; une liste vide n'évalue rien. Raison : la validation
+///    parcourt les nœuds de l'arbre fourni (I4 de WP102 : pas de conteneur vide) ; évaluer le
+///    `must` de chaque conteneur sans `presence` vide ferait dépendre le verdict de la seule liste
+///    des modèles chargés, y compris pour des fonctions que l'équipement n'a pas configurées. Écart
+///    assumé avec RFC 7950 §7.5.3 (« chaque nœud de l'arbre accessible »). **Contraste** avec
+///    `min-elements` (point 7) : là, l'absence d'entrées est elle-même la violation, donc le
+///    contrôle traverse les conteneurs sans `presence` absents ;
+/// 5. `leafref` et `instance-identifier` avec `require-instance true` : une valeur sans instance
+///    cible : `InstanceRequise` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). Une liste cible
+///    vide : toute valeur est sans instance ; `require-instance false` : aucun contrôle ;
+/// 6. `unique` : pour chaque clause, les entrées dont **toutes** les feuilles de la clause sont
+///    présentes sont comparées ; une entrée à feuille absente est ignorée (`RFC7950-7.8.3-MUST-4`,
+///    `RFC7950-8.1-MUST-13`). Pour un groupe de n ≥ 2 entrées égales : n − 1 erreurs
+///    `ValeurNonUnique`, une par entrée sauf la première du groupe en ordre du document, chacune
+///    avec `autre_entree` = cette première entrée et `feuilles` = les chemins des feuilles de la
+///    clause ; le `message` a le format fixé par `GenreValidation::ValeurNonUnique` (il cite les deux
+///    entrées) ;
+/// 7. `min-elements` et `max-elements` : `TropPeuDElements` (`RFC7950-7.7.5-MUST-1`) et
+///    `TropDElements`. L'ancêtre de référence suit la règle de l'ancêtre du module (un conteneur
+///    sans `presence` absent n'empêche pas le contrôle ; un conteneur avec `presence` absent, une
+///    entrée absente ou un `case` absent le suspend). `chemin` de l'erreur (`error-path`) : celui
+///    du parent, et le `nom` de la liste est dans le genre : ensemble ils désignent la liste.
+///
+/// Une erreur de l'évaluateur (`ErreurXPath`) sur une expression du modèle donne
+/// `ExpressionInvalide` sur le nœud concerné, et le contrôle de cette expression s'arrête là.
+///
+/// **Valeurs par défaut en usage** : `valider_complet` travaille en interne sur
+/// `forme_complete(arbre)` (une copie ; l'arbre fourni n'est pas modifié). Les feuilles à valeur
+/// par défaut comptent donc comme présentes pour `unique` (`RFC7950-7.8.3-MUST-4` : « including
+/// leafs with default values »), comme cibles de `leafref` (`RFC7950-9.9-MUST-1` : « a node with a
+/// default value in use ») et pour XPath (RFC 7950 §6.4.1 : « all leafs and leaf-lists with default
+/// values in use exist »). Les chemins des erreurs sont ceux de cet arbre complet : une erreur sur
+/// un nœud à défaut a un chemin qui n'est pas dans l'arbre fourni. Les contrôles de portée `Config`
+/// ne regardent que les nœuds `config true`.
+///
+/// Dépend de M1 (WP224) pour le texte des expressions : voir « Demande à M1 » de la proposition.
+/// Complexité : O(n × coût des expressions), borné par `options.limites`. Ne panique jamais ; ne
+/// modifie pas l'arbre (`&ArbreDonnees`).
+///
+/// ```no_run
+/// use nos_data::validation::{valider_complet, OptionsValidationComplete};
+/// # fn exemple(a: &nos_data::arbre::ArbreDonnees) {
+/// match valider_complet(a, &OptionsValidationComplete::default()) {
+///     Ok(()) => println!("valide"),
+///     Err(rapport) => println!("{rapport}"),
+/// }
+/// # }
+/// ```
+pub fn valider_complet(
+    _arbre: &ArbreDonnees,
+    _options: &OptionsValidationComplete,
+) -> Result<(), RapportValidation> {
+    unimplemented!("WP211")
+}
+
+/// Validation incrémentale : ne revalide que ce que `difference` touche.
+///
+/// `arbre` est l'arbre **final** (après la différence). **Précondition** : l'arbre avant la
+/// différence était valide au sens de [`valider_complet`] avec les mêmes options (non vérifiée ;
+/// si elle est fausse, les violations anciennes ne sont pas rapportées). **Garantie** (invariant
+/// V6) : sous la précondition, le résultat est identique à celui de `valider_complet(arbre,
+/// options)` : même `Ok`, ou même rapport.
+///
+/// Ce qui est revalidé : les chemins de `Difference::chemins_touches`, leurs ancêtres, les nœuds
+/// frères qui partagent une liste ou un `choice` avec un chemin touché (`unique`,
+/// `min/max-elements`, obligatoires) et tout nœud dont une expression (`must`, `when`, `path`)
+/// peut lire un chemin touché (la façon de le trouver est libre : analyse des chemins lus, ou repli
+/// sur la liste concernée, tant que V6 tient).
+///
+/// Comme `valider_complet`, elle travaille sur `forme_complete` de l'arbre final (V6 tient : les
+/// deux fonctions voient le même arbre complet).
+///
+/// Schéma : si l'empreinte de `difference` n'est pas celle de `arbre`, le rapport ne contient
+/// qu'une erreur de genre `SchemaDifferent { attendu, trouve }` (attendu : l'arbre) sur la racine.
+/// Une différence vide donne `Ok(())` sous la précondition.
+///
+/// ```no_run
+/// use nos_data::validation::{valider_modifications, OptionsValidationComplete};
+/// # fn exemple(a: &nos_data::arbre::ArbreDonnees, d: &nos_data::diff::Difference) {
+/// let r = valider_modifications(a, d, &OptionsValidationComplete::default());
+/// println!("{}", r.is_ok());
+/// # }
+/// ```
+pub fn valider_modifications(
+    _arbre: &ArbreDonnees,
+    _difference: &Difference,
+    _options: &OptionsValidationComplete,
+) -> Result<(), RapportValidation> {
+    unimplemented!("WP211")
+}
+
+/// Suppressions automatiques du serveur (RFC 7950 §8.2) : retire de `arbre` les nœuds sous un
+/// `when` devenu faux, et rend les chemins retirés, triés (ordre `Ord` de `CheminDonnees`), sans
+/// doublon : la **racine de chaque sous-arbre retiré** (pas ses descendants), plus les conteneurs
+/// sans `presence` qui sont devenus vides et que l'arbre a donc retirés (I4 de WP102).
+///
+/// - Si `options.suppressions_automatiques` est faux : rien n'est retiré, rend `Ok(vec![])`.
+/// - **Cascade** : la suppression d'un nœud peut rendre faux le `when` d'un autre ; la passe est
+///   répétée jusqu'à ce qu'aucun `when` ne change (point fixe). L'ordre de dépendance de
+///   `RFC7950-7.21.5-MUST-3` est respecté. Un conteneur sans `presence` devenu vide disparaît
+///   (invariant I4 de l'arbre) et son chemin est rendu aussi. Un chemin déjà couvert par un
+///   sous-arbre retiré plus haut n'est pas rendu à part.
+/// - Un `when` faux sur un `case` retire tous les nœuds du `case`. Une seule branche de `choice`
+///   est présente dans un arbre (I3 de J1) : il n'y a pas d'« autre cas » à retirer en plus.
+/// - **Idempotente** (invariant V7) : un second appel rend `Ok(vec![])` et laisse l'arbre
+///   inchangé.
+/// - **Atomique** : en cas d'`Err`, l'arbre est inchangé.
+///
+/// Erreurs : `RapportValidation` avec `ExpressionInvalide` (un `when` ne s'évalue pas, ou
+/// dépendance circulaire).
+///
+/// ```no_run
+/// use nos_data::validation::{appliquer_suppressions, OptionsValidationComplete};
+/// # fn exemple(a: &mut nos_data::arbre::ArbreDonnees) {
+/// match appliquer_suppressions(a, &OptionsValidationComplete::default()) {
+///     Ok(retires) => println!("{} nœud(s) retiré(s)", retires.len()),
+///     Err(rapport) => println!("{rapport}"),
+/// }
+/// # }
+/// ```
+pub fn appliquer_suppressions(
+    _arbre: &mut ArbreDonnees,
+    _options: &OptionsValidationComplete,
+) -> Result<Vec<CheminDonnees>, RapportValidation> {
+    unimplemented!("WP211")
+}
+
+// Assertion de compilation : les options passent d'un fil à l'autre.
+const _: fn() = || {
+    fn envoyable<T: Send + Sync>() {}
+    envoyable::<OptionsValidationComplete>();
+};
 
 #[cfg(test)]
 mod tests {

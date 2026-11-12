@@ -18,6 +18,7 @@
 use std::sync::Arc;
 
 use nos_data::arbre::ArbreDonnees;
+use nos_data::chemin::CheminDonnees;
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
 
 use crate::erreurs::ErreurStockage;
@@ -612,6 +613,374 @@ impl Instantane<'_> {
         Ok(Some(arbre))
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// J2 (contrat WP202, corps de WP212) : historique dans le temps. Rien ci-dessous ne modifie le
+// code de J1 ci-dessus.
+// ---------------------------------------------------------------------------------------------
+
+/// Filtre de [`Magasin::versions_entre`] et de [`Magasin::historique_chemin`]. Tous les champs à
+/// `None` : tout le journal, jusqu'à la fin.
+///
+/// Les bornes de temps portent sur l'horodatage **de chaque commit** (et non sur les numéros) :
+/// `depuis` et `jusqu_a` sont **inclus**. `avant` est le curseur de page : il ne garde que les commits
+/// de numéro **strictement inférieur** ; pour lire la page suivante, on le règle sur le numéro du
+/// dernier commit de la page précédente. La réunion des pages est la liste complète, sans doublon.
+///
+/// ```
+/// use nos_store::historique::FiltreTemps;
+/// let f = FiltreTemps::default();
+/// assert!(f.depuis.is_none() && f.jusqu_a.is_none() && f.auteur.is_none() && f.limite.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FiltreTemps {
+    /// Ne garde que les commits d'horodatage supérieur ou égal.
+    pub depuis: Option<Horodatage>,
+    /// Ne garde que les commits d'horodatage inférieur ou égal. `depuis` strictement après
+    /// `jusqu_a` : [`ErreurStockage::InstantInvalide`].
+    pub jusqu_a: Option<Horodatage>,
+    /// Ne garde que les commits qui touchent cet équipement (config ou fiche). Inconnu : liste vide.
+    /// Ignoré par `historique_chemin`, qui a son propre paramètre `equipement`.
+    pub equipement: Option<IdEquipement>,
+    /// Ne garde que les commits de cet auteur (égalité exacte, casse comprise). Inconnu ou vide :
+    /// liste vide, sans erreur.
+    pub auteur: Option<String>,
+    /// Curseur de page : ne garde que les numéros strictement inférieurs. `NumeroCommit(0)` : liste
+    /// vide ; une valeur plus grande que le dernier commit : pas de borne.
+    pub avant: Option<NumeroCommit>,
+    /// Nombre maximal d'éléments rendus (les plus récents d'abord), appliqué après tous les autres
+    /// filtres. `Some(0)` : liste vide sans erreur. `None` : pas de limite (l'appelant pagine pour
+    /// borner la mémoire).
+    pub limite: Option<usize>,
+}
+
+/// Nature du changement d'un chemin dans un commit.
+///
+/// ```
+/// use nos_store::historique::NatureChangement;
+/// assert_ne!(NatureChangement::Creation, NatureChangement::Suppression);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NatureChangement {
+    /// La branche n'existait pas avant le commit et existe après.
+    Creation,
+    /// La branche existait avant et après, avec un contenu différent (une valeur, un descendant, ou
+    /// l'ordre d'une liste `ordered-by user` sous la branche).
+    Modification,
+    /// La branche existait avant le commit et n'existe plus après.
+    Suppression,
+}
+
+/// Un commit qui a changé un chemin, avec la nature du changement.
+///
+/// ```no_run
+/// # use nos_store::historique::ChangementChemin;
+/// # fn exemple(c: &ChangementChemin) {
+/// println!("{} par {} : {:?}", c.commit.numero, c.commit.auteur, c.nature);
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangementChemin {
+    /// Le commit (numéro, auteur, heure, message, équipements touchés).
+    pub commit: ResumeCommit,
+    /// Ce qui est arrivé à la branche.
+    pub nature: NatureChangement,
+}
+
+impl Magasin {
+    /// Numéro du **plus grand** commit dont l'horodatage est inférieur ou égal à `instant`, ou
+    /// `None` si aucun (instant avant le premier commit, ou journal vide). Règle valable même si les
+    /// horodatages ne sont pas croissants (J1 ne l'interdit pas) : on prend le plus grand numéro qui
+    /// convient, pas le premier trouvé. L'instant est fourni par l'appelant (le magasin ne lit pas
+    /// l'horloge).
+    ///
+    /// Lecture seule. Coût : proportionnel au nombre de commits relus à rebours depuis le dernier
+    /// (`decoder_resume`), mémoire constante.
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurStockage::Corrompu`], [`ErreurStockage::Moteur`]. Aucune erreur d'instant : tout
+    /// `u64` est valide.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::{Horodatage, Magasin};
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// // « quelle config le 3 mars à 14 h ? » : d'abord le numéro de commit.
+    /// let n = magasin.version_a(Horodatage(1_709_474_400_000))?;
+    /// # let _ = n;
+    /// # Ok(()) }
+    /// ```
+    pub fn version_a(&self, _instant: Horodatage) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Commits du journal, **du plus récent au plus ancien** (par numéro), selon le filtre
+    /// ([`FiltreTemps`]). Équivalent de `commit list` de NSO avec dates et auteurs.
+    ///
+    /// # Erreurs, dans cet ordre de contrôle
+    ///
+    /// 1. [`ErreurStockage::InstantInvalide`] si `depuis` est strictement après `jusqu_a` ;
+    /// 2. liste vide (sans erreur) si `limite` vaut `Some(0)`, si `avant` vaut 0, si l'équipement ou
+    ///    l'auteur est inconnu ;
+    /// 3. [`ErreurStockage::Corrompu`], [`ErreurStockage::Moteur`].
+    ///
+    /// Lecture seule ; les commits sans changement (marqueurs de M4) sont rendus comme les autres.
+    ///
+    /// ```no_run
+    /// # use nos_store::historique::FiltreTemps;
+    /// # use nos_store::moteur::{Horodatage, Magasin};
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let filtre = FiltreTemps {
+    ///     depuis: Some(Horodatage(1_709_251_200_000)),
+    ///     auteur: Some("alice".to_owned()),
+    ///     limite: Some(20),
+    ///     ..FiltreTemps::default()
+    /// };
+    /// let page = magasin.versions_entre(&filtre)?;
+    /// # let _ = page;
+    /// # Ok(()) }
+    /// ```
+    pub fn versions_entre(
+        &self,
+        _filtre: &FiltreTemps,
+    ) -> Result<Vec<ResumeCommit>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Dernier commit qui touche `equipement` (config ou fiche) avec un horodatage inférieur ou égal
+    /// à `instant`, ou `None` (équipement inconnu, ou pas encore touché à cet instant). C'est le plus
+    /// grand numéro parmi ceux que `versions_entre` rendrait pour cet équipement.
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurStockage::Corrompu`], [`ErreurStockage::Moteur`].
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::{Horodatage, IdEquipement, Magasin};
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let n = magasin.version_a_pour(&IdEquipement::nouveau("pe1")?, Horodatage(1_709_474_400_000))?;
+    /// # let _ = n;
+    /// # Ok(()) }
+    /// ```
+    pub fn version_a_pour(
+        &self,
+        _equipement: &IdEquipement,
+        _instant: Horodatage,
+    ) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Config de `equipement` à l'instant donné : `lire_version(equipement, version_a(instant), schema)`.
+    /// `None` si aucun commit n'a eu lieu à cet instant, si l'équipement n'avait pas encore de
+    /// config, ou si elle venait d'être retirée.
+    ///
+    /// # Erreurs
+    ///
+    /// Celles de [`Magasin::lire_version`] sauf `CommitInconnu` (jamais rendue : un instant avant le
+    /// premier commit donne `Ok(None)`).
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use nos_store::moteur::{Horodatage, IdEquipement, Magasin};
+    /// # use nos_yang::contexte::ContexteYang;
+    /// # fn exemple(magasin: &Magasin, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let config = magasin.lire_version_a(&IdEquipement::nouveau("pe1")?, Horodatage(1_709_474_400_000), &schema)?;
+    /// # let _: Option<nos_data::arbre::ArbreDonnees> = config;
+    /// # Ok(()) }
+    /// ```
+    pub fn lire_version_a(
+        &self,
+        _equipement: &IdEquipement,
+        _instant: Horodatage,
+        _schema: &Arc<ContexteYang>,
+    ) -> Result<Option<ArbreDonnees>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Qui a changé ce chemin, et quand : les commits où la **branche** `chemin` de la config de
+    /// `equipement` a changé, du plus récent au plus ancien. Un commit est rendu si et seulement si
+    /// l'empreinte de la branche diffère entre la version précédente de l'équipement et la sienne
+    /// (modification d'un descendant comprise ; une feuille sœur hors du chemin ne compte pas). Sa
+    /// [`NatureChangement`] dit si la branche est créée, modifiée ou supprimée. Les filtres de
+    /// [`FiltreTemps`] s'appliquent, sauf `equipement` (le paramètre prime) ; `limite` porte sur les
+    /// éléments rendus.
+    ///
+    /// `chemin` doit être **normalisé** (chaque pas porte son module, comme ceux de
+    /// `CheminDonnees::resoudre` ou de `Difference::chemins_touches`) ; le chemin vide désigne toute
+    /// la config. `schemas` sert à relire les différences du journal.
+    ///
+    /// # Erreurs, dans cet ordre de contrôle
+    ///
+    /// 1. [`ErreurStockage::InstantInvalide`] (`depuis` après `jusqu_a`) ;
+    /// 2. [`ErreurStockage::CheminInvalide`] si un pas n'a pas de module ;
+    /// 3. liste vide (sans erreur) si l'équipement est inconnu, ou si `limite` vaut `Some(0)` ;
+    /// 4. [`ErreurStockage::SchemaAbsent`], [`ErreurStockage::Corrompu`], [`ErreurStockage::Donnees`],
+    ///    [`ErreurStockage::Moteur`].
+    ///
+    /// ```no_run
+    /// # use nos_data::chemin::CheminDonnees;
+    /// # use nos_store::format::FournisseurSchemas;
+    /// # use nos_store::historique::FiltreTemps;
+    /// # use nos_store::moteur::{IdEquipement, Magasin};
+    /// # fn exemple(magasin: &Magasin, schemas: &dyn FournisseurSchemas) -> Result<(), Box<dyn std::error::Error>> {
+    /// let chemin = CheminDonnees::analyser("/ex-st:conf/interface[name='eth0']/mtu")?;
+    /// let qui_quand = magasin.historique_chemin(&IdEquipement::nouveau("pe1")?, &chemin, &FiltreTemps::default(), schemas)?;
+    /// # let _ = qui_quand;
+    /// # Ok(()) }
+    /// ```
+    pub fn historique_chemin(
+        &self,
+        _equipement: &IdEquipement,
+        _chemin: &CheminDonnees,
+        _filtre: &FiltreTemps,
+        _schemas: &dyn FournisseurSchemas,
+    ) -> Result<Vec<ChangementChemin>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Empreinte du schéma avec lequel la config de `equipement` a été écrite **à la version**
+    /// `numero` (celle du dernier changement de config à ou avant ce numéro), ou `None` si
+    /// l'équipement n'avait pas de config à ce moment. Ne demande aucun schéma ; sert à savoir
+    /// « a-t-il une config à cette version » et quel schéma choisir (utilisé par `preparer_retour`).
+    ///
+    /// # Erreurs, dans cet ordre de contrôle
+    ///
+    /// 1. [`ErreurStockage::CommitInconnu`] si `numero` n'existe pas (même pour un équipement
+    ///    inconnu) ;
+    /// 2. [`ErreurStockage::Corrompu`], [`ErreurStockage::Moteur`].
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::{IdEquipement, Magasin, NumeroCommit};
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let e = magasin.empreinte_schema_version(&IdEquipement::nouveau("pe1")?, NumeroCommit(3))?;
+    /// # let _ = e;
+    /// # Ok(()) }
+    /// ```
+    pub fn empreinte_schema_version(
+        &self,
+        _equipement: &IdEquipement,
+        _numero: NumeroCommit,
+    ) -> Result<Option<EmpreinteSchema>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+}
+
+impl Instantane<'_> {
+    /// Comme [`Magasin::version_a`], sur l'état figé (les commits écrits après la prise de
+    /// l'instantané sont invisibles).
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::{Horodatage, Instantane};
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let n = vue.version_a(Horodatage(1_709_474_400_000))?;
+    /// # let _ = n;
+    /// # Ok(()) }
+    /// ```
+    pub fn version_a(&self, _instant: Horodatage) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Comme [`Magasin::versions_entre`], sur l'état figé (mêmes erreurs, même ordre de contrôle).
+    ///
+    /// ```no_run
+    /// # use nos_store::historique::FiltreTemps;
+    /// # use nos_store::moteur::Instantane;
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let tous = vue.versions_entre(&FiltreTemps::default())?;
+    /// # let _ = tous;
+    /// # Ok(()) }
+    /// ```
+    pub fn versions_entre(
+        &self,
+        _filtre: &FiltreTemps,
+    ) -> Result<Vec<ResumeCommit>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Comme [`Magasin::version_a_pour`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::{Horodatage, IdEquipement, Instantane};
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let n = vue.version_a_pour(&IdEquipement::nouveau("pe1")?, Horodatage(1))?;
+    /// # let _ = n;
+    /// # Ok(()) }
+    /// ```
+    pub fn version_a_pour(
+        &self,
+        _equipement: &IdEquipement,
+        _instant: Horodatage,
+    ) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Comme [`Magasin::lire_version_a`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use nos_store::moteur::{Horodatage, IdEquipement, Instantane};
+    /// # use nos_yang::contexte::ContexteYang;
+    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let c = vue.lire_version_a(&IdEquipement::nouveau("pe1")?, Horodatage(1), &schema)?;
+    /// # let _ = c;
+    /// # Ok(()) }
+    /// ```
+    pub fn lire_version_a(
+        &self,
+        _equipement: &IdEquipement,
+        _instant: Horodatage,
+        _schema: &Arc<ContexteYang>,
+    ) -> Result<Option<ArbreDonnees>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Comme [`Magasin::historique_chemin`], sur l'état figé (mêmes erreurs, même ordre de contrôle).
+    ///
+    /// ```no_run
+    /// # use nos_data::chemin::CheminDonnees;
+    /// # use nos_store::format::FournisseurSchemas;
+    /// # use nos_store::historique::FiltreTemps;
+    /// # use nos_store::moteur::{IdEquipement, Instantane};
+    /// # fn exemple(vue: &Instantane<'_>, schemas: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let l = vue.historique_chemin(&IdEquipement::nouveau("pe1")?, &CheminDonnees::racine(), &FiltreTemps::default(), schemas)?;
+    /// # let _ = l;
+    /// # Ok(()) }
+    /// ```
+    pub fn historique_chemin(
+        &self,
+        _equipement: &IdEquipement,
+        _chemin: &CheminDonnees,
+        _filtre: &FiltreTemps,
+        _schemas: &dyn FournisseurSchemas,
+    ) -> Result<Vec<ChangementChemin>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+
+    /// Comme [`Magasin::empreinte_schema_version`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::{IdEquipement, Instantane, NumeroCommit};
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let e = vue.empreinte_schema_version(&IdEquipement::nouveau("pe1")?, NumeroCommit(1))?;
+    /// # let _ = e;
+    /// # Ok(()) }
+    /// ```
+    pub fn empreinte_schema_version(
+        &self,
+        _equipement: &IdEquipement,
+        _numero: NumeroCommit,
+    ) -> Result<Option<EmpreinteSchema>, ErreurStockage> {
+        unimplemented!("WP212")
+    }
+}
+
+// Les types publics de J2 sont `Send + Sync` (contrôle à la compilation).
+const _: fn() = || {
+    fn envoyable<T: Send + Sync>() {}
+    envoyable::<FiltreTemps>();
+    envoyable::<NatureChangement>();
+    envoyable::<ChangementChemin>();
+};
 
 #[cfg(test)]
 mod tests {

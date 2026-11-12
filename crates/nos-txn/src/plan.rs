@@ -3,7 +3,7 @@
 //! Le plan joue le rôle du `commit dry-run outformat native` de NSO (`NSO-TXN-DRYRUN-01` à
 //! `NSO-TXN-DRYRUN-04`) : il dit ce qui sera envoyé à **un** équipement, sans rien envoyer. C'est
 //! aussi la preuve du premier apport « signature » : les octets de [`Plan::charge`] sont **produits
-//! une seule fois**, au calcul, et [`appliquer_plan`](crate::application::appliquer_plan) les place
+//! une seule fois**, au calcul, et [`crate::application::appliquer_plan`] les place
 //! tels quels dans `<config>` (`BRIEF-SIG-1`).
 //!
 //! # Calcul ([`calculer_plan`], fonction pure)
@@ -320,7 +320,7 @@ impl FromStr for EmpreintePlan {
 /// Le plan d'une transaction sur **un** équipement : tout ce qui sera envoyé, rien d'autre.
 ///
 /// Le plan ne contient que des données (pas de fermeture, pas de connexion) : il peut être affiché,
-/// comparé et présenté plus tard à [`appliquer_plan`](crate::application::appliquer_plan). Les octets
+/// comparé et présenté plus tard à [`crate::application::appliquer_plan`]. Les octets
 /// de `charge` ne sont jamais régénérés.
 ///
 /// ```no_run
@@ -909,5 +909,270 @@ mod tests {
             xml.contains("yang:key=\"[k1=&quot;a'b&quot;][k2='second']\""),
             "{xml}"
         );
+    }
+
+    // exigence: BRIEF-SIG-1
+    #[test]
+    fn representations_publiques_du_plan_couvrent_leurs_variantes() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module affichage { yang-version 1.1; namespace \"urn:test:affichage\"; prefix a; leaf nom { type string; } }",
+                    FormatSource::Yang,
+                )
+                .expect("module YANG valide")
+                .compiler()
+                .expect("schéma YANG valide"),
+        );
+        let voulue = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let edition = Edition::nouvelle(Arc::clone(&schema));
+        let debug_voulue = format!("{:?}", CibleModification::Voulue(voulue));
+        let debug_edition = format!("{:?}", CibleModification::Edition(edition));
+        assert!(debug_voulue.contains("Voulue"));
+        assert!(debug_edition.contains("Edition"));
+
+        let etapes = [
+            (
+                EtapePlan::Verrouiller(IdDatastore::Candidate),
+                "lock",
+                ETENDUE_VERROU,
+            ),
+            (
+                EtapePlan::ControlerSynchro,
+                "get-config",
+                ETENDUE_CONTROLE_SYNCHRO,
+            ),
+            (
+                EtapePlan::Editer(IdDatastore::Running),
+                "edit-config",
+                ETENDUE_ENVOI,
+            ),
+            (
+                EtapePlan::Valider(IdDatastore::Candidate),
+                "validate",
+                ETENDUE_VALIDATION,
+            ),
+            (EtapePlan::ValiderCandidat, "commit", ETENDUE_COMMIT),
+            (
+                EtapePlan::Deverrouiller(IdDatastore::Running),
+                "unlock",
+                ETENDUE_DEVERROUILLAGE,
+            ),
+        ];
+        for (etape, operation, etendue) in etapes {
+            assert_eq!(etape.operation_netconf(), operation);
+            assert_eq!(etape.etendue(), etendue);
+            assert!(!etape.to_string().is_empty());
+        }
+    }
+
+    // exigence: BRIEF-SIG-1
+    #[test]
+    fn indice_point_effet_choisit_commit_ou_edit_running() {
+        assert_eq!(
+            indice_point_effet(&[
+                EtapePlan::Editer(IdDatastore::Running),
+                EtapePlan::ValiderCandidat,
+            ]),
+            Some(1)
+        );
+        assert_eq!(
+            indice_point_effet(&[EtapePlan::Editer(IdDatastore::Candidate)]),
+            None
+        );
+    }
+
+    // exigence: NSO-TXN-DRYRUN-02
+    #[test]
+    fn positions_apres_et_sous_arbre_vide_sont_lisibles() {
+        use nos_data::chemin::Predicat;
+
+        assert_eq!(
+            texte_position(&Position::Apres(Predicat::Cles(vec![(
+                "id".to_owned(),
+                "7".to_owned(),
+            )]))),
+            "apres [id='7']"
+        );
+        let schema = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module presence { yang-version 1.1; namespace \"urn:test:presence\"; prefix p; container marque { presence \"active\"; } }",
+                FormatSource::Yang,
+            )
+            .expect("module YANG valide")
+            .compiler()
+            .expect("schéma YANG valide");
+        let mut arbre = ArbreDonnees::nouveau(Arc::new(schema));
+        let chemin = nos_data::chemin::CheminDonnees::analyser("/presence:marque")
+            .expect("chemin de conteneur valide");
+        arbre.creer(&chemin).expect("conteneur presence créé");
+        let mut resume = String::new();
+        ecrire_resume_sous_arbre(&mut resume, arbre.racines()[0], "+");
+        assert_eq!(resume, "+ /presence:marque\n");
+    }
+
+    // exigence: BRIEF-SIG-1
+    #[test]
+    fn empreinte_expose_ses_octets_et_plan_resume_une_suppression() {
+        let empreinte = EmpreintePlan::depuis_octets([0x5a; 32]);
+        assert_eq!(empreinte.octets(), &[0x5a; 32]);
+
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module resume-suppression { yang-version 1.1; namespace \"urn:test:resume-suppression\"; prefix rs; leaf nom { type string; } }",
+                    FormatSource::Yang,
+                )
+                .expect("module YANG valide")
+                .compiler()
+                .expect("schéma YANG valide"),
+        );
+        let chemin = nos_data::chemin::CheminDonnees::analyser("/resume-suppression:nom")
+            .expect("chemin de feuille valide");
+        let mut base = ArbreDonnees::nouveau(Arc::clone(&schema));
+        base.definir_texte(&chemin, "ancien")
+            .expect("valeur de base valide");
+        let voulue = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let reglages = ReglagesEffectifs {
+            cible: IdDatastore::Running,
+            verrouiller: false,
+            valider: false,
+            suppression: nos_data::fusion::Suppression::Delete,
+            operation_par_defaut: OperationParDefaut::Fusion,
+            mode_defauts: ModeDefauts::Reduire,
+            filtres_lecture: Vec::new(),
+        };
+        let stockee = ConfigStockee {
+            empreinte_schema: schema.empreinte(),
+            arbre: base,
+            version: NumeroCommit(2),
+        };
+        let plan = calculer_plan(
+            &IdEquipement::nouveau("resume").expect("identifiant valide"),
+            &stockee,
+            &voulue,
+            &reglages,
+        )
+        .expect("calcul du plan valide");
+        assert_eq!(plan.resume(), "- /resume-suppression:nom = ancien\n");
+    }
+
+    // exigence: BRIEF-SIG-1
+    #[test]
+    fn calcul_refuse_les_deux_formes_de_schema_incoherent() {
+        let schema_a = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module schema-a { yang-version 1.1; namespace \"urn:test:schema-a\"; prefix a; leaf valeur { type string; } }",
+                    FormatSource::Yang,
+                )
+                .expect("module YANG A valide")
+                .compiler()
+                .expect("schéma A valide"),
+        );
+        let schema_b = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module schema-b { yang-version 1.1; namespace \"urn:test:schema-b\"; prefix b; leaf valeur { type string; } }",
+                    FormatSource::Yang,
+                )
+                .expect("module YANG B valide")
+                .compiler()
+                .expect("schéma B valide"),
+        );
+        let base_a = ArbreDonnees::nouveau(Arc::clone(&schema_a));
+        let voulue_a = ArbreDonnees::nouveau(Arc::clone(&schema_a));
+        let voulue_b = ArbreDonnees::nouveau(Arc::clone(&schema_b));
+        let reglages = ReglagesEffectifs {
+            cible: IdDatastore::Running,
+            verrouiller: false,
+            valider: false,
+            suppression: nos_data::fusion::Suppression::Delete,
+            operation_par_defaut: OperationParDefaut::Fusion,
+            mode_defauts: ModeDefauts::Reduire,
+            filtres_lecture: Vec::new(),
+        };
+        let id = IdEquipement::nouveau("schema").expect("identifiant valide");
+        let base_stockee = ConfigStockee {
+            empreinte_schema: schema_a.empreinte(),
+            arbre: base_a.clone(),
+            version: NumeroCommit(1),
+        };
+        assert!(matches!(
+            calculer_plan(&id, &base_stockee, &voulue_b, &reglages),
+            Err(ErreurTxn::Donnees(
+                nos_data::erreurs::ErreurDonnees::SchemaDifferent { .. }
+            ))
+        ));
+
+        let arbre_b = ArbreDonnees::nouveau(Arc::clone(&schema_b));
+        let empreinte_incoherente = ConfigStockee {
+            empreinte_schema: schema_a.empreinte(),
+            arbre: arbre_b,
+            version: NumeroCommit(1),
+        };
+        assert!(matches!(
+            calculer_plan(&id, &empreinte_incoherente, &voulue_a, &reglages),
+            Err(ErreurTxn::Donnees(
+                nos_data::erreurs::ErreurDonnees::SchemaDifferent { .. }
+            ))
+        ));
+    }
+
+    // exigence: NSO-TXN-DRYRUN-02
+    #[test]
+    fn resume_signale_le_deplacement_d_une_entree_ordonne_utilisateur() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module resume-ordre { yang-version 1.1; namespace \"urn:test:resume-ordre\"; prefix ro; list regle { key id; ordered-by user; leaf id { type uint32; } leaf action { type string; } } }",
+                    FormatSource::Yang,
+                )
+                .expect("module YANG valide")
+                .compiler()
+                .expect("schéma YANG valide"),
+        );
+        let mut base = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let mut voulue = ArbreDonnees::nouveau(Arc::clone(&schema));
+        for id in [1, 2, 3] {
+            for arbre in [&mut base, &mut voulue] {
+                for (feuille, valeur) in [("id", id.to_string()), ("action", "ok".to_owned())] {
+                    let chemin = nos_data::chemin::CheminDonnees::analyser(&format!(
+                        "/resume-ordre:regle[id='{id}']/{feuille}"
+                    ))
+                    .expect("chemin de donnée valide");
+                    arbre
+                        .definir_texte(&chemin, &valeur)
+                        .expect("valeur valide");
+                }
+            }
+        }
+        let entree = nos_data::chemin::CheminDonnees::analyser("/resume-ordre:regle[id='3']")
+            .expect("chemin de liste valide");
+        voulue
+            .placer(&entree, Position::Premier)
+            .expect("déplacement en tête valide");
+        let reglages = ReglagesEffectifs {
+            cible: IdDatastore::Running,
+            verrouiller: false,
+            valider: false,
+            suppression: nos_data::fusion::Suppression::Delete,
+            operation_par_defaut: OperationParDefaut::Fusion,
+            mode_defauts: ModeDefauts::Reduire,
+            filtres_lecture: Vec::new(),
+        };
+        let stockee = ConfigStockee {
+            empreinte_schema: schema.empreinte(),
+            arbre: base,
+            version: NumeroCommit(3),
+        };
+        let plan = calculer_plan(
+            &IdEquipement::nouveau("ordre").expect("identifiant valide"),
+            &stockee,
+            &voulue,
+            &reglages,
+        )
+        .expect("calcul du plan valide");
+        assert!(plan.resume().contains("> /resume-ordre:regle[id='3'] :"));
     }
 }
