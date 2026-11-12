@@ -124,6 +124,16 @@ pub enum Declencheur {
     /// Après `n` connexions acceptées (compteur par simulateur) : la `n+1`-ième déclenche,
     /// au moment de la connexion.
     ApresConnexions(u64),
+    /// **J2 (WP203)** : à une étape précise du traitement d'une opération (`commit`, `edit-config`...) :
+    /// `EtatPannes::sur_etape`. L'effet est appliqué à ce moment-là, une fois que le magasin a (ou n'a
+    /// pas encore) changé selon l'étape. YAML : `declencheur: {etape: {operation: commit, etape:
+    /// applique}}`.
+    Etape {
+        /// Nom local de l'opération.
+        operation: String,
+        /// Étape visée.
+        etape: EtapeOperation,
+    },
 }
 
 /// Ce que fait une panne quand elle se déclenche.
@@ -242,8 +252,22 @@ impl EtatPannes {
             Declencheur::Toujours => *e != Effet::RefuserConnexion,
             Declencheur::ApresMessages(n) => avant >= *n,
             Declencheur::Operation(nom) => nom == operation,
-            Declencheur::ApresConnexions(_) => false,
+            Declencheur::ApresConnexions(_) | Declencheur::Etape { .. } => false,
         })
+    }
+
+    /// **J2 (WP203)** : à appeler à chaque étape de chaque opération ; rend l'effet d'une panne
+    /// `Declencheur::Etape { operation, etape }` correspondante et non épuisée (`UneFois` s'épuise ici).
+    /// Ne compte aucun message (le compteur d'`ApresMessages` ne bouge pas) et ne déclenche jamais les
+    /// autres déclencheurs.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_comportements::{EtapeOperation, EtatPannes};
+    /// let mut e = EtatPannes::nouveau(&[]);
+    /// assert!(e.sur_etape("commit", EtapeOperation::Applique).is_none());
+    /// ```
+    pub fn sur_etape(&mut self, _operation: &str, _etape: EtapeOperation) -> Option<Effet> {
+        unimplemented!("WP223")
     }
 }
 
@@ -309,6 +333,64 @@ impl Particularites {
     }
 }
 
+/// Étape précise du traitement d'une opération par le simulateur (J2, WP203) : permet une panne
+/// **entre** deux moments d'une même opération (par exemple coupure après l'application d'un `commit`
+/// et avant sa réponse). YAML : `recu`, `applique`, `avant_reponse`.
+///
+/// | Étape | Moment | Effet de la panne sur le magasin |
+/// |---|---|---|
+/// | `Recu` | message reçu, **rien appliqué** | inchangé |
+/// | `Applique` | opération **appliquée** au magasin, réponse pas encore construite | modifié |
+/// | `AvantReponse` | réponse construite, **pas encore envoyée** | modifié |
+///
+/// ```
+/// use nos_testkit::sim_comportements::EtapeOperation;
+///
+/// assert_ne!(EtapeOperation::Recu, EtapeOperation::Applique);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EtapeOperation {
+    /// Après réception, avant tout traitement.
+    Recu,
+    /// Après application au magasin, avant la réponse.
+    Applique,
+    /// Réponse prête, avant l'envoi.
+    AvantReponse,
+}
+
+/// Réglages J2 du simulateur qui ne tiennent pas dans [`Particularites`] (dont les littéraux des tests
+/// de J1 ne doivent pas casser). `None` : valeur de la configuration (voir `ConfigSimulateur`).
+/// YAML, sous `particularites` : `avec_confirmed_commit`, `avec_validate`, `ignorer_minuteur`.
+///
+/// ```
+/// use nos_testkit::sim_comportements::ParticularitesJ2;
+///
+/// assert_eq!(ParticularitesJ2::default().avec_validate, None);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParticularitesJ2 {
+    /// Annonce et gère `:confirmed-commit:1.1` (`persist`, `persist-id`, `cancel-commit`).
+    pub avec_confirmed_commit: Option<bool>,
+    /// Annonce et gère `:validate:1.1`.
+    pub avec_validate: Option<bool>,
+    /// Le minuteur d'un commit confirmé **ne revient jamais** (équipement qui ne se remet pas en
+    /// arrière tout seul : sert aux tests de reprise).
+    pub ignorer_minuteur: Option<bool>,
+}
+
+impl ParticularitesJ2 {
+    /// Applique ces réglages à une configuration de simulateur (les `None` ne changent rien).
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_testkit::sim_comportements::ParticularitesJ2, c: &mut nos_testkit::sim_netconf::ConfigSimulateur) {
+    /// p.appliquer(c);
+    /// # }
+    /// ```
+    pub fn appliquer(&self, _config: &mut ConfigSimulateur) {
+        unimplemented!("WP223")
+    }
+}
+
 /// Ensemble des réglages d'un simulateur. `Default` (dérivé) : neutre.
 ///
 /// Neutre = aucune latence, aucune panne, aucune particularité, graine 0.
@@ -325,6 +407,31 @@ pub struct Comportements {
 }
 
 impl Comportements {
+    /// Lit des comportements **et** les réglages J2 (`ParticularitesJ2`) d'un même YAML. Mêmes clés
+    /// que [`Comportements::depuis_yaml`] plus, sous `particularites`, `avec_confirmed_commit`,
+    /// `avec_validate`, `ignorer_minuteur` (booléens).
+    ///
+    /// `depuis_yaml` de J1 garde sa signature ; **à partir de WP223 il accepte aussi** le déclencheur
+    /// `declencheur: {etape: {operation: commit, etape: applique}}` (valeur de `Declencheur::Etape`) ;
+    /// il refuse toujours les clés J2 de `particularites` (J1 intact).
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurComportements::Yaml`] ou [`ErreurComportements::Valeur`] (`etape: milieu`, opération
+    /// vide, booléen mal écrit : le champ fautif est nommé).
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_comportements::Comportements;
+    ///
+    /// let r = Comportements::depuis_yaml_j2("particularites:\n  avec_confirmed_commit: false\n");
+    /// assert!(r.is_ok());
+    /// ```
+    pub fn depuis_yaml_j2(
+        _texte: &str,
+    ) -> Result<(Comportements, ParticularitesJ2), ErreurComportements> {
+        unimplemented!("WP223")
+    }
+
     /// Lit des comportements au format YAML.
     ///
     /// Clés fixées : `graine`, `latence` (`fixe_ms`, `gigue_ms`, `par_kio_ms`), `pannes`
