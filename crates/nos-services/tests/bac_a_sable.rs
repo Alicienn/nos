@@ -422,30 +422,61 @@ fn bac_a_sable_rapidite_execution() {
 // exigence: BRIEF-SIG-2
 #[test]
 fn bac_a_sable_nettoyage_disque() {
+    const VARIABLE_ENFANT: &str = "NOS_BAC_NETTOYAGE_ENFANT";
     let (svc, _) = modeles();
     let mut donnees = donnees_vides(svc);
     ajouter_vpn(&mut donnees, "v1", "r1", 1500);
-    let registre = registre_complet();
-    let temporaire = std::env::temp_dir();
-    let courant = std::env::current_dir().unwrap_or_else(|_| temporaire.clone());
 
-    let avant_tmp = lister(&temporaire);
-    let avant_cwd = lister(&courant);
-    let mut bac = bac_avec(&registre, &["r1"], donnees);
-    let resultat = bac.executer(&[creer_vpn("v1")]).attendu();
-    let apres_tmp = lister(&temporaire);
-    let apres_cwd = lister(&courant);
+    if std::env::var_os(VARIABLE_ENFANT).is_some() {
+        // Processus enfant : son dossier temporaire (TMPDIR) et son dossier courant sont le dossier
+        // réservé, vide au départ ; le bac à sable ne doit rien y laisser.
+        let temporaire = std::env::temp_dir();
+        let courant = std::env::current_dir().unwrap_or_else(|_| temporaire.clone());
+        let avant_tmp = lister(&temporaire);
+        let avant_cwd = lister(&courant);
+        let mut bac = bac_avec(&registre_complet(), &["r1"], donnees);
+        let resultat = bac.executer(&[creer_vpn("v1")]).attendu();
+        assert!(!resultat.plan.est_vide());
+        assert!(avant_tmp.is_empty() && avant_cwd.is_empty());
+        assert!(
+            lister(&temporaire).is_empty(),
+            "fichier créé dans le dossier temporaire"
+        );
+        assert!(
+            lister(&courant).is_empty(),
+            "fichier créé dans le dossier courant"
+        );
+        return;
+    }
 
-    assert!(!resultat.plan.est_vide());
-    let nouveaux_tmp: Vec<&String> = apres_tmp.difference(&avant_tmp).collect();
-    let nouveaux_cwd: Vec<&String> = apres_cwd.difference(&avant_cwd).collect();
+    // Processus parent : dossier réservé à ce test, test relancé en enfant avec TMPDIR et le
+    // dossier courant pointant dessus (aucune interférence avec les autres tests en parallèle).
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let reserve =
+        std::env::temp_dir().join(format!("nos-bac-nettoyage-{}-{nanos}", std::process::id()));
+    assert!(std::fs::create_dir(&reserve).is_ok(), "dossier réservé");
+    let sortie = std::process::Command::new(std::env::current_exe().attendu())
+        .args(["bac_a_sable_nettoyage_disque", "--exact", "--nocapture"])
+        .env(VARIABLE_ENFANT, "1")
+        .env("TMPDIR", &reserve)
+        .current_dir(&reserve)
+        .output()
+        .attendu();
+    let restes = lister(&reserve);
+    let _ = std::fs::remove_dir_all(&reserve);
+
+    let texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
     assert!(
-        nouveaux_tmp.is_empty(),
-        "fichiers créés dans le dossier temporaire : {nouveaux_tmp:?}"
+        sortie.status.success() && texte.contains("1 passed"),
+        "l'enfant doit exécuter le scénario : {texte} {}",
+        String::from_utf8_lossy(&sortie.stderr)
     );
     assert!(
-        nouveaux_cwd.is_empty(),
-        "fichiers créés dans le dossier courant : {nouveaux_cwd:?}"
+        restes.is_empty(),
+        "rien ne doit rester sur le disque : {restes:?}"
     );
 }
 
