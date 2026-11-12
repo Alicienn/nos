@@ -61,8 +61,9 @@ use nos_data::diff::diff;
 use nos_data::fusion::Suppression;
 use nos_data::valeur::Valeur;
 use nos_txn::plan::CibleModification;
-use nos_txn::plan::EmpreintePlan;
+use nos_txn::plan::{EmpreintePlan, EtapePlan};
 use serde_json::{Value, json};
+use sha2::Digest;
 
 /// Une méthode JSON-RPC de J4.
 ///
@@ -661,6 +662,7 @@ struct TransactionRpc {
     changements: Vec<Value>,
     valide: bool,
     empreinte_validee: Option<EmpreintePlan>,
+    no_networking_valide: bool,
     verrou_candidate: bool,
     commentaire: Option<String>,
     etiquette: Option<String>,
@@ -1237,6 +1239,7 @@ async fn executer(
                         changements: Vec::new(),
                         valide: false,
                         empreinte_validee: None,
+                        no_networking_valide: false,
                         verrou_candidate: conf == "exclusive" && mode == "read_write",
                         commentaire: None,
                         etiquette: p.get("tag").and_then(Value::as_str).map(str::to_owned),
@@ -1519,6 +1522,7 @@ async fn executer(
                 t.changements.push(json!({"op":if r.methode==MethodeRpc::Create{"created"}else if r.methode==MethodeRpc::Delete||value.is_null(){"deleted"}else{"value_set"},"keypath":path,"value":value}));
                 t.valide = false;
                 t.empreinte_validee = None;
+                t.no_networking_valide = false;
             }
             Ok(json!({}))
         }
@@ -1545,6 +1549,10 @@ async fn executer(
             }
         }
         MethodeRpc::ValidateCommit => {
+            let (_, no_networking, _) = match analyser_options_commit(p) {
+                Ok(options) => options,
+                Err(error) => return (Err(error), None),
+            };
             let th = rpc_try!(th_param(p));
             let t = etat
                 .sessions
@@ -1583,7 +1591,10 @@ async fn executer(
                 )
                 .await;
             match plan {
-                Ok(pl) => {
+                Ok(mut pl) => {
+                    if no_networking {
+                        transformer_plan_no_networking(&mut pl);
+                    }
                     let mut ss = etat
                         .sessions
                         .lock()
@@ -1595,6 +1606,7 @@ async fn executer(
                         tx.valide = true;
                         tx.verrou_candidate = true;
                         tx.empreinte_validee = Some(pl.empreinte);
+                        tx.no_networking_valide = no_networking;
                         tx.trace = req
                             .en_tetes
                             .iter()
@@ -1624,6 +1636,7 @@ async fn executer(
                         tx.verrou_candidate = false;
                         tx.valide = false;
                         tx.empreinte_validee = None;
+                        tx.no_networking_valide = false;
                     }
                     Err(erreur_validation(e))
                 }
@@ -1654,10 +1667,12 @@ async fn executer(
                 Ok(options) => options,
                 Err(error) => return (Err(error), None),
             };
-            if no_networking {
-                tracing::warn!("no-networking indisponible: le cœur ne propose pas cette option");
+            if t.no_networking_valide != no_networking {
                 return (
-                    Err(invalid_params("no-networking indisponible dans le cœur")),
+                    Err(app(
+                        "rpc.method.failed",
+                        "les options de commit doivent correspondre à validate_commit",
+                    )),
                     None,
                 );
             }
@@ -1668,7 +1683,7 @@ async fn executer(
                     return (Err(app("trans.validation_failed", "édition refusée")), None);
                 }
             };
-            let plan = match c
+            let mut plan = match c
                 .coeur
                 .preparer_plan(
                     &ident,
@@ -1685,6 +1700,9 @@ async fn executer(
                     return (Err(app("trans.validation_failed", "plan refusé")), None);
                 }
             };
+            if no_networking {
+                transformer_plan_no_networking(&mut plan);
+            }
             if Some(plan.empreinte) != t.empreinte_validee {
                 return (
                     Err(app(
@@ -1815,6 +1833,7 @@ async fn executer(
                             tx.valide = false;
                             tx.verrou_candidate = false;
                             tx.empreinte_validee = None;
+                            tx.no_networking_valide = false;
                         }
                         result
                     }
@@ -2102,6 +2121,54 @@ async fn purger_sessions_expirees(contexte: &ContextePortes, etat: &EtatJsonRpc)
 }
 fn invalid_params(m: &str) -> ErreurJsonRpc {
     erreur_standard(-32602, "rpc.method.invalid_params", m)
+}
+
+fn transformer_plan_no_networking(plan: &mut crate::tls::PlanNord) {
+    plan.plan.etapes.clear();
+    let empreinte = empreinte_plan_jsonrpc(&plan.plan);
+    plan.plan.empreinte = empreinte;
+    plan.empreinte = empreinte;
+}
+
+fn empreinte_plan_jsonrpc(plan: &nos_txn::plan::Plan) -> EmpreintePlan {
+    let mut h = sha2::Sha256::new();
+    h.update(b"nos-txn-plan-v2");
+    ajouter_longueur_empreinte(&mut h, plan.equipement.as_str().as_bytes());
+    h.update(plan.version_base.0.to_le_bytes());
+    ajouter_longueur_empreinte(&mut h, plan.cible.nom().as_bytes());
+    ajouter_longueur_empreinte(&mut h, plan.operation_defaut.nom_xml().as_bytes());
+    ajouter_longueur_empreinte(&mut h, &plan.empreinte_schema.octets());
+    ajouter_longueur_empreinte(&mut h, plan.mode_defauts.parametre().as_bytes());
+    h.update((plan.etapes.len() as u32).to_le_bytes());
+    for etape in &plan.etapes {
+        match etape {
+            EtapePlan::Verrouiller(datastore) => {
+                h.update([1]);
+                ajouter_longueur_empreinte(&mut h, datastore.nom().as_bytes());
+            }
+            EtapePlan::Editer(datastore) => {
+                h.update([2]);
+                ajouter_longueur_empreinte(&mut h, datastore.nom().as_bytes());
+            }
+            EtapePlan::Valider(datastore) => {
+                h.update([3]);
+                ajouter_longueur_empreinte(&mut h, datastore.nom().as_bytes());
+            }
+            EtapePlan::ValiderCandidat => h.update([4]),
+            EtapePlan::Deverrouiller(datastore) => {
+                h.update([5]);
+                ajouter_longueur_empreinte(&mut h, datastore.nom().as_bytes());
+            }
+            EtapePlan::ControlerSynchro => h.update([6]),
+        }
+    }
+    ajouter_longueur_empreinte(&mut h, &plan.charge);
+    EmpreintePlan::depuis_octets(h.finalize().into())
+}
+
+fn ajouter_longueur_empreinte(h: &mut sha2::Sha256, octets: &[u8]) {
+    h.update((octets.len() as u32).to_le_bytes());
+    h.update(octets);
 }
 
 fn est_content_type_json(content_type: &str) -> bool {
