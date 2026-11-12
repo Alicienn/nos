@@ -73,6 +73,8 @@ use std::sync::Arc;
 use nos_data::arbre::ArbreDonnees;
 use nos_data::chemin::CheminDonnees;
 use nos_yang::contexte::ContexteYang;
+use nos_yang::schema::GenreNoeud;
+use sha2::{Digest, Sha256};
 
 use crate::erreurs::ErreurStockage;
 use crate::moteur::{IdEquipement, Instantane, Magasin, NumeroCommit};
@@ -125,8 +127,11 @@ impl EmpreinteBranche {
 
 impl fmt::Display for EmpreinteBranche {
     /// 64 chiffres hexadécimaux minuscules, sans séparateur ni préfixe.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("WP212")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for octet in self.0 {
+            write!(f, "{octet:02x}")?;
+        }
+        Ok(())
     }
 }
 
@@ -137,8 +142,36 @@ impl FromStr for EmpreinteBranche {
     /// préfixe `0x`, ni retour à la ligne). 63 ou 65 chiffres, un `g`, un texte vide :
     /// [`ErreurStockage::FormatEmpreinteInconnu`] (`texte` = le texte reçu, `raison` en clair).
     /// Aller-retour exact avec `Display` (la casse n'est pas conservée : on relit des minuscules).
-    fn from_str(_texte: &str) -> Result<EmpreinteBranche, ErreurStockage> {
-        unimplemented!("WP212")
+    fn from_str(texte: &str) -> Result<EmpreinteBranche, ErreurStockage> {
+        let invalide = |raison: String| ErreurStockage::FormatEmpreinteInconnu {
+            texte: texte.to_owned(),
+            raison,
+        };
+        if texte.len() != 64 {
+            return Err(invalide(format!(
+                "longueur {} au lieu de 64 caractères",
+                texte.len()
+            )));
+        }
+        let mut octets = [0u8; 32];
+        for (index, paire) in texte.as_bytes().chunks(2).enumerate() {
+            let chiffre = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            match (chiffre(paire[0]), chiffre(paire[1])) {
+                (Some(g), Some(d)) => octets[index] = (g << 4) | d,
+                _ => {
+                    return Err(invalide(format!(
+                        "caractère non hexadécimal à la position {}",
+                        index * 2
+                    )));
+                }
+            }
+        }
+        Ok(EmpreinteBranche(octets))
     }
 }
 
@@ -167,8 +200,58 @@ impl FromStr for EmpreinteBranche {
 /// let _empreinte = empreinte_arbre(arbre, &chemin);
 /// # Ok(()) }
 /// ```
-pub fn empreinte_arbre(_arbre: &ArbreDonnees, _chemin: &CheminDonnees) -> Option<EmpreinteBranche> {
-    unimplemented!("WP212")
+pub fn empreinte_arbre(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> Option<EmpreinteBranche> {
+    fn ajouter_taille(hasher: &mut Sha256, octets: &[u8]) -> Option<()> {
+        let taille = u32::try_from(octets.len()).ok()?;
+        hasher.update(taille.to_be_bytes());
+        hasher.update(octets);
+        Some(())
+    }
+
+    fn empreinte_noeud(noeud: nos_data::arbre::VueNoeud<'_>) -> Option<EmpreinteBranche> {
+        let etiquette = match noeud.schema().genre() {
+            GenreNoeud::Conteneur { .. } => 0x01,
+            GenreNoeud::Liste => 0x02,
+            GenreNoeud::Feuille => 0x03,
+            GenreNoeud::ListeFeuilles => 0x04,
+            _ => return None,
+        };
+        let nom = format!("{}:{}", noeud.module(), noeud.nom());
+        let valeur = if matches!(etiquette, 0x03 | 0x04) {
+            noeud.valeur().map(|v| v.canonique()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let enfants = noeud.enfants();
+        let nombre = u32::try_from(enfants.len()).ok()?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"nos-branche-v1");
+        hasher.update([etiquette]);
+        ajouter_taille(&mut hasher, nom.as_bytes())?;
+        ajouter_taille(&mut hasher, valeur.as_bytes())?;
+        hasher.update(nombre.to_be_bytes());
+        for enfant in enfants {
+            hasher.update(empreinte_noeud(enfant)?.0);
+        }
+        Some(EmpreinteBranche(hasher.finalize().into()))
+    }
+
+    if chemin.est_racine() {
+        let racines = arbre.racines();
+        let nombre = u32::try_from(racines.len()).ok()?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"nos-branche-v1");
+        hasher.update([0x00]);
+        hasher.update(0u32.to_be_bytes());
+        hasher.update(0u32.to_be_bytes());
+        hasher.update(nombre.to_be_bytes());
+        for racine in racines {
+            hasher.update(empreinte_noeud(racine)?.0);
+        }
+        Some(EmpreinteBranche(hasher.finalize().into()))
+    } else {
+        empreinte_noeud(arbre.obtenir(chemin)?)
+    }
 }
 
 /// Chemins qui diffèrent entre deux arbres `a` et `b` du même schéma, dans la branche `sous`.
@@ -198,11 +281,43 @@ pub fn empreinte_arbre(_arbre: &ArbreDonnees, _chemin: &CheminDonnees) -> Option
 /// # Ok(()) }
 /// ```
 pub fn branches_differentes(
-    _a: &ArbreDonnees,
-    _b: &ArbreDonnees,
-    _sous: &CheminDonnees,
+    a: &ArbreDonnees,
+    b: &ArbreDonnees,
+    sous: &CheminDonnees,
 ) -> Result<Vec<CheminDonnees>, ErreurStockage> {
-    unimplemented!("WP212")
+    if a.empreinte_schema() != b.empreinte_schema() {
+        return Err(ErreurStockage::Donnees(
+            nos_data::erreurs::ErreurDonnees::SchemaDifferent {
+                attendu: a.empreinte_schema(),
+                trouve: b.empreinte_schema(),
+            },
+        ));
+    }
+    let sous_normalise = if sous.est_racine() {
+        CheminDonnees::racine()
+    } else {
+        sous.resoudre(a.schema())
+            .map(|(chemin, _)| chemin)
+            .map_err(|e| ErreurStockage::CheminInvalide {
+                chemin: sous.clone(),
+                raison: format!("le chemin ne se résout pas dans le schéma des arbres : {e}"),
+            })?
+    };
+    let changements = nos_data::diff::diff(a, b).map_err(ErreurStockage::Donnees)?;
+    let chemins_touches = changements.chemins_touches();
+    let mut resultats: std::collections::BTreeSet<CheminDonnees> = chemins_touches
+        .iter()
+        .filter(|c| c.etapes().starts_with(sous_normalise.etapes()))
+        .cloned()
+        .collect();
+    let parent_touche = chemins_touches.iter().any(|c| {
+        sous_normalise.etapes().starts_with(c.etapes())
+            && c.profondeur() < sous_normalise.profondeur()
+    });
+    if parent_touche && empreinte_arbre(a, &sous_normalise) != empreinte_arbre(b, &sous_normalise) {
+        resultats.insert(sous_normalise);
+    }
+    Ok(resultats.into_iter().collect())
 }
 
 impl Instantane<'_> {
@@ -237,12 +352,22 @@ impl Instantane<'_> {
     /// ```
     pub fn empreinte_branche(
         &self,
-        _equipement: &IdEquipement,
-        _version: NumeroCommit,
-        _chemin: &CheminDonnees,
-        _schema: &Arc<ContexteYang>,
+        equipement: &IdEquipement,
+        version: NumeroCommit,
+        chemin: &CheminDonnees,
+        schema: &Arc<ContexteYang>,
     ) -> Result<Option<EmpreinteBranche>, ErreurStockage> {
-        unimplemented!("WP212")
+        let dernier = self
+            .dernier_commit()?
+            .ok_or(ErreurStockage::CommitInconnu { numero: version })?;
+        if version.0 == 0 || version.0 > dernier.0 {
+            return Err(ErreurStockage::CommitInconnu { numero: version });
+        }
+        valider_chemin(schema, chemin)?;
+        Ok(self
+            .lire_version(equipement, version, schema)?
+            .as_ref()
+            .and_then(|a| empreinte_arbre(a, chemin)))
     }
 }
 
@@ -263,12 +388,13 @@ impl Magasin {
     /// ```
     pub fn empreinte_branche(
         &self,
-        _equipement: &IdEquipement,
-        _version: NumeroCommit,
-        _chemin: &CheminDonnees,
-        _schema: &Arc<ContexteYang>,
+        equipement: &IdEquipement,
+        version: NumeroCommit,
+        chemin: &CheminDonnees,
+        schema: &Arc<ContexteYang>,
     ) -> Result<Option<EmpreinteBranche>, ErreurStockage> {
-        unimplemented!("WP212")
+        self.lecture()?
+            .empreinte_branche(equipement, version, chemin, schema)
     }
 }
 
@@ -277,3 +403,34 @@ const _: fn() = || {
     fn envoyable<T: Send + Sync>() {}
     envoyable::<EmpreinteBranche>();
 };
+
+fn valider_chemin(
+    schema: &Arc<ContexteYang>,
+    chemin: &CheminDonnees,
+) -> Result<(), ErreurStockage> {
+    if chemin.est_racine() || chemin.resoudre(schema).is_ok() {
+        return Ok(());
+    }
+    Err(ErreurStockage::CheminInvalide {
+        chemin: chemin.clone(),
+        raison: "le chemin ne se résout pas dans le schéma fourni".to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empreinte_texte_fait_un_aller_retour() {
+        let empreinte = EmpreinteBranche::depuis_octets([0xab; 32]);
+        let texte = empreinte.to_string();
+        assert_eq!(texte, "ab".repeat(32));
+        assert_eq!(texte.parse::<EmpreinteBranche>().ok(), Some(empreinte));
+    }
+
+    #[test]
+    fn empreinte_texte_refuse_une_longueur_invalide() {
+        assert!("abc".parse::<EmpreinteBranche>().is_err());
+    }
+}

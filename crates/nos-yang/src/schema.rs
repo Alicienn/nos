@@ -518,15 +518,17 @@ impl<'c> NoeudSchema<'c> {
             .map(|(choix, cas)| (self.voisin(choix), self.voisin(cas)))
     }
 
-    /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses` ou d'un
-    /// `augment` qui s'applique à lui. Le `when` d'un ancêtre ne compte pas. Le texte de la
-    /// condition n'est pas exposé (XPath : M2, J2).
+    /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses`, d'un
+    /// `augment`, d'un `choice` ou d'un `case` qui s'applique à lui : un nœud sous un `case` ou un
+    /// `choice` qui a un `when` rend donc `true`. Le `when` d'un autre ancêtre ne compte pas. Vrai
+    /// si et seulement si [`conditions_when`](NoeudSchema::conditions_when) n'est pas vide ; le
+    /// texte des conditions y est exposé.
     ///
     /// ```no_run
     /// # fn exemple(role: nos_yang::schema::NoeudSchema<'_>) { assert!(role.a_condition_when()); }
     /// ```
     pub fn a_condition_when(&self) -> bool {
-        self.d().when
+        !self.d().whens.is_empty()
     }
 
     /// Type d'une `Feuille` ou d'une `ListeFeuilles` ; `None` pour tout autre genre. Temps
@@ -785,6 +787,160 @@ impl<'c> TypeFeuille<'c> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Expressions du modèle : `must`, `when`, `unique`, motifs (WP224T : squelette, WP224 : corps).
+// ---------------------------------------------------------------------------------------------
+
+/// Une expression XPath d'un modèle, avec ce qu'il faut pour l'évaluer.
+///
+/// Le texte est rendu **tel qu'écrit** dans le modèle. La table des préfixes est celle du module
+/// où l'expression est écrite, pas celle du module du nœud qui la porte : un `grouping` utilisé
+/// depuis un autre module garde les préfixes de son module d'origine (RFC 7950 §6.4.2).
+///
+/// ```no_run
+/// # fn exemple(c: nos_yang::schema::ContrainteXPath) {
+/// assert_eq!(c.texte, "mtu >= 576");
+/// assert_eq!(c.module_definition, "ex-ex");
+/// assert!(c.prefixes.contains(&("ex".to_owned(), "ex-ex".to_owned())));
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContrainteXPath {
+    /// Texte de l'expression, tel qu'écrit dans le modèle.
+    pub texte: String,
+    /// Table des préfixes du module où l'expression est écrite : (préfixe, nom de module),
+    /// `import` et propre préfixe compris.
+    pub prefixes: Vec<(String, String)>,
+    /// Module qui écrit l'expression (le module courant de la table des préfixes).
+    pub module_definition: String,
+    /// `error-message` du `must` ; `None` pour un `when` ou un `must` sans message.
+    pub message_erreur: Option<String>,
+    /// `error-app-tag` du `must` ; `None` pour un `when` ou un `must` sans étiquette.
+    pub etiquette_application: Option<String>,
+}
+
+/// Un `when` applicable à un nœud, avec la règle de contexte de RFC 7950 §7.21.5.
+///
+/// ```no_run
+/// # fn exemple(w: nos_yang::schema::ConditionWhen) {
+/// assert!(w.contexte_parent);
+/// assert_eq!(w.contrainte.texte, "mtu > 5");
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionWhen {
+    /// Le texte, les préfixes et le module de l'expression (`message_erreur` et
+    /// `etiquette_application` valent `None`).
+    pub contrainte: ContrainteXPath,
+    /// Vrai si le `when` est un enfant d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` :
+    /// le contexte est alors le plus proche ancêtre qui est un nœud de données (la racine à
+    /// défaut). Faux pour un `when` écrit sur le nœud lui-même : le contexte est le nœud.
+    pub contexte_parent: bool,
+    /// Chemins de schéma des nœuds de données de premier niveau que l'énoncé (`uses`, `augment`,
+    /// `choice`, `case`) ajoute, dans l'ordre de déclaration : leurs instances sont retirées de
+    /// l'arbre accessible pendant l'évaluation. Vide quand `contexte_parent` est faux. Un nœud
+    /// que `nos-yang` n'extrait pas (genre inconnu) n'y figure pas.
+    pub noeuds_ajoutes: Vec<String>,
+}
+
+impl<'c> NoeudSchema<'c> {
+    /// Les `must` du nœud, dans l'ordre de déclaration (ceux ajoutés par une déviation `add`
+    /// compris, ceux retirés par `delete` exclus). Vide si le nœud n'en a pas.
+    ///
+    /// ```no_run
+    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// let m = n.contraintes_must();
+    /// assert_eq!(m[0].message_erreur.as_deref(), Some("mtu trop petit"));
+    /// # }
+    /// ```
+    pub fn contraintes_must(&self) -> Vec<ContrainteXPath> {
+        self.d().musts.clone()
+    }
+
+    /// Les `when` du nœud, de son `uses`, de son `augment`, de son `choice` et de son `case`
+    /// (jamais ceux d'un ancêtre ordinaire), dans l'ordre de déclaration.
+    /// [`a_condition_when`](NoeudSchema::a_condition_when) est vrai si et seulement si la liste
+    /// n'est pas vide.
+    ///
+    /// ```no_run
+    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// assert_eq!(n.conditions_when().is_empty(), !n.a_condition_when());
+    /// # }
+    /// ```
+    pub fn conditions_when(&self) -> Vec<ConditionWhen> {
+        let schema = self.schema();
+        self.d()
+            .whens
+            .iter()
+            .map(|w| ConditionWhen {
+                contrainte: w.contrainte.clone(),
+                contexte_parent: w.contexte_parent,
+                noeuds_ajoutes: w
+                    .ajoutes
+                    .iter()
+                    .map(|&i| schema.noeuds[i as usize].chemin.clone())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Pour une `List` : un élément par clause `unique` (déviations appliquées), dans l'ordre de
+    /// déclaration ; chaque clause est la liste des chemins des feuilles relatifs à la liste, sous
+    /// **une seule forme** : noms des nœuds de données séparés par `/` (`"a/b"` reste un seul
+    /// chemin), sans préfixe de module et sans nom de `choice` ni de `case`. Vide pour un autre
+    /// genre ou une liste sans `unique`.
+    ///
+    /// ```no_run
+    /// # fn exemple(l: nos_yang::schema::NoeudSchema<'_>) {
+    /// assert_eq!(l.clauses_unique(), vec![vec!["serial".to_owned(), "site".to_owned()]]);
+    /// # }
+    /// ```
+    pub fn clauses_unique(&self) -> Vec<Vec<String>> {
+        self.d().uniques.clone()
+    }
+}
+
+impl<'c> TypeFeuille<'c> {
+    /// Module où le `path` d'un `leafref` est écrit et sa table de préfixes (préfixe, nom de
+    /// module) ; `None` si le type n'est pas un `leafref`. Le texte du `path` est rendu par
+    /// [`chemin_leafref`](TypeFeuille::chemin_leafref).
+    ///
+    /// ```no_run
+    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
+    /// let (module, prefixes) = t.contexte_leafref().unwrap_or_default();
+    /// assert_eq!(module, "ex-ex");
+    /// assert!(prefixes.contains(&("x".to_owned(), "ex-lib".to_owned())));
+    /// # }
+    /// ```
+    pub fn contexte_leafref(&self) -> Option<(String, Vec<(String, String)>)> {
+        self.d().contexte_leafref.clone()
+    }
+}
+
+impl ContexteYang {
+    /// `texte` correspond-il **en entier** à l'expression régulière XSD `expression` (ancrée aux
+    /// deux bouts, RFC 7950 §9.4.5) ? `inverse` vaut `invert-match` de YANG : le résultat est
+    /// alors inversé. Sert à `re-match()`. Une expression invalide rend une [`ErreurYang`], sans
+    /// panique.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), nos_yang::erreurs::ErreurYang> {
+    /// # let ctx = nos_yang::contexte::ConstructeurContexte::nouveau().compiler()?;
+    /// assert!(ctx.motif_correspond("eth[0-9]", false, "eth0")?);
+    /// assert!(!ctx.motif_correspond("eth[0-9]", false, "xeth0")?);
+    /// # Ok(()) }
+    /// ```
+    pub fn motif_correspond(
+        &self,
+        expression: &str,
+        inverse: bool,
+        texte: &str,
+    ) -> Result<bool, ErreurYang> {
+        let correspond = self.liaison().motif_correspond(expression, texte)?;
+        Ok(correspond != inverse)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Arène de données du schéma (copie faite une fois pour toutes par `liaison.rs`).
 // ---------------------------------------------------------------------------------------------
 
@@ -796,6 +952,18 @@ const LONGUEUR_MAX_CHEMIN: usize = 4096;
 
 /// Taille maximale d'un texte à canoniser (1 Mio).
 const TAILLE_MAX_VALEUR: usize = 1024 * 1024;
+
+/// Un `when` copié hors de libyang (réservé à l'implémentation de la crate).
+#[derive(Debug, Clone)]
+pub(crate) struct DonneesWhen {
+    /// Texte, préfixes et module de l'expression.
+    pub contrainte: ContrainteXPath,
+    /// Le contexte est le plus proche nœud de données ancêtre, pas le nœud lui-même.
+    pub contexte_parent: bool,
+    /// Rangs des nœuds de données de premier niveau ajoutés par l'énoncé (vide si le `when` est
+    /// écrit sur le nœud).
+    pub ajoutes: Vec<u32>,
+}
 
 /// Données d'un nœud de schéma (réservé à l'implémentation de la crate).
 #[derive(Debug, Clone)]
@@ -830,8 +998,13 @@ pub(crate) struct DonneesNoeud {
     pub defauts: Vec<String>,
     /// Cas par défaut d'un choix.
     pub cas_defaut: Option<u32>,
-    /// Le nœud porte un `when`.
-    pub when: bool,
+    /// Les `must` du nœud (déviations comprises), dans l'ordre de déclaration.
+    pub musts: Vec<ContrainteXPath>,
+    /// Les `when` qui s'appliquent au nœud (le sien, ceux d'un `uses`, d'un `augment`, d'un
+    /// `choice` ou d'un `case` englobant).
+    pub whens: Vec<DonneesWhen>,
+    /// Les clauses `unique` d'une liste.
+    pub uniques: Vec<Vec<String>>,
     /// Type (feuilles et listes de feuilles).
     pub type_: Option<u32>,
     /// Cible du `leafref` de premier niveau.
@@ -863,6 +1036,8 @@ pub(crate) struct DonneesType {
     pub membres: Vec<u32>,
     /// Texte du `path` d'un `leafref`.
     pub chemin_leafref: Option<String>,
+    /// Module d'écriture et table de préfixes du `path` d'un `leafref`.
+    pub contexte_leafref: Option<(String, Vec<(String, String)>)>,
     /// Type réel d'un `leafref`.
     pub reel: Option<u32>,
     /// Bases d'une `identityref`.
@@ -1847,7 +2022,9 @@ mod tests {
             max: None,
             defauts: Vec::new(),
             cas_defaut: None,
-            when: false,
+            musts: Vec::new(),
+            whens: Vec::new(),
+            uniques: Vec::new(),
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
