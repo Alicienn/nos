@@ -919,7 +919,7 @@ mod tests {
             .expect("simulateur démarré")
     }
 
-    // exigence: BRIEF-J1-1
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn assemblage_magasin_neuf_et_liste_vide() {
         let dossier = std::env::temp_dir().join(format!("nos-server-neuf-{}", std::process::id()));
@@ -955,7 +955,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(cache);
     }
 
-    // exigence: BRIEF-J1-1
+    // exigence: BRIEF-TEST-1
     #[test]
     fn horloge_ne_retourne_pas_zero_en_execution_normale() {
         assert!(maintenant().0 > 0);
@@ -981,7 +981,7 @@ mod tests {
         (code, texte_out, texte_err)
     }
 
-    // exigence: BRIEF-J1-1, BRIEF-SEC-1, BRIEF-MOD-1
+    // exigence: BRIEF-TEST-1, BRIEF-SEC-1
     #[tokio::test]
     async fn parcours_bout_en_bout_avec_simulateur_netconf() {
         let var_u = "CARGO_PKG_NAME";
@@ -1152,7 +1152,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: BRIEF-J1-1, BRIEF-MOD-1
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn deux_equipements_memes_modeles_modeles_et_detail_commit() {
         let var_u = "CARGO_PKG_NAME";
@@ -1261,7 +1261,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: BRIEF-J1-1, BRIEF-MOD-1
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn invalidation_contexte_si_capacites_changent_et_retrait_equipement() {
         let var_u = "CARGO_PKG_NAME";
@@ -1359,7 +1359,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-J1-1
+    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-TEST-1
     #[tokio::test]
     async fn synchronisation_clot_transaction_inachevee_y_compris_inchange() {
         let var_u = "CARGO_PKG_NAME";

@@ -18,7 +18,7 @@
 //! - Le `chemin` d'une [`Difference`] est la suite des noms locaux depuis la racine,
 //!   séparés par `/`, **sans nommer la racine** (`<data>` ou `<config>`) :
 //!   `/interfaces/interface[name='e2']/mtu`. C'est la syntaxe de
-//!   [`Selecteur`](crate::sim_store::Selecteur), donc une règle `ignorer` s'écrit en copiant
+//!   [`crate::sim_store::Selecteur`], donc une règle `ignorer` s'écrit en copiant
 //!   le chemin d'une différence. Une règle couvre aussi toute la sous-arborescence du nœud.
 //! - Quand plusieurs frères portent le même nom, ils sont **appariés** entre `a` et `b` par
 //!   la valeur de leur premier enfant feuille (identifiant présumé, comme la clé d'une liste
