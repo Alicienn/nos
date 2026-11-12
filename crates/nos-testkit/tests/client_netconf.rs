@@ -594,7 +594,7 @@ async fn connexion_base_10() {
     banc.arreter().await;
 }
 
-// exigence: RFC6242-4.2
+// exigence: RFC6242-4.2-MUST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trames_emises_base_11() {
     let banc = SimTest::demarrer(|_| {}).await;
@@ -775,7 +775,7 @@ async fn message_id_croissant() {
     banc.arreter().await;
 }
 
-// exigence: RFC6241-4.1
+// exigence: RFC6241-4.1-MUST-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn message_id_incoherent() {
     let script: Script = Arc::new(|_, _| vec![cadre_11(&reponse_ok("zzz-autre"))]);
@@ -810,7 +810,7 @@ async fn message_id_incoherent() {
 // Trames hostiles
 // ---------------------------------------------------------------------------------------
 
-// exigence: RFC6242-4.2
+// exigence: RFC6242-4.2-MUST-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trames_hostiles() {
     let script: Script = Arc::new(|rang, requete| match rang {
@@ -1118,7 +1118,7 @@ async fn kill_session() {
     banc.arreter().await;
 }
 
-// exigence: RFC6242-5
+// exigence: RFC6242-5-MUST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn close_session() {
     let banc = SimTest::demarrer(|_| {}).await;

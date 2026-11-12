@@ -4,4 +4,5 @@ pub mod bibliotheque;
 pub mod contexte;
 pub mod erreurs;
 pub mod extensions;
+mod liaison;
 pub mod schema;
