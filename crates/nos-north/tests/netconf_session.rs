@@ -181,12 +181,28 @@ impl Drop for Dossier {
 fn hello_client(capacites: &[&str], id_session: Option<u32>) -> String {
     let caps: String = capacites
         .iter()
-        .map(|c| format!("<capability>{c}</capability>"))
+        .map(|c| format!("<capability>{}</capability>", echapper_xml(c)))
         .collect();
     let sid = id_session
         .map(|i| format!("<session-id>{i}</session-id>"))
         .unwrap_or_default();
     format!("<hello xmlns=\"{NS}\"><capabilities>{caps}</capabilities>{sid}</hello>")
+}
+
+/// Texte d'élément XML : `&`, `<` et `>` échappés (RFC 6241 §3 : messages bien formés).
+fn echapper_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Inverse de `echapper_xml` (entités prédéfinies seulement).
+fn desechapper_xml(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 fn rpc(id: &str, corps: &str) -> String {
@@ -202,7 +218,7 @@ fn capacites_du_hello(xml: &str) -> Vec<String> {
         let Some(f) = apres.find("</capability>") else {
             break;
         };
-        sortie.push(apres[..f].to_owned());
+        sortie.push(desechapper_xml(&apres[..f]));
         reste = &apres[f + "</capability>".len()..];
     }
     sortie
