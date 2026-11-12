@@ -961,6 +961,22 @@ mod tests {
         }
     }
 
+    struct SchemasMesure(Arc<nos_yang::contexte::ContexteYang>);
+
+    impl FournisseurSchemas for SchemasMesure {
+        fn schema(&self, equipement: &str) -> Option<Arc<nos_yang::contexte::ContexteYang>> {
+            equipement.starts_with('r').then(|| Arc::clone(&self.0))
+        }
+
+        fn profil(&self, equipement: &str) -> Option<String> {
+            equipement.starts_with('r').then(|| "mesure".to_owned())
+        }
+
+        fn equipements(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
     struct RappelMesure;
 
     impl RappelService for RappelMesure {
@@ -1395,5 +1411,142 @@ mod tests {
             temps_total.as_nanos(),
             temps_total.as_nanos() / u128::from(repetitions),
         );
+    }
+
+    #[test]
+    fn mesurer_cout_cycle_a_echelle_release() {
+        let schema_config = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module unit { yang-version 1.1; namespace \"urn:unit\"; prefix unit; container config { leaf value { type string; } leaf extra1 { type string; } leaf extra2 { type string; } leaf extra3 { type string; } leaf extra4 { type string; } } }",
+                    nos_yang::contexte::FormatSource::Yang,
+                )
+                .and_then(nos_yang::contexte::ConstructeurContexte::compiler)
+                .unwrap_or_else(|erreur| panic!("schéma d’équipement invalide : {erreur}")),
+        );
+        let schema_service = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module tailf-ncs { yang-version 1.1; namespace \"urn:tailf\"; prefix ncs; extension servicepoint { argument name; } }",
+                    nos_yang::contexte::FormatSource::Yang,
+                )
+                .and_then(|constructeur| {
+                    constructeur.ajouter_module_texte(
+                        "module service { yang-version 1.1; namespace \"urn:service\"; prefix s; import tailf-ncs { prefix ncs; } list vpn { key name; ncs:servicepoint \"p\"; leaf name { type string; } } }",
+                        nos_yang::contexte::FormatSource::Yang,
+                    )
+                })
+                .and_then(nos_yang::contexte::ConstructeurContexte::compiler)
+                .unwrap_or_else(|erreur| panic!("schéma de service invalide : {erreur}")),
+        );
+        let donnees = decoder_xml(
+            &schema_service,
+            b"<vpn xmlns=\"urn:service\"><name>v1</name></vpn>",
+            &OptionsDecodage::default(),
+        )
+        .unwrap_or_else(|erreur| panic!("données de service invalides : {erreur}"));
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        registre
+            .enregistrer("p", Implementation::Rappel(Arc::new(RappelMesure)))
+            .unwrap_or_else(|erreur| panic!("enregistrement du rappel : {erreur}"));
+        let cycle = CycleServices::nouveau(
+            registre,
+            Arc::new(SchemasMesure(Arc::clone(&schema_config))),
+        );
+        let operation_id = id("/service:vpn[name='v1']");
+        let operations = [OperationService::Modifier {
+            instance: operation_id.clone(),
+            point: "p".to_owned(),
+        }];
+        let champs = ["value", "extra1", "extra2", "extra3", "extra4"];
+
+        for nombre_equipements in [1_usize, 200] {
+            for nombre_instances in [1_000_usize, 20_000] {
+                let mut configs = (0..nombre_equipements)
+                    .map(|index| {
+                        (
+                            format!("r{}", index + 1),
+                            ArbreDonnees::nouveau(Arc::clone(&schema_config)),
+                        )
+                    })
+                    .collect::<EtatEquipements>();
+                let mut memoire = MemoireService::nouvelle();
+                for instance_index in 0..nombre_instances {
+                    let instance = if instance_index == 0 {
+                        operation_id.clone()
+                    } else {
+                        id(&format!(
+                            "/service:vpn[name='instance-{instance_index:05}']"
+                        ))
+                    };
+                    let equipement = if instance_index == 0 {
+                        "r1".to_owned()
+                    } else {
+                        format!("r{}", instance_index % nombre_equipements + 1)
+                    };
+                    let effets = Effets::nouveau(
+                        champs
+                            .iter()
+                            .enumerate()
+                            .map(|(champ_index, champ)| EffetEquipement {
+                                equipement: equipement.clone(),
+                                chemin: chemin(&format!("/unit:config/unit:{champ}")),
+                                operation: OperationTemplate::Fusion,
+                                valeur: Some(Valeur::Chaine(format!(
+                                    "instance-{instance_index:05}-valeur-{champ_index}"
+                                ))),
+                                insertion: None,
+                            })
+                            .collect(),
+                    );
+                    memoire
+                        .enregistrer(&instance, &mut configs, &effets)
+                        .unwrap_or_else(|erreur| {
+                            panic!("initialisation mémoire de mesure : {erreur}")
+                        });
+                }
+
+                let entree = EntreeCycle {
+                    donnees: &donnees,
+                    configs: &configs,
+                    memoire: &memoire,
+                    operations: &operations,
+                };
+                let repetitions = if nombre_instances == 20_000 {
+                    30_u32
+                } else {
+                    100_u32
+                };
+                let mut moyennes = Vec::with_capacity(2);
+                for execution in 1..=2 {
+                    let debut = std::time::Instant::now();
+                    let mut derniere = None;
+                    for _ in 0..repetitions {
+                        derniere = Some(
+                            cycle
+                                .calculer(&entree)
+                                .unwrap_or_else(|erreur| panic!("calcul de mesure : {erreur}")),
+                        );
+                    }
+                    let temps_total = debut.elapsed();
+                    let plan = derniere.unwrap_or_else(|| panic!("aucun plan calculé"));
+                    assert_eq!(plan.operations().len(), 1);
+                    assert_eq!(
+                        plan.equipements_touches(),
+                        BTreeSet::from(["r1".to_owned()])
+                    );
+                    let moyenne_ns = temps_total.as_nanos() / u128::from(repetitions);
+                    moyennes.push(moyenne_ns);
+                    eprintln!(
+                        "WP316_SCALE instances={nombre_instances} entrees_par_instance=5 configs_equipements={nombre_equipements} execution={execution} repetitions={repetitions} total_ns={} ns_par_calcul={moyenne_ns}",
+                        temps_total.as_nanos(),
+                    );
+                }
+                eprintln!(
+                    "WP316_SCALE_SUMMARY instances={nombre_instances} configs_equipements={nombre_equipements} execution_1_ns_par_calcul={} execution_2_ns_par_calcul={}",
+                    moyennes[0], moyennes[1],
+                );
+            }
+        }
     }
 }
