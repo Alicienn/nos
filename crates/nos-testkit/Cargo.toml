@@ -21,6 +21,9 @@ tonic.workspace = true
 prost.workspace = true
 serde_json.workspace = true
 hyper.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+tokio-rustls.workspace = true
 
 [build-dependencies]
 tonic-build.workspace = true
