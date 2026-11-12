@@ -144,9 +144,11 @@ pub fn host_meta() -> String {
     )
 }
 
-/// Capacités RESTCONF annoncées. `with-defaults` et `defaults` sont prises en charge.
+/// Capacités RESTCONF annoncées. Les paramètres `depth` et `fields` sont pris en charge par WP413.
 pub fn capacites_restconf() -> Vec<String> {
     [
+        "urn:ietf:params:restconf:capability:depth:1.0",
+        "urn:ietf:params:restconf:capability:fields:1.0",
         "urn:ietf:params:restconf:capability:with-defaults:1.0",
         "urn:ietf:params:restconf:capability:defaults:1.0?basic-mode=explicit",
     ]
@@ -357,15 +359,13 @@ mod tests {
     use nos_yang::contexte::ConstructeurContexte;
 
     #[test]
-    fn host_meta_contient_un_lien_et_les_capacites_sont_limitees() {
+    fn host_meta_contient_un_lien_et_annonce_les_capacites_prises_en_charge() {
         let h = host_meta();
         assert_eq!(h.matches("rel=\"restconf\"").count(), 1);
         let caps = capacites_restconf();
         assert!(caps.iter().any(|c| c.contains("defaults")));
-        assert!(
-            caps.iter()
-                .all(|c| !c.contains(":depth:") && !c.contains(":fields:"))
-        );
+        assert!(caps.iter().any(|c| c.ends_with(":depth:1.0")));
+        assert!(caps.iter().any(|c| c.ends_with(":fields:1.0")));
     }
 
     #[test]
