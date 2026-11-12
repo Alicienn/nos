@@ -1452,6 +1452,305 @@ async fn appliquer_plan_interne<C: Connecteur>(
     }
 }
 
+// ================================================================================================
+// Extensions J2 (contrat WP203, corps de WP216 et WP217) : une opération par équipement, appelées
+// par `transaction.rs` et `confirme.rs`. `appliquer_plan` de J1 ne change pas.
+// ================================================================================================
+
+/// Jusqu'où un équipement est allé dans la transaction : décide de ce qu'il faut défaire.
+///
+/// ```
+/// use nos_txn::application::EtatEquipement;
+///
+/// assert_ne!(EtatEquipement::Intact, EtatEquipement::CommitProvisoire);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EtatEquipement {
+    /// Rien d'envoyé qui modifie quoi que ce soit (connexion, verrou, lecture de contrôle).
+    Intact,
+    /// `candidate` modifiée (`edit-config` envoyé), `running` intact : `discard-changes` suffit.
+    CandidateEditee,
+    /// Commit confirmé provisoire fait : `running` a la nouvelle config, retour par `cancel-commit`
+    /// (ou par le minuteur de l'équipement).
+    CommitProvisoire,
+    /// `commit` simple ou `edit-config` sur `running` fait : retour par `restaurer_copie` seulement.
+    Applique,
+    /// Confirmé : retour par `restaurer_copie` seulement.
+    Confirme,
+}
+
+/// Ce dont une opération d'équipement a besoin. Toutes les références vivent le temps de la
+/// transaction.
+pub struct ParametresEquipement<'a> {
+    /// Fiche de l'équipement.
+    pub equipement: &'a nos_devices::inventaire::Equipement,
+    /// Cible SSH déjà construite (`cible_ssh` ou `cible_ssh_avec`, avant tout marqueur).
+    pub cible: &'a nos_connect::netconf_transport::CibleSsh,
+    /// Plan de J1 de cet équipement (charge, voulue, mode des défauts).
+    pub plan: &'a Plan,
+    /// Séquence J2 de cet équipement.
+    pub sequence: &'a crate::transaction::SequenceEquipement,
+    /// Copie A lue sous verrou (version = `plan.version_base`). Pour la **restauration** après un refus
+    /// `BaseObsolete` du commit final, l'appelant fournit la copie **courante** du magasin (relue : elle contient
+    /// l'écriture concurrente), pas la copie A.
+    pub copie: &'a nos_store::moteur::ConfigStockee,
+    /// Modèles de l'équipement.
+    pub schema: &'a Arc<ContexteYang>,
+    /// Réglages effectifs (filtres de lecture, `rollback-on-error`…).
+    pub reglages: &'a ReglagesEffectifs,
+    /// Jeton `persist` / `persist-id`.
+    pub jeton: &'a str,
+    /// Délai maximal de la préparation de cet équipement (connexion jusqu'à « prêt »).
+    pub delai_preparation: std::time::Duration,
+}
+
+/// Un équipement préparé : la session reste **ouverte** jusqu'à la décision (verrou NETCONF tenu).
+pub struct EquipementPret<S> {
+    /// Équipement.
+    pub equipement: IdEquipement,
+    /// Session ouverte (utilisable tant que `est_utilisable()`).
+    pub session: S,
+    /// Où en est l'équipement.
+    pub etat: EtatEquipement,
+    /// Config relue (quand la séquence l'a déjà relue), pour le commit final du magasin.
+    pub relue: Option<ArbreDonnees>,
+    /// Messages envoyés (`<hello>` compris).
+    pub envoye: Vec<MessageEnvoye>,
+    /// Étapes exécutées.
+    pub chronologie: Vec<EvenementSuivi>,
+}
+
+/// Échec d'une opération d'équipement, avec la session si elle existe encore (pour l'abandon).
+pub struct EchecOperationEquipement<S> {
+    /// Erreur (typée, avec l'effet).
+    pub erreur: ErreurTxn,
+    /// Où en était l'équipement.
+    pub etat: EtatEquipement,
+    /// La session, si elle est encore utilisable (sinon `None` : l'abandon reconnecte).
+    pub session: Option<S>,
+    /// Messages envoyés avant l'échec.
+    pub envoye: Vec<MessageEnvoye>,
+}
+
+/// **Préparation** d'un équipement (temps 5 du déroulé) : ouvre la session (un seul span `connexion`),
+/// exécute `sequence.preparation` dans l'ordre (verrou NETCONF, contrôle de synchro → `HorsSynchro`,
+/// `edit-config` avec **exactement** `plan.charge`, `validate`, commit confirmé provisoire, relecture),
+/// le tout sous `delai_preparation`. Aucun marqueur n'est écrit ici (c'est `transaction.rs`).
+///
+/// # Erreurs
+///
+/// `EchecEquipement` (étape et effet), `HorsSynchro`, `VerificationEchouee` (relecture ≠ voulue),
+/// `ApplicationNonVerifiee`. L'échec rend la session pour que l'appelant abandonne.
+///
+/// ```no_run
+/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresEquipement<'_>) {
+/// match nos_txn::application::preparer_equipement(c, p).await {
+///     Ok(pret) => println!("{} prêt ({:?})", pret.equipement, pret.etat),
+///     Err(echec) => eprintln!("{}", echec.erreur),
+/// }
+/// # }
+/// ```
+pub async fn preparer_equipement<C: Connecteur>(
+    _connecteur: &C,
+    _parametres: &ParametresEquipement<'_>,
+) -> Result<EquipementPret<C::Session>, Box<EchecOperationEquipement<C::Session>>> {
+    unimplemented!("WP216")
+}
+
+/// **Décision** d'un équipement prêt (temps 7) : exécute `sequence.decision` (`CommitSimple` puis
+/// relecture, ou confirmation avec `persist-id`), met `etat` à `Applique` ou `Confirme`, renseigne
+/// `relue`. Pas de déverrouillage (c'est `sequence.fin`, exécutée par `transaction.rs` après le commit
+/// final).
+///
+/// # Erreurs
+///
+/// `EchecEquipement` (avec effet), `VerificationEchouee`, `ApplicationNonVerifiee`.
+///
+/// ```no_run
+/// # async fn exemple<S: nos_connect::netconf_client::SessionEquipement>(pret: &mut nos_txn::application::EquipementPret<S>, p: &nos_txn::application::ParametresEquipement<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// nos_txn::application::confirmer_equipement(pret, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn confirmer_equipement<S: SessionEquipement>(
+    _pret: &mut EquipementPret<S>,
+    _parametres: &ParametresEquipement<'_>,
+) -> Result<(), ErreurTxn> {
+    unimplemented!("WP216")
+}
+
+/// **Annulation** d'un équipement selon `etat` (fonction par table, proposition §2.6) : `Intact` : rien ;
+/// `CandidateEditee` : `discard-changes` ; `CommitProvisoire` : **1.1** : `cancel-commit` avec `persist-id`,
+/// puis relecture de vérification ; **1.0 (repli)** : **fermeture de la session** (retour immédiat de
+/// l'équipement, `RFC6241-8.4.1-MUST-4`), réouverture, relecture, [`restaurer_copie`] si `running` ≠ copie
+/// (**jamais** de `cancel-commit` vers un équipement sans `1.1` : M6 le refuse par `CapaciteAbsente`) ;
+/// `Applique` ou `Confirme` : relecture puis [`restaurer_copie`]. Termine par `unlock` (`running` puis
+/// `candidate`) si les verrous sont tenus. Met `etat` à `Intact` si le retour est vérifié.
+///
+/// # Erreurs
+///
+/// `EchecEquipement` (l'équipement n'a pas pu être ramené : l'appelant le déclare `AbandonIncomplet`).
+///
+/// ```no_run
+/// # async fn exemple<S: nos_connect::netconf_client::SessionEquipement>(pret: &mut nos_txn::application::EquipementPret<S>, p: &nos_txn::application::ParametresEquipement<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// nos_txn::application::annuler_equipement(pret, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn annuler_equipement<S: SessionEquipement>(
+    _pret: &mut EquipementPret<S>,
+    _parametres: &ParametresEquipement<'_>,
+) -> Result<(), ErreurTxn> {
+    unimplemented!("WP216")
+}
+
+/// **Restauration de la copie** (`NSO-TXN-CONFIRME-04`) : lit `running` (`relire_equipement`), calcule
+/// `diff(relue, copie)` (la copie A de `parametres`), l'envoie par `edit-config` (cible du profil,
+/// avec commit si `candidate`) puis relit et compare à la copie. Rend `Ok(())` seulement si, après,
+/// `comparer(copie, relue, plan.mode_defauts)` est vide. Aucune différence au départ : aucun envoi.
+///
+/// # Erreurs
+///
+/// `EchecEquipement`, `VerificationEchouee` (la restauration n'a pas suffi), `ApplicationNonVerifiee`.
+///
+/// ```no_run
+/// # async fn exemple<S: nos_connect::netconf_client::SessionEquipement>(s: &mut S, p: &nos_txn::application::ParametresEquipement<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// nos_txn::application::restaurer_copie(s, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn restaurer_copie<S: SessionEquipement>(
+    _session: &mut S,
+    _parametres: &ParametresEquipement<'_>,
+) -> Result<(), ErreurTxn> {
+    unimplemented!("WP216")
+}
+
+/// **Relecture** : `lire_config_equipement` (racines du profil) décodée avec `schema`. Une erreur,
+/// `ErreurDonnees` comprise, devient `ApplicationNonVerifiee` (effet `Modifie` : jamais une variante
+/// « avant contact »).
+///
+/// ```no_run
+/// # async fn exemple<S: nos_connect::netconf_client::SessionEquipement>(s: &mut S, p: &nos_txn::application::ParametresEquipement<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// let _relue = nos_txn::application::relire_equipement(s, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn relire_equipement<S: SessionEquipement>(
+    _session: &mut S,
+    _parametres: &ParametresEquipement<'_>,
+) -> Result<ArbreDonnees, ErreurTxn> {
+    unimplemented!("WP216")
+}
+
+/// Ce dont les opérations « hors transaction » (reprise, confirmation, annulation, prolongation
+/// dans un nouveau processus) ont besoin : pas de plan, la copie suffit.
+pub struct ParametresReprise<'a> {
+    /// Fiche de l'équipement.
+    pub equipement: &'a nos_devices::inventaire::Equipement,
+    /// Cible SSH.
+    pub cible: &'a nos_connect::netconf_transport::CibleSsh,
+    /// Copie gardée **actuelle** (la copie A de la transaction : elle n'a pas changé).
+    pub copie: &'a nos_store::moteur::ConfigStockee,
+    /// Modèles.
+    pub schema: &'a Arc<ContexteYang>,
+    /// Réglages effectifs.
+    pub reglages: &'a ReglagesEffectifs,
+    /// Jeton `persist-id` de la transaction (`nos-<id>` ou celui de l'utilisateur).
+    pub jeton: &'a str,
+    /// Mode de protection de l'équipement (`transaction::mode_protection`) : décide si `cancel-commit` est
+    /// permis (**seulement** avec `avec_persist`, jamais vers un équipement sans `1.1`).
+    pub mode: crate::transaction::ModeProtection,
+    /// Hachage `cible` du marqueur de début (`transaction::cible_du_message`) ; `None` pour un début de J1 :
+    /// aucune détection de changement manuel possible, seule la comparaison à la copie compte.
+    pub cible_hachage: Option<EmpreintePlan>,
+    /// `--ecraser` : revenir à la copie même si la config relue diffère de la copie **et** de la cible.
+    pub ecraser: bool,
+    /// Délai maximal de l'opération entière (connexion comprise).
+    pub delai: std::time::Duration,
+}
+
+/// Résultat d'une opération hors transaction sur un équipement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueEquipement {
+    /// `running` était déjà égal à la copie.
+    DejaALaCopie,
+    /// `cancel-commit` avec `persist-id` a ramené l'équipement à la copie.
+    Annulee,
+    /// Plan inverse envoyé et vérifié.
+    Restauree,
+    /// Confirmation envoyée (`commit` avec `persist-id`) et vérifiée par relecture.
+    Confirmee,
+    /// Nouveau commit confirmé envoyé (prolongation).
+    Prolongee,
+}
+
+/// **Retour à la copie** par un nouveau processus : connexion, `lock candidate` puis `lock running` (échec :
+/// `EchecEquipement`), `cancel-commit` avec `persist-id` (erreur « aucune opération en attente » ignorée)
+/// **seulement si `mode.garde_apres_session()`** (équipement `1.0` ou sans commit confirmé : rien à
+/// annuler, une session fermée l'a déjà fait), `discard-changes` si `candidate`, relecture, puis :
+/// égale à la copie → `DejaALaCopie` ou `Annulee` ; égale à la cible (hachage `cible`) →
+/// [`restaurer_copie`] ; **ni l'une ni l'autre** (changement manuel) → `ChangementManuelDetecte` avec la
+/// différence, **sauf** `ecraser` (alors restauration) ; puis `unlock`, fermeture. Idempotente. Sert à
+/// `annuler`, à `reprendre` et à l'abandon après reconnexion.
+///
+/// # Erreurs
+///
+/// `EchecEquipement`, `ApplicationNonVerifiee`, `VerificationEchouee`, `ChangementManuelDetecte`.
+///
+///
+/// ```no_run
+/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresReprise<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// let issue = nos_txn::application::retour_a_la_copie(c, p).await?;
+/// println!("{issue:?}");
+/// # Ok(()) }
+/// ```
+pub async fn retour_a_la_copie<C: Connecteur>(
+    _connecteur: &C,
+    _parametres: &ParametresReprise<'_>,
+) -> Result<IssueEquipement, ErreurTxn> {
+    unimplemented!("WP217")
+}
+
+/// **Confirmation** par un nouveau processus : connexion, `lock candidate` puis `lock running`, `commit`
+/// avec `persist-id` (équipement déjà confirmé : « aucune opération en attente » accepté **si** la
+/// relecture a le hachage `cible`), relecture (rendue pour le commit final, qui vérifie le hachage),
+/// `unlock`, fermeture. Équipement qui a oublié le commit (redémarré,
+/// expiré) : l'erreur `<rpc-error>` du `commit` ou la relecture ≠ voulue (`VerificationEchouee`) le
+/// disent.
+///
+/// # Erreurs
+///
+/// `EchecEquipement`, `ApplicationNonVerifiee`.
+///
+/// ```no_run
+/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresReprise<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// let _relue = nos_txn::application::confirmer_par_jeton(c, p).await?;
+/// # Ok(()) }
+/// ```
+pub async fn confirmer_par_jeton<C: Connecteur>(
+    _connecteur: &C,
+    _parametres: &ParametresReprise<'_>,
+) -> Result<ArbreDonnees, ErreurTxn> {
+    unimplemented!("WP217")
+}
+
+/// **Prolongation** par un nouveau processus : connexion, `lock`, nouveau commit confirmé avec
+/// `persist-id` et le délai (demande à M6), `unlock`, fermeture.
+///
+/// # Erreurs
+///
+/// `EchecEquipement`.
+///
+/// ```no_run
+/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(c: &C, p: &nos_txn::application::ParametresReprise<'_>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
+/// nos_txn::application::prolonger_par_jeton(c, p, std::time::Duration::from_secs(120)).await?;
+/// # Ok(()) }
+/// ```
+pub async fn prolonger_par_jeton<C: Connecteur>(
+    _connecteur: &C,
+    _parametres: &ParametresReprise<'_>,
+    _delai: std::time::Duration,
+) -> Result<(), ErreurTxn> {
+    unimplemented!("WP217")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

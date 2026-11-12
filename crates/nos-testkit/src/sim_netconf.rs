@@ -500,6 +500,32 @@ pub enum CleHote {
     Partagee(Arc<CleHotePartagee>),
 }
 
+/// Version du commit confirmé annoncée et gérée par le simulateur (J2, WP203).
+///
+/// | Valeur | Capacité annoncée | `<confirmed/>`, `<confirm-timeout>` | `<persist>`, `<persist-id>`, `<cancel-commit>` |
+/// |---|---|---|---|
+/// | `Aucune` | aucune (J0) | refusés (`operation-not-supported`) | refusés |
+/// | `V1_0` | `urn:ietf:params:netconf:capability:confirmed-commit:1.0` | acceptés (confirmation sur la **même** session, retour à la fin de session) | **refusés** (`operation-not-supported`) |
+/// | `V1_1` | `urn:ietf:params:netconf:capability:confirmed-commit:1.1` | acceptés | acceptés |
+///
+/// Sert à tester le repli `1.0` de M4 (`ModeProtection::CandidateConfirme { avec_persist: false }`).
+///
+/// ```
+/// use nos_testkit::sim_netconf::VersionCommitConfirme;
+///
+/// assert_ne!(VersionCommitConfirme::V1_0, VersionCommitConfirme::V1_1);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VersionCommitConfirme {
+    /// Pas de commit confirmé (comportement de J0, défaut de `ConfigSimulateur::nouvelle`).
+    #[default]
+    Aucune,
+    /// `:confirmed-commit:1.0` seul.
+    V1_0,
+    /// `:confirmed-commit:1.1` (défaut de `ConfigSimulateur::nouvelle_j2`).
+    V1_1,
+}
+
 /// Configuration d'un simulateur NETCONF.
 ///
 /// Pas de `PartialEq` : la clé d'hôte partagée est opaque.
@@ -536,6 +562,21 @@ pub struct ConfigSimulateur {
     pub taille_max_message: usize,
     /// Modules YANG servis par `<get-schema>` et la YANG library.
     pub modules: Vec<ModuleYang>,
+    /// **J2 (WP203)** : annonce et gère `:confirmed-commit:1.1` (`<confirmed/>`, `<confirm-timeout>`,
+    /// `<persist>`, `<persist-id>`, `<cancel-commit>`). Défaut `false` (J0/J1 inchangés) ;
+    /// `ConfigSimulateur::nouvelle_j2` le met à `true`.
+    pub avec_confirmed_commit: bool,
+    /// **J2 (WP203)** : version du commit confirmé (`avec_commit_confirme`). Reste cohérente avec
+    /// `avec_confirmed_commit` : `Aucune` ⇔ `false`. Défaut `Aucune` ; `nouvelle_j2` : `V1_1`.
+    pub version_commit_confirme: VersionCommitConfirme,
+    /// **J2 (WP203)** : annonce et gère `:validate:1.1`. Défaut `false`.
+    pub avec_validate: bool,
+    /// **J2 (WP203)** : horloge **manuelle** : les minuteurs de commit confirmé ne bougent que par
+    /// `PoigneeSimulateur::avancer`. Défaut `false` (temps réel).
+    pub horloge_manuelle: bool,
+    /// **J2 (WP203)** : le minuteur d'un commit confirmé ne revient jamais (équipement qui ne se
+    /// remet pas en arrière seul). Défaut `false`.
+    pub ignorer_minuteur: bool,
 }
 
 impl ConfigSimulateur {
@@ -572,7 +613,51 @@ impl ConfigSimulateur {
             delai_hello: Duration::from_secs(30),
             taille_max_message: 64 * 1024 * 1024,
             modules: Vec::new(),
+            avec_confirmed_commit: false,
+            version_commit_confirme: VersionCommitConfirme::Aucune,
+            avec_validate: false,
+            horloge_manuelle: false,
+            ignorer_minuteur: false,
         }
+    }
+
+    /// Configuration **J2** : comme [`ConfigSimulateur::nouvelle`] avec `:confirmed-commit:1.1` et
+    /// `:validate:1.1` annoncés et gérés (`candidate_annoncee` de WP223T). Le `<hello>` contient alors
+    /// `urn:ietf:params:netconf:capability:confirmed-commit:1.1` et
+    /// `urn:ietf:params:netconf:capability:validate:1.1`.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur};
+    /// let c = ConfigSimulateur::nouvelle_j2(
+    ///     "sim-00001",
+    ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
+    /// );
+    /// assert!(c.avec_confirmed_commit && c.avec_validate);
+    /// ```
+    pub fn nouvelle_j2(nom: &str, authentification: Authentification) -> ConfigSimulateur {
+        let mut config = ConfigSimulateur::nouvelle(nom, authentification);
+        config.avec_confirmed_commit = true;
+        config.version_commit_confirme = VersionCommitConfirme::V1_1;
+        config.avec_validate = true;
+        config
+    }
+
+    /// **J2 (WP203)** : règle la version du commit confirmé (voir [`VersionCommitConfirme`]) ; met aussi
+    /// `avec_confirmed_commit` (`version != Aucune`). `V1_0` : le `<hello>` annonce
+    /// `:confirmed-commit:1.0` **seulement**, et `<persist>`, `<persist-id>` et `<cancel-commit>` sont
+    /// refusés. Ne change ni `nouvelle` ni `nouvelle_j2`.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, VersionCommitConfirme};
+    /// let c = ConfigSimulateur::nouvelle_j2(
+    ///     "sim-00001",
+    ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
+    /// )
+    /// .avec_commit_confirme(VersionCommitConfirme::V1_0);
+    /// assert_eq!(c.version_commit_confirme, VersionCommitConfirme::V1_0);
+    /// ```
+    pub fn avec_commit_confirme(self, _version: VersionCommitConfirme) -> ConfigSimulateur {
+        unimplemented!("WP223")
     }
 }
 
@@ -1527,6 +1612,43 @@ impl PoigneeSimulateur {
     /// ```
     pub fn journal(&self) -> Vec<MessageJournal> {
         verrou(&self.ctx.journal).clone()
+    }
+
+    /// **J2 (WP203)** : fait avancer l'horloge **manuelle** (`horloge_manuelle`) de `duree` : les commits
+    /// confirmés dont l'échéance est atteinte reviennent à l'état d'avant. Ne fait avancer rien d'autre
+    /// (ni latences, ni délais des pannes). Sans effet en temps réel.
+    ///
+    /// ```no_run
+    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
+    /// sim.avancer(std::time::Duration::from_secs(601));
+    /// # }
+    /// ```
+    pub fn avancer(&self, _duree: Duration) {
+        unimplemented!("WP223")
+    }
+
+    /// **J2 (WP203)** : redémarre l'équipement simulé (`MagasinSimule::redemarrer`) : oublie verrous et
+    /// commit en attente, restaure l'état d'avant un commit confirmé (`RFC6241-8.4.1-MUST-5`) et ferme les
+    /// sessions ouvertes.
+    ///
+    /// ```no_run
+    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
+    /// sim.redemarrer();
+    /// # }
+    /// ```
+    pub fn redemarrer(&self) {
+        unimplemented!("WP223")
+    }
+
+    /// **J2 (WP203)** : le commit confirmé en attente, s'il y en a un.
+    ///
+    /// ```no_run
+    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
+    /// assert!(sim.confirmation_en_attente().is_none());
+    /// # }
+    /// ```
+    pub fn confirmation_en_attente(&self) -> Option<crate::sim_store::ConfirmationSimulee> {
+        unimplemented!("WP223")
     }
 
     /// Efface le journal.
