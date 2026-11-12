@@ -4,7 +4,7 @@
 //! variante range, **sans conversion implicite** (aucun `From`), l'erreur d'un module (M1 à M6) ou une
 //! erreur propre à la commande, et sait dire son code de sortie ([`ErreurNord::code_sortie`]).
 //!
-//! Ce fichier est **complet** (aucun `unimplemented!()`) : la table « erreur → code de sortie » est
+//! Ce fichier est **complet** : la table « erreur → code de sortie » est
 //! une décision de contrat, pas un calcul à écrire plus tard. Les deux fonctions de table
 //! [`code_sortie_transaction`] et [`code_sortie_equipement`] sont des `match` **exhaustifs** (sans
 //! branche joker) : si un module ajoute une variante, la compilation casse ici et la table doit être
@@ -336,5 +336,14 @@ mod tests {
     fn code_transaction_j2_reste_stable() {
         let erreur = ErreurTxn::TransactionVide;
         assert_eq!(code_sortie_transaction(&erreur), CodeSortie::Usage);
+    }
+
+    #[test]
+    fn instance_service_introuvable_garde_le_code_equipement_inconnu() {
+        let chemin = nos_data::chemin::CheminDonnees::racine();
+        let erreur = ErreurNord::Service(Box::new(ErreurService::InstanceInconnue {
+            instance: nos_services::memoire::IdInstance::depuis_chemin(&chemin),
+        }));
+        assert_eq!(erreur.code_sortie(), CodeSortie::EquipementInconnu);
     }
 }
