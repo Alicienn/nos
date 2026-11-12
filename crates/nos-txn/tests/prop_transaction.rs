@@ -1,0 +1,2061 @@
+//! Propriétés (WP216T) des transactions tout ou rien sur plusieurs équipements : tout ou rien malgré
+//! une panne engendrée, le plan est ce qui est envoyé, les ensembles disjoints ne se bloquent jamais,
+//! pas de config mélangée sous concurrence, verrous toujours rendus, ordre des plans déterministe,
+//! marqueurs résolus après toute issue sans arrêt brutal (contrat J2, WP203, §2, §5 et §10).
+//!
+//! Écrites contre les signatures et la documentation du contrat, sans lire d'implémentation. Les
+//! équipements sont des simulateurs en mémoire du processus (SSH réel, local). Ils lisent leurs
+//! identifiants dans l'environnement : chaque propriété relance le binaire de test sur elle seule
+//! (`--exact`) avec des variables posées par `Command::env` ; le parent vérifie que l'enfant a réussi,
+//! l'enfant exécute `TestRunner` (`failure_persistence: None`, quelques cas, car chaque cas démarre
+//! des simulateurs et se connecte pour de bon ; un moteur `tokio` à un seul fil par cas).
+
+use std::collections::BTreeMap;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use nos_connect::erreurs::ErreurConnexion;
+use nos_connect::netconf_client::{
+    Capacites, ClientNetconf, Connecteur, ConnecteurNetconf, ObservateurEchanges, SessionEquipement,
+};
+use nos_connect::netconf_transport::{Authentification, CibleSsh, Secret, VerificationHote};
+use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
+use nos_data::arbre::{ArbreDonnees, IdDatastore};
+use nos_data::chemin::CheminDonnees;
+use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
+use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
+use nos_devices::synchro::synchroniser_depuis;
+use nos_store::historique::{FiltreJournal, ResumeCommit};
+use nos_store::moteur::{
+    ConfigStockee, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+};
+use nos_testkit::sim_comportements::{Declencheur, Effet, EtapeOperation, Panne, Repetition};
+use nos_testkit::sim_netconf::{
+    Authentification as AuthSim, ConfigSimulateur, ModuleYang, PoigneeSimulateur, Sens, Simulateur,
+    VersionCommitConfirme,
+};
+use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NoeudXml, SchemaLeger, TagErreur};
+use nos_txn::erreurs::ErreurTxn;
+use nos_txn::plan::CibleModification;
+use nos_txn::suivi::{GenreMarque, IdTransaction, TransactionInachevee, analyser_message};
+use nos_txn::transaction::{
+    ContexteTransaction, FournisseurEquipement, GenreMarqueEquipement, Horloge, OptionsTransaction,
+    RapportTransaction, ReglagesTransaction, ResultatTransaction, Transaction,
+    analyser_message_equipement, transactions_multiples_inachevees,
+};
+use nos_txn::verrous::GestionnaireVerrous;
+use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert, prop_assert_eq};
+use proptest::test_runner::TestRunner;
+
+const NS: &str = "urn:nos:wp216t";
+const NOM_MODULE: &str = "nos-wp216t";
+const VAR_UTILISATEUR: &str = "NOS_WP216T_UTILISATEUR";
+const VAR_MOT_DE_PASSE: &str = "NOS_WP216T_MOT_DE_PASSE";
+const VAR_ENFANT: &str = "NOS_WP216T_ENFANT";
+const URI_ROLLBACK: &str = "urn:ietf:params:netconf:capability:rollback-on-error:1.0";
+const SCHEMA_LEGER: &str =
+    "listes:\n  - chemin: /{urn:nos:wp216t}conf/{urn:nos:wp216t}interface\n    cles: [nom]\n";
+const DEPART_MS: u64 = 1_700_000_000_000;
+
+const MODULE_YANG: &str = r#"module nos-wp216t {
+  yang-version 1.1;
+  namespace "urn:nos:wp216t";
+  prefix w;
+  revision 2024-01-10 { description "test"; }
+  container conf {
+    leaf nom { type string; }
+    list interface {
+      key "nom";
+      leaf nom { type string; }
+      leaf description { type string; }
+      leaf mtu { type uint32; }
+    }
+  }
+  container sonde {
+    presence "sonde active";
+    leaf seuil { type uint32; mandatory true; }
+  }
+}
+"#;
+
+// ---------------------------------------------------------------------------------------
+// Aides générales (sans unwrap ni expect)
+// ---------------------------------------------------------------------------------------
+
+fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
+    resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
+}
+
+fn present<T>(valeur: Option<T>, contexte: &str) -> T {
+    valeur.unwrap_or_else(|| panic!("{contexte} : absent"))
+}
+
+/// Chaîne aléatoire (hexadécimale) précédée de `prefixe`.
+fn aleatoire(prefixe: &str) -> String {
+    static COMPTEUR: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut sortie = String::from(prefixe);
+    for _ in 0..2 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(COMPTEUR.fetch_add(1, Ordering::Relaxed));
+        h.write_u128(nanos);
+        sortie.push_str(&format!("{:016x}", h.finish()));
+    }
+    sortie
+}
+
+/// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
+/// avec des tâches).
+fn fuite<T>(valeur: T) -> &'static T {
+    Box::leak(Box::new(valeur))
+}
+
+fn contient_octets(meule: &[u8], aiguille: &[u8]) -> bool {
+    !aiguille.is_empty() && meule.windows(aiguille.len()).any(|f| f == aiguille)
+}
+
+/// Identifiants posés par le parent dans l'environnement de l'enfant.
+#[derive(Clone)]
+struct Identifiants {
+    utilisateur: String,
+    mot_de_passe: String,
+}
+
+/// Les équipements lisent leurs identifiants dans l'environnement et l'édition 2024 interdit
+/// `set_var` sans `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées
+/// par `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
+/// qu'il a réussi, rend `None`.
+fn parent_ou_enfant(test: &str) -> Option<Identifiants> {
+    if std::env::var(VAR_ENFANT).as_deref() == Ok(test) {
+        return Some(Identifiants {
+            utilisateur: ok(std::env::var(VAR_UTILISATEUR), "variable utilisateur"),
+            mot_de_passe: ok(std::env::var(VAR_MOT_DE_PASSE), "variable mot de passe"),
+        });
+    }
+    let exe = ok(std::env::current_exe(), "binaire de test");
+    let sortie: Output = ok(
+        Command::new(exe)
+            .args([test, "--exact", "--nocapture", "--test-threads=1"])
+            .env(VAR_ENFANT, test)
+            .env(VAR_UTILISATEUR, aleatoire("u"))
+            .env(VAR_MOT_DE_PASSE, aleatoire("mdp"))
+            .output(),
+        "lancement du test enfant",
+    );
+    let texte = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&sortie.stdout),
+        String::from_utf8_lossy(&sortie.stderr)
+    );
+    assert!(
+        sortie.status.success() && String::from_utf8_lossy(&sortie.stdout).contains("1 passed"),
+        "le test enfant {test} a échoué :\n{texte}"
+    );
+    None
+}
+
+// ---------------------------------------------------------------------------------------
+// Données de test
+// ---------------------------------------------------------------------------------------
+
+fn element(nom: &str) -> NoeudXml {
+    NoeudXml::element(Some(NS), nom)
+}
+
+fn interface(nom: &str, description: &str, mtu: u32) -> NoeudXml {
+    element("interface")
+        .avec_enfant(element("nom").avec_texte(nom))
+        .avec_enfant(element("description").avec_texte(description))
+        .avec_enfant(element("mtu").avec_texte(&mtu.to_string()))
+}
+
+fn conf(nom: &str, interfaces: &[(&str, &str, u32)]) -> NoeudXml {
+    let mut c = element("conf").avec_enfant(element("nom").avec_texte(nom));
+    for (n, d, m) in interfaces {
+        c = c.avec_enfant(interface(n, d, *m));
+    }
+    c
+}
+
+fn data(enfants: Vec<NoeudXml>) -> NoeudXml {
+    let mut d = NoeudXml::element(Some(NS_NETCONF_BASE), "data");
+    for e in enfants {
+        d = d.avec_enfant(e);
+    }
+    d
+}
+
+/// Config de départ de chaque équipement.
+fn config_depart() -> NoeudXml {
+    data(vec![conf(
+        "routeur",
+        &[("eth0", "ancienne", 1500), ("eth1", "fibre", 1500)],
+    )])
+}
+
+/// Config avec les descriptions données pour `eth0` et `eth1`.
+fn config_desc(eth0: &str, eth1: &str) -> NoeudXml {
+    data(vec![conf(
+        "routeur",
+        &[("eth0", eth0, 1500), ("eth1", eth1, 1500)],
+    )])
+}
+
+/// Config voulue : la description d'`eth0` change.
+fn config_de(description: &str) -> NoeudXml {
+    config_desc(description, "fibre")
+}
+
+fn schema() -> Arc<ContexteYang> {
+    let constructeur = ok(
+        ConstructeurContexte::nouveau().ajouter_module_texte(MODULE_YANG, FormatSource::Yang),
+        "module de test",
+    );
+    Arc::new(ok(constructeur.compiler(), "compilation du module"))
+}
+
+/// Arbre de données des racines `conf` d'un `<data>`.
+fn arbre_de(schema: &Arc<ContexteYang>, racine: &NoeudXml) -> ArbreDonnees {
+    let xml: String = racine
+        .enfants
+        .iter()
+        .filter(|e| e.nom == "conf" && e.espace_noms.as_deref() == Some(NS))
+        .map(|e| e.serialiser())
+        .collect();
+    if xml.is_empty() {
+        return ArbreDonnees::nouveau(Arc::clone(schema));
+    }
+    ok(
+        decoder_xml(schema, xml.as_bytes(), &OptionsDecodage::default()),
+        "décodage de la config",
+    )
+}
+
+// ---------------------------------------------------------------------------------------
+// Horloge, fournisseur d'équipements, connecteur du banc
+// ---------------------------------------------------------------------------------------
+
+/// Horloge de test : chaque lecture avance d'une seconde (heures de commit strictement croissantes).
+struct HorlogeTest(AtomicU64);
+
+impl HorlogeTest {
+    fn nouvelle() -> HorlogeTest {
+        HorlogeTest(AtomicU64::new(DEPART_MS))
+    }
+}
+
+impl Horloge for HorlogeTest {
+    fn maintenant(&self) -> Horodatage {
+        Horodatage(self.0.fetch_add(1000, Ordering::SeqCst))
+    }
+}
+
+/// Un seul module de test ; les réglages viennent du profil de chaque équipement et de ses
+/// capacités mémorisées (pas de connexion).
+struct FournisseurBanc {
+    schema: Arc<ContexteYang>,
+    profils: BTreeMap<String, ProfilEquipement>,
+}
+
+impl FournisseurEquipement for FournisseurBanc {
+    fn schema(&self, _equipement: &Equipement) -> Result<Arc<ContexteYang>, ErreurTxn> {
+        Ok(Arc::clone(&self.schema))
+    }
+
+    fn reglages(&self, equipement: &Equipement) -> Result<ReglagesEffectifs, ErreurTxn> {
+        let profil = self.profils.get(&equipement.profil);
+        let capacites = Capacites::depuis_uris(&equipement.capacites);
+        match (profil, capacites) {
+            (Some(p), Ok(c)) => {
+                p.reglages_effectifs(&c)
+                    .map_err(|_| ErreurTxn::EquipementNonSynchronise {
+                        equipement: equipement.id.clone(),
+                    })
+            }
+            _ => Err(ErreurTxn::EquipementNonSynchronise {
+                equipement: equipement.id.clone(),
+            }),
+        }
+    }
+}
+
+type Condition = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Attend (au plus 10 s) qu'une condition devienne vraie ; sert à imposer un ordre aux équipements
+/// (par exemple « `r2` ne se connecte qu'une fois `r1` prêt »).
+async fn attendre(condition: &Condition) {
+    for _ in 0..5000 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// Rendez-vous de connexion : chaque connexion attend que toutes les autres soient arrivées. Une
+/// préparation séquentielle ne passe jamais le rendez-vous.
+struct Porte {
+    attendu: usize,
+    arrives: AtomicUsize,
+    notification: tokio::sync::Notify,
+}
+
+impl Porte {
+    async fn arriver(&self) -> Result<(), ErreurConnexion> {
+        self.arrives.fetch_add(1, Ordering::SeqCst);
+        self.notification.notify_waiters();
+        let rendez_vous = async {
+            loop {
+                let notifie = self.notification.notified();
+                if self.arrives.load(Ordering::SeqCst) >= self.attendu {
+                    return;
+                }
+                notifie.await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), rendez_vous)
+            .await
+            .map_err(|_| ErreurConnexion::DelaiDepasse {
+                operation: "rendez-vous de test".to_owned(),
+                duree: Duration::from_secs(10),
+            })
+    }
+}
+
+/// Connecteur du banc : une session réelle (simulateur) par équipement, avec le profil de
+/// l'équipement (choisi par le port), plus des commandes de test : compter les connexions, retenir
+/// une connexion jusqu'à une condition, refuser les connexions (équipement injoignable), rendez-vous.
+struct ConnecteurBanc {
+    par_port: BTreeMap<u16, ConnecteurNetconf>,
+    _ouvertures: AtomicUsize,
+    retenues: Mutex<BTreeMap<u16, Condition>>,
+    budgets: Mutex<BTreeMap<u16, usize>>,
+    porte: Mutex<Option<Arc<Porte>>>,
+}
+
+impl Connecteur for ConnecteurBanc {
+    type Session = ClientNetconf;
+
+    async fn ouvrir(
+        &self,
+        cible: &CibleSsh,
+        observateur: Option<Arc<dyn ObservateurEchanges>>,
+    ) -> Result<ClientNetconf, ErreurConnexion> {
+        self._ouvertures.fetch_add(1, Ordering::SeqCst);
+        let retenue = self
+            .retenues
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&cible.port).cloned());
+        if let Some(condition) = retenue {
+            attendre(&condition).await;
+        }
+        let porte = self.porte.lock().ok().and_then(|g| g.clone());
+        if let Some(porte) = porte {
+            porte.arriver().await?;
+        }
+        let refuse = match self.budgets.lock() {
+            Ok(mut budgets) => match budgets.get_mut(&cible.port) {
+                Some(0) => true,
+                Some(reste) => {
+                    *reste -= 1;
+                    false
+                }
+                None => false,
+            },
+            Err(_) => false,
+        };
+        if refuse {
+            return Err(ErreurConnexion::Reseau {
+                hote: cible.hote.clone(),
+                message: "équipement injoignable (test)".to_owned(),
+            });
+        }
+        match self.par_port.get(&cible.port) {
+            Some(connecteur) => connecteur.ouvrir(cible, observateur).await,
+            None => Err(ErreurConnexion::Reseau {
+                hote: cible.hote.clone(),
+                message: "port inconnu du banc".to_owned(),
+            }),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Banc : simulateurs, magasin, inventaire
+// ---------------------------------------------------------------------------------------
+
+/// Les types d'équipement du contrat (§2.3) : A = `candidate` + commit confirmé 1.1 + `validate` ;
+/// B = `candidate` sans commit confirmé ; C = `running` inscriptible seul.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Genre {
+    A,
+    _ASansValidate,
+    _B,
+    _C,
+}
+
+impl Genre {
+    fn profil(self) -> &'static str {
+        match self {
+            Genre::A | Genre::_B => "p-candidate-valide",
+            Genre::_ASansValidate => "p-candidate",
+            Genre::_C => "p-running",
+        }
+    }
+}
+
+fn profil_yaml(nom: &str, cible: &str, valider: bool) -> String {
+    format!(
+        "nom: {nom}\nmarque: test\nmodele: simulateur\nfamille: test\nniveau_support: simulateur\n\
+         reconnaissance:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
+         modules:\n  source: get-schema\n  depart: [\"{NOM_MODULE}\"]\n\
+         datastore_cible: {cible}\nverrouiller: true\nvalider_avant_commit: {valider}\n\
+         filtres_lecture:\n  - '<conf xmlns=\"{NS}\"/>'\n\
+         delais:\n  connexion_s: 10\n  reponse_s: 30\n"
+    )
+}
+
+/// Un équipement simulé à créer.
+struct Spec {
+    nom: String,
+    genre: Genre,
+    pannes: Vec<Panne>,
+    rollback: bool,
+    synchroniser: bool,
+}
+
+impl Spec {
+    fn nouveau(nom: &str, genre: Genre) -> Spec {
+        Spec {
+            nom: nom.to_owned(),
+            genre,
+            pannes: Vec::new(),
+            rollback: false,
+            synchroniser: true,
+        }
+    }
+
+    fn avec_pannes(mut self, pannes: Vec<Panne>) -> Spec {
+        self.pannes = pannes;
+        self
+    }
+
+    fn _avec_rollback(mut self) -> Spec {
+        self.rollback = true;
+        self
+    }
+
+    fn _non_synchronise(mut self) -> Spec {
+        self.synchroniser = false;
+        self
+    }
+}
+
+/// `r1`, `r2`... de type A.
+fn specs_a(n: usize) -> Vec<Spec> {
+    (1..=n)
+        .map(|i| Spec::nouveau(&format!("r{i}"), Genre::A))
+        .collect()
+}
+
+async fn demarrer_sim(ids: &Identifiants, spec: &Spec) -> PoigneeSimulateur {
+    let mut cfg = ConfigSimulateur::nouvelle_j2(
+        &format!("sim-{}", spec.nom),
+        AuthSim::MotDePasse {
+            utilisateur: ids.utilisateur.clone(),
+            mot_de_passe: ids.mot_de_passe.clone(),
+        },
+    );
+    cfg.config_initiale = Some(Arc::new(config_depart()));
+    cfg.schema = ok(SchemaLeger::depuis_yaml(SCHEMA_LEGER), "schéma léger");
+    cfg.modules = vec![ModuleYang {
+        nom: NOM_MODULE.to_owned(),
+        revision: "2024-01-10".to_owned(),
+        espace_noms: NS.to_owned(),
+        texte: MODULE_YANG.to_owned(),
+    }];
+    cfg.horloge_manuelle = true;
+    match spec.genre {
+        Genre::A => {}
+        Genre::_ASansValidate => cfg.avec_validate = false,
+        Genre::_B => {
+            cfg.avec_confirmed_commit = false;
+            cfg.version_commit_confirme = VersionCommitConfirme::Aucune;
+        }
+        Genre::_C => {
+            cfg.avec_candidate = false;
+            cfg.avec_confirmed_commit = false;
+            cfg.version_commit_confirme = VersionCommitConfirme::Aucune;
+            cfg.avec_validate = false;
+        }
+    }
+    if spec.rollback {
+        cfg.capacites_supplementaires.push(URI_ROLLBACK.to_owned());
+    }
+    cfg.comportements.pannes = spec.pannes.clone();
+    ok(Simulateur::demarrer(cfg).await, "démarrage du simulateur")
+}
+
+/// Une panne à une étape précise, une seule fois.
+fn panne_etape(operation: &str, etape: EtapeOperation, effet: Effet) -> Panne {
+    Panne {
+        declencheur: Declencheur::Etape {
+            operation: operation.to_owned(),
+            etape,
+        },
+        effet,
+        repetition: Repetition::UneFois,
+    }
+}
+
+/// Consomme le premier `commit` reçu (le commit confirmé provisoire) sans rien changer : la panne
+/// suivante sur `commit` vise donc la confirmation.
+fn ignorer_premier_commit() -> Panne {
+    panne_etape("commit", EtapeOperation::Recu, Effet::Delai(Duration::ZERO))
+}
+
+/// `<rpc-error>` à chaque occurrence de l'opération (une seule fois).
+fn panne_erreur_rpc(operation: &str, tag: TagErreur) -> Panne {
+    Panne {
+        declencheur: Declencheur::Operation(operation.to_owned()),
+        effet: Effet::ErreurRpc {
+            tag,
+            message: "refusé pour le test".to_owned(),
+        },
+        repetition: Repetition::UneFois,
+    }
+}
+
+/// Le magasin vu du test : dernier numéro de commit et commits écrits depuis le début du banc.
+struct Banc {
+    sims: BTreeMap<String, PoigneeSimulateur>,
+    magasin: Magasin,
+    schema: Arc<ContexteYang>,
+    _ids: Identifiants,
+    connecteur: ConnecteurBanc,
+    fournisseur: FournisseurBanc,
+    verrous: GestionnaireVerrous,
+    horloge: HorlogeTest,
+    base: NumeroCommit,
+}
+
+impl Banc {
+    /// Démarre les simulateurs, déclare les équipements et synchronise ceux qui doivent l'être.
+    async fn creer(ids: Identifiants, specs: Vec<Spec>) -> &'static Banc {
+        let magasin = ok(Magasin::en_memoire(), "magasin");
+        let schema = schema();
+        let mut profils = BTreeMap::new();
+        for (nom, cible, valider) in [
+            ("p-candidate-valide", "candidate", true),
+            ("p-candidate", "candidate", false),
+            ("p-running", "running", false),
+        ] {
+            profils.insert(
+                nom.to_owned(),
+                ok(
+                    ProfilEquipement::depuis_yaml(&profil_yaml(nom, cible, valider)),
+                    "profil",
+                ),
+            );
+        }
+        let noms_profils: Vec<String> = profils.keys().cloned().collect();
+        let mut sims = BTreeMap::new();
+        let mut par_port = BTreeMap::new();
+        let mut equipements = Vec::new();
+        for spec in &specs {
+            let sim = demarrer_sim(&ids, spec).await;
+            let port = sim.adresse().port();
+            if let Some(profil) = profils.get(spec.genre.profil()) {
+                par_port.insert(port, ConnecteurNetconf::pour_profil(profil.clone()));
+            }
+            let eq = ok(
+                Equipement::nouveau(
+                    &spec.nom,
+                    "127.0.0.1",
+                    spec.genre.profil(),
+                    SourceIdentifiants::Environnement {
+                        utilisateur: VAR_UTILISATEUR.to_owned(),
+                        mot_de_passe: VAR_MOT_DE_PASSE.to_owned(),
+                    },
+                    &sim.empreinte_cle_hote(),
+                ),
+                "équipement",
+            )
+            .avec_port(port);
+            ok(
+                Inventaire::sur(&magasin).ajouter(
+                    eq,
+                    &noms_profils,
+                    "alice",
+                    Horodatage(DEPART_MS),
+                ),
+                "déclaration de l'équipement",
+            );
+            equipements.push((spec.nom.clone(), spec.synchroniser));
+            sims.insert(spec.nom.clone(), sim);
+        }
+        let connecteur = ConnecteurBanc {
+            par_port,
+            _ouvertures: AtomicUsize::new(0),
+            retenues: Mutex::new(BTreeMap::new()),
+            budgets: Mutex::new(BTreeMap::new()),
+            porte: Mutex::new(None),
+        };
+        for (i, (nom, synchroniser)) in equipements.iter().enumerate() {
+            if !*synchroniser {
+                continue;
+            }
+            let id = ok(IdEquipement::nouveau(nom), "identifiant");
+            let eq = present(
+                ok(
+                    Inventaire::sur(&magasin).obtenir(&id),
+                    "obtenir l'équipement",
+                ),
+                "équipement déclaré",
+            );
+            ok(
+                synchroniser_depuis(
+                    &connecteur,
+                    &eq,
+                    None,
+                    &schema,
+                    &magasin,
+                    "alice",
+                    Horodatage(DEPART_MS + 1 + i as u64),
+                )
+                .await,
+                "synchronisation initiale",
+            );
+        }
+        for sim in sims.values() {
+            sim.vider_journal();
+        }
+        connecteur._ouvertures.store(0, Ordering::SeqCst);
+        let base = present(
+            ok(magasin.dernier_commit(), "dernier commit"),
+            "au moins un commit",
+        );
+        fuite(Banc {
+            sims,
+            magasin,
+            schema: Arc::clone(&schema),
+            _ids: ids,
+            connecteur,
+            fournisseur: FournisseurBanc { schema, profils },
+            verrous: GestionnaireVerrous::nouveau(),
+            horloge: HorlogeTest::nouvelle(),
+            base,
+        })
+    }
+
+    fn id(&self, nom: &str) -> IdEquipement {
+        ok(IdEquipement::nouveau(nom), "identifiant")
+    }
+
+    fn sim(&self, nom: &str) -> &PoigneeSimulateur {
+        match self.sims.get(nom) {
+            Some(s) => s,
+            None => panic!("simulateur {nom} inconnu"),
+        }
+    }
+
+    /// Contexte de transaction avec les réglages par défaut.
+    fn ctx(&self) -> ContexteTransaction<'_, ConnecteurBanc> {
+        ContexteTransaction::nouveau(
+            &self.magasin,
+            &self.connecteur,
+            &self.verrous,
+            &self.fournisseur,
+            &self.horloge,
+        )
+    }
+
+    fn ctx_avec(&self, reglages: ReglagesTransaction) -> ContexteTransaction<'_, ConnecteurBanc> {
+        self.ctx().avec_reglages(reglages)
+    }
+
+    /// Contexte d'un « nouveau processus » sur le même magasin : verrous fins neufs.
+    fn _ctx_neuf(&'static self) -> ContexteTransaction<'static, ConnecteurBanc> {
+        let verrous = fuite(GestionnaireVerrous::nouveau());
+        ContexteTransaction::nouveau(
+            &self.magasin,
+            &self.connecteur,
+            verrous,
+            &self.fournisseur,
+            &self.horloge,
+        )
+    }
+
+    fn arbre(&self, racine: &NoeudXml) -> ArbreDonnees {
+        arbre_de(&self.schema, racine)
+    }
+
+    /// Transaction qui change une description par équipement (config voulue complète).
+    fn transaction(&self, voulues: &[(&str, NoeudXml)]) -> Transaction {
+        let mut t = Transaction::nouvelle();
+        for (nom, voulue) in voulues {
+            ok(
+                t.modifier(self.id(nom), CibleModification::Voulue(self.arbre(voulue))),
+                "modifier",
+            );
+        }
+        t
+    }
+
+    /// Config voulue invalide : la copie de l'équipement plus le conteneur `sonde` sans sa feuille
+    /// obligatoire `seuil`.
+    fn _config_invalide(&self, nom: &str) -> ArbreDonnees {
+        let mut arbre = self.copie(nom).arbre.clone();
+        let chemin = ok(
+            CheminDonnees::analyser("/nos-wp216t:sonde"),
+            "chemin de la sonde",
+        );
+        ok(arbre.creer(&chemin), "création de la sonde");
+        arbre
+    }
+
+    fn options(&self) -> OptionsTransaction {
+        OptionsTransaction::nouvelles("alice", "deploy 1")
+    }
+
+    fn copie(&self, nom: &str) -> ConfigStockee {
+        present(
+            ok(
+                self.magasin.lire_config(&self.id(nom), &self.schema),
+                "lire la copie",
+            ),
+            "copie",
+        )
+    }
+
+    /// Config actuelle (`running`) de l'équipement simulé, décodée.
+    fn running(&self, nom: &str) -> ArbreDonnees {
+        arbre_de(&self.schema, &self.sim(nom).config(Datastore::Running))
+    }
+
+    fn depart(&self) -> ArbreDonnees {
+        self.arbre(&config_depart())
+    }
+
+    fn _dernier_commit(&self) -> Option<NumeroCommit> {
+        ok(self.magasin.dernier_commit(), "dernier commit")
+    }
+
+    fn journal(&self) -> Vec<ResumeCommit> {
+        ok(self.magasin.journal(&FiltreJournal::default()), "journal")
+    }
+
+    /// Commits écrits depuis le début du banc, du plus ancien au plus récent.
+    fn commits(&self) -> Vec<ResumeCommit> {
+        let mut commits: Vec<ResumeCommit> = self
+            .journal()
+            .into_iter()
+            .filter(|c| c.numero > self.base)
+            .collect();
+        commits.reverse();
+        commits
+    }
+
+    /// Commits de **configuration** écrits depuis le début du banc (ceux qui touchent un équipement ;
+    /// les marqueurs n'en touchent aucun).
+    fn commits_config(&self) -> Vec<ResumeCommit> {
+        self.commits()
+            .into_iter()
+            .filter(|c| !c.equipements.is_empty())
+            .collect()
+    }
+
+    fn _ouvertures(&self) -> usize {
+        self.connecteur._ouvertures.load(Ordering::SeqCst)
+    }
+
+    /// `true` si aucun simulateur n'a reçu le moindre message.
+    fn _aucun_message(&self) -> bool {
+        self.sims.values().all(|s| s.journal().is_empty())
+    }
+
+    fn _retenir(&self, nom: &str, condition: Condition) {
+        let port = self.sim(nom).adresse().port();
+        if let Ok(mut g) = self.connecteur.retenues.lock() {
+            g.insert(port, condition);
+        }
+    }
+
+    /// Autorise `n` connexions de plus vers l'équipement, puis les refuse (injoignable).
+    fn limiter_connexions(&self, nom: &str, n: usize) {
+        let port = self.sim(nom).adresse().port();
+        if let Ok(mut g) = self.connecteur.budgets.lock() {
+            g.insert(port, n);
+        }
+    }
+
+    fn _rendre_joignable(&self, nom: &str) {
+        let port = self.sim(nom).adresse().port();
+        if let Ok(mut g) = self.connecteur.budgets.lock() {
+            g.remove(&port);
+        }
+    }
+
+    fn _installer_porte(&self, attendu: usize) {
+        if let Ok(mut g) = self.connecteur.porte.lock() {
+            *g = Some(Arc::new(Porte {
+                attendu,
+                arrives: AtomicUsize::new(0),
+                notification: tokio::sync::Notify::new(),
+            }));
+        }
+    }
+
+    /// Condition « l'équipement a fini sa préparation » : deux `get-config` reçus (contrôle de
+    /// synchro et relecture).
+    fn _condition_prepare(&'static self, nom: &str) -> Condition {
+        let sim = self.sim(nom);
+        Arc::new(move || {
+            ops_de(sim)
+                .iter()
+                .filter(|o| o.as_str() == "get-config:running")
+                .count()
+                >= 2
+        })
+    }
+
+    /// Condition « l'équipement a reçu cette opération » (nom de `nom_operation`).
+    fn _condition_recu(&'static self, nom: &str, operation: &'static str) -> Condition {
+        let sim = self.sim(nom);
+        Arc::new(move || ops_de(sim).iter().any(|o| o == operation))
+    }
+
+    /// Session ordinaire du client de test (sans passer par les compteurs du banc).
+    async fn _session(&self, nom: &str) -> ClientNetconf {
+        let sim = self.sim(nom);
+        let mut cible = CibleSsh::nouvelle(
+            "127.0.0.1",
+            &self._ids.utilisateur,
+            Authentification::MotDePasse(Secret::nouveau(self._ids.mot_de_passe.clone())),
+            VerificationHote::Empreinte(sim.empreinte_cle_hote()),
+        );
+        cible.port = sim.adresse().port();
+        match self.connecteur.par_port.get(&cible.port) {
+            Some(connecteur) => ok(
+                connecteur.ouvrir(&cible, None).await,
+                "ouverture d'une session de test",
+            ),
+            None => panic!("port inconnu"),
+        }
+    }
+
+    /// Un autre client peut verrouiller `candidate` de l'équipement (les verrous sont rendus) ;
+    /// quelques essais, car la fermeture d'une session coupée se constate côté équipement.
+    async fn _autre_client_verrouille(&self, nom: &str) -> bool {
+        for _ in 0..300 {
+            let mut _session = self._session(nom).await;
+            let verrouille = _session.verrouiller(IdDatastore::Candidate).await.is_ok();
+            if verrouille {
+                let _ = _session.deverrouiller(IdDatastore::Candidate).await;
+            }
+            let _ = _session.fermer().await;
+            if verrouille {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// Commit sans changement (marqueur fabriqué à la main).
+    fn _marqueur(&self, message: &str) -> NumeroCommit {
+        ok(
+            self.magasin.valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message.to_owned(),
+                horodatage: Horodatage(DEPART_MS + 500_000),
+                changements: Vec::new(),
+            }),
+            "marqueur",
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Journal des simulateurs : ce que chaque équipement a reçu
+// ---------------------------------------------------------------------------------------
+
+/// Nom de l'opération d'un message reçu, avec son datastore : `hello`, `lock:candidate`,
+/// `get-config:running`, `edit-config:candidate`, `validate:candidate`, `commit` (simple),
+/// `commit-confirme` (`<confirmed/>`), `commit-confirmation` (`<persist-id>`), `cancel-commit`,
+/// `cancel-commit:persist-id`, `discard-changes`, `unlock:running`, `close-session`.
+fn nom_operation(xml: &str) -> String {
+    let Ok(racine) = NoeudXml::analyser(xml) else {
+        return "illisible".to_owned();
+    };
+    if racine.nom == "hello" {
+        return "hello".to_owned();
+    }
+    let Some(op) = racine.enfants.first() else {
+        return racine.nom;
+    };
+    let a_enfant = |nom: &str| op.enfants.iter().any(|e| e.nom == nom);
+    let datastore = |conteneur: &str| {
+        op.enfants
+            .iter()
+            .find(|e| e.nom == conteneur)
+            .and_then(|c| c.enfants.first())
+            .map(|d| d.nom.clone())
+            .unwrap_or_default()
+    };
+    match op.nom.as_str() {
+        "lock" | "unlock" | "edit-config" => format!("{}:{}", op.nom, datastore("target")),
+        "get-config" | "validate" => format!("{}:{}", op.nom, datastore("source")),
+        "commit" if a_enfant("persist-id") => "commit-confirmation".to_owned(),
+        "commit" if a_enfant("confirmed") => "commit-confirme".to_owned(),
+        "cancel-commit" if a_enfant("persist-id") => "cancel-commit:persist-id".to_owned(),
+        autre => autre.to_owned(),
+    }
+}
+
+/// Opérations reçues par le simulateur, dans l'ordre (le `<hello>` en premier).
+fn ops_de(sim: &PoigneeSimulateur) -> Vec<String> {
+    sim.journal()
+        .into_iter()
+        .filter(|m| m.sens == Sens::Recu)
+        .map(|m| nom_operation(&m.xml))
+        .collect()
+}
+
+/// Opérations reçues avec le numéro de session.
+fn _ops_par_session(sim: &PoigneeSimulateur) -> Vec<(u32, String)> {
+    sim.journal()
+        .into_iter()
+        .filter(|m| m.sens == Sens::Recu)
+        .map(|m| (m.session_id, nom_operation(&m.xml)))
+        .collect()
+}
+
+/// Texte d'un enfant direct de l'opération du premier message reçu qui porte ce nom d'opération.
+fn _texte_de(sim: &PoigneeSimulateur, operation: &str, enfant: &str) -> Option<String> {
+    sim.journal()
+        .into_iter()
+        .filter(|m| m.sens == Sens::Recu && nom_operation(&m.xml) == operation)
+        .find_map(|m| {
+            let racine = NoeudXml::analyser(&m.xml).ok()?;
+            let op = racine.enfants.first()?;
+            let e = op.enfants.iter().find(|e| e.nom == enfant)?;
+            Some(e.texte.clone().unwrap_or_default())
+        })
+}
+
+/// Octets du premier message reçu qui porte ce nom d'opération.
+fn octets_de(sim: &PoigneeSimulateur, operation: &str) -> Option<Vec<u8>> {
+    sim.journal()
+        .into_iter()
+        .find(|m| m.sens == Sens::Recu && nom_operation(&m.xml) == operation)
+        .map(|m| m.octets)
+}
+
+fn _en_chaines(ops: &[&str]) -> Vec<String> {
+    ops.iter().map(|o| (*o).to_owned()).collect()
+}
+
+/// Journal complet d'un équipement de type A (contrat §2.3) : 13 messages avec `validate`, 12 sans.
+fn _ops_type_a(validate: bool) -> Vec<String> {
+    let mut ops = _en_chaines(&[
+        "hello",
+        "lock:candidate",
+        "lock:running",
+        "discard-changes",
+        "get-config:running",
+        "edit-config:candidate",
+    ]);
+    if validate {
+        ops.push("validate:candidate".to_owned());
+    }
+    ops.extend(_en_chaines(&[
+        "commit-confirme",
+        "get-config:running",
+        "commit-confirmation",
+        "unlock:running",
+        "unlock:candidate",
+        "close-session",
+    ]));
+    ops
+}
+
+/// Journal complet d'un équipement de type B : 12 messages avec `validate`, 11 sans.
+fn _ops_type_b(validate: bool) -> Vec<String> {
+    let mut ops = _en_chaines(&[
+        "hello",
+        "lock:candidate",
+        "lock:running",
+        "discard-changes",
+        "get-config:running",
+        "edit-config:candidate",
+    ]);
+    if validate {
+        ops.push("validate:candidate".to_owned());
+    }
+    ops.extend(_en_chaines(&[
+        "commit",
+        "get-config:running",
+        "unlock:running",
+        "unlock:candidate",
+        "close-session",
+    ]));
+    ops
+}
+
+/// Journal complet d'un équipement de type C : 7 messages.
+fn _ops_type_c() -> Vec<String> {
+    _en_chaines(&[
+        "hello",
+        "lock:running",
+        "get-config:running",
+        "edit-config:running",
+        "get-config:running",
+        "unlock:running",
+        "close-session",
+    ])
+}
+
+/// L'équipement a été défait comme l'exige le contrat (§2.6) : s'il a reçu un commit confirmé
+/// provisoire, un `cancel-commit` avec `persist-id` ; s'il a reçu une édition sans commit, un
+/// `discard-changes` après elle ; dans tous les cas la dernière session rend ses verrous
+/// (`unlock:running` puis `unlock:candidate`, puis `close-session`).
+fn _verifier_defait(nom: &str, ops: &[String]) {
+    let position = |cible: &str| ops.iter().position(|o| o == cible);
+    if let Some(i) = position("commit-confirme") {
+        assert!(
+            ops.iter().skip(i).any(|o| o == "cancel-commit:persist-id"),
+            "{nom} : commit confirmé sans cancel-commit après lui : {ops:?}"
+        );
+    } else if let Some(i) = position("edit-config:candidate") {
+        assert!(
+            ops.iter().skip(i).any(|o| o == "discard-changes"),
+            "{nom} : édition de candidate sans discard-changes après elle : {ops:?}"
+        );
+    }
+    assert!(
+        ops.ends_with(&_en_chaines(&[
+            "unlock:running",
+            "unlock:candidate",
+            "close-session"
+        ])),
+        "{nom} : les verrous ne sont pas rendus à la fin : {ops:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Marqueurs du magasin
+// ---------------------------------------------------------------------------------------
+
+/// Un marqueur de suivi lu dans l'historique.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum _Marque {
+    Debut {
+        id: IdTransaction,
+        equipement: String,
+    },
+    Succes {
+        id: IdTransaction,
+    },
+    EchecEquipement {
+        id: IdTransaction,
+        equipement: String,
+        effet: String,
+    },
+    ClotureEquipement {
+        id: IdTransaction,
+        equipement: String,
+        raison: String,
+    },
+    EchecGlobal {
+        id: IdTransaction,
+        effet: String,
+    },
+    ClotureGlobale {
+        id: IdTransaction,
+        raison: String,
+    },
+}
+
+fn _marque_de(message: &str) -> Option<_Marque> {
+    if let Some(m) = analyser_message_equipement(message) {
+        return Some(match m.genre {
+            GenreMarqueEquipement::Echec { effet } => _Marque::EchecEquipement {
+                id: m.id,
+                equipement: m.equipement.as_str().to_owned(),
+                effet,
+            },
+            GenreMarqueEquipement::Cloture { raison } => _Marque::ClotureEquipement {
+                id: m.id,
+                equipement: m.equipement.as_str().to_owned(),
+                raison,
+            },
+        });
+    }
+    analyser_message(message).map(|m| match m.genre {
+        GenreMarque::Debut { equipement, .. } => _Marque::Debut {
+            id: m.id,
+            equipement,
+        },
+        GenreMarque::Succes => _Marque::Succes { id: m.id },
+        GenreMarque::Echec { effet } => _Marque::EchecGlobal { id: m.id, effet },
+        GenreMarque::Cloture { raison } => _Marque::ClotureGlobale { id: m.id, raison },
+    })
+}
+
+impl Banc {
+    /// Marqueurs écrits depuis le début du banc, du plus ancien au plus récent.
+    fn _marques(&self) -> Vec<_Marque> {
+        self.commits()
+            .iter()
+            .filter_map(|c| _marque_de(&c.message))
+            .collect()
+    }
+
+    /// Lignes de vie à résoudre (par transaction et par équipement).
+    fn inachevees(&self) -> Vec<TransactionInachevee> {
+        ok(
+            transactions_multiples_inachevees(&self.magasin),
+            "transactions inachevées",
+        )
+    }
+
+    /// Équipements à résoudre, triés.
+    fn noms_inacheves(&self) -> Vec<String> {
+        let mut noms: Vec<String> = self
+            .inachevees()
+            .iter()
+            .map(|t| t.equipement.as_str().to_owned())
+            .collect();
+        noms.sort();
+        noms.dedup();
+        noms
+    }
+
+    /// Chaque équipement du plan a un seul marqueur de début.
+    fn _debuts_de(&self, id: IdTransaction) -> Vec<String> {
+        let mut noms: Vec<String> = self
+            ._marques()
+            .into_iter()
+            .filter_map(|m| match m {
+                _Marque::Debut { id: i, equipement } if i == id => Some(equipement),
+                _ => None,
+            })
+            .collect();
+        noms.sort();
+        noms
+    }
+
+    /// Marqueurs de fin par équipement (échec ou clôture) de la transaction.
+    fn _fins_de(&self, id: IdTransaction) -> Vec<_Marque> {
+        self._marques()
+            .into_iter()
+            .filter(|m| match m {
+                _Marque::EchecEquipement { id: i, .. }
+                | _Marque::ClotureEquipement { id: i, .. } => *i == id,
+                _ => false,
+            })
+            .collect()
+    }
+}
+
+/// Tous les marqueurs de début sont clos « échec (effet inchange) » (un par équipement donné).
+fn _assert_fins_inchange(banc: &Banc, id: IdTransaction, noms: &[&str]) {
+    let fins = banc._fins_de(id);
+    for nom in noms {
+        assert!(
+            fins.iter().any(|m| matches!(m,
+                _Marque::EchecEquipement { equipement, effet, .. }
+                    if equipement == nom && effet == "inchange")),
+            "{nom} : fin « échec (effet inchange) » absente : {fins:?}"
+        );
+    }
+    assert!(banc.inachevees().is_empty(), "plus rien à résoudre");
+}
+
+/// État final d'une transaction qui a échoué proprement : tous les équipements et toutes les copies
+/// sont à leur config de départ, le magasin n'a aucun commit de configuration de plus.
+fn _assert_tout_a_la_copie(banc: &Banc, noms: &[&str]) {
+    for nom in noms {
+        assert!(
+            banc.running(nom) == banc.depart(),
+            "{nom} : l'équipement n'est pas revenu à sa config de départ"
+        );
+        assert!(
+            banc.copie(nom).arbre == banc.depart(),
+            "{nom} : la copie a changé"
+        );
+    }
+    assert!(
+        banc.commits_config().is_empty(),
+        "aucun commit de configuration attendu : {:?}",
+        banc.commits_config()
+    );
+}
+
+/// Le couple (erreur, étape) d'un `EchecEquipement`.
+fn _echec_equipement(e: &ErreurTxn) -> (&IdEquipement, &str) {
+    match e {
+        ErreurTxn::EchecEquipement {
+            equipement, etape, ..
+        } => (equipement, etape.as_str()),
+        autre => panic!("EchecEquipement attendue, obtenu {autre:?}"),
+    }
+}
+
+/// L'application doit échouer : rend l'erreur.
+fn _echec(resultat: Result<RapportTransaction, ErreurTxn>) -> ErreurTxn {
+    match resultat {
+        Err(e) => e,
+        Ok(rapport) => panic!("un échec était attendu, reçu {rapport:?}"),
+    }
+}
+
+/// L'application doit réussir : rend le rapport.
+fn _reussi(resultat: Result<RapportTransaction, ErreurTxn>) -> RapportTransaction {
+    match resultat {
+        Ok(rapport) => rapport,
+        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
+    }
+}
+
+fn _version_de(rapport: &RapportTransaction) -> NumeroCommit {
+    match &rapport.resultat {
+        ResultatTransaction::Appliquee { version } => *version,
+        autre => panic!("Appliquee attendue, obtenu {autre:?}"),
+    }
+}
+
+fn noms_de(ids: &[IdEquipement]) -> Vec<String> {
+    ids.iter().map(|i| i.as_str().to_owned()).collect()
+}
+
+// ---------------------------------------------------------------------------------------
+// Capture des spans et des événements `tracing`
+// ---------------------------------------------------------------------------------------
+
+/// Un span vu par la capture.
+#[derive(Clone, Debug)]
+struct _SpanVu {
+    nom: String,
+    parent: Option<u64>,
+    champs: BTreeMap<String, String>,
+}
+
+/// Un événement vu par la capture ; `portee` : spans qui le contiennent, du plus proche à la racine.
+#[derive(Clone, Debug)]
+struct _EvenementVu {
+    niveau: tracing::Level,
+    cible: String,
+    champs: BTreeMap<String, String>,
+    portee: Vec<u64>,
+}
+
+#[derive(Default)]
+struct _EtatCapture {
+    _spans: Mutex<BTreeMap<u64, _SpanVu>>,
+    _evenements: Mutex<Vec<_EvenementVu>>,
+}
+
+impl _EtatCapture {
+    fn _evenements(&self) -> Vec<_EvenementVu> {
+        self._evenements
+            .lock()
+            .map(|e| e.clone())
+            .unwrap_or_default()
+    }
+
+    fn _spans(&self) -> BTreeMap<u64, _SpanVu> {
+        self._spans.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+struct _Visiteur<'a>(&'a mut BTreeMap<String, String>);
+
+impl tracing::field::Visit for _Visiteur<'_> {
+    fn record_debug(&mut self, champ: &tracing::field::Field, valeur: &dyn std::fmt::Debug) {
+        self.0
+            .insert(champ.name().to_owned(), format!("{valeur:?}"));
+    }
+
+    fn record_str(&mut self, champ: &tracing::field::Field, valeur: &str) {
+        self.0.insert(champ.name().to_owned(), valeur.to_owned());
+    }
+}
+
+struct _CaptureLayer(Arc<_EtatCapture>);
+
+impl<S> tracing_subscriber::Layer<S> for _CaptureLayer
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        attributs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut champs = BTreeMap::new();
+        attributs.record(&mut _Visiteur(&mut champs));
+        let parent = ctx
+            .span(id)
+            .and_then(|s| s.parent())
+            .map(|p| p.id().into_u64());
+        if let Ok(mut _spans) = self.0._spans.lock() {
+            _spans.insert(
+                id.into_u64(),
+                _SpanVu {
+                    nom: attributs.metadata().name().to_owned(),
+                    parent,
+                    champs,
+                },
+            );
+        }
+    }
+
+    fn on_record(
+        &self,
+        id: &tracing::span::Id,
+        valeurs: &tracing::span::Record<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if let Ok(mut _spans) = self.0._spans.lock()
+            && let Some(span) = _spans.get_mut(&id.into_u64())
+        {
+            valeurs.record(&mut _Visiteur(&mut span.champs));
+        }
+    }
+
+    fn on_event(
+        &self,
+        evenement: &tracing::Event<'_>,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut champs = BTreeMap::new();
+        evenement.record(&mut _Visiteur(&mut champs));
+        let portee: Vec<u64> = ctx
+            .event_scope(evenement)
+            .map(|s| s.map(|sp| sp.id().into_u64()).collect())
+            .unwrap_or_default();
+        if let Ok(mut _evenements) = self.0._evenements.lock() {
+            _evenements.push(_EvenementVu {
+                niveau: *evenement.metadata().level(),
+                cible: evenement.metadata().target().to_owned(),
+                champs,
+                portee,
+            });
+        }
+    }
+}
+
+/// Installe la capture pour le fil courant (les tests utilisent le moteur à un seul fil) ; elle
+/// s'arrête quand la garde est détruite.
+fn _installer_capture() -> (Arc<_EtatCapture>, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let etat = Arc::new(_EtatCapture::default());
+    let abonne = tracing_subscriber::registry().with(_CaptureLayer(Arc::clone(&etat)));
+    (etat, tracing::subscriber::set_default(abonne))
+}
+
+// ---------------------------------------------------------------------------------------
+// Transactions concurrentes et pannes engendrées
+// ---------------------------------------------------------------------------------------
+
+/// Lance en même temps une transaction par ensemble d'équipements (indices dans `noms`) ; la
+/// transaction `k` met la description d'`eth0` à `t<k>`. Les plans sont tous calculés avant le
+/// lancement. Rend, pour chaque transaction, son identifiant et son issue.
+async fn lancer_concurrentes(
+    banc: &'static Banc,
+    noms: &[String],
+    ensembles: &[Vec<usize>],
+) -> Vec<(IdTransaction, Result<RapportTransaction, ErreurTxn>)> {
+    let mut preparees = Vec::new();
+    for (k, ensemble) in ensembles.iter().enumerate() {
+        let voulue = config_de(&format!("t{k}"));
+        let voulues: Vec<(&str, NoeudXml)> = ensemble
+            .iter()
+            .filter_map(|i| noms.get(*i))
+            .map(|n| (n.as_str(), voulue.clone()))
+            .collect();
+        let txn = banc.transaction(&voulues);
+        let options = banc.options();
+        let plan = ok(txn.planifier(&banc.ctx(), &options), "plan concurrent");
+        preparees.push((txn, plan, options));
+    }
+    let ids: Vec<IdTransaction> = preparees.iter().map(|(t, _, _)| t.id()).collect();
+    let local = tokio::task::LocalSet::new();
+    let sorties = local
+        .run_until(async move {
+            let mut ensemble_taches = tokio::task::JoinSet::new();
+            for (k, (txn, plan, options)) in preparees.into_iter().enumerate() {
+                ensemble_taches.spawn_local(async move {
+                    let ctx = banc.ctx();
+                    (k, txn.appliquer(&ctx, &plan, &options).await)
+                });
+            }
+            let mut sorties = Vec::new();
+            while let Some(fin) = ensemble_taches.join_next().await {
+                sorties.push(ok(fin, "tâche de transaction"));
+            }
+            sorties
+        })
+        .await;
+    let mut tries: Vec<(usize, Result<RapportTransaction, ErreurTxn>)> = sorties;
+    tries.sort_by_key(|(k, _)| *k);
+    tries
+        .into_iter()
+        .map(|(k, r)| {
+            (
+                ids.get(k).copied().unwrap_or_else(IdTransaction::nouveau),
+                r,
+            )
+        })
+        .collect()
+}
+
+/// Vérifie l'état final après des transactions concurrentes : chaque transaction a réussi ou a
+/// échoué proprement (`ConflitTransaction`, `VerrouNonObtenu`) ; la config finale de chaque
+/// équipement est celle de la dernière transaction réussie qui le touche (dans l'ordre des commits
+/// du magasin) ; une seule version de config par succès ; rien de mélangé ; rien à résoudre ; verrous
+/// rendus.
+fn verifier_concurrentes(
+    banc: &Banc,
+    noms: &[String],
+    ensembles: &[Vec<usize>],
+    resultats: &[(IdTransaction, Result<RapportTransaction, ErreurTxn>)],
+) -> Result<(), String> {
+    let commits = banc.commits_config();
+    let mut succes: Vec<(usize, NumeroCommit)> = Vec::new();
+    for (k, (_, resultat)) in resultats.iter().enumerate() {
+        match resultat {
+            Ok(rapport) => match &rapport.resultat {
+                ResultatTransaction::Appliquee { version } => succes.push((k, *version)),
+                autre => return Err(format!("transaction {k} : résultat inattendu {autre:?}")),
+            },
+            Err(ErreurTxn::ConflitTransaction { .. } | ErreurTxn::VerrouNonObtenu { .. }) => {}
+            Err(autre) => return Err(format!("transaction {k} : échec impropre {autre:?}")),
+        }
+    }
+    if commits.len() != succes.len() {
+        return Err(format!(
+            "{} commit(s) de config pour {} succès",
+            commits.len(),
+            succes.len()
+        ));
+    }
+    for (k, version) in &succes {
+        let attendus: Vec<String> = ensembles
+            .get(*k)
+            .map(|e| e.iter().filter_map(|i| noms.get(*i).cloned()).collect())
+            .unwrap_or_default();
+        let Some(commit) = commits.iter().find(|c| c.numero == *version) else {
+            return Err(format!("transaction {k} : commit {version:?} absent"));
+        };
+        let mut touches = noms_de(&commit.equipements);
+        touches.sort();
+        let mut attendus = attendus;
+        attendus.sort();
+        if touches != attendus {
+            return Err(format!(
+                "transaction {k} : le commit touche {touches:?}, attendu {attendus:?}"
+            ));
+        }
+    }
+    for (i, nom) in noms.iter().enumerate() {
+        // dernière transaction réussie (dans l'ordre des commits) qui touche l'équipement
+        let derniere = succes
+            .iter()
+            .filter(|(k, _)| ensembles.get(*k).is_some_and(|e| e.contains(&i)))
+            .max_by_key(|(_, v)| *v)
+            .map(|(k, _)| *k);
+        let attendue = match derniere {
+            Some(k) => banc.arbre(&config_de(&format!("t{k}"))),
+            None => banc.depart(),
+        };
+        if banc.running(nom) != attendue {
+            return Err(format!("{nom} : config de l'équipement mélangée"));
+        }
+        if banc.copie(nom).arbre != attendue {
+            return Err(format!("{nom} : la copie diffère de l'équipement"));
+        }
+    }
+    if !banc.verrous.etat().est_vide() {
+        return Err("verrous fins non rendus".to_owned());
+    }
+    if !banc.inachevees().is_empty() {
+        return Err("une transaction reste à résoudre".to_owned());
+    }
+    Ok(())
+}
+
+/// Les pannes engendrées : numéro 0 à 11. Rend les pannes de l'équipement visé, si la panne rend
+/// l'équipement injoignable ensuite (`irrecuperable`), si l'équipement se tait (`muet`).
+fn pannes_de(choix: usize) -> (Vec<Panne>, bool, bool) {
+    let coupure = |operation: &str, etape: EtapeOperation| {
+        panne_etape(operation, etape, Effet::CouperConnexion)
+    };
+    match choix % 12 {
+        0 => (Vec::new(), false, false),
+        1 => (
+            vec![panne_erreur_rpc("lock", TagErreur::LockDenied)],
+            false,
+            false,
+        ),
+        2 => (
+            vec![panne_erreur_rpc("edit-config", TagErreur::InvalidValue)],
+            false,
+            false,
+        ),
+        3 => (
+            vec![panne_erreur_rpc("validate", TagErreur::InvalidValue)],
+            false,
+            false,
+        ),
+        4 => (
+            vec![panne_erreur_rpc("commit", TagErreur::OperationFailed)],
+            false,
+            false,
+        ),
+        5 => (vec![coupure("lock", EtapeOperation::Recu)], false, false),
+        6 => (
+            vec![coupure("edit-config", EtapeOperation::Applique)],
+            false,
+            false,
+        ),
+        7 => (
+            vec![coupure("commit", EtapeOperation::Applique)],
+            false,
+            false,
+        ),
+        8 => (
+            vec![
+                ignorer_premier_commit(),
+                coupure("commit", EtapeOperation::Recu),
+            ],
+            false,
+            false,
+        ),
+        9 => (
+            vec![
+                ignorer_premier_commit(),
+                coupure("commit", EtapeOperation::Applique),
+            ],
+            false,
+            false,
+        ),
+        10 => (
+            vec![panne_etape("lock", EtapeOperation::Applique, Effet::Muet)],
+            false,
+            true,
+        ),
+        _ => (
+            vec![coupure("commit", EtapeOperation::Applique)],
+            true,
+            false,
+        ),
+    }
+}
+
+/// Ce qu'une transaction à `n` équipements de type A (`r1`...) avec la panne `choix` sur l'équipement
+/// d'indice `k % n` a laissé derrière elle.
+struct Issue {
+    banc: &'static Banc,
+    noms: Vec<String>,
+    visee: String,
+    resultat: Result<RapportTransaction, ErreurTxn>,
+}
+
+async fn executer_defaut(ids: Identifiants, n: usize, choix: usize, k: usize) -> Issue {
+    let (pannes, irrecuperable, muet) = pannes_de(choix);
+    let noms: Vec<String> = (1..=n).map(|i| format!("r{i}")).collect();
+    let visee = noms.get(k % n).cloned().unwrap_or_default();
+    let specs: Vec<Spec> = noms
+        .iter()
+        .map(|nom| {
+            let spec = Spec::nouveau(nom, Genre::A);
+            if *nom == visee {
+                spec.avec_pannes(pannes.clone())
+            } else {
+                spec
+            }
+        })
+        .collect();
+    let banc = Banc::creer(ids, specs).await;
+    if irrecuperable {
+        banc.limiter_connexions(&visee, 1);
+    }
+    let voulues: Vec<(&str, NoeudXml)> = noms
+        .iter()
+        .map(|nom| (nom.as_str(), config_de(&format!("nouvelle-{nom}"))))
+        .collect();
+    let txn = banc.transaction(&voulues);
+    let mut reglages = ReglagesTransaction::default();
+    if muet {
+        reglages.delai_preparation = Duration::from_millis(300);
+    }
+    let ctx = banc.ctx_avec(reglages);
+    let options = banc.options();
+    let plan = ok(txn.planifier(&ctx, &options), "plan");
+    let resultat = txn.appliquer(&ctx, &plan, &options).await;
+    Issue {
+        banc,
+        noms,
+        visee,
+        resultat,
+    }
+}
+
+/// Invariant T1 : tout ou rien (`AbandonIncomplet` seulement si la panne a rendu l'équipement
+/// injoignable).
+fn verifier_tout_ou_rien(issue: &Issue, choix: usize) -> Result<(), String> {
+    let banc = issue.banc;
+    let commits = banc.commits_config();
+    match &issue.resultat {
+        Ok(_) => {
+            if commits.len() != 1 {
+                return Err(format!(
+                    "{} commit(s) de config au lieu d'un",
+                    commits.len()
+                ));
+            }
+            for nom in &issue.noms {
+                let voulue = banc.arbre(&config_de(&format!("nouvelle-{nom}")));
+                if banc.running(nom) != voulue {
+                    return Err(format!("{nom} : pas la config voulue"));
+                }
+                if banc.copie(nom).arbre != voulue {
+                    return Err(format!("{nom} : la copie n'est pas la config voulue"));
+                }
+            }
+            let touches = commits.first().map(|c| noms_de(&c.equipements));
+            let mut touches = touches.unwrap_or_default();
+            touches.sort();
+            if touches != issue.noms {
+                return Err(format!("le commit touche {touches:?}"));
+            }
+            Ok(())
+        }
+        Err(ErreurTxn::AbandonIncomplet { equipements, .. }) => {
+            if choix % 12 != 11 {
+                return Err(
+                    "AbandonIncomplet alors que la reprise de connexion était possible".to_owned(),
+                );
+            }
+            let liste = noms_de(equipements);
+            if !liste.contains(&issue.visee) {
+                return Err(format!("AbandonIncomplet ne liste pas {}", issue.visee));
+            }
+            if !commits.is_empty() {
+                return Err("commit de config malgré l'abandon".to_owned());
+            }
+            for nom in issue.noms.iter().filter(|n| !liste.contains(n)) {
+                if banc.running(nom) != banc.depart() || banc.copie(nom).arbre != banc.depart() {
+                    return Err(format!("{nom} : non listé mais pas revenu à la copie"));
+                }
+            }
+            Ok(())
+        }
+        Err(_) => {
+            if !commits.is_empty() {
+                return Err("commit de config malgré l'échec".to_owned());
+            }
+            for nom in &issue.noms {
+                if banc.running(nom) != banc.depart() {
+                    return Err(format!("{nom} : pas revenu à sa config de départ"));
+                }
+                if banc.copie(nom).arbre != banc.depart() {
+                    return Err(format!("{nom} : la copie a changé"));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+/// Un cas de propriété : un moteur `tokio` à un seul fil par cas.
+fn bloquer<F: std::future::Future>(futur: F) -> F::Output {
+    ok(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+        "moteur tokio",
+    )
+    .block_on(futur)
+}
+
+fn reglage() -> ProptestConfig {
+    ProptestConfig {
+        cases: 8,
+        max_shrink_iters: 0,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Aides propres à ces propriétés
+// ---------------------------------------------------------------------------------------
+
+/// Descriptions possibles (certaines égales à la config de départ : plan vide pour l'équipement).
+const DESCRIPTIONS: [&str; 4] = ["ancienne", "fibre-1", "lien principal", "secours"];
+const MTUS: [u32; 3] = [1500, 1400, 9000];
+
+/// Config voulue engendrée : description et MTU d'`eth0` (la description d'`eth1` ne change pas).
+fn config_engendree(description: usize, mtu: usize) -> NoeudXml {
+    data(vec![conf(
+        "routeur",
+        &[
+            (
+                "eth0",
+                DESCRIPTIONS[description % DESCRIPTIONS.len()],
+                MTUS[mtu % MTUS.len()],
+            ),
+            ("eth1", "fibre", 1500),
+        ],
+    )])
+}
+
+/// Ensembles d'équipements d'un jeu de `n` : un masque non vide par transaction.
+fn ensemble_du_masque(masque: usize, n: usize) -> Vec<usize> {
+    (0..n).filter(|i| masque & (1 << i) != 0).collect()
+}
+
+// ---------------------------------------------------------------------------------------
+// Propriétés
+// ---------------------------------------------------------------------------------------
+
+// exigence: NSO-TXN-ATOMIQUE-21, NSO-TXN-ATOMIQUE-22, BRIEF-TEST-2
+#[test]
+fn prop_tout_ou_rien() {
+    let Some(ids) = parent_ou_enfant("prop_tout_ou_rien") else {
+        return;
+    };
+    let mut runner = TestRunner::new(reglage());
+    let resultat = runner.run(&(2usize..=3, 0usize..12, 0usize..3), |(n, choix, k)| {
+        let issue = bloquer(executer_defaut(ids.clone(), n, choix, k));
+        let verdict = verifier_tout_ou_rien(&issue, choix);
+        prop_assert!(
+            verdict.is_ok(),
+            "{verdict:?} ({:?})",
+            issue.resultat.as_ref().err()
+        );
+        Ok(())
+    });
+    assert!(resultat.is_ok(), "{resultat:?}");
+}
+
+// exigence: BRIEF-SIG-1, BRIEF-TEST-2
+#[test]
+fn prop_plan_egal_a_ce_qui_est_envoye() {
+    let Some(ids) = parent_ou_enfant("prop_plan_egal_a_ce_qui_est_envoye") else {
+        return;
+    };
+    let mut runner = TestRunner::new(reglage());
+    let resultat = runner.run(
+        &(
+            2usize..=3,
+            proptest::collection::vec((0usize..4, 0usize..3), 3),
+        ),
+        |(n, choix)| {
+            let verdict = bloquer(async {
+                let banc = Banc::creer(ids.clone(), specs_a(n)).await;
+                let noms: Vec<String> = (1..=n).map(|i| format!("r{i}")).collect();
+                let voulues: Vec<(&str, NoeudXml)> = noms
+                    .iter()
+                    .zip(choix.iter())
+                    .map(|(nom, (d, m))| (nom.as_str(), config_engendree(*d, *m)))
+                    .collect();
+                let txn = banc.transaction(&voulues);
+                let ctx = banc.ctx();
+                let options = banc.options();
+                let plan = ok(txn.planifier(&ctx, &options), "plan");
+                if plan.est_vide() {
+                    return Ok(());
+                }
+                if let Err(e) = txn.appliquer(&ctx, &plan, &options).await {
+                    return Err(format!("application : {e:?}"));
+                }
+                for (nom, voulue) in &voulues {
+                    let Some(pe) = plan.plan_de(&banc.id(nom)) else {
+                        return Err(format!("{nom} : absent du plan"));
+                    };
+                    if pe.plan.est_vide() {
+                        // retiré de la préparation : aucun message
+                        if !ops_de(banc.sim(nom)).is_empty() {
+                            return Err(format!("{nom} : message reçu malgré un plan vide"));
+                        }
+                    } else {
+                        let Some(edit) = octets_de(banc.sim(nom), "edit-config:candidate") else {
+                            return Err(format!("{nom} : aucun edit-config"));
+                        };
+                        if !contient_octets(&edit, pe.plan.natif()) {
+                            return Err(format!("{nom} : edit-config différent du natif du plan"));
+                        }
+                    }
+                    if banc.running(nom) != banc.arbre(voulue) {
+                        return Err(format!("{nom} : la config relue n'est pas celle du plan"));
+                    }
+                    if banc.copie(nom).arbre != banc.running(nom) {
+                        return Err(format!("{nom} : copie différente de la relecture"));
+                    }
+                }
+                Ok(())
+            });
+            prop_assert!(verdict.is_ok(), "{verdict:?}");
+            Ok(())
+        },
+    );
+    assert!(resultat.is_ok(), "{resultat:?}");
+}
+
+// exigence: NSO-TXN-VERROU-05, BRIEF-TEST-2
+#[test]
+fn prop_equipements_disjoints_ne_se_bloquent_jamais() {
+    let Some(ids) = parent_ou_enfant("prop_equipements_disjoints_ne_se_bloquent_jamais") else {
+        return;
+    };
+    let mut runner = TestRunner::new(reglage());
+    // 4 équipements : le masque (1 à 14) donne l'ensemble lent, le complément l'ensemble rapide
+    let resultat = runner.run(&(1usize..15, 0usize..4), |(masque, lent)| {
+        let verdict = bloquer(async {
+            let noms: Vec<String> = (1..=4).map(|i| format!("r{i}")).collect();
+            let a = ensemble_du_masque(masque, 4);
+            let b: Vec<usize> = (0..4).filter(|i| !a.contains(i)).collect();
+            // l'équipement très lent (muet dès le premier verrou) est dans l'ensemble `a`
+            let muet = a.get(lent % a.len()).copied().unwrap_or_default();
+            let specs: Vec<Spec> = noms
+                .iter()
+                .enumerate()
+                .map(|(i, nom)| {
+                    let spec = Spec::nouveau(nom, Genre::A);
+                    if i == muet {
+                        spec.avec_pannes(vec![panne_etape(
+                            "lock",
+                            EtapeOperation::Applique,
+                            Effet::Muet,
+                        )])
+                    } else {
+                        spec
+                    }
+                })
+                .collect();
+            let banc = Banc::creer(ids.clone(), specs).await;
+            let voulues = |ensemble: &[usize], etiquette: &str| -> Vec<(String, NoeudXml)> {
+                ensemble
+                    .iter()
+                    .filter_map(|i| noms.get(*i))
+                    .map(|n| (n.clone(), config_de(&format!("{etiquette}-{n}"))))
+                    .collect()
+            };
+            let va = voulues(&a, "lente");
+            let vb = voulues(&b, "rapide");
+            fn refs(v: &[(String, NoeudXml)]) -> Vec<(&str, NoeudXml)> {
+                v.iter().map(|(n, c)| (n.as_str(), c.clone())).collect()
+            }
+            let lente = banc.transaction(&refs(&va));
+            let rapide = banc.transaction(&refs(&vb));
+            let options = banc.options();
+            let plan_lente = ok(lente.planifier(&banc.ctx(), &options), "plan lent");
+            let plan_rapide = ok(rapide.planifier(&banc.ctx(), &options), "plan rapide");
+            let local = tokio::task::LocalSet::new();
+            local
+                .run_until(async move {
+                    let options_lente = options.clone();
+                    let tache = tokio::task::spawn_local(async move {
+                        let ctx = banc.ctx();
+                        let _ = lente.appliquer(&ctx, &plan_lente, &options_lente).await;
+                    });
+                    let ctx = banc.ctx();
+                    // l'autre transaction finit sans attendre la première (garde de 20 s)
+                    let fin = tokio::time::timeout(
+                        Duration::from_secs(20),
+                        rapide.appliquer(&ctx, &plan_rapide, &options),
+                    )
+                    .await;
+                    let verdict = match fin {
+                        Err(_) => {
+                            Err("la transaction disjointe attend la transaction lente".to_owned())
+                        }
+                        Ok(Err(e)) => Err(format!("la transaction disjointe a échoué : {e:?}")),
+                        Ok(Ok(_)) if tache.is_finished() => {
+                            Err("la transaction lente aurait dû rester bloquée".to_owned())
+                        }
+                        Ok(Ok(_)) => Ok(()),
+                    };
+                    tache.abort();
+                    let _ = tache.await;
+                    verdict
+                })
+                .await
+        });
+        prop_assert!(verdict.is_ok(), "{verdict:?}");
+        Ok(())
+    });
+    assert!(resultat.is_ok(), "{resultat:?}");
+}
+
+// exigence: NSO-TXN-CONCURRENCE-02, BRIEF-TEST-2
+#[test]
+fn prop_pas_de_config_melangee() {
+    let Some(ids) = parent_ou_enfant("prop_pas_de_config_melangee") else {
+        return;
+    };
+    let mut runner = TestRunner::new(reglage());
+    let resultat = runner.run(&proptest::collection::vec(1usize..8, 2..=5), |masques| {
+        let verdict = bloquer(async {
+            let banc = Banc::creer(ids.clone(), specs_a(3)).await;
+            let noms: Vec<String> = (1..=3).map(|i| format!("r{i}")).collect();
+            let ensembles: Vec<Vec<usize>> =
+                masques.iter().map(|m| ensemble_du_masque(*m, 3)).collect();
+            let resultats = lancer_concurrentes(banc, &noms, &ensembles).await;
+            verifier_concurrentes(banc, &noms, &ensembles, &resultats)
+        });
+        prop_assert!(verdict.is_ok(), "{verdict:?}");
+        Ok(())
+    });
+    assert!(resultat.is_ok(), "{resultat:?}");
+}
+
+// exigence: RFC6241-7.6-MUST-1, BRIEF-TEST-2
+#[test]
+fn prop_verrous_toujours_rendus() {
+    let Some(ids) = parent_ou_enfant("prop_verrous_toujours_rendus") else {
+        return;
+    };
+    let mut runner = TestRunner::new(reglage());
+    let resultat = runner.run(&(2usize..=3, 0usize..12, 0usize..3), |(n, choix, k)| {
+        let issue = bloquer(executer_defaut(ids.clone(), n, choix, k));
+        prop_assert!(
+            issue.banc.verrous.etat().est_vide(),
+            "verrous fins non rendus : {:?}",
+            issue.banc.verrous.etat()
+        );
+        Ok(())
+    });
+    assert!(resultat.is_ok(), "{resultat:?}");
+}
+
+// exigence: BRIEF-SIG-1, BRIEF-TEST-2
+#[test]
+fn prop_ordre_des_plans_deterministe() {
+    let Some(ids) = parent_ou_enfant("prop_ordre_des_plans_deterministe") else {
+        return;
+    };
+    let mut runner = TestRunner::new(reglage());
+    let resultat = runner.run(
+        &(2usize..=5).prop_flat_map(|n| {
+            (
+                Just((0..n).collect::<Vec<usize>>()).prop_shuffle(),
+                proptest::collection::vec((0usize..4, 0usize..3), n),
+            )
+        }),
+        |(ordre, choix)| {
+            let verdict = bloquer(async {
+                let n = ordre.len();
+                let banc = Banc::creer(ids.clone(), specs_a(n)).await;
+                let noms: Vec<String> = (1..=n).map(|i| format!("r{i}")).collect();
+                let construire = |ordre: &[usize]| {
+                    let voulues: Vec<(&str, NoeudXml)> = ordre
+                        .iter()
+                        .filter_map(|i| {
+                            let (d, m) = choix.get(*i)?;
+                            Some((noms.get(*i)?.as_str(), config_engendree(*d, *m)))
+                        })
+                        .collect();
+                    banc.transaction(&voulues)
+                };
+                let identite: Vec<usize> = (0..n).collect();
+                let ctx = banc.ctx();
+                let options = banc.options();
+                let t1 = construire(&identite);
+                let t2 = construire(&ordre);
+                let (Ok(p1), Ok(p2)) = (t1.planifier(&ctx, &options), t2.planifier(&ctx, &options))
+                else {
+                    return Err("planification impossible".to_owned());
+                };
+                if p1.empreinte != p2.empreinte {
+                    return Err("l'empreinte dépend de l'ordre d'appel".to_owned());
+                }
+                if p1.afficher() != p2.afficher() {
+                    return Err("le plan affiché dépend de l'ordre d'appel".to_owned());
+                }
+                let noms1: Vec<&str> = p1
+                    .equipements
+                    .iter()
+                    .map(|e| e.sequence.equipement.as_str())
+                    .collect();
+                let noms2: Vec<&str> = p2
+                    .equipements
+                    .iter()
+                    .map(|e| e.sequence.equipement.as_str())
+                    .collect();
+                let mut tries = noms1.clone();
+                tries.sort();
+                if noms1 != tries || noms1 != noms2 {
+                    return Err(format!("plans non triés par nom : {noms1:?} / {noms2:?}"));
+                }
+                if p1.est_vide() {
+                    return Ok(());
+                }
+                // l'ordre des équipements du rapport est celui des noms
+                let rapport = match t2.appliquer(&ctx, &p2, &options).await {
+                    Ok(r) => r,
+                    Err(e) => return Err(format!("application : {e:?}")),
+                };
+                let attendus: Vec<String> = noms
+                    .iter()
+                    .filter(|nom| {
+                        p2.plan_de(&banc.id(nom))
+                            .is_some_and(|pe| !pe.plan.est_vide())
+                    })
+                    .cloned()
+                    .collect();
+                let vus: Vec<String> = noms_de(&rapport.equipements)
+                    .into_iter()
+                    .filter(|n| attendus.contains(n))
+                    .collect();
+                if vus != attendus {
+                    return Err(format!("ordre du rapport : {vus:?}, attendu {attendus:?}"));
+                }
+                Ok(())
+            });
+            prop_assert!(verdict.is_ok(), "{verdict:?}");
+            Ok(())
+        },
+    );
+    assert!(resultat.is_ok(), "{resultat:?}");
+}
+
+// exigence: NSO-TXN-HORSBANDE-01, BRIEF-TEST-2
+#[test]
+fn prop_marqueurs_resolus_apres_toute_issue_sans_arret_brutal() {
+    let Some(ids) = parent_ou_enfant("prop_marqueurs_resolus_apres_toute_issue_sans_arret_brutal")
+    else {
+        return;
+    };
+    let mut runner = TestRunner::new(reglage());
+    let resultat = runner.run(&(2usize..=3, 0usize..12, 0usize..3), |(n, choix, k)| {
+        let issue = bloquer(executer_defaut(ids.clone(), n, choix, k));
+        let restants = issue.banc.noms_inacheves();
+        match &issue.resultat {
+            Err(ErreurTxn::AbandonIncomplet { equipements, .. }) => {
+                let mut attendus = noms_de(equipements);
+                attendus.sort();
+                prop_assert_eq!(restants, attendus, "exactement les équipements de l'erreur");
+            }
+            _ => {
+                prop_assert!(restants.is_empty(), "rien à résoudre : {restants:?}");
+            }
+        }
+        Ok(())
+    });
+    assert!(resultat.is_ok(), "{resultat:?}");
+}
