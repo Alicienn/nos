@@ -382,6 +382,14 @@ pub struct Branche {
     pub attendu: Option<Attendu>,
 }
 
+fn branche_parallele_valide(cible: Option<&Cible>, action: &Action) -> bool {
+    matches!(
+        (cible, action),
+        (Some(Cible::Http(_)), Action::Restconf { .. })
+            | (Some(Cible::Ssh(_)), Action::CliSsh { .. })
+    )
+}
+
 /// Erreur attendue (`attendu.erreur`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ErreurAttendue {
@@ -2300,12 +2308,9 @@ impl Scenario {
                 );
             }
             for (i, branche) in branches.iter().enumerate() {
-                let ok = matches!(
-                    (self.cibles.get(&branche.cible), branche.action.as_ref()),
-                    (
-                        Some(Cible::Http(_)),
-                        Action::Restconf { .. } | Action::Jsonrpc { .. }
-                    ) | (Some(Cible::Ssh(_)), Action::CliSsh { .. })
+                let ok = branche_parallele_valide(
+                    self.cibles.get(&branche.cible),
+                    branche.action.as_ref(),
                 );
                 if !ok {
                     pb(
@@ -3579,7 +3584,7 @@ impl<'a> Moteur<'a> {
                 raison: e.to_string(),
             })?;
         }
-        std::fs::write(&complet, contenu).map_err(|e| ErreurScenario::Ecriture {
+        ecrire_capture_securisee(&complet, contenu).map_err(|e| ErreurScenario::Ecriture {
             chemin: complet.clone(),
             raison: e.to_string(),
         })?;
@@ -3869,6 +3874,24 @@ fn vue_equipement(journal: Vec<MessageJournal>) -> Vec<MessageJournal> {
             message
         })
         .collect()
+}
+
+fn ecrire_capture_securisee(chemin: &Path, contenu: &[u8]) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(chemin).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "lien symbolique interdit",
+        ));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x20000); // O_NOFOLLOW
+    }
+    use std::io::Write;
+    options.open(chemin)?.write_all(contenu)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -4952,5 +4975,59 @@ echo ok
                 .as_str(),
             Some("a\nb: c")
         );
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn validation_parallele_accepte_restconf_et_ssh_mais_refuse_jsonrpc() {
+        let cible = Cible::Http(CibleHttp {
+            hote: "localhost".into(),
+            port: ValeurOuReference::Valeur(443),
+            utilisateur: "u".into(),
+            mot_de_passe: "p".into(),
+            autorite: None,
+            empreinte: None,
+        });
+        let action = Action::Restconf {
+            methode: "GET".into(),
+            chemin: "/x".into(),
+            parametres: BTreeMap::new(),
+            en_tetes: BTreeMap::new(),
+            corps: None,
+        };
+        let jsonrpc = Action::Jsonrpc {
+            methode: "get".into(),
+            parametres: JsonValue::Null,
+        };
+        let cli = Action::CliSsh {
+            lignes: vec![],
+            delai_s: None,
+        };
+        let cible_ssh = Cible::Ssh(CibleSsh {
+            hote: "localhost".into(),
+            port: ValeurOuReference::Valeur(22),
+            utilisateur: "u".into(),
+            mot_de_passe: "p".into(),
+            empreinte: Some("SHA256:pin".into()),
+        });
+        assert!(branche_parallele_valide(Some(&cible), &action));
+        assert!(!branche_parallele_valide(Some(&cible), &jsonrpc));
+        assert!(branche_parallele_valide(Some(&cible_ssh), &cli));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[test]
+    fn capture_refuse_un_lien_symbolique() {
+        use std::os::unix::fs::symlink;
+        let dossier = std::env::temp_dir().join(aleatoire_hex("wp426-capture-", 1));
+        std::fs::create_dir_all(&dossier).expect("dossier temporaire");
+        let cible = dossier.join("cible.txt");
+        let lien = dossier.join("capture.txt");
+        std::fs::write(&cible, b"original").expect("fichier cible");
+        symlink(&cible, &lien).expect("lien symbolique");
+        assert!(ecrire_capture_securisee(&lien, b"secret").is_err());
+        assert_eq!(std::fs::read(&cible).expect("lecture cible"), b"original");
+        std::fs::remove_dir_all(dossier).expect("nettoyage dossier temporaire");
     }
 }
