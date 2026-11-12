@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nos_data::chemin::CheminDonnees;
+use nos_data::chemin::{CheminDonnees, Predicat};
 use nos_data::codec_json::{
     ArbreOperation, ContexteDecodageJson, OptionsDecodageJson, OptionsEncodageJson, SensOperation,
     decoder_operation_json, encoder_operation_json,
@@ -14,14 +14,12 @@ use super::requete::MethodeHttp;
 use crate::erreurs::{ErreurNord, EtiquetteErreur, SituationHttp, TypeErreur};
 use crate::tls::{CibleNord, ContextePortes};
 
-const MAX_OPERATION: usize = 16 * 1024 * 1024;
-
 /// Traite une requête sur `/restconf/operations[/...]` : `GET` de la liste, `POST` d'une RPC.
 /// Les erreurs du schéma et du cœur sont rendues au format RESTCONF.
 pub async fn traiter(contexte: &ContextePortes, requete: &RequeteRestconf) -> ReponseRestconf {
     let chemin = requete.uri.split('?').next().unwrap_or_default();
     if chemin == "/restconf/operations" || chemin == "/restconf/operations/" {
-        return traiter_liste(contexte, requete);
+        return traiter_liste(contexte, requete).await;
     }
     if requete.methode != MethodeHttp::Post {
         return methode_interdite();
@@ -48,17 +46,56 @@ pub async fn executer_action(
     if requete.methode != MethodeHttp::Post {
         return methode_interdite();
     }
-    let schema = match cible {
-        CibleNord::Serveur(_) => contexte.coeur.schema_serveur(),
-        CibleNord::Equipement { id, .. } => match contexte.coeur.schema_equipement(id).await {
-            Ok(s) => s,
-            Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete)),
-        },
-    };
-    executer(contexte, requete, cible.clone(), schema).await
+    let cible_operation = cible_action_equipement(cible).unwrap_or_else(|| cible.clone());
+    if let Err(e) = contexte.coeur.autoriser(
+        &requete.identite,
+        crate::tls::ActionAcces::Execution,
+        &cible_operation,
+    ) {
+        return reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete));
+    }
+    if let Some(id) = cible_operation.equipement()
+        && let Err(e) = contexte.coeur.schema_equipement(id).await
+    {
+        let mut rep = reponse_erreur(
+            &e,
+            SituationHttp::RessourceCibleAbsente,
+            format_sortie(requete),
+        );
+        rep.statut = 404;
+        return rep;
+    }
+    // Les actions `ncs:devices/device` sont déclarées dans le schéma serveur ; le schéma
+    // d'équipement est chargé ci-dessus uniquement pour vérifier l'existence de la cible.
+    executer_autorisee(
+        contexte,
+        requete,
+        cible_operation,
+        contexte.coeur.schema_serveur(),
+    )
+    .await
 }
 
-fn traiter_liste(contexte: &ContextePortes, requete: &RequeteRestconf) -> ReponseRestconf {
+fn cible_action_equipement(cible: &CibleNord) -> Option<CibleNord> {
+    let CibleNord::Serveur(chemin) = cible else {
+        return Some(cible.clone());
+    };
+    let etape = chemin
+        .etapes()
+        .iter()
+        .find(|e| e.module.as_deref() == Some("ncs") && e.nom == "device")?;
+    let Predicat::Cles(cles) = &etape.predicat else {
+        return None;
+    };
+    let nom = cles.iter().find(|(cle, _)| cle == "name")?.1.as_str();
+    let id = nos_store::moteur::IdEquipement::nouveau(nom).ok()?;
+    Some(CibleNord::Equipement {
+        id,
+        chemin: chemin.clone(),
+    })
+}
+
+async fn traiter_liste(contexte: &ContextePortes, requete: &RequeteRestconf) -> ReponseRestconf {
     if !matches!(
         requete.methode,
         MethodeHttp::Get | MethodeHttp::Head | MethodeHttp::Options
@@ -73,41 +110,96 @@ fn traiter_liste(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repons
         };
     }
     let mut operations = serde_json::Map::new();
-    // Cette liste correspond aux RPC prises en charge directement par le noyau J4.
-    // Les actions de données ne sont pas des RPC de premier niveau (RFC 8040 §3.3.2).
     let schema = contexte.coeur.schema_serveur();
-    for (module, rpc) in [
-        ("ietf-netconf", "get"),
-        ("ietf-netconf", "get-config"),
-        ("ietf-netconf", "edit-config"),
-        ("ietf-netconf", "copy-config"),
-        ("ietf-netconf", "delete-config"),
-        ("ietf-netconf", "lock"),
-        ("ietf-netconf", "unlock"),
-        ("ietf-netconf", "commit"),
-        ("ietf-netconf", "validate"),
-        ("ietf-netconf", "close-session"),
-        ("ietf-netconf", "kill-session"),
-        ("ietf-netconf", "get-schema"),
-    ] {
-        if schema
-            .noeud(&format!("/{module}:{rpc}"))
-            .is_ok_and(|n| n.genre() == GenreNoeud::Rpc)
-        {
-            operations.insert(format!("{module}:{rpc}"), serde_json::json!({}));
-        }
-    }
-    for rpc in ["reset", "calculer", "echouer", "occuper"] {
-        let chemin = format!("/ex-ops:{rpc}");
-        if schema
-            .noeud(&chemin)
-            .is_ok_and(|n| n.genre() == GenreNoeud::Rpc)
-        {
-            operations.insert(format!("ex-ops:{rpc}"), serde_json::json!({}));
+    // L'API publique `racines()` exclut les RPC. On parcourt donc les déclarations de premier
+    // niveau des sources chargées, puis on confirme chaque nom contre le schéma compilé.
+    for module in schema.modules_ref().iter().filter(|m| m.implemente) {
+        let Ok(Ok(source)) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            contexte
+                .coeur
+                .source_module(&module.nom, module.revision.as_deref()),
+        )
+        .await
+        else {
+            continue;
+        };
+        for rpc in rpc_de_premier_niveau(&source) {
+            if schema
+                .noeud(&format!("/{}:{rpc}", module.nom))
+                .is_ok_and(|n| n.genre() == GenreNoeud::Rpc)
+            {
+                operations.insert(format!("{}:{rpc}", module.nom), serde_json::json!({}));
+            }
         }
     }
     let body = serde_json::json!({"ietf-restconf:operations": operations});
     reponse_json(200, body, requete.methode == MethodeHttp::Head)
+}
+
+fn rpc_de_premier_niveau(source: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    break;
+                }
+            }
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = '\0';
+            for c in chars.by_ref() {
+                if prev == '*' && c == '/' {
+                    break;
+                }
+                prev = c;
+            }
+        } else if c == '"' || c == '\'' {
+            let quote = c;
+            let mut escaped = false;
+            for ch in chars.by_ref() {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == quote {
+                    break;
+                }
+            }
+            tokens.push(String::new());
+        } else if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':' {
+            let mut value = String::from(c);
+            while chars
+                .peek()
+                .is_some_and(|n| n.is_ascii_alphanumeric() || *n == '_' || *n == '-' || *n == ':')
+            {
+                if let Some(n) = chars.next() {
+                    value.push(n);
+                }
+            }
+            tokens.push(value);
+        } else if "{};".contains(c) {
+            tokens.push(c.to_string());
+        }
+    }
+    let mut depth = 0usize;
+    let mut result = Vec::new();
+    let mut i = 0;
+    while i + 1 < tokens.len() {
+        if depth == 1 && tokens[i] == "rpc" && tokens[i + 1] != "{" {
+            result.push(tokens[i + 1].clone());
+        }
+        match tokens[i].as_str() {
+            "{" => depth += 1,
+            "}" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    result
 }
 
 async fn executer(
@@ -116,7 +208,23 @@ async fn executer(
     cible: CibleNord,
     schema: Arc<nos_yang::contexte::ContexteYang>,
 ) -> ReponseRestconf {
-    if requete.corps.len() > MAX_OPERATION {
+    if let Err(e) = contexte.coeur.autoriser(
+        &requete.identite,
+        crate::tls::ActionAcces::Execution,
+        &cible,
+    ) {
+        return reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete));
+    }
+    executer_autorisee(contexte, requete, cible, schema).await
+}
+
+async fn executer_autorisee(
+    contexte: &ContextePortes,
+    requete: &RequeteRestconf,
+    cible: CibleNord,
+    schema: Arc<nos_yang::contexte::ContexteYang>,
+) -> ReponseRestconf {
+    if requete.corps.len() > contexte.limites.taille_message_max {
         return erreur(EtiquetteErreur::TooBig, "corps d'opération trop volumineux");
     }
     let texte_requete = requete
@@ -161,20 +269,19 @@ async fn executer(
             "corps input obligatoire absent",
         );
     }
-    let json = if requete.corps.is_empty() && entree_schema {
-        format!(r#"{{"{module}:input":{{}}}}"#)
-    } else if requete.corps.is_empty() {
-        // Représentation interne vide, utile pour les opérations sans entrée.
+    let json = if requete.corps.is_empty() {
         format!(r#"{{"{module}:input":{{}}}}"#)
     } else {
         if !requete
             .en_tete("Content-Type")
-            .is_some_and(|v| v.starts_with("application/yang-data+json"))
+            .is_some_and(content_type_json)
         {
-            return erreur(
+            let mut rep = erreur(
                 EtiquetteErreur::MalformedMessage,
                 "Content-Type JSON d'opération requis",
             );
+            rep.statut = 415;
+            return rep;
         }
         match std::str::from_utf8(&requete.corps) {
             Ok(s) => s.to_owned(),
@@ -193,12 +300,7 @@ async fn executer(
                     .enfants()
                     .into_iter()
                     .find(|n| n.genre() == GenreNoeud::Entree);
-                if entree_schema.is_some_and(|input| {
-                    input
-                        .enfants_donnees()
-                        .iter()
-                        .any(|n| n.obligatoire() && !operation_contient(&a.noeuds, n.id()))
-                }) {
+                if entree_schema.is_some_and(|input| !obligations_satisfaites(input, &a.noeuds)) {
                     return erreur(
                         EtiquetteErreur::MissingElement,
                         "élément obligatoire absent de input",
@@ -223,12 +325,6 @@ async fn executer(
         }
     };
     let identite = &requete.identite;
-    if let Err(e) = contexte
-        .coeur
-        .autoriser(identite, crate::tls::ActionAcces::Execution, &cible)
-    {
-        return reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete));
-    }
     let equipement = cible.equipement();
     let resultat = contexte
         .coeur
@@ -265,6 +361,56 @@ async fn executer(
             format,
         ),
     }
+}
+
+fn obligations_satisfaites(
+    parent: nos_yang::schema::NoeudSchema<'_>,
+    noeuds: &[nos_data::codec_json::NoeudOperation],
+) -> bool {
+    parent
+        .enfants()
+        .into_iter()
+        .all(|enfant| match enfant.genre() {
+            GenreNoeud::Choix => {
+                let cases = enfant.enfants();
+                let selectionne = cases.iter().any(|cas| sous_arbre_present(*cas, noeuds));
+                (!enfant.obligatoire() || selectionne)
+                    && (!selectionne
+                        || cases.iter().all(|cas| {
+                            !sous_arbre_present(*cas, noeuds)
+                                || obligations_satisfaites(*cas, noeuds)
+                        }))
+            }
+            GenreNoeud::Cas => obligations_satisfaites(enfant, noeuds),
+            _ => {
+                let present = operation_contient(noeuds, enfant.id());
+                let descendants_valides = match enfant.genre() {
+                    GenreNoeud::Conteneur { .. } => obligations_satisfaites(enfant, noeuds),
+                    GenreNoeud::Liste if present => obligations_satisfaites(enfant, noeuds),
+                    _ => true,
+                };
+                (!enfant.obligatoire() || present) && descendants_valides
+            }
+        })
+}
+
+fn sous_arbre_present(
+    schema: nos_yang::schema::NoeudSchema<'_>,
+    noeuds: &[nos_data::codec_json::NoeudOperation],
+) -> bool {
+    operation_contient(noeuds, schema.id())
+        || schema
+            .enfants()
+            .iter()
+            .any(|e| sous_arbre_present(*e, noeuds))
+}
+
+fn content_type_json(value: &str) -> bool {
+    value.split(';').next().is_some_and(|media| {
+        media
+            .trim()
+            .eq_ignore_ascii_case("application/yang-data+json")
+    })
 }
 
 fn operation_contient(
@@ -350,25 +496,29 @@ fn operation_json_vers_xml(
     let mut xml = format!("<{nom} xmlns=\"{}\">", xml_escape(&ns));
     if let Some(obj) = contenu.as_object() {
         for (k, v) in obj {
-            let local = k.split_once(':').map_or(k.as_str(), |(_, n)| n);
-            xml.push_str(&format!("<{local}>{}</{local}>", xml_value(v)));
+            xml.push_str(&xml_members(k, v));
         }
     }
     xml.push_str(&format!("</{nom}>"));
     Ok(xml)
 }
 
+fn xml_members(key: &str, value: &serde_json::Value) -> String {
+    let local = key.split_once(':').map_or(key, |(_, n)| n);
+    match value {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(|v| format!("<{local}>{}</{local}>", xml_value(v)))
+            .collect(),
+        _ => format!("<{local}>{}</{local}>", xml_value(value)),
+    }
+}
+
 fn xml_value(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(s) => xml_escape(s),
         serde_json::Value::Array(a) => a.iter().map(xml_value).collect::<String>(),
-        serde_json::Value::Object(o) => o
-            .iter()
-            .map(|(k, v)| {
-                let local = k.split_once(':').map_or(k.as_str(), |(_, n)| n);
-                format!("<{local}>{}</{local}>", xml_value(v))
-            })
-            .collect(),
+        serde_json::Value::Object(o) => o.iter().map(|(k, v)| xml_members(k, v)).collect(),
         other => other.to_string(),
     }
 }
@@ -413,8 +563,7 @@ fn methode_interdite() -> ReponseRestconf {
         "méthode HTTP interdite pour une opération",
     );
     r.statut = 405;
-    r.en_tetes
-        .push(("Allow".into(), "GET, POST, OPTIONS".into()));
+    r.en_tetes.push(("Allow".into(), "POST, OPTIONS".into()));
     r
 }
 
@@ -429,7 +578,41 @@ fn reponse_json(statut: u16, valeur: serde_json::Value, head: bool) -> ReponseRe
 
 #[cfg(test)]
 mod tests {
-    use super::xml_escape;
+    use super::{content_type_json, rpc_de_premier_niveau, xml_escape, xml_members};
+    use serde_json::json;
+
+    // exigence: RFC8040-3.3.2-MUST-1
+    #[test]
+    fn extrait_une_rpc_supplementaire_du_module_yang() {
+        let source = r#"module ex-extra { rpc autre-rpc { input { leaf x { type string; } } } container c { action locale { } } }"#;
+        assert_eq!(rpc_de_premier_niveau(source), ["autre-rpc"]);
+    }
+
+    // exigence: RFC8040-7.1-MUST-1
+    #[test]
+    fn xml_repetes_et_content_type_insensible_a_la_casse() {
+        assert_eq!(
+            xml_members("capability", &json!(["a", "b"])),
+            "<capability>a</capability><capability>b</capability>"
+        );
+        assert!(content_type_json(
+            "Application/Yang-Data+JSON; charset=utf-8"
+        ));
+        assert!(!content_type_json("application/yang-data+xml"));
+    }
+
+    // exigence: RFC8040-3.6.1-MUST-1
+    #[test]
+    fn detecte_les_obligations_dans_les_conteneurs_et_choix() {
+        let source = r#"module ex-req { yang-version 1.1; namespace "urn:ex:req"; prefix r; rpc run { input { container nested { leaf required { type string; mandatory true; } } choice kind { mandatory true; case first { leaf selected { type string; } } } } } }"#;
+        let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(source, nos_yang::contexte::FormatSource::Yang)
+            .expect("module de test valide")
+            .compiler()
+            .expect("schéma de test valide");
+        let input = schema.noeud("/ex-req:run/input").expect("input présent");
+        assert!(!super::obligations_satisfaites(input, &[]));
+    }
 
     #[test]
     fn echappe_les_caracteres_xml() {
