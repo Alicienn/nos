@@ -1,7 +1,7 @@
 //! Réglages du simulateur : latence, pannes, particularités, générateur de configuration.
 //!
-//! Contrat de WP016. Tous les corps sont `unimplemented!()` ici. Aucune particularité de
-//! marque n'est écrite en dur : elles viennent de fichiers de comportements (YAML).
+//! Contrat de WP016 et extensions J2 de WP223. Aucune particularité de marque n'est écrite
+//! en dur : elles viennent de fichiers de comportements (YAML).
 
 use std::time::Duration;
 
@@ -124,6 +124,16 @@ pub enum Declencheur {
     /// Après `n` connexions acceptées (compteur par simulateur) : la `n+1`-ième déclenche,
     /// au moment de la connexion.
     ApresConnexions(u64),
+    /// **J2 (WP203)** : à une étape précise du traitement d'une opération (`commit`, `edit-config`...) :
+    /// `EtatPannes::sur_etape`. L'effet est appliqué à ce moment-là, une fois que le magasin a (ou n'a
+    /// pas encore) changé selon l'étape. YAML : `declencheur: {etape: {operation: commit, etape:
+    /// applique}}`.
+    Etape {
+        /// Nom local de l'opération.
+        operation: String,
+        /// Étape visée.
+        etape: EtapeOperation,
+    },
 }
 
 /// Ce que fait une panne quand elle se déclenche.
@@ -242,8 +252,22 @@ impl EtatPannes {
             Declencheur::Toujours => *e != Effet::RefuserConnexion,
             Declencheur::ApresMessages(n) => avant >= *n,
             Declencheur::Operation(nom) => nom == operation,
-            Declencheur::ApresConnexions(_) => false,
+            Declencheur::ApresConnexions(_) | Declencheur::Etape { .. } => false,
         })
+    }
+
+    /// **J2 (WP203)** : à appeler à chaque étape de chaque opération ; rend l'effet d'une panne
+    /// `Declencheur::Etape { operation, etape }` correspondante et non épuisée (`UneFois` s'épuise ici).
+    /// Ne compte aucun message (le compteur d'`ApresMessages` ne bouge pas) et ne déclenche jamais les
+    /// autres déclencheurs.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_comportements::{EtapeOperation, EtatPannes};
+    /// let mut e = EtatPannes::nouveau(&[]);
+    /// assert!(e.sur_etape("commit", EtapeOperation::Applique).is_none());
+    /// ```
+    pub fn sur_etape(&mut self, operation: &str, etape: EtapeOperation) -> Option<Effet> {
+        self.premiere(|declencheur, _| matches!(declencheur, Declencheur::Etape { operation: nom, etape: cible } if nom == operation && *cible == etape))
     }
 }
 
@@ -309,6 +333,77 @@ impl Particularites {
     }
 }
 
+/// Étape précise du traitement d'une opération par le simulateur (J2, WP203) : permet une panne
+/// **entre** deux moments d'une même opération (par exemple coupure après l'application d'un `commit`
+/// et avant sa réponse). YAML : `recu`, `applique`, `avant_reponse`.
+///
+/// | Étape | Moment | Effet de la panne sur le magasin |
+/// |---|---|---|
+/// | `Recu` | message reçu, **rien appliqué** | inchangé |
+/// | `Applique` | opération **appliquée** au magasin, réponse pas encore construite | modifié |
+/// | `AvantReponse` | réponse construite, **pas encore envoyée** | modifié |
+///
+/// ```
+/// use nos_testkit::sim_comportements::EtapeOperation;
+///
+/// assert_ne!(EtapeOperation::Recu, EtapeOperation::Applique);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EtapeOperation {
+    /// Après réception, avant tout traitement.
+    Recu,
+    /// Après application au magasin, avant la réponse.
+    Applique,
+    /// Réponse prête, avant l'envoi.
+    AvantReponse,
+}
+
+/// Réglages J2 du simulateur qui ne tiennent pas dans [`Particularites`] (dont les littéraux des tests
+/// de J1 ne doivent pas casser). `None` : valeur de la configuration (voir `ConfigSimulateur`).
+/// YAML, sous `particularites` : `avec_confirmed_commit`, `avec_validate`, `ignorer_minuteur`.
+///
+/// ```
+/// use nos_testkit::sim_comportements::ParticularitesJ2;
+///
+/// assert_eq!(ParticularitesJ2::default().avec_validate, None);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParticularitesJ2 {
+    /// Annonce et gère `:confirmed-commit:1.1` (`persist`, `persist-id`, `cancel-commit`).
+    pub avec_confirmed_commit: Option<bool>,
+    /// Annonce et gère `:validate:1.1`.
+    pub avec_validate: Option<bool>,
+    /// Le minuteur d'un commit confirmé **ne revient jamais** (équipement qui ne se remet pas en
+    /// arrière tout seul : sert aux tests de reprise).
+    pub ignorer_minuteur: Option<bool>,
+}
+
+impl ParticularitesJ2 {
+    /// Applique ces réglages à une configuration de simulateur (les `None` ne changent rien).
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_testkit::sim_comportements::ParticularitesJ2, c: &mut nos_testkit::sim_netconf::ConfigSimulateur) {
+    /// p.appliquer(c);
+    /// # }
+    /// ```
+    pub fn appliquer(&self, config: &mut ConfigSimulateur) {
+        if let Some(actif) = self.avec_confirmed_commit {
+            config.version_commit_confirme = if actif {
+                crate::sim_netconf::VersionCommitConfirme::V1_1
+            } else {
+                crate::sim_netconf::VersionCommitConfirme::Aucune
+            };
+            config.avec_confirmed_commit = actif;
+        }
+        if let Some(actif) = self.avec_validate {
+            config.avec_validate = actif;
+        }
+        if let Some(ignorer) = self.ignorer_minuteur {
+            config.ignorer_minuteur = ignorer;
+        }
+    }
+}
+
 /// Ensemble des réglages d'un simulateur. `Default` (dérivé) : neutre.
 ///
 /// Neutre = aucune latence, aucune panne, aucune particularité, graine 0.
@@ -325,6 +420,95 @@ pub struct Comportements {
 }
 
 impl Comportements {
+    /// Lit des comportements **et** les réglages J2 (`ParticularitesJ2`) d'un même YAML. Mêmes clés
+    /// que [`Comportements::depuis_yaml`] plus, sous `particularites`, `avec_confirmed_commit`,
+    /// `avec_validate`, `ignorer_minuteur` (booléens).
+    ///
+    /// `depuis_yaml` de J1 garde sa signature ; **à partir de WP223 il accepte aussi** le déclencheur
+    /// `declencheur: {etape: {operation: commit, etape: applique}}` (valeur de `Declencheur::Etape`) ;
+    /// il refuse toujours les clés J2 de `particularites` (J1 intact).
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurComportements::Yaml`] ou [`ErreurComportements::Valeur`] (`etape: milieu`, opération
+    /// vide, booléen mal écrit : le champ fautif est nommé).
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_comportements::Comportements;
+    ///
+    /// let r = Comportements::depuis_yaml_j2("particularites:\n  avec_confirmed_commit: false\n");
+    /// assert!(r.is_ok());
+    /// ```
+    pub fn depuis_yaml_j2(
+        texte: &str,
+    ) -> Result<(Comportements, ParticularitesJ2), ErreurComportements> {
+        let valeur: Value = yaml_serde::from_str(texte).map_err(|e| ErreurComportements::Yaml {
+            message: e.to_string(),
+        })?;
+        if valeur.is_null() {
+            return Ok((Comportements::default(), ParticularitesJ2::default()));
+        }
+        let racine = table(&valeur, "(racine)")?;
+        verifier_cles(
+            racine,
+            "(racine)",
+            &["graine", "latence", "pannes", "particularites"],
+        )?;
+        let mut comportements = Comportements::default();
+        if let Some(v) = racine.get("graine") {
+            comportements.graine = entier(v, "graine")?;
+        }
+        if let Some(v) = racine.get("latence") {
+            comportements.latence = lire_latence(v)?;
+        }
+        if let Some(v) = racine.get("pannes") {
+            comportements.pannes = lire_pannes(v)?;
+        }
+        let mut j2 = ParticularitesJ2::default();
+        if let Some(v) = racine.get("particularites") {
+            if v.is_null() {
+                return Ok((comportements, j2));
+            }
+            let t = table(v, "particularites")?;
+            verifier_cles(
+                t,
+                "particularites",
+                &[
+                    "capacites",
+                    "versions_base",
+                    "avec_candidate",
+                    "running_modifiable",
+                    "prefixe_reponse",
+                    "attributs_reponse",
+                    "avec_confirmed_commit",
+                    "avec_validate",
+                    "ignorer_minuteur",
+                ],
+            )?;
+            let mut standard = Mapping::new();
+            for (k, valeur) in t {
+                if !matches!(
+                    k.as_str(),
+                    Some("avec_confirmed_commit" | "avec_validate" | "ignorer_minuteur")
+                ) {
+                    standard.insert(k.clone(), valeur.clone());
+                }
+            }
+            comportements.particularites = lire_particularites(&Value::Mapping(standard))?;
+            if let Some(v) = t.get("avec_confirmed_commit") {
+                j2.avec_confirmed_commit =
+                    Some(booleen(v, "particularites.avec_confirmed_commit")?);
+            }
+            if let Some(v) = t.get("avec_validate") {
+                j2.avec_validate = Some(booleen(v, "particularites.avec_validate")?);
+            }
+            if let Some(v) = t.get("ignorer_minuteur") {
+                j2.ignorer_minuteur = Some(booleen(v, "particularites.ignorer_minuteur")?);
+            }
+        }
+        Ok((comportements, j2))
+    }
+
     /// Lit des comportements au format YAML.
     ///
     /// Clés fixées : `graine`, `latence` (`fixe_ms`, `gigue_ms`, `par_kio_ms`), `pannes`
@@ -630,9 +814,53 @@ fn lire_declencheur(valeur: &Value, champ: &str) -> Result<Declencheur, ErreurCo
         ("toujours", None) => Ok(Declencheur::Toujours),
         ("apres_messages", Some(v)) => Ok(Declencheur::ApresMessages(entier(v, champ)?)),
         ("apres_connexions", Some(v)) => Ok(Declencheur::ApresConnexions(entier(v, champ)?)),
-        ("operation", Some(v)) => Ok(Declencheur::Operation(texte(v, champ)?.to_string())),
+        ("operation", Some(v)) => {
+            let nom = texte(v, champ)?;
+            if nom.trim().is_empty() {
+                Err(invalide(champ, "le nom d'opération est vide"))
+            } else {
+                Ok(Declencheur::Operation(nom.to_string()))
+            }
+        }
+        ("etape", Some(v)) => lire_etape(v, champ),
         (nom, _) => Err(invalide(champ, format!("« {nom} » inconnu ou mal formé"))),
     }
+}
+
+fn lire_etape(valeur: &Value, champ: &str) -> Result<Declencheur, ErreurComportements> {
+    let t = table(valeur, champ)?;
+    verifier_cles(t, champ, &["operation", "etape"])?;
+    let operation = texte(
+        t.get("operation")
+            .ok_or_else(|| invalide(&format!("{champ}.operation"), "champ obligatoire"))?,
+        &format!("{champ}.operation"),
+    )?;
+    if operation.trim().is_empty() {
+        return Err(invalide(
+            &format!("{champ}.operation"),
+            "le nom d'opération est vide",
+        ));
+    }
+    let nom_etape = texte(
+        t.get("etape")
+            .ok_or_else(|| invalide(&format!("{champ}.etape"), "champ obligatoire"))?,
+        &format!("{champ}.etape"),
+    )?;
+    let etape = match nom_etape {
+        "recu" => EtapeOperation::Recu,
+        "applique" => EtapeOperation::Applique,
+        "avant_reponse" => EtapeOperation::AvantReponse,
+        autre => {
+            return Err(invalide(
+                &format!("{champ}.etape"),
+                format!("étape « {autre} » inconnue"),
+            ));
+        }
+    };
+    Ok(Declencheur::Etape {
+        operation: operation.to_string(),
+        etape,
+    })
 }
 
 fn lire_effet(valeur: &Value, champ: &str) -> Result<Effet, ErreurComportements> {
@@ -1079,5 +1307,29 @@ mod tests {
         let uniques: std::collections::HashSet<_> = noms.iter().collect();
         assert_eq!(uniques.len(), noms.len());
         assert!(noms.iter().all(Option::is_some));
+    }
+
+    // exigence: BRIEF-TEST-6
+    #[test]
+    fn yaml_j2_lit_particularites_et_etape() {
+        let resultat = Comportements::depuis_yaml_j2(
+            "pannes:\n  - {declencheur: {etape: {operation: commit, etape: applique}}, effet: muet}\nparticularites:\n  avec_confirmed_commit: false\n  avec_validate: false\n  ignorer_minuteur: true\n",
+        );
+        let (c, j2) = resultat.unwrap();
+        assert_eq!(
+            c.pannes[0].declencheur,
+            Declencheur::Etape {
+                operation: "commit".into(),
+                etape: EtapeOperation::Applique
+            }
+        );
+        assert_eq!(
+            j2,
+            ParticularitesJ2 {
+                avec_confirmed_commit: Some(false),
+                avec_validate: Some(false),
+                ignorer_minuteur: Some(true)
+            }
+        );
     }
 }

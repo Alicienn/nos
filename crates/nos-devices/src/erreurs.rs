@@ -191,6 +191,59 @@ pub enum ErreurEquipement {
         /// Équipement concerné.
         equipement: IdEquipement,
     },
+
+    // ------------------------------------------------------------------------------------------
+    // Variantes ajoutées par le contrat J2 (WP203, corps de WP215) : à la fin, J1 intact.
+    // ------------------------------------------------------------------------------------------
+    /// J2 : la clé maîtresse des identifiants chiffrés est absente (aucune des deux variables
+    /// d'environnement). Nomme l'équipement quand l'usage en vise un, et la variable ; jamais une valeur.
+    #[error(
+        "clé maîtresse absente : définir {variable} (ou NOS_CLE_MAITRESSE_FICHIER){}",
+        texte_equipement_option(.equipement)
+    )]
+    CleMaitresseAbsente {
+        /// Équipement dont on voulait lire les identifiants, s'il y en a un.
+        equipement: Option<IdEquipement>,
+        /// Variable d'environnement attendue.
+        variable: String,
+    },
+
+    /// J2 : la clé maîtresse est refusée (base 64 invalide, longueur ≠ 32 octets, deux sources,
+    /// fichier illisible ou lisible par tous). `raison` ne recopie jamais la valeur.
+    #[error("clé maîtresse invalide : {raison}")]
+    CleMaitresseInvalide {
+        /// Règle non respectée.
+        raison: String,
+    },
+
+    /// J2 : les identifiants chiffrés d'un équipement ne se déchiffrent pas (mauvaise clé, chiffré
+    /// d'un autre équipement, modifié ou tronqué). Ne contient ni secret, ni clé, ni octet du chiffré.
+    #[error(
+        "équipement {equipement} : identifiants chiffrés illisibles (mauvaise clé, ou chiffré modifié ou copié d'un autre équipement)"
+    )]
+    DechiffrementImpossible {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+    },
+
+    /// J2 : une modification d'inventaire est refusée (`Inventaire::modifier`, `chiffrer`). Nomme
+    /// l'équipement et le champ ; ne recopie jamais un secret. Rien n'est écrit.
+    #[error("équipement {equipement} : modification refusée : champ {champ} : {raison}")]
+    ModificationInvalide {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Champ fautif (`hote`, `port`, `profil`, `empreinte_hote`, `identifiants`).
+        champ: String,
+        /// Règle non respectée.
+        raison: String,
+    },
+}
+
+fn texte_equipement_option(e: &Option<IdEquipement>) -> String {
+    match e {
+        Some(id) => format!(" (équipement {id})"),
+        None => String::new(),
+    }
 }
 
 impl ErreurEquipement {

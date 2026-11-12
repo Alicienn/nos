@@ -710,8 +710,8 @@ impl Magasin {
     /// # let _ = n;
     /// # Ok(()) }
     /// ```
-    pub fn version_a(&self, _instant: Horodatage) -> Result<Option<NumeroCommit>, ErreurStockage> {
-        unimplemented!("WP212")
+    pub fn version_a(&self, instant: Horodatage) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        self.lecture()?.version_a(instant)
     }
 
     /// Commits du journal, **du plus récent au plus ancien** (par numéro), selon le filtre
@@ -742,9 +742,9 @@ impl Magasin {
     /// ```
     pub fn versions_entre(
         &self,
-        _filtre: &FiltreTemps,
+        filtre: &FiltreTemps,
     ) -> Result<Vec<ResumeCommit>, ErreurStockage> {
-        unimplemented!("WP212")
+        self.lecture()?.versions_entre(filtre)
     }
 
     /// Dernier commit qui touche `equipement` (config ou fiche) avec un horodatage inférieur ou égal
@@ -764,10 +764,10 @@ impl Magasin {
     /// ```
     pub fn version_a_pour(
         &self,
-        _equipement: &IdEquipement,
-        _instant: Horodatage,
+        equipement: &IdEquipement,
+        instant: Horodatage,
     ) -> Result<Option<NumeroCommit>, ErreurStockage> {
-        unimplemented!("WP212")
+        self.lecture()?.version_a_pour(equipement, instant)
     }
 
     /// Config de `equipement` à l'instant donné : `lire_version(equipement, version_a(instant), schema)`.
@@ -790,11 +790,11 @@ impl Magasin {
     /// ```
     pub fn lire_version_a(
         &self,
-        _equipement: &IdEquipement,
-        _instant: Horodatage,
-        _schema: &Arc<ContexteYang>,
+        equipement: &IdEquipement,
+        instant: Horodatage,
+        schema: &Arc<ContexteYang>,
     ) -> Result<Option<ArbreDonnees>, ErreurStockage> {
-        unimplemented!("WP212")
+        self.lecture()?.lire_version_a(equipement, instant, schema)
     }
 
     /// Qui a changé ce chemin, et quand : les commits où la **branche** `chemin` de la config de
@@ -830,12 +830,13 @@ impl Magasin {
     /// ```
     pub fn historique_chemin(
         &self,
-        _equipement: &IdEquipement,
-        _chemin: &CheminDonnees,
-        _filtre: &FiltreTemps,
-        _schemas: &dyn FournisseurSchemas,
+        equipement: &IdEquipement,
+        chemin: &CheminDonnees,
+        filtre: &FiltreTemps,
+        schemas: &dyn FournisseurSchemas,
     ) -> Result<Vec<ChangementChemin>, ErreurStockage> {
-        unimplemented!("WP212")
+        self.lecture()?
+            .historique_chemin(equipement, chemin, filtre, schemas)
     }
 
     /// Empreinte du schéma avec lequel la config de `equipement` a été écrite **à la version**
@@ -858,10 +859,10 @@ impl Magasin {
     /// ```
     pub fn empreinte_schema_version(
         &self,
-        _equipement: &IdEquipement,
-        _numero: NumeroCommit,
+        equipement: &IdEquipement,
+        numero: NumeroCommit,
     ) -> Result<Option<EmpreinteSchema>, ErreurStockage> {
-        unimplemented!("WP212")
+        empreinte_schema_version(&self.lecture()?, equipement, numero)
     }
 }
 
@@ -876,8 +877,40 @@ impl Instantane<'_> {
     /// # let _ = n;
     /// # Ok(()) }
     /// ```
-    pub fn version_a(&self, _instant: Horodatage) -> Result<Option<NumeroCommit>, ErreurStockage> {
-        unimplemented!("WP212")
+    pub fn version_a(&self, instant: Horodatage) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        let Some(dernier) = self.dernier_commit()? else {
+            return Ok(None);
+        };
+        let table = self
+            .transaction_lecture()
+            .open_table(TABLE_JOURNAL)
+            .map_err(|e| ErreurStockage::Moteur {
+                message: format!("accès table journal pour version temporelle : {e}"),
+            })?;
+        for numero in (1..=dernier.0).rev() {
+            let entree = table.get(numero).map_err(|e| ErreurStockage::Corrompu {
+                table: "journal".to_owned(),
+                cle: numero.to_string(),
+                raison: e.to_string(),
+            })?;
+            let entree = entree.ok_or_else(|| ErreurStockage::Corrompu {
+                table: "journal".to_owned(),
+                cle: numero.to_string(),
+                raison: "entrée absente".to_owned(),
+            })?;
+            let resume = decoder_resume(entree.value())?;
+            if resume.numero.0 != numero {
+                return Err(ErreurStockage::Corrompu {
+                    table: "journal".to_owned(),
+                    cle: numero.to_string(),
+                    raison: format!("numéro incohérent : {}", resume.numero.0),
+                });
+            }
+            if resume.horodatage <= instant {
+                return Ok(Some(NumeroCommit(numero)));
+            }
+        }
+        Ok(None)
     }
 
     /// Comme [`Magasin::versions_entre`], sur l'état figé (mêmes erreurs, même ordre de contrôle).
@@ -892,9 +925,65 @@ impl Instantane<'_> {
     /// ```
     pub fn versions_entre(
         &self,
-        _filtre: &FiltreTemps,
+        filtre: &FiltreTemps,
     ) -> Result<Vec<ResumeCommit>, ErreurStockage> {
-        unimplemented!("WP212")
+        if let (Some(depuis), Some(jusqu_a)) = (filtre.depuis, filtre.jusqu_a)
+            && depuis > jusqu_a
+        {
+            return Err(ErreurStockage::InstantInvalide { depuis, jusqu_a });
+        }
+        if filtre.limite == Some(0) || filtre.avant == Some(NumeroCommit(0)) {
+            return Ok(Vec::new());
+        }
+        let Some(dernier) = self.dernier_commit()? else {
+            return Ok(Vec::new());
+        };
+        let table = self
+            .transaction_lecture()
+            .open_table(TABLE_JOURNAL)
+            .map_err(|e| ErreurStockage::Moteur {
+                message: format!("accès table journal pour recherche temporelle : {e}"),
+            })?;
+        let borne = filtre
+            .avant
+            .map(|n| n.0.min(dernier.0.saturating_add(1)))
+            .unwrap_or(dernier.0.saturating_add(1));
+        let mut resultat = Vec::new();
+        for numero in (1..borne).rev() {
+            let entree = table.get(numero).map_err(|e| ErreurStockage::Corrompu {
+                table: "journal".to_owned(),
+                cle: numero.to_string(),
+                raison: e.to_string(),
+            })?;
+            let entree = entree.ok_or_else(|| ErreurStockage::Corrompu {
+                table: "journal".to_owned(),
+                cle: numero.to_string(),
+                raison: "entrée absente".to_owned(),
+            })?;
+            let resume = decoder_resume(entree.value())?;
+            if resume.numero.0 != numero {
+                return Err(ErreurStockage::Corrompu {
+                    table: "journal".to_owned(),
+                    cle: numero.to_string(),
+                    raison: format!("numéro incohérent : {}", resume.numero.0),
+                });
+            }
+            if filtre.depuis.is_some_and(|v| resume.horodatage < v)
+                || filtre.jusqu_a.is_some_and(|v| resume.horodatage > v)
+                || filtre
+                    .equipement
+                    .as_ref()
+                    .is_some_and(|e| !resume.equipements.contains(e))
+                || filtre.auteur.as_ref().is_some_and(|a| &resume.auteur != a)
+            {
+                continue;
+            }
+            resultat.push(resume);
+            if filtre.limite.is_some_and(|lim| resultat.len() >= lim) {
+                break;
+            }
+        }
+        Ok(resultat)
     }
 
     /// Comme [`Magasin::version_a_pour`], sur l'état figé.
@@ -908,10 +997,16 @@ impl Instantane<'_> {
     /// ```
     pub fn version_a_pour(
         &self,
-        _equipement: &IdEquipement,
-        _instant: Horodatage,
+        equipement: &IdEquipement,
+        instant: Horodatage,
     ) -> Result<Option<NumeroCommit>, ErreurStockage> {
-        unimplemented!("WP212")
+        let filtre = FiltreTemps {
+            equipement: Some(equipement.clone()),
+            jusqu_a: Some(instant),
+            limite: Some(1),
+            ..FiltreTemps::default()
+        };
+        Ok(self.versions_entre(&filtre)?.first().map(|r| r.numero))
     }
 
     /// Comme [`Magasin::lire_version_a`], sur l'état figé.
@@ -927,11 +1022,14 @@ impl Instantane<'_> {
     /// ```
     pub fn lire_version_a(
         &self,
-        _equipement: &IdEquipement,
-        _instant: Horodatage,
-        _schema: &Arc<ContexteYang>,
+        equipement: &IdEquipement,
+        instant: Horodatage,
+        schema: &Arc<ContexteYang>,
     ) -> Result<Option<ArbreDonnees>, ErreurStockage> {
-        unimplemented!("WP212")
+        let Some(numero) = self.version_a(instant)? else {
+            return Ok(None);
+        };
+        self.lire_version(equipement, numero, schema)
     }
 
     /// Comme [`Magasin::historique_chemin`], sur l'état figé (mêmes erreurs, même ordre de contrôle).
@@ -948,12 +1046,144 @@ impl Instantane<'_> {
     /// ```
     pub fn historique_chemin(
         &self,
-        _equipement: &IdEquipement,
-        _chemin: &CheminDonnees,
-        _filtre: &FiltreTemps,
-        _schemas: &dyn FournisseurSchemas,
+        equipement: &IdEquipement,
+        chemin: &CheminDonnees,
+        filtre: &FiltreTemps,
+        schemas: &dyn FournisseurSchemas,
     ) -> Result<Vec<ChangementChemin>, ErreurStockage> {
-        unimplemented!("WP212")
+        if let (Some(depuis), Some(jusqu_a)) = (filtre.depuis, filtre.jusqu_a)
+            && depuis > jusqu_a
+        {
+            return Err(ErreurStockage::InstantInvalide { depuis, jusqu_a });
+        }
+        if chemin.etapes().iter().any(|e| e.module.is_none()) {
+            return Err(ErreurStockage::CheminInvalide {
+                chemin: chemin.clone(),
+                raison: "chaque étape doit porter son module".to_owned(),
+            });
+        }
+        if filtre.limite == Some(0) {
+            return Ok(Vec::new());
+        }
+        // Les détails sont relus un par un : la page borne la mémoire, même si l'historique est
+        // long ou si peu de commits touchent le chemin demandé.
+        const TAILLE_PAGE: usize = 64;
+        let mut resultat = Vec::new();
+        let mut avant = filtre.avant;
+        loop {
+            let filtre_page = FiltreTemps {
+                equipement: Some(equipement.clone()),
+                avant,
+                limite: Some(TAILLE_PAGE),
+                ..filtre.clone()
+            };
+            let candidats = self.versions_entre(&filtre_page)?;
+            let Some(dernier_numero_page) = candidats.last().map(|r| r.numero) else {
+                break;
+            };
+            for resume in candidats {
+                let Some(detail) = self.detail_commit(resume.numero, schemas)? else {
+                    continue;
+                };
+                let mut schema_config = None;
+                let mut retire = false;
+                let mut chemin_touche = false;
+                for changement in &detail.changements {
+                    match changement {
+                        ChangementEnregistre::Config {
+                            difference,
+                            equipement: equipement_changement,
+                            ..
+                        } if equipement_changement == equipement => {
+                            let chemins = difference.chemins_touches();
+                            chemin_touche |= chemin.est_racine()
+                                || chemins.iter().any(|touche| {
+                                    touche.etapes().starts_with(chemin.etapes())
+                                        || chemin.etapes().starts_with(touche.etapes())
+                                });
+                            schema_config = Some(Arc::clone(difference.schema()));
+                        }
+                        ChangementEnregistre::Fiche {
+                            equipement: equipement_changement,
+                            fiche: None,
+                        } if equipement_changement == equipement => retire = true,
+                        _ => {}
+                    }
+                }
+                // Une modification d'un chemin frère n'a pas besoin de relire les deux versions.
+                if schema_config.is_some() && !chemin_touche {
+                    continue;
+                }
+
+                let schema = if let Some(schema) = schema_config {
+                    schema
+                } else if retire && resume.numero.0 > 1 {
+                    let Some(empreinte) = self
+                        .empreinte_schema_version(equipement, NumeroCommit(resume.numero.0 - 1))?
+                    else {
+                        continue;
+                    };
+                    schemas
+                        .schema(empreinte)
+                        .ok_or(ErreurStockage::SchemaAbsent { empreinte })?
+                } else {
+                    continue;
+                };
+                if !chemin.est_racine() && chemin.resoudre(&schema).is_err() {
+                    return Err(ErreurStockage::CheminInvalide {
+                        chemin: chemin.clone(),
+                        raison: format!(
+                            "le chemin ne se résout pas dans le schéma {}",
+                            schema.empreinte()
+                        ),
+                    });
+                }
+                let avant_arbre = if resume.numero.0 <= 1 {
+                    Some(ArbreDonnees::nouveau(Arc::clone(&schema)))
+                } else if let Some(empreinte) =
+                    self.empreinte_schema_version(equipement, NumeroCommit(resume.numero.0 - 1))?
+                {
+                    let schema_avant = schemas
+                        .schema(empreinte)
+                        .ok_or(ErreurStockage::SchemaAbsent { empreinte })?;
+                    self.lire_version(equipement, NumeroCommit(resume.numero.0 - 1), &schema_avant)?
+                } else {
+                    None
+                };
+                let apres_arbre = if retire {
+                    None
+                } else {
+                    self.lire_version(equipement, resume.numero, &schema)?
+                };
+                let avant_arbre =
+                    avant_arbre.unwrap_or_else(|| ArbreDonnees::nouveau(Arc::clone(&schema)));
+                let apres_arbre =
+                    apres_arbre.unwrap_or_else(|| ArbreDonnees::nouveau(Arc::clone(&schema)));
+                let e_avant = crate::empreintes::empreinte_arbre(&avant_arbre, chemin);
+                let e_apres = crate::empreintes::empreinte_arbre(&apres_arbre, chemin);
+                if e_avant != e_apres {
+                    let nature = match (e_avant, e_apres) {
+                        (None, Some(_)) => NatureChangement::Creation,
+                        (Some(_), None) => NatureChangement::Suppression,
+                        _ => NatureChangement::Modification,
+                    };
+                    resultat.push(ChangementChemin {
+                        commit: detail.resume,
+                        nature,
+                    });
+                    if filtre.limite.is_some_and(|lim| resultat.len() >= lim) {
+                        return Ok(resultat);
+                    }
+                }
+            }
+            // `avant` est une borne exclusive : utiliser le numéro terminal garantit qu'il ne
+            // sera pas relu, et garde le numéro immédiatement précédent dans la page suivante.
+            avant = Some(dernier_numero_page);
+            if dernier_numero_page.0 <= 1 {
+                break;
+            }
+        }
+        Ok(resultat)
     }
 
     /// Comme [`Magasin::empreinte_schema_version`], sur l'état figé.
@@ -967,11 +1197,336 @@ impl Instantane<'_> {
     /// ```
     pub fn empreinte_schema_version(
         &self,
-        _equipement: &IdEquipement,
-        _numero: NumeroCommit,
+        equipement: &IdEquipement,
+        numero: NumeroCommit,
     ) -> Result<Option<EmpreinteSchema>, ErreurStockage> {
-        unimplemented!("WP212")
+        empreinte_schema_version(self, equipement, numero)
     }
+}
+
+fn empreinte_schema_version(
+    vue: &Instantane<'_>,
+    equipement: &IdEquipement,
+    numero: NumeroCommit,
+) -> Result<Option<EmpreinteSchema>, ErreurStockage> {
+    let dernier = vue
+        .dernier_commit()?
+        .ok_or(ErreurStockage::CommitInconnu { numero })?;
+    if numero.0 == 0 || numero.0 > dernier.0 {
+        return Err(ErreurStockage::CommitInconnu { numero });
+    }
+    let table = vue
+        .transaction_lecture()
+        .open_table(TABLE_VERSIONS)
+        .map_err(|e| ErreurStockage::Moteur {
+            message: format!("accès table versions pour empreinte de schéma : {e}"),
+        })?;
+    let plage = table
+        .range((equipement.as_str(), 0)..=(equipement.as_str(), numero.0))
+        .map_err(|e| ErreurStockage::Corrompu {
+            table: "versions".to_owned(),
+            cle: equipement.to_string(),
+            raison: e.to_string(),
+        })?;
+    for ligne in plage.rev() {
+        let (cle, valeur) = ligne.map_err(|e| ErreurStockage::Corrompu {
+            table: "versions".to_owned(),
+            cle: equipement.to_string(),
+            raison: e.to_string(),
+        })?;
+        let (_, commit) = cle.value();
+        let octets = valeur.value();
+        let Some(&marque) = octets.first() else {
+            return Err(ErreurStockage::Corrompu {
+                table: "versions".to_owned(),
+                cle: format!("({equipement}, {commit})"),
+                raison: "enregistrement vide".to_owned(),
+            });
+        };
+        match marque {
+            0 => {
+                let journal = vue
+                    .transaction_lecture()
+                    .open_table(TABLE_JOURNAL)
+                    .map_err(|e| ErreurStockage::Moteur {
+                        message: format!("accès table journal : {e}"),
+                    })?;
+                let entree = journal
+                    .get(commit)
+                    .map_err(|e| ErreurStockage::Corrompu {
+                        table: "journal".to_owned(),
+                        cle: commit.to_string(),
+                        raison: e.to_string(),
+                    })?
+                    .ok_or_else(|| ErreurStockage::Corrompu {
+                        table: "journal".to_owned(),
+                        cle: commit.to_string(),
+                        raison: "entrée de journal manquante".to_owned(),
+                    })?;
+                if let Some(hash) = empreinte_changement_journal(entree.value(), equipement)? {
+                    return Ok(Some(hash));
+                }
+            }
+            1 => {
+                if octets.len() < 2 {
+                    return Err(ErreurStockage::Corrompu {
+                        table: "versions".to_owned(),
+                        cle: format!("({equipement}, {commit})"),
+                        raison: "instantané tronqué".to_owned(),
+                    });
+                }
+                return Ok(Some(empreinte_config(&octets[1..], equipement)?));
+            }
+            2 => return Ok(None),
+            3 => continue,
+            _ => {
+                return Err(ErreurStockage::Corrompu {
+                    table: "versions".to_owned(),
+                    cle: format!("({equipement}, {commit})"),
+                    raison: format!("marque inconnue {marque}"),
+                });
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn empreinte_config(
+    octets: &[u8],
+    equipement: &IdEquipement,
+) -> Result<EmpreinteSchema, ErreurStockage> {
+    let raison = |raison: &str| ErreurStockage::Corrompu {
+        table: "versions".to_owned(),
+        cle: equipement.to_string(),
+        raison: raison.to_owned(),
+    };
+    valider_enregistrement(octets).map_err(raison)?;
+    let corps = octets
+        .get(6..octets.len().saturating_sub(4))
+        .ok_or_else(|| raison("encadrement de config invalide"))?;
+    let mut pos = 8usize;
+    let longueur = lire_u32_corps(corps, &mut pos)
+        .ok_or_else(|| raison("étiquette d'empreinte tronquée"))? as usize;
+    let fin = pos
+        .checked_add(longueur)
+        .ok_or_else(|| raison("longueur d'étiquette invalide"))?;
+    let etiquette = corps
+        .get(pos..fin)
+        .ok_or_else(|| raison("étiquette d'empreinte tronquée"))?;
+    if etiquette != crate::format::ETIQUETTE_EMPREINTE.as_bytes() {
+        return Err(raison("étiquette d'empreinte inconnue"));
+    }
+    let emp = corps
+        .get(fin..fin + 32)
+        .ok_or_else(|| raison("empreinte de schéma tronquée"))?;
+    let mut b = [0u8; 32];
+    b.copy_from_slice(emp);
+    Ok(EmpreinteSchema::depuis_octets(b))
+}
+
+fn empreinte_changement_journal(
+    octets: &[u8],
+    equipement: &IdEquipement,
+) -> Result<Option<EmpreinteSchema>, ErreurStockage> {
+    let resume = decoder_resume(octets)?;
+    let corps = octets
+        .get(6..octets.len().saturating_sub(4))
+        .ok_or_else(|| ErreurStockage::Corrompu {
+            table: "journal".to_owned(),
+            cle: resume.numero.to_string(),
+            raison: "encadrement invalide".to_owned(),
+        })?;
+    let mut pos = 16usize;
+    for _ in 0..2 {
+        let longueur = lire_u32_corps(corps, &mut pos).ok_or_else(|| ErreurStockage::Corrompu {
+            table: "journal".to_owned(),
+            cle: resume.numero.to_string(),
+            raison: "texte d'en-tête tronqué".to_owned(),
+        })? as usize;
+        pos = pos
+            .checked_add(longueur)
+            .filter(|p| *p <= corps.len())
+            .ok_or_else(|| ErreurStockage::Corrompu {
+                table: "journal".to_owned(),
+                cle: resume.numero.to_string(),
+                raison: "texte d'en-tête tronqué".to_owned(),
+            })?;
+    }
+    pos = pos.checked_add(8).ok_or_else(|| ErreurStockage::Corrompu {
+        table: "journal".to_owned(),
+        cle: resume.numero.to_string(),
+        raison: "en-tête tronqué".to_owned(),
+    })?;
+    let nb_eq = lire_u32_corps(corps, &mut pos).ok_or_else(|| ErreurStockage::Corrompu {
+        table: "journal".to_owned(),
+        cle: resume.numero.to_string(),
+        raison: "liste des équipements tronquée".to_owned(),
+    })?;
+    for _ in 0..nb_eq {
+        sauter_texte(corps, &mut pos).ok_or_else(|| ErreurStockage::Corrompu {
+            table: "journal".to_owned(),
+            cle: resume.numero.to_string(),
+            raison: "liste des équipements tronquée".to_owned(),
+        })?;
+    }
+    let nb = lire_u32_corps(corps, &mut pos).ok_or_else(|| ErreurStockage::Corrompu {
+        table: "journal".to_owned(),
+        cle: resume.numero.to_string(),
+        raison: "liste des changements tronquée".to_owned(),
+    })?;
+    for _ in 0..nb {
+        let tag = *corps.get(pos).ok_or_else(|| ErreurStockage::Corrompu {
+            table: "journal".to_owned(),
+            cle: resume.numero.to_string(),
+            raison: "changement tronqué".to_owned(),
+        })?;
+        pos += 1;
+        match tag {
+            1 => {
+                let cible =
+                    lire_texte_corps(corps, &mut pos).ok_or_else(|| ErreurStockage::Corrompu {
+                        table: "journal".to_owned(),
+                        cle: resume.numero.to_string(),
+                        raison: "identifiant de config tronqué".to_owned(),
+                    })?;
+                let longueur =
+                    lire_u32_corps(corps, &mut pos).ok_or_else(|| ErreurStockage::Corrompu {
+                        table: "journal".to_owned(),
+                        cle: resume.numero.to_string(),
+                        raison: "bloc de config tronqué".to_owned(),
+                    })? as usize;
+                let fin = pos
+                    .checked_add(longueur)
+                    .filter(|p| *p <= corps.len())
+                    .ok_or_else(|| ErreurStockage::Corrompu {
+                        table: "journal".to_owned(),
+                        cle: resume.numero.to_string(),
+                        raison: "bloc de config tronqué".to_owned(),
+                    })?;
+                if cible == equipement.as_str() {
+                    let bloc = corps
+                        .get(pos..fin)
+                        .ok_or_else(|| ErreurStockage::Corrompu {
+                            table: "journal".to_owned(),
+                            cle: resume.numero.to_string(),
+                            raison: "bloc de config invalide".to_owned(),
+                        })?;
+                    let mut p = usize::from(bloc.first() == Some(&1));
+                    if bloc.first() == Some(&1) {
+                        p += 8;
+                    }
+                    let len =
+                        lire_u32_corps(bloc, &mut p).ok_or_else(|| ErreurStockage::Corrompu {
+                            table: "journal".to_owned(),
+                            cle: resume.numero.to_string(),
+                            raison: "étiquette de config tronquée".to_owned(),
+                        })? as usize;
+                    let fin_etiquette = p
+                        .checked_add(len)
+                        .filter(|x| *x <= bloc.len())
+                        .ok_or_else(|| ErreurStockage::Corrompu {
+                            table: "journal".to_owned(),
+                            cle: resume.numero.to_string(),
+                            raison: "étiquette de config tronquée".to_owned(),
+                        })?;
+                    if bloc.get(p..fin_etiquette)
+                        != Some(crate::format::ETIQUETTE_EMPREINTE.as_bytes())
+                    {
+                        return Err(ErreurStockage::Corrompu {
+                            table: "journal".to_owned(),
+                            cle: resume.numero.to_string(),
+                            raison: "étiquette d'empreinte inconnue".to_owned(),
+                        });
+                    }
+                    let emp = bloc.get(fin_etiquette..fin_etiquette + 32).ok_or_else(|| {
+                        ErreurStockage::Corrompu {
+                            table: "journal".to_owned(),
+                            cle: resume.numero.to_string(),
+                            raison: "empreinte tronquée".to_owned(),
+                        }
+                    })?;
+                    let mut b = [0u8; 32];
+                    b.copy_from_slice(emp);
+                    return Ok(Some(EmpreinteSchema::depuis_octets(b)));
+                }
+                pos = fin;
+            }
+            2 => {
+                let _ =
+                    lire_texte_corps(corps, &mut pos).ok_or_else(|| ErreurStockage::Corrompu {
+                        table: "journal".to_owned(),
+                        cle: resume.numero.to_string(),
+                        raison: "identifiant de fiche tronqué".to_owned(),
+                    })?;
+                let present = *corps.get(pos).ok_or_else(|| ErreurStockage::Corrompu {
+                    table: "journal".to_owned(),
+                    cle: resume.numero.to_string(),
+                    raison: "fiche tronquée".to_owned(),
+                })?;
+                pos += 1;
+                if present == 1 {
+                    let len =
+                        lire_u32_corps(corps, &mut pos).ok_or_else(|| ErreurStockage::Corrompu {
+                            table: "journal".to_owned(),
+                            cle: resume.numero.to_string(),
+                            raison: "fiche tronquée".to_owned(),
+                        })? as usize;
+                    pos = pos
+                        .checked_add(len)
+                        .filter(|p| *p <= corps.len())
+                        .ok_or_else(|| ErreurStockage::Corrompu {
+                            table: "journal".to_owned(),
+                            cle: resume.numero.to_string(),
+                            raison: "fiche tronquée".to_owned(),
+                        })?;
+                }
+            }
+            _ => {
+                return Err(ErreurStockage::Corrompu {
+                    table: "journal".to_owned(),
+                    cle: resume.numero.to_string(),
+                    raison: format!("type de changement inconnu {tag}"),
+                });
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn valider_enregistrement(octets: &[u8]) -> Result<(), &'static str> {
+    if octets.len() < 10 {
+        return Err("enregistrement trop court");
+    }
+    let version = u16::from_le_bytes([octets[0], octets[1]]);
+    if version != crate::format::VERSION_FORMAT {
+        return Err("version de format inconnue");
+    }
+    let longueur = u32::from_le_bytes([octets[2], octets[3], octets[4], octets[5]]) as usize;
+    if longueur.checked_add(10) != Some(octets.len()) {
+        return Err("longueur d'enregistrement incohérente");
+    }
+    let n = octets.len();
+    let crc = u32::from_le_bytes([octets[n - 4], octets[n - 3], octets[n - 2], octets[n - 1]]);
+    if crate::format::somme_controle(&octets[..n - 4]) != crc {
+        return Err("somme de contrôle incorrecte");
+    }
+    Ok(())
+}
+
+fn lire_u32_corps(octets: &[u8], pos: &mut usize) -> Option<u32> {
+    let b = octets.get(*pos..pos.checked_add(4)?)?;
+    *pos += 4;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+fn lire_texte_corps<'a>(octets: &'a [u8], pos: &mut usize) -> Option<&'a str> {
+    let len = lire_u32_corps(octets, pos)? as usize;
+    let fin = pos.checked_add(len)?;
+    let texte = std::str::from_utf8(octets.get(*pos..fin)?).ok()?;
+    *pos = fin;
+    Some(texte)
+}
+fn sauter_texte(octets: &[u8], pos: &mut usize) -> Option<()> {
+    lire_texte_corps(octets, pos).map(|_| ())
 }
 
 // Les types publics de J2 sont `Send + Sync` (contrôle à la compilation).
@@ -2000,5 +2555,13 @@ module t-unit-perf {
                 "relecture avec delta 12 500 interfaces > 100 ms: {duree2_12500:?}"
             );
         }
+    }
+
+    #[test]
+    fn lecture_entiers_de_la_suite_historique_est_bornee() {
+        let mut position = 0;
+        assert_eq!(lire_u32_corps(&[7, 0, 0, 0], &mut position), Some(7));
+        assert_eq!(position, 4);
+        assert_eq!(lire_u32_corps(&[1], &mut position), None);
     }
 }

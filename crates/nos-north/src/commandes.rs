@@ -70,6 +70,7 @@ use nos_data::fusion::{Edition, GenreOperation};
 use nos_devices::ecarts::{EtatSynchro, RapportEcarts};
 use nos_devices::inventaire::Equipement;
 use nos_devices::synchro::RapportSynchro;
+use nos_store::erreurs::ErreurStockage;
 use nos_store::format::ChangementEnregistre;
 use nos_store::historique::{DetailCommit, ResumeCommit};
 use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
@@ -94,7 +95,7 @@ use crate::erreurs::ErreurNord;
 /// | 6 | `Stockage` | erreur de stockage |
 /// | 7 | `ValidationRefusee` | validation refusée (données) |
 /// | 8 | `Modeles` | erreur de modèles YANG |
-/// | 9 | `EquipementInconnu` | équipement inconnu, doublon, profil inconnu, copie absente |
+/// | 9 | `EquipementInconnu` | équipement inconnu, doublon, profil inconnu, copie absente, confirmation inconnue |
 /// | 10 | `EffetInconnu` | effet inconnu sur l'équipement : lancer `check-sync` |
 ///
 /// ```
@@ -125,7 +126,7 @@ pub enum CodeSortie {
     ValidationRefusee = 7,
     /// 8 : erreur de modèles YANG.
     Modeles = 8,
-    /// 9 : équipement inconnu, doublon, profil inconnu, équipement sans copie.
+    /// 9 : équipement inconnu, doublon, profil inconnu, équipement sans copie, confirmation inconnue.
     EquipementInconnu = 9,
     /// 10 : effet sur l'équipement inconnu (`commit` sans réponse) : lancer `check-sync`.
     EffetInconnu = 10,
@@ -1532,6 +1533,30 @@ fn echec<W: Write + ?Sized>(erreurs: &mut W, e: ErreurNord) -> CodeSortie {
     e.code_sortie()
 }
 
+fn echec_transaction_j2<W: Write + ?Sized>(erreurs: &mut W, e: ErreurNord) -> CodeSortie {
+    if let ErreurNord::Transaction(ref boxed) = e {
+        match boxed.as_ref() {
+            ErreurTxn::AbandonIncomplet { equipements, .. } => {
+                let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                for id in equipements {
+                    let _ = writeln!(
+                        erreurs,
+                        "{id} : à résoudre (lancer equipement {id} sync-from ou transaction reprendre)"
+                    );
+                }
+                return e.code_sortie();
+            }
+            ErreurTxn::CopieNonEnregistree { .. } => {
+                let _ = writeln!(erreurs, "erreur : {}", texte_erreur(&e, &[]));
+                let _ = writeln!(erreurs, "remède : transaction reprendre");
+                return e.code_sortie();
+            }
+            _ => {}
+        }
+    }
+    echec(erreurs, e)
+}
+
 /// Écrit l'erreur sur le flux d'erreur en consultant la liste des transactions à résoudre.
 fn echec_avec_resoudre<W: Write + ?Sized>(
     erreurs: &mut W,
@@ -2460,6 +2485,1826 @@ pub fn ligne_transaction(transaction: &TransactionInachevee) -> String {
         transaction.auteur,
         formater_horodatage(transaction.horodatage)
     )
+}
+
+// ================================================================================================
+// Commandes J2 (contrat WP203, corps de WP219) : transactions sur plusieurs équipements, commit
+// confirmé, inventaire modifiable, historique dans le temps, retour. J1 (`Commande`, `Moteur`,
+// `executer`, `analyser_arguments`, `aide`, `separer_globales`) ne change pas.
+// ================================================================================================
+//
+// Grammaire J2 (texte exact de `aide_j2`, voir la proposition §7) :
+//
+// ```text
+// nos-server [globales] transaction plan <bloc>... [--format texte|xml]
+// nos-server [globales] transaction appliquer <bloc>... [--empreinte <hex>] [--message <texte>] [--auteur <nom>] [--confirme [<secondes>]] [--persist <jeton>]
+// nos-server [globales] transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]
+// nos-server [globales] transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]
+// nos-server [globales] transaction etat [<id>]
+// nos-server [globales] transaction reprendre [--auteur <nom>] [--ecraser]
+// nos-server [globales] equipement <id> modifier [--hote <a>] [--port <n>] [--profil <p>] [--empreinte-hote <e>] [--auteur <nom>]
+// nos-server [globales] equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR> [--auteur <nom>]
+// nos-server [globales] equipement <id> show-config [<chemin>] [--a <instant>] [--version <n>]
+// nos-server [globales] historique [--equipement <id>] [--depuis <instant>] [--jusqu-a <instant>] [--auteur <nom>] [--chemin <chemin>] [--limite <n>] [--marqueurs]
+// nos-server [globales] retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]
+// <bloc> := --equipement <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)
+// [globales J2] --delai-preparation <s> --delai-decision <s> --delai-confirmation <s> --parallelisme <n> --delai-verrou <s> --metriques-fichier <chemin>
+// ```
+
+/// Un bloc `--equipement <id> <modification>...` d'une transaction : les modifications d'**un**
+/// équipement, dans l'ordre de la ligne. Un nouveau `--equipement` ouvre un nouveau bloc ; une
+/// modification avant tout `--equipement` est une erreur d'utilisation ; un bloc sans modification
+/// aussi ; le même équipement dans deux blocs : `Transaction::modifier` le refuse
+/// (`EquipementDejaModifie`).
+///
+/// ```
+/// use nos_north::commandes::BlocEquipement;
+///
+/// # fn exemple(b: &BlocEquipement) {
+/// assert!(!b.modifications.is_empty());
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlocEquipement {
+    /// Équipement visé.
+    pub id: IdEquipement,
+    /// Au moins une modification (`--set`, `--delete`, `--fichier`), dans l'ordre de la ligne.
+    pub modifications: Vec<Modification>,
+}
+
+/// Valeur de `--confirme [<secondes>]`.
+///
+/// ```
+/// use nos_north::commandes::DelaiConfirme;
+///
+/// assert_ne!(DelaiConfirme::Defaut, DelaiConfirme::Secondes(90));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelaiConfirme {
+    /// `--confirme` seul : `ReglagesTransaction::delai_confirmation` (600 s).
+    Defaut,
+    /// `--confirme <n>` : `n` secondes, entier ≥ 1 (0 : erreur d'utilisation).
+    Secondes(u64),
+}
+
+/// Options globales de J2 : celles de J1 plus les réglages de transaction. Aucune n'est un secret.
+/// Lues par [`separer_globales_j2`], avant la commande, chacune au plus une fois, valeur dans
+/// l'argument suivant. `--otlp` et `--metriques` n'existent pas en J2 (export OTLP repoussé à J7 ;
+/// aucun processus ne reste en vie pour exposer des métriques) ; `--metriques-fichier` reste.
+///
+/// ```
+/// use nos_north::commandes::OptionsGlobalesJ2;
+///
+/// assert!(OptionsGlobalesJ2::default().delai_preparation.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OptionsGlobalesJ2 {
+    /// Options de J1 (`--config`, `--donnees`, `--cache-schemas`, `--profils`).
+    pub base: OptionsGlobales,
+    /// `--delai-preparation <s>` (entier ≥ 1, secondes).
+    pub delai_preparation: Option<std::time::Duration>,
+    /// `--delai-decision <s>`.
+    pub delai_decision: Option<std::time::Duration>,
+    /// `--delai-confirmation <s>`.
+    pub delai_confirmation: Option<std::time::Duration>,
+    /// `--parallelisme <n>` (1 à 1024).
+    pub parallelisme: Option<usize>,
+    /// `--delai-verrou <s>` (`0` : un seul essai, sans attente).
+    pub delai_verrou: Option<std::time::Duration>,
+    /// `--metriques-fichier <chemin>` : fichier où les métriques sont écrites à la fin de la commande.
+    pub metriques_fichier: Option<PathBuf>,
+}
+
+/// Filtre de `historique` (J2). Tous les champs sont des conjonctions ; bornes **incluses**.
+/// `chemin` exige `equipement` (sinon `Usage`).
+///
+/// ```
+/// use nos_north::commandes::FiltreHistorique;
+///
+/// assert!(FiltreHistorique::default().depuis.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FiltreHistorique {
+    /// `--depuis <instant>`.
+    pub depuis: Option<Horodatage>,
+    /// `--jusqu-a <instant>`.
+    pub jusqu_a: Option<Horodatage>,
+    /// `--equipement <id>`.
+    pub equipement: Option<IdEquipement>,
+    /// `--auteur <nom>`.
+    pub auteur: Option<String>,
+    /// `--chemin <chemin>` : seulement les commits où ce sous-arbre a changé.
+    pub chemin: Option<CheminDonnees>,
+    /// `--limite <n>` (≥ 1), appliquée **après** le masquage des marqueurs.
+    pub limite: Option<usize>,
+    /// `--marqueurs` : montre les commits-marqueurs de transaction.
+    pub marqueurs: bool,
+}
+
+/// Une commande de J2 analysée. `Debug` est **manuel** (nom de la variante seulement : jamais un
+/// message, un auteur, une valeur de `--set` ni un nom de variable).
+#[derive(Clone, PartialEq, Eq)]
+pub enum CommandeJ2 {
+    /// Une commande de J1 (grammaire de J1 seule, sans option J2), exécutée comme par `executer`.
+    J1(Commande),
+    /// `transaction plan <bloc>... [--format texte|xml]` : aucune connexion.
+    TransactionPlan {
+        /// Blocs par équipement (au moins un).
+        blocs: Vec<BlocEquipement>,
+        /// `Texte` (défaut) ou `Xml` (voir §7.2 : un bloc XML par équipement, séparés par un saut de ligne).
+        format: FormatSortie,
+    },
+    /// `transaction appliquer <bloc>... [options]`.
+    TransactionAppliquer {
+        /// Blocs par équipement (au moins un).
+        blocs: Vec<BlocEquipement>,
+        /// `--empreinte` : empreinte du plan de transaction vue par l'utilisateur.
+        empreinte: Option<EmpreintePlan>,
+        /// `--message`.
+        message: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+        /// `--confirme [<secondes>]`.
+        confirme: Option<DelaiConfirme>,
+        /// `--persist <jeton>`.
+        persist: Option<String>,
+    },
+    /// `transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]`.
+    TransactionConfirmer {
+        /// Identifiant ; `None` : la seule en attente.
+        id: Option<nos_txn::suivi::IdTransaction>,
+        /// `--persist-id`.
+        persist_id: Option<String>,
+        /// `--message`.
+        message: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]`.
+    TransactionAnnuler {
+        /// Identifiant ; `None` : la seule en attente.
+        id: Option<nos_txn::suivi::IdTransaction>,
+        /// `--persist-id`.
+        persist_id: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `transaction etat [<id>]` : aucune connexion.
+    TransactionEtat {
+        /// Filtre sur une transaction.
+        id: Option<nos_txn::suivi::IdTransaction>,
+    },
+    /// `transaction reprendre [--auteur <nom>] [--ecraser]`.
+    TransactionReprendre {
+        /// `--auteur`.
+        auteur: Option<String>,
+        /// `--ecraser` : revenir à la copie même si un changement manuel est détecté.
+        ecraser: bool,
+    },
+    /// `equipement <id> modifier [...]` : au moins une option.
+    EquipementModifier {
+        /// Équipement.
+        id: IdEquipement,
+        /// `--hote`.
+        hote: Option<String>,
+        /// `--port` (1 à 65535).
+        port: Option<u16>,
+        /// `--profil`.
+        profil: Option<String>,
+        /// `--empreinte-hote`.
+        empreinte_hote: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR>` : lit les
+    /// variables **au moment de la commande**, chiffre, enregistre. Aucun secret en argument.
+    EquipementIdentifiants {
+        /// Équipement.
+        id: IdEquipement,
+        /// Nom de la variable qui porte l'utilisateur.
+        var_utilisateur: String,
+        /// Nom de la variable qui porte le mot de passe.
+        var_mot_de_passe: String,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+    /// `equipement <id> show-config [<chemin>] [--a <instant>] [--version <n>]` (au moins `--a` ou
+    /// `--version`, pas les deux) : aucune connexion.
+    ShowConfigJ2 {
+        /// Équipement.
+        id: IdEquipement,
+        /// Sous-arbre.
+        chemin: Option<CheminDonnees>,
+        /// `--a <instant>` : version active à cet instant.
+        a: Option<Horodatage>,
+        /// `--version <n>`.
+        version: Option<NumeroCommit>,
+    },
+    /// `historique` avec au moins une option J2 (`--depuis`, `--jusqu-a`, `--auteur`, `--chemin`).
+    HistoriqueJ2 {
+        /// Filtre.
+        filtre: FiltreHistorique,
+    },
+    /// `retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]`.
+    Retour {
+        /// Version visée (≥ 1).
+        numero: NumeroCommit,
+        /// Équipements visés ; vide : tous ceux qui avaient une config à cette version.
+        equipements: Vec<IdEquipement>,
+        /// `--plan` : n'applique rien.
+        plan: bool,
+        /// `--message` ; défaut `retour vers la version <n>`.
+        message: Option<String>,
+        /// `--auteur`.
+        auteur: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for CommandeJ2 {
+    /// Le nom de la variante seulement.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let nom = match self {
+            CommandeJ2::J1(_) => "J1",
+            CommandeJ2::TransactionPlan { .. } => "TransactionPlan",
+            CommandeJ2::TransactionAppliquer { .. } => "TransactionAppliquer",
+            CommandeJ2::TransactionConfirmer { .. } => "TransactionConfirmer",
+            CommandeJ2::TransactionAnnuler { .. } => "TransactionAnnuler",
+            CommandeJ2::TransactionEtat { .. } => "TransactionEtat",
+            CommandeJ2::TransactionReprendre { .. } => "TransactionReprendre",
+            CommandeJ2::EquipementModifier { .. } => "EquipementModifier",
+            CommandeJ2::EquipementIdentifiants { .. } => "EquipementIdentifiants",
+            CommandeJ2::ShowConfigJ2 { .. } => "ShowConfigJ2",
+            CommandeJ2::HistoriqueJ2 { .. } => "HistoriqueJ2",
+            CommandeJ2::Retour { .. } => "Retour",
+        };
+        f.write_str(nom)
+    }
+}
+
+/// Nature d'un changement d'un chemin dans l'historique (`historique --chemin`).
+///
+/// ```
+/// use nos_north::commandes::NatureChangement;
+///
+/// assert_ne!(NatureChangement::Creation, NatureChangement::Suppression);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NatureChangement {
+    /// Le sous-arbre n'existait pas avant le commit.
+    Creation,
+    /// Le sous-arbre existait avant et après, avec un contenu différent.
+    Modification,
+    /// Le sous-arbre n'existe plus après le commit.
+    Suppression,
+}
+
+/// Une ligne de `historique --chemin` : un commit et ce qui est arrivé au sous-arbre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LigneChemin {
+    /// Le commit.
+    pub commit: ResumeCommit,
+    /// Ce qui est arrivé au sous-arbre.
+    pub nature: NatureChangement,
+}
+
+/// Retour préparé par le moteur (lecture seule, aucune connexion) : pour chaque équipement qui avait
+/// une config à la version visée, cette config ; les autres sont **ignorés et listés**, jamais effacés.
+#[derive(Debug, Clone)]
+pub struct RetourPrepare {
+    /// Version visée.
+    pub cible: NumeroCommit,
+    /// Config à la version visée et version vue, par équipement (triés) : entre dans
+    /// `Transaction::modifier_retour` ; `appliquer` vérifie la fraîcheur sous les verrous (WP202).
+    pub blocs: Vec<nos_txn::transaction::CibleRetour>,
+    /// Équipements ignorés avec la raison (`pas de configuration à la version <n>`).
+    pub ignores: Vec<(IdEquipement, String)>,
+}
+
+/// Ce que `executer_j2` demande en plus de [`Moteur`]. **Supertrait** : tout moteur de J1 reste un
+/// moteur de J1 ; seuls les moteurs de J2 implémentent ces méthodes. Mêmes règles que `Moteur` :
+/// futures `Send`, le moteur possède l'horloge, erreurs rangées explicitement dans `ErreurNord`
+/// (`Transaction`, `Equipement`, `Stockage`), aucun secret dans les erreurs.
+pub trait MoteurTransactions: Moteur {
+    /// `Transaction::planifier` pour les blocs (construits par `executer_j2` en `CibleModification::
+    /// Edition` avec les modèles de `modeles(id)`, ou `Voulue` pour `retour`). **Aucune connexion.**
+    /// `confirme` et `persist` sont lus par la planification.
+    fn planifier_transaction(
+        &self,
+        cibles: Vec<(IdEquipement, CibleModification)>,
+        confirme: Option<std::time::Duration>,
+        persist: Option<String>,
+    ) -> impl Future<Output = Result<nos_txn::transaction::PlanTransaction, ErreurNord>> + Send;
+
+    /// `Transaction::appliquer` avec le plan donné (le même que celui affiché). Les erreurs de
+    /// `nos-txn` sont rangées **sans changement de variante** dans `ErreurNord::Transaction`.
+    fn appliquer_transaction(
+        &self,
+        plan: &nos_txn::transaction::PlanTransaction,
+        empreinte: Option<EmpreintePlan>,
+        message: &str,
+        auteur: &str,
+    ) -> impl Future<Output = Result<nos_txn::transaction::RapportTransaction, ErreurNord>> + Send;
+
+    /// `confirme::confirmer`.
+    fn confirmer_transaction(
+        &self,
+        id: Option<nos_txn::suivi::IdTransaction>,
+        persist_id: Option<&str>,
+        message: Option<&str>,
+        auteur: &str,
+    ) -> impl Future<Output = Result<nos_txn::confirme::RapportConfirmation, ErreurNord>> + Send;
+
+    /// `confirme::annuler`.
+    fn annuler_transaction(
+        &self,
+        id: Option<nos_txn::suivi::IdTransaction>,
+        persist_id: Option<&str>,
+        auteur: &str,
+    ) -> impl Future<Output = Result<nos_txn::confirme::RapportConfirmation, ErreurNord>> + Send;
+
+    /// `confirme::etat_confirmations` à l'heure du moteur : **aucune connexion**.
+    fn etat_transactions(
+        &self,
+    ) -> impl Future<Output = Result<Vec<nos_txn::confirme::ConfirmationEnCours>, ErreurNord>> + Send;
+
+    /// `reprendre_transactions` (`ecraser` : `--ecraser`).
+    fn reprendre_transactions(
+        &self,
+        auteur: &str,
+        ecraser: bool,
+    ) -> impl Future<Output = Result<nos_txn::transaction::RapportReprise, ErreurNord>> + Send;
+
+    /// `Inventaire::modifier` (profils connus du registre, horloge du moteur) ; `Ok(None)` : rien
+    /// changé, aucun commit.
+    fn modifier_equipement(
+        &self,
+        id: &IdEquipement,
+        modification: nos_devices::inventaire::ModificationEquipement,
+        auteur: &str,
+    ) -> impl Future<Output = Result<Option<NumeroCommit>, ErreurNord>> + Send;
+
+    /// Lit `var_utilisateur` et `var_mot_de_passe` dans l'environnement **au moment de l'appel**, lit la
+    /// clé maîtresse (`CleMaitresse::depuis_environnement`), chiffre, enregistre par
+    /// `Inventaire::modifier`. Rend le numéro du commit. Rien n'est écrit si une variable ou la clé
+    /// manque (`IdentifiantsAbsents` nomme la variable ; `CleMaitresseAbsente` nomme `NOS_CLE_MAITRESSE`).
+    fn enregistrer_identifiants(
+        &self,
+        id: &IdEquipement,
+        var_utilisateur: &str,
+        var_mot_de_passe: &str,
+        auteur: &str,
+    ) -> impl Future<Output = Result<NumeroCommit, ErreurNord>> + Send;
+
+    /// Version active d'un équipement à un instant (`version_a_pour` puis `lire_version`) : `Ok(None)`
+    /// si l'équipement n'avait pas de config à cet instant. Aucune connexion.
+    fn lire_config_a(
+        &self,
+        id: &IdEquipement,
+        instant: Horodatage,
+    ) -> impl Future<Output = Result<Option<ArbreDonnees>, ErreurNord>> + Send;
+
+    /// `versions_entre` : commits filtrés (instant, équipement, auteur), du plus récent au plus ancien,
+    /// **sans limite** ni masquage (appliqués par `executer_j2`).
+    fn journal_filtre(
+        &self,
+        filtre: &FiltreHistorique,
+    ) -> impl Future<Output = Result<Vec<ResumeCommit>, ErreurNord>> + Send;
+
+    /// `historique_chemin` : les commits où le sous-arbre du filtre a changé (exige `equipement` et
+    /// `chemin`).
+    fn historique_du_chemin(
+        &self,
+        filtre: &FiltreHistorique,
+    ) -> impl Future<Output = Result<Vec<LigneChemin>, ErreurNord>> + Send;
+
+    /// `preparer_retour` : lecture seule. `equipements` vide : tous.
+    fn preparer_retour(
+        &self,
+        cible: NumeroCommit,
+        equipements: &[IdEquipement],
+    ) -> impl Future<Output = Result<RetourPrepare, ErreurNord>> + Send;
+}
+
+fn usage(message: impl Into<String>) -> ErreurNord {
+    ErreurNord::Usage {
+        message: message.into(),
+    }
+}
+
+fn id_arg(value: &str) -> Result<IdEquipement, ErreurNord> {
+    IdEquipement::nouveau(value).map_err(|e| usage(format!("l'argument <id> est invalide : {e}")))
+}
+
+fn lire_j2<'a>(args: &'a [String], i: &mut usize, opt: &str) -> Result<&'a str, ErreurNord> {
+    let v = args
+        .get(*i + 1)
+        .ok_or_else(|| usage(format!("l'option {opt} attend une valeur")))?;
+    if v.starts_with("--") {
+        return Err(usage(format!("l'option {opt} attend une valeur")));
+    }
+    *i += 2;
+    Ok(v)
+}
+
+fn singleton<'a>(slot: &mut Option<&'a str>, value: &'a str, opt: &str) -> Result<(), ErreurNord> {
+    if slot.replace(value).is_some() {
+        Err(usage(format!("l'option {opt} est donnée deux fois")))
+    } else {
+        Ok(())
+    }
+}
+
+fn delai_j2(value: &str, opt: &str) -> Result<u64, ErreurNord> {
+    let n = value
+        .parse::<u64>()
+        .map_err(|_| usage(format!("l'option {opt} attend un entier ≥ 1")))?;
+    if n == 0 {
+        Err(usage(format!("l'option {opt} attend un entier ≥ 1")))
+    } else {
+        Ok(n)
+    }
+}
+
+fn parser_blocs(
+    args: &[String],
+    i: &mut usize,
+    option_format: bool,
+) -> Result<(Vec<BlocEquipement>, FormatSortie), ErreurNord> {
+    let mut blocs: Vec<BlocEquipement> = Vec::new();
+    let mut format = FormatSortie::Texte;
+    while *i < args.len() {
+        match args[*i].as_str() {
+            "--equipement" => {
+                let nom = lire_j2(args, i, "--equipement")?;
+                blocs.push(BlocEquipement {
+                    id: id_arg(nom)?,
+                    modifications: Vec::new(),
+                });
+            }
+            "--set" | "--delete" | "--fichier" => {
+                if blocs.is_empty() {
+                    return Err(usage("une modification doit suivre --equipement"));
+                }
+                let opt = args[*i].clone();
+                let val = lire_j2(args, i, &opt)?.to_owned();
+                let modification = match opt.as_str() {
+                    "--set" => {
+                        let split = position_egal_hors_predicat(&val)
+                            .ok_or_else(|| usage("--set attend <chemin>=<valeur>"))?;
+                        let chemin = CheminDonnees::analyser(&val[..split])
+                            .map_err(|e| usage(format!("chemin de --set invalide : {e}")))?;
+                        Modification::Definir {
+                            chemin,
+                            valeur: val[split + 1..].to_owned(),
+                        }
+                    }
+                    "--delete" => Modification::Supprimer {
+                        chemin: CheminDonnees::analyser(&val)
+                            .map_err(|e| usage(format!("chemin de --delete invalide : {e}")))?,
+                    },
+                    _ => Modification::Fichier(PathBuf::from(val)),
+                };
+                if let Some(b) = blocs.last_mut() {
+                    b.modifications.push(modification);
+                }
+            }
+            "--format" if option_format => {
+                let val = lire_j2(args, i, "--format")?;
+                format = match val {
+                    "texte" => FormatSortie::Texte,
+                    "xml" => FormatSortie::Xml,
+                    _ => return Err(usage("--format attend texte ou xml")),
+                };
+            }
+            opt if opt.starts_with("--") => {
+                return Err(usage(format!("option inconnue « {} »", nom_option(opt))));
+            }
+            _ => return Err(usage("argument inattendu dans les blocs de transaction")),
+        }
+    }
+    if blocs.is_empty() {
+        return Err(usage("au moins un bloc --equipement est nécessaire"));
+    }
+    if blocs.iter().any(|b| b.modifications.is_empty()) {
+        return Err(usage(
+            "chaque bloc --equipement doit contenir une modification",
+        ));
+    }
+    Ok((blocs, format))
+}
+
+fn position_egal_hors_predicat(s: &str) -> Option<usize> {
+    let (mut crochets, mut quote) = (0usize, None);
+    for (i, c) in s.char_indices() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' if crochets > 0 => quote = Some(c),
+            '[' => crochets += 1,
+            ']' => crochets = crochets.saturating_sub(1),
+            '=' if crochets == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn analyser_modifier_j2(id: IdEquipement, args: &[String]) -> Result<CommandeJ2, ErreurNord> {
+    let (mut hote, mut port, mut profil, mut empreinte, mut auteur) =
+        (None, None, None, None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let opt = args[i].as_str();
+        let v = lire_j2(args, &mut i, opt)?;
+        match opt {
+            "--hote" => singleton(&mut hote, v, opt)?,
+            "--profil" => singleton(&mut profil, v, opt)?,
+            "--empreinte-hote" => singleton(&mut empreinte, v, opt)?,
+            "--auteur" => singleton(&mut auteur, v, opt)?,
+            "--port" => {
+                if port.is_some() {
+                    return Err(usage("--port est donnée deux fois"));
+                }
+                let n = v
+                    .parse::<u16>()
+                    .map_err(|_| usage("--port attend un entier de 1 à 65535"))?;
+                if n == 0 {
+                    return Err(usage("--port attend un entier de 1 à 65535"));
+                }
+                port = Some(n);
+            }
+            _ => return Err(usage(format!("option inconnue « {} »", nom_option(opt)))),
+        }
+    }
+    if hote.is_none() && port.is_none() && profil.is_none() && empreinte.is_none() {
+        return Err(usage("equipement modifier attend au moins une option"));
+    }
+    Ok(CommandeJ2::EquipementModifier {
+        id,
+        hote: hote.map(str::to_owned),
+        port,
+        profil: profil.map(str::to_owned),
+        empreinte_hote: empreinte.map(str::to_owned),
+        auteur: auteur.map(str::to_owned),
+    })
+}
+
+fn analyser_identifiants_j2(id: IdEquipement, args: &[String]) -> Result<CommandeJ2, ErreurNord> {
+    let (mut utilisateur, mut mot_de_passe, mut auteur) = (None, None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let opt = args[i].as_str();
+        let v = lire_j2(args, &mut i, opt)?;
+        match opt {
+            "--var-utilisateur" => singleton(&mut utilisateur, v, opt)?,
+            "--var-mot-de-passe" => singleton(&mut mot_de_passe, v, opt)?,
+            "--auteur" => singleton(&mut auteur, v, opt)?,
+            _ => return Err(usage(format!("option inconnue « {} »", nom_option(opt)))),
+        }
+    }
+    let var_utilisateur = utilisateur
+        .ok_or_else(|| usage("l'option --var-utilisateur est obligatoire"))?
+        .to_owned();
+    let var_mot_de_passe = mot_de_passe
+        .ok_or_else(|| usage("l'option --var-mot-de-passe est obligatoire"))?
+        .to_owned();
+    Ok(CommandeJ2::EquipementIdentifiants {
+        id,
+        var_utilisateur,
+        var_mot_de_passe,
+        auteur: auteur.map(str::to_owned),
+    })
+}
+
+fn analyser_show_j2(id: IdEquipement, args: &[String]) -> Result<CommandeJ2, ErreurNord> {
+    let (mut chemin, mut a, mut version) = (None, None, None);
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--a" => {
+                let v = lire_j2(args, &mut i, "--a")?;
+                if a.is_some() {
+                    return Err(usage("--a est donnée deux fois"));
+                }
+                a = Some(analyser_instant(v)?);
+            }
+            "--version" => {
+                let v = lire_j2(args, &mut i, "--version")?;
+                if version.is_some() {
+                    return Err(usage("--version est donnée deux fois"));
+                }
+                let n = v
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| usage("--version attend un entier positif"))?;
+                version = Some(NumeroCommit(n));
+            }
+            v if v.starts_with("--") => {
+                return Err(usage(format!("option inconnue « {} »", nom_option(v))));
+            }
+            v => {
+                if chemin.is_some() {
+                    return Err(usage("show-config accepte un seul chemin"));
+                }
+                chemin = Some(
+                    CheminDonnees::analyser(v)
+                        .map_err(|e| usage(format!("chemin invalide : {e}")))?,
+                );
+                i += 1;
+            }
+        }
+    }
+    if a.is_some() && version.is_some() {
+        return Err(usage(
+            "--a et --version ne peuvent pas être utilisés ensemble",
+        ));
+    }
+    Ok(CommandeJ2::ShowConfigJ2 {
+        id,
+        chemin,
+        a,
+        version,
+    })
+}
+
+fn analyser_historique_j2(args: &[String]) -> Result<CommandeJ2, ErreurNord> {
+    let (mut depuis, mut jusqu_a, mut equipement, mut auteur, mut chemin, mut limite) =
+        (None, None, None, None, None, None);
+    let mut marqueurs = false;
+    let mut i = 0;
+    while i < args.len() {
+        let opt = args[i].as_str();
+        if opt == "--marqueurs" {
+            if marqueurs {
+                return Err(usage("--marqueurs est donné deux fois"));
+            }
+            marqueurs = true;
+            i += 1;
+            continue;
+        }
+        let v = lire_j2(args, &mut i, opt)?;
+        match opt {
+            "--depuis" => {
+                if depuis.is_some() {
+                    return Err(usage("--depuis est donné deux fois"));
+                }
+                depuis = Some(analyser_instant(v)?);
+            }
+            "--jusqu-a" => {
+                if jusqu_a.is_some() {
+                    return Err(usage("--jusqu-a est donné deux fois"));
+                }
+                jusqu_a = Some(analyser_instant(v)?);
+            }
+            "--equipement" => {
+                if equipement.is_some() {
+                    return Err(usage("--equipement est donné deux fois"));
+                }
+                equipement = Some(id_arg(v)?);
+            }
+            "--auteur" => singleton(&mut auteur, v, opt)?,
+            "--chemin" => {
+                if chemin.is_some() {
+                    return Err(usage("--chemin est donné deux fois"));
+                }
+                chemin = Some(
+                    CheminDonnees::analyser(v)
+                        .map_err(|e| usage(format!("chemin invalide : {e}")))?,
+                );
+            }
+            "--limite" => {
+                if limite.is_some() {
+                    return Err(usage("--limite est donné deux fois"));
+                }
+                let n = v
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| usage("--limite attend un entier ≥ 1"))?;
+                limite = Some(n);
+            }
+            _ => return Err(usage(format!("option inconnue « {} »", nom_option(opt)))),
+        }
+    }
+    if chemin.is_some() && equipement.is_none() {
+        return Err(usage("--chemin exige --equipement"));
+    }
+    Ok(CommandeJ2::HistoriqueJ2 {
+        filtre: FiltreHistorique {
+            depuis,
+            jusqu_a,
+            equipement,
+            auteur: auteur.map(str::to_owned),
+            chemin,
+            limite,
+            marqueurs,
+        },
+    })
+}
+
+fn analyser_retour_j2(args: &[String]) -> Result<CommandeJ2, ErreurNord> {
+    let raw = args
+        .first()
+        .ok_or_else(|| usage("retour exige un numéro de version"))?;
+    let n = raw
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| usage("retour attend un numéro entier positif"))?;
+    let (mut equipements, mut plan, mut message, mut auteur) = (Vec::new(), false, None, None);
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--equipement" => {
+                let v = lire_j2(args, &mut i, "--equipement")?;
+                equipements.push(id_arg(v)?);
+            }
+            "--plan" => {
+                if plan {
+                    return Err(usage("--plan est donné deux fois"));
+                }
+                plan = true;
+                i += 1;
+            }
+            "--message" => {
+                let v = lire_j2(args, &mut i, "--message")?;
+                singleton(&mut message, v, "--message")?;
+            }
+            "--auteur" => {
+                let v = lire_j2(args, &mut i, "--auteur")?;
+                singleton(&mut auteur, v, "--auteur")?;
+            }
+            x => return Err(usage(format!("option inconnue « {} »", nom_option(x)))),
+        }
+    }
+    Ok(CommandeJ2::Retour {
+        numero: NumeroCommit(n),
+        equipements,
+        plan,
+        message: message.map(str::to_owned),
+        auteur: auteur.map(str::to_owned),
+    })
+}
+
+fn analyser_transaction_j2(args: &[String]) -> Result<CommandeJ2, ErreurNord> {
+    let sub = args
+        .first()
+        .ok_or_else(|| usage("transaction attend une sous-commande"))?
+        .as_str();
+    let rest = &args[1..];
+    match sub {
+        "plan" => {
+            let mut i = 0;
+            let (blocs, format) = parser_blocs(rest, &mut i, true)?;
+            Ok(CommandeJ2::TransactionPlan { blocs, format })
+        }
+        "appliquer" => {
+            let mut blocs = Vec::new();
+            let mut empreinte = None;
+            let mut message = None;
+            let mut auteur = None;
+            let mut confirme = None;
+            let mut persist = None;
+            let mut i = 0;
+            while i < rest.len() {
+                let option = rest[i].clone();
+                match option.as_str() {
+                    "--equipement" => {
+                        let nom = lire_j2(rest, &mut i, "--equipement")?;
+                        blocs.push(BlocEquipement {
+                            id: id_arg(nom)?,
+                            modifications: Vec::new(),
+                        });
+                    }
+                    "--set" | "--delete" | "--fichier" => {
+                        if blocs.is_empty() {
+                            return Err(usage("une modification doit suivre --equipement"));
+                        }
+                        let opt = rest[i].clone();
+                        let value = lire_j2(rest, &mut i, &opt)?.to_owned();
+                        let modification = match opt.as_str() {
+                            "--set" => {
+                                let p = position_egal_hors_predicat(&value)
+                                    .ok_or_else(|| usage("--set attend <chemin>=<valeur>"))?;
+                                let chemin = CheminDonnees::analyser(&value[..p]).map_err(|e| {
+                                    usage(format!("chemin de --set invalide : {e}"))
+                                })?;
+                                Modification::Definir {
+                                    chemin,
+                                    valeur: value[p + 1..].to_owned(),
+                                }
+                            }
+                            "--delete" => Modification::Supprimer {
+                                chemin: CheminDonnees::analyser(&value).map_err(|e| {
+                                    usage(format!("chemin de --delete invalide : {e}"))
+                                })?,
+                            },
+                            _ => Modification::Fichier(PathBuf::from(value)),
+                        };
+                        if let Some(bloc) = blocs.last_mut() {
+                            bloc.modifications.push(modification);
+                        }
+                    }
+                    "--empreinte" => {
+                        let v = lire_j2(rest, &mut i, "--empreinte")?;
+                        if empreinte.is_some() {
+                            return Err(usage("--empreinte est donnée deux fois"));
+                        }
+                        empreinte = Some(
+                            v.parse::<EmpreintePlan>()
+                                .map_err(|e| ErreurNord::Transaction(Box::new(e)))?,
+                        );
+                    }
+                    "--message" => {
+                        let v = lire_j2(rest, &mut i, "--message")?;
+                        if message.replace(v.to_owned()).is_some() {
+                            return Err(usage("--message est donnée deux fois"));
+                        }
+                    }
+                    "--auteur" => {
+                        let v = lire_j2(rest, &mut i, "--auteur")?;
+                        if auteur.replace(v.to_owned()).is_some() {
+                            return Err(usage("--auteur est donnée deux fois"));
+                        }
+                    }
+                    "--persist" => {
+                        let v = lire_j2(rest, &mut i, "--persist")?.to_owned();
+                        if persist.is_some() {
+                            return Err(usage("--persist est donnée deux fois"));
+                        }
+                        if v.len() > 64
+                            || v.is_empty()
+                            || !v
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                        {
+                            return Err(usage(
+                                "--persist attend 1 à 64 caractères alphanumériques, point, tiret ou souligné",
+                            ));
+                        }
+                        persist = Some(v);
+                    }
+                    "--confirme" => {
+                        if confirme.is_some() {
+                            return Err(usage("--confirme est donnée deux fois"));
+                        }
+                        i += 1;
+                        if rest.get(i).is_some_and(|v| !v.starts_with("--")) {
+                            confirme =
+                                Some(DelaiConfirme::Secondes(delai_j2(&rest[i], "--confirme")?));
+                            i += 1;
+                        } else {
+                            confirme = Some(DelaiConfirme::Defaut);
+                        }
+                    }
+                    _ => {
+                        return Err(usage(format!(
+                            "option inconnue « {} »",
+                            nom_option(&option)
+                        )));
+                    }
+                }
+            }
+            if blocs.is_empty() {
+                return Err(usage("au moins un bloc --equipement est nécessaire"));
+            }
+            if blocs.iter().any(|b| b.modifications.is_empty()) {
+                return Err(usage(
+                    "chaque bloc --equipement doit contenir une modification",
+                ));
+            }
+            Ok(CommandeJ2::TransactionAppliquer {
+                blocs,
+                empreinte,
+                message,
+                auteur,
+                confirme,
+                persist,
+            })
+        }
+        "confirmer" | "annuler" => {
+            let mut id = None;
+            let (mut persist_id, mut message, mut auteur) = (None, None, None);
+            let mut i = 0;
+            while i < rest.len() {
+                let arg = rest[i].as_str();
+                if arg == "--persist-id" || arg == "--message" || arg == "--auteur" {
+                    i += 1;
+                    let v = rest
+                        .get(i)
+                        .ok_or_else(|| usage(format!("l'option {arg} attend une valeur")))?;
+                    if v.starts_with("--") {
+                        return Err(usage(format!("l'option {arg} attend une valeur")));
+                    }
+                    let slot = match arg {
+                        "--persist-id" => &mut persist_id,
+                        "--message" => &mut message,
+                        _ => &mut auteur,
+                    };
+                    if slot.replace(v.clone()).is_some() {
+                        return Err(usage(format!("l'option {arg} est donnée deux fois")));
+                    }
+                    i += 1;
+                } else if arg.starts_with("--") {
+                    return Err(usage(format!("option inconnue « {} »", nom_option(arg))));
+                } else if id.is_none() {
+                    id = Some(
+                        arg.parse()
+                            .map_err(|_| usage("identifiant de transaction invalide"))?,
+                    );
+                    i += 1;
+                } else {
+                    return Err(usage("argument inattendu pour transaction"));
+                }
+            }
+            if sub == "annuler" && message.is_some() {
+                return Err(usage("--message n'est pas autorisée avec annuler"));
+            }
+            if sub == "confirmer" {
+                Ok(CommandeJ2::TransactionConfirmer {
+                    id,
+                    persist_id,
+                    message,
+                    auteur,
+                })
+            } else {
+                Ok(CommandeJ2::TransactionAnnuler {
+                    id,
+                    persist_id,
+                    auteur,
+                })
+            }
+        }
+        "etat" => {
+            if rest.len() > 1 {
+                return Err(usage("transaction etat accepte au plus un identifiant"));
+            }
+            Ok(CommandeJ2::TransactionEtat {
+                id: rest
+                    .first()
+                    .map(|s| {
+                        s.parse()
+                            .map_err(|_| usage("identifiant de transaction invalide"))
+                    })
+                    .transpose()?,
+            })
+        }
+        "reprendre" => {
+            let (mut auteur, mut ecraser) = (None, false);
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--auteur" => {
+                        if auteur.is_some() {
+                            return Err(usage("--auteur est donnée deux fois"));
+                        }
+                        auteur = Some(lire_j2(rest, &mut i, "--auteur")?.to_owned());
+                    }
+                    "--ecraser" => {
+                        if ecraser {
+                            return Err(usage("--ecraser est donné deux fois"));
+                        }
+                        ecraser = true;
+                        i += 1;
+                    }
+                    x => return Err(usage(format!("option inconnue « {} »", nom_option(x)))),
+                }
+            }
+            Ok(CommandeJ2::TransactionReprendre { auteur, ecraser })
+        }
+        _ => Err(usage(format!(
+            "sous-commande transaction inconnue « {} »",
+            nom_option(sub)
+        ))),
+    }
+}
+
+/// Lit les options globales de J2 au début de `args` (celles de J1 aussi) et rend le reste.
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage` : valeur manquante ou mal écrite (entier ≥ 1), option donnée deux fois,
+/// `--parallelisme` hors de 1 à 1024. Le message nomme l'option, jamais la valeur.
+///
+/// ```no_run
+/// use nos_north::commandes::separer_globales_j2;
+///
+/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let args: Vec<String> = ["--delai-decision", "60", "transaction", "etat"].map(String::from).to_vec();
+/// let (globales, reste) = separer_globales_j2(&args)?;
+/// assert_eq!(globales.delai_decision.map(|d| d.as_secs()), Some(60));
+/// assert_eq!(reste.len(), 2);
+/// # Ok(()) }
+/// ```
+pub fn separer_globales_j2(args: &[String]) -> Result<(OptionsGlobalesJ2, &[String]), ErreurNord> {
+    let mut out = OptionsGlobalesJ2::default();
+    let mut i = 0;
+    while i < args.len() {
+        let opt = args[i].as_str();
+        let slot = match opt {
+            "--delai-preparation" => Some(&mut out.delai_preparation),
+            "--delai-decision" => Some(&mut out.delai_decision),
+            "--delai-confirmation" => Some(&mut out.delai_confirmation),
+            "--delai-verrou" => Some(&mut out.delai_verrou),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            if slot.is_some() {
+                return Err(usage(format!("l'option {opt} est donnée deux fois")));
+            }
+            let value = args
+                .get(i + 1)
+                .ok_or_else(|| usage(format!("l'option {opt} attend une valeur")))?;
+            let n = value
+                .parse::<u64>()
+                .map_err(|_| usage(format!("l'option {opt} attend un entier ≥ 1")))?;
+            if n == 0 && opt != "--delai-verrou" {
+                return Err(usage(format!("l'option {opt} attend un entier ≥ 1")));
+            }
+            *slot = Some(std::time::Duration::from_secs(n));
+            i += 2;
+            continue;
+        }
+        if opt == "--parallelisme" {
+            if out.parallelisme.is_some() {
+                return Err(usage("l'option --parallelisme est donnée deux fois"));
+            }
+            let value = args
+                .get(i + 1)
+                .ok_or_else(|| usage("l'option --parallelisme attend une valeur"))?;
+            let n = value
+                .parse::<usize>()
+                .map_err(|_| usage("l'option --parallelisme attend un entier de 1 à 1024"))?;
+            if !(1..=1024).contains(&n) {
+                return Err(usage(
+                    "l'option --parallelisme attend un entier de 1 à 1024",
+                ));
+            }
+            out.parallelisme = Some(n);
+            i += 2;
+            continue;
+        }
+        if opt == "--metriques-fichier" {
+            lire_opt_path(args, &mut i, opt, &mut out.metriques_fichier)?;
+            continue;
+        }
+        let (base, reste) = separer_globales(&args[i..])?;
+        out.base = base;
+        return Ok((out, &args[i + args[i..].len() - reste.len()..]));
+    }
+    Ok((out, &args[i..]))
+}
+
+/// Analyse une ligne **sans** les options globales : la grammaire de J2 (ci-dessus) d'abord ; une
+/// commande de J1 sans option J2 est analysée par [`analyser_arguments`] et rendue dans
+/// `CommandeJ2::J1`. Fonction pure.
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage` pour : bloc sans modification, modification avant tout `--equipement`,
+/// `--confirme` suivi d'une valeur qui n'est pas un entier ≥ 1, option inconnue (citée par son nom),
+/// valeur manquante, `retour` sans numéro ou avec `0`, `historique --chemin` sans `--equipement`,
+/// `transaction` seul, instant mal écrit (le message cite la forme attendue), `--persist` hors de
+/// `[A-Za-z0-9._-]{1,64}`. Aucune erreur ne recopie la valeur d'une option.
+///
+/// ```no_run
+/// use nos_north::commandes::{analyser_arguments_j2, CommandeJ2};
+///
+/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let args: Vec<String> = ["transaction", "etat"].map(String::from).to_vec();
+/// assert!(matches!(analyser_arguments_j2(&args)?, CommandeJ2::TransactionEtat { id: None }));
+/// # Ok(()) }
+/// ```
+pub fn analyser_arguments_j2(args: &[String]) -> Result<CommandeJ2, ErreurNord> {
+    if args.is_empty() {
+        return Err(usage("commande manquante"));
+    }
+    if args[0] == "transaction" {
+        return analyser_transaction_j2(&args[1..]);
+    }
+    if args[0] == "retour" {
+        return analyser_retour_j2(&args[1..]);
+    }
+    if args[0] == "equipement" && args.len() >= 3 {
+        let id = id_arg(&args[1])?;
+        match args[2].as_str() {
+            "modifier" => return analyser_modifier_j2(id, &args[3..]),
+            "identifiants" => return analyser_identifiants_j2(id, &args[3..]),
+            "show-config" => return analyser_show_j2(id, &args[3..]),
+            _ => {}
+        }
+    }
+    if args[0] == "historique"
+        && args[1..].iter().any(|s| {
+            matches!(
+                s.as_str(),
+                "--depuis" | "--jusqu-a" | "--auteur" | "--chemin"
+            )
+        })
+    {
+        return analyser_historique_j2(&args[1..]);
+    }
+    analyser_arguments(args).map(CommandeJ2::J1)
+}
+
+/// Lit un instant ISO 8601 **avec fuseau** : `2023-11-14T22:13:20Z`, `2023-11-14T23:13:20+01:00`,
+/// `2023-11-14T22:13:20.250Z` (fraction de seconde facultative, au plus 3 chiffres retenus). Rend des
+/// millisecondes Unix UTC. Refuse : date seule, forme `14/11/2023`, mois ou jour hors bornes,
+/// chaîne vide, fuseau absent.
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage` : « instant invalide : attendu AAAA-MM-JJThh:mm:ss[.fff]Z ou ±hh:mm ».
+///
+/// ```no_run
+/// use nos_north::commandes::analyser_instant;
+/// use nos_store::moteur::Horodatage;
+///
+/// assert_eq!(analyser_instant("2023-11-14T22:13:20Z").ok(), Some(Horodatage(1_700_000_000_000)));
+/// ```
+pub fn analyser_instant(texte: &str) -> Result<Horodatage, ErreurNord> {
+    let invalide = || usage("instant invalide : attendu AAAA-MM-JJThh:mm:ss[.fff]Z ou ±hh:mm");
+    let (date, heure_tz) = texte.split_once('T').ok_or_else(invalide)?;
+    if date.len() != 10 {
+        return Err(invalide());
+    }
+    let y = date[0..4].parse::<i64>().map_err(|_| invalide())?;
+    let m = date[5..7].parse::<u32>().map_err(|_| invalide())?;
+    let d = date[8..10].parse::<u32>().map_err(|_| invalide())?;
+    if date.as_bytes().get(4) != Some(&b'-')
+        || date.as_bytes().get(7) != Some(&b'-')
+        || !(1..=12).contains(&m)
+    {
+        return Err(invalide());
+    }
+    let bissextile = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let jours = [
+        31,
+        if bissextile { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if d == 0 || d > jours[(m - 1) as usize] {
+        return Err(invalide());
+    }
+    let (heure, zone) = if let Some(h) = heure_tz.strip_suffix('Z') {
+        (h, "Z")
+    } else {
+        let pos = heure_tz
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| *c == '+' || *c == '-')
+            .map(|(i, _)| i)
+            .ok_or_else(invalide)?;
+        (&heure_tz[..pos], &heure_tz[pos..])
+    };
+    let (hms, ms) = if let Some((h, f)) = heure.split_once('.') {
+        if f.is_empty() || f.len() > 3 || !f.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalide());
+        }
+        let mut f = f.to_owned();
+        while f.len() < 3 {
+            f.push('0');
+        }
+        (h, f.parse::<i64>().map_err(|_| invalide())?)
+    } else {
+        (heure, 0)
+    };
+    let mut it = hms.split(':');
+    let hh = it
+        .next()
+        .ok_or_else(invalide)?
+        .parse::<i64>()
+        .map_err(|_| invalide())?;
+    let mm = it
+        .next()
+        .ok_or_else(invalide)?
+        .parse::<i64>()
+        .map_err(|_| invalide())?;
+    let ss = it
+        .next()
+        .ok_or_else(invalide)?
+        .parse::<i64>()
+        .map_err(|_| invalide())?;
+    if it.next().is_some() || hh > 23 || mm > 59 || ss > 59 {
+        return Err(invalide());
+    }
+    let offset = if zone == "Z" {
+        0
+    } else {
+        if zone.len() != 6 || zone.as_bytes()[3] != b':' {
+            return Err(invalide());
+        }
+        let zh = zone[1..3].parse::<i64>().map_err(|_| invalide())?;
+        let zm = zone[4..6].parse::<i64>().map_err(|_| invalide())?;
+        if zh > 23 || zm > 59 {
+            return Err(invalide());
+        }
+        let sign = if zone.starts_with('+') {
+            1
+        } else if zone.starts_with('-') {
+            -1
+        } else {
+            return Err(invalide());
+        };
+        sign * (zh * 3600 + zm * 60)
+    };
+    let days = jours_depuis_1970(y, m, d);
+    let seconds = days
+        .checked_mul(86400)
+        .and_then(|v| v.checked_add(hh * 3600 + mm * 60 + ss - offset))
+        .ok_or_else(invalide)?;
+    let value = seconds
+        .checked_mul(1000)
+        .and_then(|v| v.checked_add(ms))
+        .ok_or_else(invalide)?;
+    u64::try_from(value).map(Horodatage).map_err(|_| invalide())
+}
+
+fn jours_depuis_1970(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = i64::from(m) + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Texte de l'aide de J2 : celui de [`aide`] suivi des lignes de grammaire J2 **telles qu'écrites**
+/// dans la proposition (§7.1) et d'un exemple par famille.
+///
+/// ```no_run
+/// assert!(nos_north::commandes::aide_j2().contains("transaction appliquer"));
+/// ```
+pub fn aide_j2() -> String {
+    let mut s = aide();
+    s.push_str("\nCommandes J2 :\n");
+    s.push_str("nos-server [globales] transaction plan <bloc>... [--format texte|xml]\nnos-server [globales] transaction appliquer <bloc>... [--empreinte <hex>] [--message <texte>] [--auteur <nom>] [--confirme [<secondes>]] [--persist <jeton>]\nnos-server [globales] transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]\nnos-server [globales] transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]\nnos-server [globales] transaction etat [<id>]\nnos-server [globales] transaction reprendre [--auteur <nom>] [--ecraser]\nnos-server [globales] equipement <id> modifier [--hote <a>] [--port <n>] [--profil <p>] [--empreinte-hote <e>] [--auteur <nom>]\nnos-server [globales] equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR> [--auteur <nom>]\nnos-server [globales] equipement <id> show-config [<chemin>] [--a <instant>] [--version <n>]\nnos-server [globales] historique [--equipement <id>] [--depuis <instant>] [--jusqu-a <instant>] [--auteur <nom>] [--chemin <chemin>] [--limite <n>] [--marqueurs]\nnos-server [globales] retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]\n<bloc> := --equipement <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)\n[globales de J2, lues avant la commande] --delai-preparation <s> --delai-decision <s> --delai-confirmation <s> --parallelisme <n> --delai-verrou <s> --metriques-fichier <chemin>\n\nExemples :\n  nos-server transaction plan --equipement r1 --set /ex-conf:conf/description=nouvelle\n  nos-server transaction appliquer --equipement r1 --set /ex-conf:conf/description=nouvelle\n  nos-server retour 12 --plan\n");
+    s
+}
+
+/// Ligne de `transaction etat` : `<id>  en attente  jusqu'à <instant>  r1,r2` ou
+/// `<id>  expirée  jusqu'à <instant>  r1,r2` (deux espaces entre colonnes, instant par
+/// [`formater_horodatage`]).
+///
+/// ```no_run
+/// # fn exemple(c: &nos_txn::confirme::ConfirmationEnCours) {
+/// println!("{}", nos_north::commandes::ligne_confirmation(c));
+/// # }
+/// ```
+pub fn ligne_confirmation(_confirmation: &nos_txn::confirme::ConfirmationEnCours) -> String {
+    let c = _confirmation;
+    let etat = match c.etat {
+        nos_txn::confirme::EtatConfirmation::Expiree => "expirée",
+        _ => "en attente",
+    };
+    let eq = c
+        .marque
+        .equipements
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{}  {}  jusqu'à {}  {}",
+        c.marque.id,
+        etat,
+        formater_horodatage(c.marque.jusqu_a),
+        eq
+    )
+}
+
+/// Point d'entrée de J2 : comme [`executer`] (mêmes règles de sortie : résultats sur `sortie`, erreurs
+/// et avertissements sur `erreurs` préfixés `erreur : ` / `avertissement : `, code de
+/// [`ErreurNord::code_sortie`]), pour la grammaire J2. Les commandes de J1 passent par
+/// `CommandeJ2::J1` et donnent **exactement** les mêmes sorties et codes que `executer`. Sorties
+/// exactes de chaque commande : proposition §7.2 à §7.12.
+///
+/// ```no_run
+/// use nos_north::commandes::{executer_j2, MoteurTransactions};
+///
+/// # async fn exemple<M: MoteurTransactions>(moteur: &M) {
+/// let args: Vec<String> = ["transaction", "etat"].map(String::from).to_vec();
+/// let (mut sortie, mut erreurs) = (std::io::stdout(), std::io::stderr());
+/// let code = executer_j2(&args, moteur, &mut sortie, &mut erreurs).await;
+/// std::process::exit(i32::from(code.valeur()));
+/// # }
+/// ```
+pub async fn executer_j2<M: MoteurTransactions, S: Write + ?Sized, E: Write + ?Sized>(
+    args: &[String],
+    moteur: &M,
+    sortie: &mut S,
+    erreurs: &mut E,
+) -> CodeSortie {
+    let (globales, reste) = match separer_globales_j2(args) {
+        Ok(v) => v,
+        Err(e) => return echec(erreurs, e),
+    };
+    let commande = match analyser_arguments_j2(reste) {
+        Ok(c) => c,
+        Err(e) => return echec(erreurs, e),
+    };
+    if matches!(commande, CommandeJ2::J1(_)) {
+        return executer(reste, moteur, sortie, erreurs).await;
+    }
+    let auteur_defaut = moteur.auteur_par_defaut();
+    match commande {
+        CommandeJ2::J1(_) => CodeSortie::Usage,
+        CommandeJ2::TransactionPlan { blocs, format } => {
+            let mut cibles = Vec::new();
+            for b in blocs {
+                let schema = match moteur.modeles(&b.id).await {
+                    Ok(s) => s,
+                    Err(e) => return echec(erreurs, e),
+                };
+                let edition = match construire_edition(&schema, &b.modifications) {
+                    Ok(v) => v,
+                    Err(e) => return echec(erreurs, e),
+                };
+                cibles.push((b.id, CibleModification::Edition(edition)));
+            }
+            match moteur.planifier_transaction(cibles, None, None).await {
+                Err(e) => echec_transaction_j2(erreurs, e),
+                Ok(plan) => {
+                    if plan.est_vide() {
+                        let _ = writeln!(erreurs, "aucun changement");
+                        return CodeSortie::Succes;
+                    }
+                    match format {
+                        FormatSortie::Texte => {
+                            let _ = write!(sortie, "{}", plan.afficher());
+                        }
+                        FormatSortie::Xml => {
+                            for eq in &plan.equipements {
+                                if !eq.plan.est_vide() {
+                                    let _ = writeln!(
+                                        sortie,
+                                        "{}\t{}",
+                                        eq.sequence.equipement,
+                                        String::from_utf8_lossy(eq.plan.natif())
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    CodeSortie::Succes
+                }
+            }
+        }
+        CommandeJ2::TransactionAppliquer {
+            blocs,
+            empreinte,
+            message,
+            auteur,
+            confirme,
+            persist,
+        } => {
+            let mut cibles = Vec::new();
+            for b in blocs {
+                let schema = match moteur.modeles(&b.id).await {
+                    Ok(s) => s,
+                    Err(e) => return echec(erreurs, e),
+                };
+                let ed = match construire_edition(&schema, &b.modifications) {
+                    Ok(v) => v,
+                    Err(e) => return echec(erreurs, e),
+                };
+                cibles.push((b.id, CibleModification::Edition(ed)));
+            }
+            let duree = confirme.map(|d| match d {
+                DelaiConfirme::Defaut => globales
+                    .delai_confirmation
+                    .unwrap_or(std::time::Duration::from_secs(600)),
+                DelaiConfirme::Secondes(n) => std::time::Duration::from_secs(n),
+            });
+            let plan = match moteur.planifier_transaction(cibles, duree, persist).await {
+                Ok(p) => p,
+                Err(e) => return echec(erreurs, e),
+            };
+            if plan.est_vide() {
+                let _ = writeln!(sortie, "aucun changement : rien n'a été envoyé");
+                return CodeSortie::Succes;
+            }
+            let _ = write!(sortie, "{}", plan.afficher());
+            match moteur
+                .appliquer_transaction(
+                    &plan,
+                    empreinte,
+                    message.as_deref().unwrap_or(""),
+                    auteur.as_deref().unwrap_or(&auteur_defaut),
+                )
+                .await
+            {
+                Err(e) => echec_transaction_j2(erreurs, e),
+                Ok(r) => afficher_rapport_transaction(sortie, r),
+            }
+        }
+        CommandeJ2::TransactionConfirmer {
+            id,
+            persist_id,
+            message,
+            auteur,
+        } => {
+            match moteur
+                .confirmer_transaction(
+                    id,
+                    persist_id.as_deref(),
+                    message.as_deref(),
+                    auteur.as_deref().unwrap_or(&auteur_defaut),
+                )
+                .await
+            {
+                Err(e) => echec(erreurs, e),
+                Ok(r) => {
+                    match r.resultat {
+                        nos_txn::transaction::ResultatTransaction::Appliquee { version } => {
+                            let _ = writeln!(
+                                sortie,
+                                "transaction {} : confirmée (version {})",
+                                r.id, version
+                            );
+                        }
+                        _ => {
+                            let _ = writeln!(
+                                sortie,
+                                "transaction {} : aucune confirmation en attente",
+                                r.id
+                            );
+                        }
+                    }
+                    CodeSortie::Succes
+                }
+            }
+        }
+        CommandeJ2::TransactionAnnuler {
+            id,
+            persist_id,
+            auteur,
+        } => match moteur
+            .annuler_transaction(
+                id,
+                persist_id.as_deref(),
+                auteur.as_deref().unwrap_or(&auteur_defaut),
+            )
+            .await
+        {
+            Err(e) => echec(erreurs, e),
+            Ok(r) => {
+                let _ = writeln!(sortie, "transaction {} : annulée", r.id);
+                CodeSortie::Succes
+            }
+        },
+        CommandeJ2::TransactionEtat { id } => match moteur.etat_transactions().await {
+            Err(e) => echec(erreurs, e),
+            Ok(mut c) => {
+                if let Some(id) = id {
+                    c.retain(|v| v.marque.id == id);
+                }
+                if c.is_empty()
+                    && let Some(id) = id
+                {
+                    return echec(
+                        erreurs,
+                        ErreurNord::Transaction(Box::new(ErreurTxn::ConfirmationInconnue {
+                            transaction: Some(id),
+                        })),
+                    );
+                }
+                c.sort_by_key(|v| (v.marque.jusqu_a, v.marque.id));
+                if c.is_empty() {
+                    let _ = writeln!(sortie, "aucune confirmation en attente");
+                } else {
+                    for v in &c {
+                        let _ = writeln!(sortie, "{}", ligne_confirmation(v));
+                    }
+                }
+                CodeSortie::Succes
+            }
+        },
+        CommandeJ2::TransactionReprendre { auteur, ecraser } => match moteur
+            .reprendre_transactions(auteur.as_deref().unwrap_or(&auteur_defaut), ecraser)
+            .await
+        {
+            Err(e) => echec(erreurs, e),
+            Ok(r) => {
+                if let Some((_, equipement, difference)) = r.changements_manuels.first() {
+                    return echec(
+                        erreurs,
+                        ErreurNord::Transaction(Box::new(ErreurTxn::ChangementManuelDetecte {
+                            equipement: equipement.clone(),
+                            difference: difference.clone(),
+                        })),
+                    );
+                }
+                if r.transactions.iter().any(|t| {
+                    t.equipements
+                        .iter()
+                        .any(|(_, issue)| *issue == nos_txn::transaction::IssueReprise::AResoudre)
+                }) {
+                    let _ = writeln!(
+                        erreurs,
+                        "avertissement : une transaction reste à résoudre ; lancer transaction reprendre"
+                    );
+                    return CodeSortie::EffetInconnu;
+                }
+                if r.transactions.is_empty() {
+                    let _ = writeln!(sortie, "aucune transaction à reprendre");
+                }
+                for t in r.transactions {
+                    let _ = writeln!(
+                        sortie,
+                        "transaction {} : reprise (retour à la copie : {})",
+                        t.id,
+                        t.equipements
+                            .iter()
+                            .map(|x| x.0.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                CodeSortie::Succes
+            }
+        },
+        CommandeJ2::EquipementModifier {
+            id,
+            hote,
+            port,
+            profil,
+            empreinte_hote,
+            auteur,
+        } => {
+            let modification = nos_devices::inventaire::ModificationEquipement {
+                hote,
+                port,
+                profil,
+                empreinte_hote,
+                identifiants: None,
+            };
+            match moteur
+                .modifier_equipement(
+                    &id,
+                    modification,
+                    auteur.as_deref().unwrap_or(&auteur_defaut),
+                )
+                .await
+            {
+                Err(e) => echec(erreurs, e),
+                Ok(Some(n)) => {
+                    let _ = writeln!(sortie, "{id} : modifié (commit {n})");
+                    CodeSortie::Succes
+                }
+                Ok(None) => {
+                    let _ = writeln!(sortie, "{id} : inchangé");
+                    CodeSortie::Succes
+                }
+            }
+        }
+        CommandeJ2::EquipementIdentifiants {
+            id,
+            var_utilisateur,
+            var_mot_de_passe,
+            auteur,
+        } => match moteur
+            .enregistrer_identifiants(
+                &id,
+                &var_utilisateur,
+                &var_mot_de_passe,
+                auteur.as_deref().unwrap_or(&auteur_defaut),
+            )
+            .await
+        {
+            Err(e) => echec(erreurs, e),
+            Ok(_) => {
+                let _ = writeln!(sortie, "{id} : identifiants enregistrés (chiffrés)");
+                CodeSortie::Succes
+            }
+        },
+        CommandeJ2::ShowConfigJ2 {
+            id,
+            chemin,
+            a,
+            version,
+        } => {
+            let arbre = if let Some(t) = a {
+                match moteur.lire_config_a(&id, t).await {
+                    Ok(Some(x)) => Some(x),
+                    Ok(None) => {
+                        let _ = writeln!(
+                            erreurs,
+                            "erreur : équipement {id} : aucune configuration à l'instant {}",
+                            formater_horodatage(t)
+                        );
+                        return CodeSortie::EquipementInconnu;
+                    }
+                    Err(e) => return echec(erreurs, e),
+                }
+            } else {
+                match moteur.lire_config(&id, version).await {
+                    Ok(x) => x,
+                    Err(ErreurNord::Stockage(boxed)) if version.is_some() => {
+                        if let ErreurStockage::CommitInconnu { numero } = boxed.as_ref() {
+                            return echec(erreurs, usage(format!("version {numero} inconnue")));
+                        }
+                        return echec(erreurs, ErreurNord::Stockage(boxed));
+                    }
+                    Err(e) => return echec(erreurs, e),
+                }
+            };
+            match arbre {
+                None => echec(
+                    erreurs,
+                    usage(format!(
+                        "version {} inconnue",
+                        version.unwrap_or(NumeroCommit(0))
+                    )),
+                ),
+                Some(arbre) => {
+                    let arbre = if let Some(ch) = chemin {
+                        if arbre.obtenir(&ch).is_none() {
+                            return echec(erreurs, usage(format!("chemin {ch} inconnu pour {id}")));
+                        }
+                        arbre.extraire(&[ch])
+                    } else {
+                        arbre
+                    };
+                    let xml = encoder_xml(
+                        &arbre,
+                        &OptionsEncodage {
+                            indentation: Some(2),
+                            ..OptionsEncodage::default()
+                        },
+                    );
+                    let _ = writeln!(sortie, "{xml}");
+                    CodeSortie::Succes
+                }
+            }
+        }
+        CommandeJ2::HistoriqueJ2 { filtre } => {
+            exec_historique_j2(moteur, sortie, erreurs, filtre).await
+        }
+        CommandeJ2::Retour {
+            numero,
+            equipements,
+            plan,
+            message,
+            auteur,
+        } => {
+            let prep = match moteur.preparer_retour(numero, &equipements).await {
+                Ok(p) => p,
+                Err(ErreurNord::Stockage(e)) if !equipements.is_empty() => {
+                    if let ErreurStockage::RetourImpossible { equipement, .. } = e.as_ref() {
+                        return echec(
+                            erreurs,
+                            usage(format!(
+                                "équipement {equipement} ne peut pas être retourné à la version {numero}"
+                            )),
+                        );
+                    }
+                    return echec(erreurs, ErreurNord::Stockage(e));
+                }
+                Err(e) => return echec(erreurs, e),
+            };
+            if prep.blocs.is_empty() {
+                return echec(
+                    erreurs,
+                    usage(format!("aucune configuration à la version {numero}")),
+                );
+            }
+            let cibles = prep
+                .blocs
+                .iter()
+                .map(|c| {
+                    (
+                        c.equipement.clone(),
+                        CibleModification::Voulue(c.cible.clone()),
+                    )
+                })
+                .collect();
+            let p = match moteur.planifier_transaction(cibles, None, None).await {
+                Ok(p) => p,
+                Err(e) => return echec(erreurs, e),
+            };
+            let _ = write!(sortie, "{}", p.afficher());
+            for (eq, raison) in &prep.ignores {
+                let _ = writeln!(sortie, "{eq} : ignoré ({raison})");
+            }
+            if plan {
+                return CodeSortie::Succes;
+            }
+            match moteur
+                .appliquer_transaction(
+                    &p,
+                    None,
+                    message
+                        .as_deref()
+                        .unwrap_or(&format!("retour vers la version {numero}")),
+                    auteur.as_deref().unwrap_or(&auteur_defaut),
+                )
+                .await
+            {
+                Err(e) => echec(erreurs, e),
+                Ok(r) => afficher_rapport_transaction(sortie, r),
+            }
+        }
+    }
+}
+
+fn afficher_rapport_transaction<W: Write + ?Sized>(
+    sortie: &mut W,
+    r: nos_txn::transaction::RapportTransaction,
+) -> CodeSortie {
+    use nos_txn::transaction::ResultatTransaction;
+    match r.resultat {
+        ResultatTransaction::RienAFaire => {
+            let _ = writeln!(sortie, "aucun changement : rien n'a été envoyé");
+        }
+        ResultatTransaction::Appliquee { version } => {
+            let _ = writeln!(
+                sortie,
+                "transaction {} : appliquée (version {} ; {} équipement(s))",
+                r.id,
+                version,
+                r.equipements.len()
+            );
+            for e in r.equipements {
+                let _ = writeln!(sortie, "{e} : appliqué");
+            }
+        }
+        ResultatTransaction::EnAttente {
+            jusqu_a,
+            persist_id,
+        } => {
+            let _ = writeln!(
+                sortie,
+                "transaction {} : en attente de confirmation jusqu'à {} (jeton {} ; {} équipement(s))",
+                r.id,
+                formater_horodatage(jusqu_a),
+                persist_id,
+                r.equipements.len()
+            );
+        }
+    }
+    CodeSortie::Succes
+}
+
+async fn exec_historique_j2<M: MoteurTransactions, S: Write + ?Sized, E: Write + ?Sized>(
+    moteur: &M,
+    sortie: &mut S,
+    erreurs: &mut E,
+    filtre: FiltreHistorique,
+) -> CodeSortie {
+    if filtre.chemin.is_some() {
+        let lignes = match moteur.historique_du_chemin(&filtre).await {
+            Ok(v) => v,
+            Err(e) => return echec(erreurs, e),
+        };
+        for l in lignes {
+            let nature = match l.nature {
+                NatureChangement::Creation => "création",
+                NatureChangement::Modification => "modification",
+                NatureChangement::Suppression => "suppression",
+            };
+            let _ = writeln!(
+                sortie,
+                "commit {}  {}  {}  {}",
+                l.commit.numero,
+                nature,
+                l.commit.auteur,
+                formater_horodatage(l.commit.horodatage)
+            );
+        }
+        return CodeSortie::Succes;
+    }
+    let mut recherche = filtre.clone();
+    recherche.equipement = None;
+    let mut commits = match moteur.journal_filtre(&recherche).await {
+        Ok(v) => v,
+        Err(e) => return echec(erreurs, e),
+    };
+    if filtre.equipement.is_none() && !filtre.marqueurs {
+        commits.retain(|c| !est_commit_marqueur(&c.message));
+    }
+    if let Some(n) = filtre.limite {
+        commits.truncate(n);
+    }
+    for c in commits {
+        let _ = writeln!(sortie, "{}", ligne_historique(&c));
+    }
+    CodeSortie::Succes
 }
 
 #[cfg(test)]
@@ -4368,5 +6213,12 @@ mod tests {
         assert_eq!(appels[0].0, id);
         assert_eq!(appels[0].1, "bob");
         assert_eq!(appels[0].2, "acquittement manuel : verification manuelle");
+    }
+
+    #[test]
+    fn j2_instant_avec_decalage_est_normalise_en_utc() {
+        let utc = analyser_instant("2023-11-14T22:13:20Z").expect("instant valide");
+        let decale = analyser_instant("2023-11-14T23:13:20+01:00").expect("instant valide");
+        assert_eq!(utc, decale);
     }
 }
