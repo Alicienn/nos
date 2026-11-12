@@ -433,25 +433,25 @@ fn seed_history_rocks(p: &Path, count: usize, cache: usize) -> R<rocksdb::DB> {
     let mut batch = rocksdb::WriteBatch::default();
     for v in 0..count {
         batch.put(
-            &format!("instant/{:013}/version", 1_700_000_000_000u64 + v as u64),
+            format!("instant/{:013}/version", 1_700_000_000_000u64 + v as u64),
             value(v, 16),
         );
         batch.put(
-            &format!(
+            format!(
                 "version/{v:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/description"
             ),
             value(v, 128),
         );
         for leaf in ["enabled", "mtu", "speed", "admin-status"] {
             batch.put(
-                &format!(
+                format!(
                     "version/{v:010}/equipement/00001/chemin/interfaces/interface[name=eth0]/{leaf}"
                 ),
                 value(v, 128),
             );
         }
         batch.put(
-            &format!("version/{v:010}/equipement/00001/chemin/system/hostname"),
+            format!("version/{v:010}/equipement/00001/chemin/system/hostname"),
             value(v + 1, 128),
         );
     }
