@@ -24,7 +24,7 @@ use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
 use crate::erreurs::ErreurStockage;
 use crate::format::{
     ChangementEnregistre, FournisseurSchemas, decoder_changements_equipement, decoder_config,
-    decoder_entree, decoder_resume,
+    decoder_entree_avec_annexes, decoder_resume,
 };
 use crate::moteur::{
     Horodatage, IdEquipement, Instantane, Magasin, NumeroCommit, TABLE_JOURNAL, TABLE_VERSIONS,
@@ -359,7 +359,7 @@ impl Instantane<'_> {
             None => return Ok(None),
         };
 
-        let entree = decoder_entree(val.value(), schemas)?;
+        let (entree, _annexes) = decoder_entree_avec_annexes(val.value(), schemas)?;
         if entree.index != numero.0 {
             return Err(ErreurStockage::Corrompu {
                 table: "journal".to_owned(),
@@ -2563,5 +2563,34 @@ module t-unit-perf {
         assert_eq!(lire_u32_corps(&[7, 0, 0, 0], &mut position), Some(7));
         assert_eq!(position, 4);
         assert_eq!(lire_u32_corps(&[1], &mut position), None);
+    }
+
+    #[test]
+    fn detail_et_journal_lisent_un_commit_avec_annexe() {
+        let magasin = Magasin::en_memoire().expect("magasin");
+        let numero = magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: "annexe".to_owned(),
+                horodatage: Horodatage(1),
+                changements: vec![ChangementEquipement::Annexe {
+                    cle: "service/a".to_owned(),
+                    octets: Some(vec![4]),
+                }],
+            })
+            .expect("commit annexe");
+        let schemas = test_ctx();
+        let detail = magasin
+            .detail_commit(numero, &schemas)
+            .expect("détail")
+            .expect("commit présent");
+        assert!(detail.changements.is_empty());
+        assert_eq!(
+            magasin
+                .journal(&FiltreJournal::default())
+                .expect("journal")
+                .len(),
+            1
+        );
     }
 }
