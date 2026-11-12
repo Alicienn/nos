@@ -8,10 +8,14 @@
 //! leur propre état. Utilisez de préférence un registre dédié au bac à sable.
 //!
 //! Le cycle applique par défaut les limites de template de
-//! [`crate::template::evaluation::LimitesTemplate`]. Il n'expose pas de
-//! réglage de ces limites à `BacASable` ; le temps d'exécution d'un rappel Rust n'est pas borné.
+//! [`crate::template::evaluation::LimitesTemplate`], configurables avec [`BacASable::avec_limites`].
+//! Le nombre d'opérations est limité par [`crate::cycle::LIMITE_OPERATIONS`]. La mémoire consommée
+//! et le temps de `valider_complet` ne sont pas bornés ici. `executer` copie les configs cibles et la
+//! mémoire du plan pour conserver le plan dans [`ResultatBac`] tout en mettant à jour le bac ; ce
+//! coût de copie complet est connu et reporté à J8. Un rappel Rust qui panique fait tomber le fil
+//! appelant ; comme le bac n'est modifié qu'après le calcul et la validation, son état reste intact.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nos_data::arbre::ArbreDonnees;
@@ -22,7 +26,7 @@ use crate::cycle::{CycleServices, EntreeCycle, OperationService, PlanService};
 use crate::erreurs::ErreurService;
 use crate::memoire::{EtatEquipements, MemoireService};
 use crate::servicepoint::RegistreServicePoint;
-use crate::template::evaluation::FournisseurSchemas;
+use crate::template::evaluation::{FournisseurSchemas, LimitesTemplate};
 
 #[derive(Clone)]
 struct SchemasBac {
@@ -64,10 +68,13 @@ pub struct ResultatBac {
 ///
 /// Le bac garantit qu'il ne fait lui-même aucun effet réseau, disque ou magasin. Les rappels Rust
 /// du registre ne sont pas confinés : ils peuvent effectuer ces effets et garder leur propre état.
-/// Pour isoler les tests, créez un registre dédié au bac. Le cycle emploie les valeurs par défaut de
-/// [`crate::template::evaluation::LimitesTemplate`] (64 niveaux, 100 000 itérations et 1 000 000 effets). L'API actuelle du cycle
-/// ne permet pas de régler ces limites depuis le bac. Le temps d'exécution d'un rappel Rust n'est
-/// pas borné.
+/// Pour isoler les tests, créez un registre dédié au bac. `executer` requiert une vue de données déjà
+/// chargée ou un schéma de service fourni à [`BacASable::avec_schema_donnees`]. La limite
+/// d'opérations est [`crate::cycle::LIMITE_OPERATIONS`]. Les limites de template sont configurables
+/// avec [`BacASable::avec_limites`]. La mémoire consommée et le temps de `valider_complet` ne sont
+/// pas bornés ici. Le bac copie les configs cibles et la mémoire du plan pour retourner le plan
+/// complet ; ce coût connu est renvoyé à J8. Un rappel qui panique fait tomber le fil appelant et
+/// laisse le bac intact.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -80,6 +87,8 @@ pub struct ResultatBac {
 pub struct BacASable {
     registre: Arc<RegistreServicePoint>,
     equipements: Arc<SchemasBac>,
+    schema_donnees: Option<Arc<ContexteYang>>,
+    limites: LimitesTemplate,
     configs: EtatEquipements,
     donnees: Option<ArbreDonnees>,
     memoire: MemoireService,
@@ -93,10 +102,29 @@ impl BacASable {
             equipements: Arc::new(SchemasBac {
                 equipements: BTreeMap::new(),
             }),
+            schema_donnees: None,
+            limites: LimitesTemplate::default(),
             configs: BTreeMap::new(),
             donnees: None,
             memoire: MemoireService::nouvelle(),
         }
+    }
+
+    /// Construit un bac avec le schéma de la vue de données de service. Ce schéma est utilisé pour
+    /// l'arbre vide lorsque `executer` est appelé avant [`BacASable::charger_donnees`].
+    pub fn avec_schema_donnees(
+        registre: Arc<RegistreServicePoint>,
+        schema_donnees: Arc<ContexteYang>,
+    ) -> BacASable {
+        let mut bac = BacASable::nouveau(registre);
+        bac.schema_donnees = Some(schema_donnees);
+        bac
+    }
+
+    /// Remplace les limites de template utilisées par le cycle de service.
+    pub fn avec_limites(mut self, limites: LimitesTemplate) -> Self {
+        self.limites = limites;
+        self
     }
 
     /// Ajoute un équipement virtuel. Erreurs, dans l'ordre : `EquipementInvalide` si l'identifiant est
@@ -140,8 +168,9 @@ impl BacASable {
         Ok(())
     }
 
-    /// Remplace la vue de données (instances de service et `/ncs:devices`). Sans elle, toute
-    /// création rend `InstanceInconnue`. Si une instance conservée en mémoire n'a plus son nœud
+    /// Remplace la vue de données (instances de service et `/ncs:devices`). Sans elle, le schéma
+    /// fourni à `avec_schema_donnees` est requis pour que le cycle valide les opérations. Si une
+    /// instance conservée en mémoire n'a plus son nœud
     /// dans la nouvelle vue, une modification la traite également comme inconnue et rend
     /// `InstanceInconnue` ; une suppression reste possible tant que l'instance est en mémoire.
     ///
@@ -155,12 +184,18 @@ impl BacASable {
     }
 
     /// Exécute des opérations : `calculer`, puis validation complète (`valider_complet`, portée config)
-    /// de chaque config à différence non vide, puis mise à jour **atomique** des configs et de la
-    /// mémoire. **Synchrone**, sans entrée-sortie. En cas d'erreur le bac est inchangé.
+    /// de chaque config à différence non vide, puis mise à jour des configs et de la mémoire.
+    /// **Synchrone**, sans entrée-sortie. En cas d'erreur le bac est inchangé. La demande est limitée
+    /// à [`crate::cycle::LIMITE_OPERATIONS`]. `valider_complet`, la mémoire et le temps d'un rappel
+    /// Rust ne sont pas bornés ici. Les configs cibles et la mémoire sont copiées afin de garder le
+    /// plan complet dans le résultat ; ce coût est connu et renvoyé à J8. Un rappel Rust qui panique
+    /// fait tomber le fil appelant, sans modifier le bac.
     ///
     /// # Erreurs
     ///
-    /// Celles de `CycleServices::calculer` (`SchemaEquipementAbsent` pour un équipement jamais ajouté,
+    /// `EquipementInvalide` si aucune donnée n'a été chargée et qu'aucun schéma de service n'a été
+    /// fourni avec `avec_schema_donnees`. Puis celles de `CycleServices::calculer`
+    /// (`SchemaEquipementAbsent` pour un équipement jamais ajouté,
     /// `InstanceInconnue` si une instance mémorisée n'a plus de nœud dans les données rechargées),
     /// puis `Donnees(Validation(..))`.
     ///
@@ -177,45 +212,20 @@ impl BacASable {
         let donnees_vide;
         let donnees = if let Some(donnees) = self.donnees.as_ref() {
             donnees
-        } else if let Some((_, schema)) = self.equipements.equipements.values().next() {
+        } else if let Some(schema) = self.schema_donnees.as_ref() {
             donnees_vide = ArbreDonnees::nouveau(Arc::clone(schema));
             &donnees_vide
         } else {
-            // Sans données ni équipement, aucun schéma n'est disponible pour construire l'arbre
-            // vide requis par le cycle. Cette situation minimale conserve le résultat du cycle :
-            // une opération désigne nécessairement une instance absente.
-            if operations.len() > 1_000_000 {
-                return Err(ErreurService::LimiteDepassee {
-                    limite: crate::erreurs::LimiteTemplate::Operations,
-                });
-            }
-            let mut instances = BTreeSet::new();
-            for operation in operations {
-                if !instances.insert(operation.instance()) {
-                    return Err(ErreurService::ConflitOperations {
-                        instance: operation.instance().clone(),
-                    });
-                }
-            }
-            if let Some(instance) = instances.first() {
-                return Err(ErreurService::InstanceInconnue {
-                    instance: (*instance).clone(),
-                });
-            }
-            return Ok(ResultatBac {
-                plan: PlanService::depuis_parties(
-                    Vec::new(),
-                    BTreeMap::new(),
-                    BTreeMap::new(),
-                    self.memoire.clone(),
-                    false,
-                    Vec::new(),
-                    BTreeMap::new(),
-                ),
+            return Err(ErreurService::EquipementInvalide {
+                equipement: "vue de données de service".to_owned(),
+                raison:
+                    "charger_donnees ou fournir un schéma avec avec_schema_donnees avant executer"
+                        .to_owned(),
             });
         };
         let fournisseur = Arc::clone(&self.equipements);
-        let cycle = CycleServices::nouveau(Arc::clone(&self.registre), fournisseur);
+        let cycle = CycleServices::nouveau(Arc::clone(&self.registre), fournisseur)
+            .avec_limites(self.limites);
         let plan = cycle.calculer(&EntreeCycle {
             donnees,
             configs: &self.configs,
@@ -323,17 +333,21 @@ mod tests {
     // exigence: BRIEF-TEST-1
     #[test]
     fn execution_sans_donnees_refuse_l_instance_et_accepte_le_noop() {
-        let mut bac = BacASable::nouveau(Arc::new(RegistreServicePoint::nouveau()));
+        let mut bac = BacASable::avec_schema_donnees(
+            Arc::new(RegistreServicePoint::nouveau()),
+            compiler_schema("urn:nos:test:bac-test"),
+        );
         let chemin = CheminDonnees::analyser("/bac-test:valeur").expect("chemin de test valide");
         let operation = OperationService::Creer {
             instance: IdInstance::depuis_chemin(&chemin),
             point: "p".to_owned(),
         };
 
-        assert!(matches!(
-            bac.executer(std::slice::from_ref(&operation)),
-            Err(ErreurService::InstanceInconnue { .. })
-        ));
+        let refus = bac.executer(std::slice::from_ref(&operation));
+        assert!(
+            matches!(&refus, Err(ErreurService::InstanceInconnue { .. })),
+            "{refus:?}"
+        );
         assert!(matches!(
             bac.executer(&[operation.clone(), operation]),
             Err(ErreurService::ConflitOperations { .. })
@@ -346,27 +360,80 @@ mod tests {
 
     // exigence: BRIEF-TEST-1
     #[test]
-    fn limite_operations_est_verifiee_avant_les_conflits_sans_donnees() {
-        let chemin = CheminDonnees::analyser("/bac-test:valeur").expect("chemin de test valide");
+    fn executer_sans_donnees_ni_schema_exige_un_schema_de_service() {
+        let mut bac = BacASable::nouveau(Arc::new(RegistreServicePoint::nouveau()));
+        let refus = bac.executer(&[]);
+        assert!(matches!(
+            refus,
+            Err(ErreurService::EquipementInvalide { raison, .. })
+                if raison.contains("schéma")
+        ));
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn avec_limites_transmet_les_limites_personnalisees_au_rappel() {
+        use crate::servicepoint::{Implementation, RappelService};
+        use crate::template::evaluation::LimitesTemplate;
+        use crate::template::evaluation::{ContexteTemplate, Effets};
+
+        struct VerifieLimites(LimitesTemplate);
+        impl RappelService for VerifieLimites {
+            fn creer(&self, contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurService> {
+                if contexte.limites() == self.0 {
+                    Err(ErreurService::RappelEchoue {
+                        point: "p".to_owned(),
+                        raison: "limites transmises".to_owned(),
+                    })
+                } else {
+                    Ok(Effets::nouveau(Vec::new()))
+                }
+            }
+        }
+
+        let source_ncs = "module tailf-ncs { yang-version 1.1; namespace \"urn:nos:test:ncs\"; prefix ncs; extension servicepoint { argument name; } }";
+        let source_service = "module bac-svc { yang-version 1.1; namespace \"urn:nos:test:svc\"; prefix bs; import tailf-ncs { prefix ncs; } list service { key name; ncs:servicepoint \"p\"; leaf name { type string; } } }";
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(source_ncs, FormatSource::Yang)
+                .expect("extension de test valide")
+                .ajouter_module_texte(source_service, FormatSource::Yang)
+                .expect("module service valide")
+                .compiler()
+                .expect("schéma service compilable"),
+        );
+        let limites = LimitesTemplate {
+            profondeur: 2,
+            iterations: 3,
+            effets: 4,
+        };
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        registre
+            .enregistrer(
+                "p",
+                Implementation::Rappel(Arc::new(VerifieLimites(limites))),
+            )
+            .expect("rappel enregistré");
+        let mut donnees = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let chemin = CheminDonnees::analyser("/bac-svc:service[name='s1']")
+            .expect("chemin d'instance valide");
+        donnees
+            .definir_texte(
+                &CheminDonnees::analyser("/bac-svc:service[name='s1']/name")
+                    .expect("chemin de clé valide"),
+                "s1",
+            )
+            .expect("instance créée");
+        let mut bac = BacASable::avec_schema_donnees(registre, schema).avec_limites(limites);
+        bac.charger_donnees(donnees);
         let operation = OperationService::Creer {
             instance: IdInstance::depuis_chemin(&chemin),
             point: "p".to_owned(),
         };
-        let operations = vec![operation; 1_000_001];
-        let mut bac = BacASable::nouveau(Arc::new(RegistreServicePoint::nouveau()));
 
-        let debut = std::time::Instant::now();
-        let refus = bac.executer(&operations);
-        let duree = debut.elapsed();
-        eprintln!(
-            "mesure WP319: executer avec {} opérations a pris {duree:?}",
-            operations.len()
-        );
         assert!(matches!(
-            refus,
-            Err(ErreurService::LimiteDepassee {
-                limite: crate::erreurs::LimiteTemplate::Operations
-            })
+            bac.executer(&[operation]),
+            Err(ErreurService::RappelEchoue { raison, .. }) if raison == "limites transmises"
         ));
     }
 }
