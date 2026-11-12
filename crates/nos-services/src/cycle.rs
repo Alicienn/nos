@@ -848,9 +848,11 @@ const _: () = {
 mod tests {
     use super::*;
     use crate::memoire::EtatEquipements;
+    use crate::servicepoint::RappelService;
     use crate::template::OperationTemplate;
     use crate::template::evaluation::{EffetEquipement, Effets};
     use nos_data::chemin::CheminDonnees;
+    use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
     use nos_data::valeur::Valeur;
 
     struct SchemasVides;
@@ -866,6 +868,36 @@ mod tests {
 
         fn equipements(&self) -> Vec<String> {
             Vec::new()
+        }
+    }
+
+    struct SchemasUnEquipement(Arc<nos_yang::contexte::ContexteYang>);
+
+    impl FournisseurSchemas for SchemasUnEquipement {
+        fn schema(&self, equipement: &str) -> Option<Arc<nos_yang::contexte::ContexteYang>> {
+            (equipement == "r1").then(|| Arc::clone(&self.0))
+        }
+
+        fn profil(&self, equipement: &str) -> Option<String> {
+            (equipement == "r1").then(|| "test".to_owned())
+        }
+
+        fn equipements(&self) -> Vec<String> {
+            vec!["r1".to_owned()]
+        }
+    }
+
+    struct RappelMesure;
+
+    impl RappelService for RappelMesure {
+        fn creer(&self, _contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurService> {
+            Ok(Effets::nouveau(vec![EffetEquipement {
+                equipement: "r1".to_owned(),
+                chemin: chemin("/unit:config/unit:value"),
+                operation: OperationTemplate::Fusion,
+                valeur: Some(Valeur::Chaine("nouveau".to_owned())),
+                insertion: None,
+            }]))
         }
     }
 
@@ -994,5 +1026,199 @@ mod tests {
             AvertissementService::EcritureConcurrente { equipement, instances, .. }
                 if equipement == "r1" && instances == &[id("/unit:service[name='a']"), id("/unit:service[name='b']")]
         ));
+    }
+
+    #[test]
+    fn diagnostics_plan_et_entree_exposent_les_metadonnees_sans_valeurs() {
+        let operations = vec![OperationService::Supprimer {
+            instance: id("/unit:service[name='a']"),
+        }];
+        let entree = EntreeCycle {
+            donnees: &ArbreDonnees::nouveau(Arc::new(
+                nos_yang::contexte::ConstructeurContexte::nouveau()
+                    .compiler()
+                    .unwrap_or_else(|erreur| panic!("schéma vide invalide : {erreur}")),
+            )),
+            configs: &EtatEquipements::new(),
+            memoire: &MemoireService::nouvelle(),
+            operations: &operations,
+        };
+        assert!(format!("{entree:?}").contains("operations: 1"));
+
+        let plan = PlanService::depuis_parties(
+            operations,
+            BTreeMap::new(),
+            EtatEquipements::new(),
+            MemoireService::nouvelle(),
+            false,
+            Vec::new(),
+            BTreeMap::new(),
+        );
+        assert!(format!("{plan:?}").contains("operations: 1"));
+        assert_eq!(
+            plan.instances_modifiees(),
+            BTreeSet::from([id("/unit:service[name='a']")])
+        );
+        assert!(plan.donnees_instances().is_empty());
+        assert!(plan.differences().is_empty());
+        assert!(plan.cibles().is_empty());
+        assert!(!plan.memoire_modifiee());
+        assert!(plan.avertissements().is_empty());
+        assert!(plan.est_vide());
+    }
+
+    #[test]
+    fn depassement_du_nombre_d_operations_est_refuse_avant_le_tri() {
+        let cycle = CycleServices::nouveau(
+            Arc::new(RegistreServicePoint::nouveau()),
+            Arc::new(SchemasVides),
+        );
+        let donnees = ArbreDonnees::nouveau(Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .compiler()
+                .unwrap_or_else(|erreur| panic!("schéma vide invalide : {erreur}")),
+        ));
+        let configs = EtatEquipements::new();
+        let memoire = MemoireService::nouvelle();
+        let operations = vec![
+            OperationService::Supprimer {
+                instance: id("/unit:service[name='a']"),
+            };
+            1_000_001
+        ];
+        let entree = EntreeCycle {
+            donnees: &donnees,
+            configs: &configs,
+            memoire: &memoire,
+            operations: &operations,
+        };
+        assert!(matches!(
+            cycle.calculer(&entree),
+            Err(ErreurService::LimiteDepassee {
+                limite: crate::erreurs::LimiteTemplate::Operations
+            })
+        ));
+    }
+
+    #[test]
+    fn restauration_refuse_un_schema_d_equipement_absent() {
+        let instance = id("/unit:service[name='a']");
+        let mut memoire = MemoireService::nouvelle();
+        let mut configs = EtatEquipements::new();
+        configs.insert("r1".to_owned(), ArbreDonnees::nouveau(schema_config()));
+        let effets = Effets::nouveau(vec![EffetEquipement {
+            equipement: "r1".to_owned(),
+            chemin: chemin("/unit:config/unit:value"),
+            operation: OperationTemplate::Fusion,
+            valeur: Some(Valeur::Chaine("persisté".to_owned())),
+            insertion: None,
+        }]);
+        assert!(
+            memoire
+                .enregistrer(&instance, &mut configs, &effets)
+                .is_ok()
+        );
+        configs.clear();
+        let schemas: Arc<dyn FournisseurSchemas> = Arc::new(SchemasVides);
+        assert!(matches!(
+            preparer_configs_instance(
+                &memoire,
+                &instance,
+                &mut configs,
+                &mut BTreeSet::new(),
+                &schemas,
+            ),
+            Err(ErreurService::SchemaEquipementAbsent { equipement }) if equipement == "r1"
+        ));
+    }
+
+    #[test]
+    fn mesurer_surcout_cycle_petite_modification_release() {
+        let schema_config = schema_config();
+        let schema_service = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module tailf-ncs { yang-version 1.1; namespace \"urn:tailf\"; prefix ncs; extension servicepoint { argument name; } }",
+                    nos_yang::contexte::FormatSource::Yang,
+                )
+                .and_then(|constructeur| {
+                    constructeur.ajouter_module_texte(
+                        "module service { yang-version 1.1; namespace \"urn:service\"; prefix s; import tailf-ncs { prefix ncs; } list vpn { key name; ncs:servicepoint \"p\"; leaf name { type string; } } }",
+                        nos_yang::contexte::FormatSource::Yang,
+                    )
+                })
+                .and_then(nos_yang::contexte::ConstructeurContexte::compiler)
+                .unwrap_or_else(|erreur| panic!("schéma de service invalide : {erreur}")),
+        );
+        let donnees = decoder_xml(
+            &schema_service,
+            b"<vpn xmlns=\"urn:service\"><name>v1</name></vpn>",
+            &OptionsDecodage::default(),
+        )
+        .unwrap_or_else(|erreur| panic!("données de service invalides : {erreur}"));
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        registre
+            .enregistrer("p", Implementation::Rappel(Arc::new(RappelMesure)))
+            .unwrap_or_else(|erreur| panic!("enregistrement du rappel : {erreur}"));
+        let schemas: Arc<dyn FournisseurSchemas> = Arc::new(SchemasUnEquipement(schema_config));
+        let cycle = CycleServices::nouveau(registre, schemas);
+        let mut configs = EtatEquipements::from([(
+            "r1".to_owned(),
+            ArbreDonnees::nouveau(Arc::new(
+                nos_yang::contexte::ConstructeurContexte::nouveau()
+                    .ajouter_module_texte(
+                        "module unit { yang-version 1.1; namespace \"urn:unit\"; prefix unit; container config { leaf value { type string; } } }",
+                        nos_yang::contexte::FormatSource::Yang,
+                    )
+                    .and_then(nos_yang::contexte::ConstructeurContexte::compiler)
+                    .unwrap_or_else(|erreur| panic!("schéma d’équipement invalide : {erreur}")),
+            )),
+        )]);
+        let instance = id("/service:vpn[name='v1']");
+        let mut memoire = MemoireService::nouvelle();
+        let effets_avant = Effets::nouveau(vec![EffetEquipement {
+            equipement: "r1".to_owned(),
+            chemin: chemin("/unit:config/unit:value"),
+            operation: OperationTemplate::Fusion,
+            valeur: Some(Valeur::Chaine("ancien".to_owned())),
+            insertion: None,
+        }]);
+        memoire
+            .enregistrer(&instance, &mut configs, &effets_avant)
+            .unwrap_or_else(|erreur| panic!("initialisation de la mémoire de mesure : {erreur}"));
+        let operations = [OperationService::Modifier {
+            instance,
+            point: "p".to_owned(),
+        }];
+        let entree = EntreeCycle {
+            donnees: &donnees,
+            configs: &configs,
+            memoire: &memoire,
+            operations: &operations,
+        };
+        let repetitions = 1_000_u32;
+        let debut = std::time::Instant::now();
+        let mut derniere = None;
+        for _ in 0..repetitions {
+            derniere = Some(
+                cycle
+                    .calculer(&entree)
+                    .unwrap_or_else(|erreur| panic!("calcul de mesure : {erreur}")),
+            );
+        }
+        let temps_total = debut.elapsed();
+        let plan = derniere.unwrap_or_else(|| panic!("aucun plan calculé"));
+        assert_eq!(plan.operations().len(), 1);
+        assert_eq!(
+            plan.equipements_touches(),
+            BTreeSet::from(["r1".to_owned()])
+        );
+        eprintln!(
+            "WP316_COST repetitions={repetitions} operations_par_calcul={} equipements_touches={} total_ns={} ns_par_calcul={}",
+            plan.operations().len(),
+            plan.equipements_touches().len(),
+            temps_total.as_nanos(),
+            temps_total.as_nanos() / u128::from(repetitions),
+        );
     }
 }
