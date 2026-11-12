@@ -197,10 +197,9 @@ pub fn analyser_message_confirmation_en_cours(_message: &str) -> Option<(IdTrans
         .next()?;
     let reste = ligne.strip_prefix("transaction ")?;
     let (id, jeton) = reste.split_once(" : confirmation en cours (jeton ")?;
-    let jeton = jeton.strip_suffix(')')?;
-    if !jeton_valide(jeton) {
-        return None;
-    }
+    let jeton = jeton
+        .strip_suffix(')')
+        .filter(|jeton| jeton_valide(jeton))?;
     Some((id.parse().ok()?, jeton.to_owned()))
 }
 
@@ -489,9 +488,15 @@ pub async fn confirmer<C: Connecteur>(
             ecraser: false,
             delai: ctx.reglages.delai_preparation,
         };
+        // Le commit confirmé a appliqué `running`, mais `candidate` peut encore porter
+        // l'édition préparée ; le vider avant de reprendre ses verrous.
+        let _ = vider_candidate(ctx, &equipement).await;
         match crate::application::confirmer_par_jeton(ctx.connecteur, &params).await {
             Ok(relue) => {
-                let h = crate::transaction::empreinte_cible(&relue, reglages.mode_defauts);
+                let h = crate::application::empreinte_configuration_locale(
+                    &relue,
+                    reglages.mode_defauts,
+                );
                 if !h_cible.is_some_and(|cible_attendue| h == cible_attendue) {
                     let err = ErreurTxn::VerificationEchouee {
                         equipement: id_eq.clone(),
@@ -528,8 +533,10 @@ pub async fn confirmer<C: Connecteur>(
                 };
                 let hachage_correspond = relue.as_ref().is_some_and(|relue| {
                     h_cible.is_some_and(|attendue| {
-                        crate::transaction::empreinte_cible(relue, reglages.mode_defauts)
-                            == attendue
+                        crate::application::empreinte_configuration_locale(
+                            relue,
+                            reglages.mode_defauts,
+                        ) == attendue
                     })
                 });
                 if confirmation_appliquee_apres_erreur(annulation_reussie, hachage_correspond)
