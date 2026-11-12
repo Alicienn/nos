@@ -881,6 +881,22 @@ mod tests {
     use nos_data::arbre::IdDatastore::{Candidate, Running};
     use std::time::Duration;
 
+    // exigence: NSO-TXN-CONFIRME-01
+    #[test]
+    fn confirmation_inconnue_affiche_exactement_la_cible_absente() {
+        let sans_cible = ErreurTxn::ConfirmationInconnue { transaction: None };
+        assert_eq!(sans_cible.to_string(), "aucune confirmation en attente");
+
+        let id = IdTransaction::depuis_valeur(42);
+        let avec_cible = ErreurTxn::ConfirmationInconnue {
+            transaction: Some(id),
+        };
+        assert_eq!(
+            avec_cible.to_string(),
+            format!("transaction {id} : aucune confirmation en attente de cet identifiant")
+        );
+    }
+
     // exigence: NSO-TXN-ATOMIQUE-02, RFC6241-8.3.4.1-MUST-1
     #[test]
     fn pour_echec_table_complete() {
