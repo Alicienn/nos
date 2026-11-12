@@ -30,7 +30,11 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
         entetes.push(("Cookie".into(), cookie.clone()));
     }
     let rep = restconf::requete(moteur, etape, &uri, "POST", entetes, &corps).await?;
-    let valeur = verifier_jsonrpc(moteur, etape, rep, &id).await?;
+    let rep = verifier_jsonrpc(moteur, etape, rep, &id).await?;
+    if let Some(path) = &etape.capturer_sous {
+        capturer_corps(moteur, etape, path, &rep.1)?;
+    }
+    let valeur = rep.0;
     for (nom, chemin) in &etape.retenir {
         let cle = chemin.strip_prefix("resultat.").unwrap_or(chemin);
         let valeur = valeur
@@ -41,9 +45,31 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
             .as_str()
             .map(str::to_string)
             .unwrap_or_else(|| valeur.to_string());
-        moteur.variables.insert(nom.clone(), moteur.masquer(&texte));
+        retenir_secret(moteur, nom, texte);
     }
     Ok(())
+}
+
+fn capturer_corps(
+    moteur: &Moteur<'_>,
+    etape: &Etape,
+    chemin: &str,
+    corps: &[u8],
+) -> Result<(), Echec> {
+    moteur.ecrire_capture(
+        etape,
+        chemin,
+        &moteur.masquer(&String::from_utf8_lossy(corps)),
+    )
+}
+
+fn retenir_secret(moteur: &mut Moteur<'_>, nom: &str, valeur: String) {
+    if !valeur.is_empty() {
+        moteur.secrets.push(valeur.clone());
+        moteur.secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        moteur.secrets.dedup();
+    }
+    moteur.variables.insert(nom.to_owned(), valeur);
 }
 
 fn resoudre_json(v: &Value, moteur: &Moteur<'_>, etape: &Etape) -> Result<Value, Echec> {
@@ -56,7 +82,7 @@ fn resoudre_json(v: &Value, moteur: &Moteur<'_>, etape: &Etape) -> Result<Value,
             .map(Value::Array),
         Value::Object(o) => o
             .iter()
-            .map(|(k, v)| Ok((k.clone(), resoudre_json(v, moteur, etape)?)))
+            .map(|(k, v)| Ok((moteur.resoudre(k, etape)?, resoudre_json(v, moteur, etape)?)))
             .collect::<Result<serde_json::Map<_, _>, Echec>>()
             .map(Value::Object),
         _ => Ok(v.clone()),
@@ -68,8 +94,8 @@ async fn verifier_jsonrpc(
     etape: &Etape,
     rep: ReponseHttp,
     id: &str,
-) -> Result<Value, Echec> {
-    if !statut_reussi(rep.statut) {
+) -> Result<(Value, Vec<u8>), Echec> {
+    if !statut_correspond(etape.attendu.as_ref(), rep.statut) {
         return Err(attente(format!(
             "statut HTTP JSON-RPC non réussi : {}",
             rep.statut
@@ -93,21 +119,18 @@ async fn verifier_jsonrpc(
         .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
         .map(|(_, v)| v.clone())
         .collect();
-    let cookie_secure = set_cookies.iter().any(|s| {
-        s.to_ascii_lowercase().contains("secure") && s.to_ascii_lowercase().contains("httponly")
-    });
-    let cookie_values: Vec<String> = set_cookies
+    let cookie_pose = set_cookies.iter().any(|s| cookie_sessionid(s).is_some());
+    let cookie_secure = set_cookies
         .iter()
-        .filter_map(|cookie| cookie.split(';').next().map(str::to_string))
-        .collect();
-    for pair in &cookie_values {
-        if pair.to_ascii_lowercase().starts_with("sessionid=") {
+        .any(|s| cookie_sessionid(s).is_some_and(|(_, secure, httponly)| secure && httponly));
+    for cookie in &set_cookies {
+        if let Some((pair, _, _)) = cookie_sessionid(cookie) {
             moteur.cookies_http.insert(
                 (
                     etape.cible.clone().unwrap_or_default(),
                     etape.session.clone(),
                 ),
-                pair.clone(),
+                pair,
             );
         }
     }
@@ -122,7 +145,7 @@ async fn verifier_jsonrpc(
         {
             return Err(attente("resultat JSON-RPC différent de l'attendu"));
         }
-        if a.cookie_pose && set_cookies.is_empty() {
+        if a.cookie_pose && !cookie_pose {
             return Err(attente("cookie de session absent"));
         }
         if a.cookie_securise && !cookie_secure {
@@ -139,11 +162,31 @@ async fn verifier_jsonrpc(
     ) {
         return Err(attente("réponse JSON-RPC contient une erreur non attendue"));
     }
-    Ok(valeur)
+    Ok((valeur, rep.corps))
 }
 
-fn statut_reussi(statut: u16) -> bool {
-    (200..300).contains(&statut)
+fn statut_correspond(attendu: Option<&super::Attendu>, statut: u16) -> bool {
+    match attendu {
+        Some(a) if let Some(s) = a.statut => statut == s,
+        Some(a) if !a.statut_parmi.is_empty() => a.statut_parmi.contains(&statut),
+        _ => (200..300).contains(&statut),
+    }
+}
+
+fn cookie_sessionid(cookie: &str) -> Option<(String, bool, bool)> {
+    let mut attributs = cookie.split(';');
+    let paire = attributs.next()?.trim();
+    let (nom, valeur) = paire.split_once('=')?;
+    if nom.trim() != "sessionid" {
+        return None;
+    }
+    let mut secure = false;
+    let mut httponly = false;
+    for attribut in attributs.map(str::trim) {
+        secure |= attribut.eq_ignore_ascii_case("secure");
+        httponly |= attribut.eq_ignore_ascii_case("httponly");
+    }
+    Some((format!("sessionid={}", valeur.trim()), secure, httponly))
 }
 
 fn erreur_non_attendue(valeur: &Value, erreur_attendue: bool) -> bool {
@@ -161,98 +204,106 @@ fn contient(observe: &Value, attendu: &Value) -> bool {
 }
 
 fn apparier(observe: &[Value], attendu: &[Value]) -> bool {
-    if observe
-        .iter()
-        .chain(attendu)
-        .all(|v| !v.is_array() && !v.is_object())
-    {
-        let mut compte = std::collections::HashMap::<String, usize>::new();
-        for valeur in observe {
-            *compte.entry(valeur.to_string()).or_default() += 1;
-        }
-        return attendu.iter().all(|valeur| {
-            let Some(n) = compte.get_mut(&valeur.to_string()) else {
-                return false;
-            };
-            if *n == 0 {
-                false
-            } else {
-                *n -= 1;
-                true
-            }
-        });
-    }
-    let mut index = std::collections::HashMap::<String, Vec<usize>>::new();
-    for (i, valeur) in observe.iter().enumerate() {
-        index.entry(valeur.to_string()).or_default().push(i);
-    }
-    let mut observe_utilise = vec![false; observe.len()];
-    let mut attente_restante = Vec::new();
-    for valeur in attendu {
-        if let Some(i) = index.get_mut(&valeur.to_string()).and_then(Vec::pop) {
-            observe_utilise[i] = true;
-        } else {
-            attente_restante.push(valeur);
-        }
-    }
-    if attente_restante.is_empty() {
-        return true;
-    }
-    let observe_restant: Vec<_> = observe
-        .iter()
-        .enumerate()
-        .filter_map(|(i, v)| (!observe_utilise[i]).then_some(v))
-        .collect();
-    apparier_avec(&observe_restant, &attente_restante, |o, a| contient(o, a))
-}
-
-fn apparier_avec<T>(observe: &[T], attendu: &[T], correspond: impl Fn(&T, &T) -> bool) -> bool {
-    let mut associe_observe: Vec<Option<usize>> = vec![None; observe.len()];
-    let mut associe_attendu: Vec<Option<usize>> = vec![None; attendu.len()];
-    for depart in 0..attendu.len() {
-        let mut attente = std::collections::VecDeque::from([depart]);
-        let mut visites_attendu = vec![false; attendu.len()];
-        visites_attendu[depart] = true;
-        let mut parent_observe = vec![None; observe.len()];
-        let mut libre = None;
-        'recherche: while let Some(i) = attente.pop_front() {
-            for (j, item) in observe.iter().enumerate() {
-                if parent_observe[j].is_none() && correspond(item, &attendu[i]) {
-                    parent_observe[j] = Some(i);
-                    if let Some(ancien) = associe_observe[j] {
-                        if !visites_attendu[ancien] {
-                            visites_attendu[ancien] = true;
-                            attente.push_back(ancien);
-                        }
-                    } else {
-                        libre = Some(j);
-                        break 'recherche;
-                    }
-                }
-            }
-        }
-        let Some(mut j) = libre else {
-            return false;
-        };
-        loop {
-            let Some(i) = parent_observe[j] else {
-                return false;
-            };
-            let ancien = associe_attendu[i];
-            associe_attendu[i] = Some(j);
-            associe_observe[j] = Some(i);
-            if let Some(ancien) = ancien {
-                j = ancien;
-            } else {
-                break;
-            }
-        }
-    }
-    true
+    super::apparier_multiensemble(observe, attendu, contient)
 }
 
 #[cfg(test)]
 mod tests {
+    // exigence: BRIEF-SEC-1
+    #[test]
+    fn cookie_securise_exige_sessionid_et_attributs_dedies() {
+        assert!(
+            super::cookie_sessionid("sessionid=abc; secure; HTTPONLY; SameSite=Lax")
+                .is_some_and(|(_, s, h)| s && h)
+        );
+        assert!(
+            super::cookie_sessionid("sessionid=secure-abc; HttpOnly")
+                .is_some_and(|(_, s, h)| !s && h)
+        );
+        assert!(super::cookie_sessionid("other=abc; Secure; HttpOnly").is_none());
+        assert!(
+            super::cookie_sessionid("sessionid=abc; notsecure; xhttponly")
+                .is_some_and(|(_, s, h)| !s && !h)
+        );
+        assert!(
+            super::cookie_sessionid("sessionid=abc; Secure=false; HttpOnly=true")
+                .is_some_and(|(_, s, h)| !s && !h)
+        );
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn statut_jsonrpc_attendu_est_pris_en_compte() {
+        let attendu = crate::scenario::Attendu {
+            statut: Some(401),
+            ..Default::default()
+        };
+        assert!(super::statut_correspond(Some(&attendu), 401));
+        assert!(!super::statut_correspond(Some(&attendu), 403));
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn corps_jsonrpc_demande_est_ecrit_dans_la_capture() {
+        let scenario = super::super::Scenario::analyser(
+            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+            std::path::Path::new("."),
+        ).expect("scénario de test valide");
+        let dossier = std::env::temp_dir().join(format!("wp426-{}", std::process::id()));
+        let options = super::super::OptionsExecution {
+            dossier_captures: dossier.clone(),
+            environnement: Default::default(),
+            dossier_binaires: None,
+        };
+        let moteur = super::super::Moteur::nouveau(&scenario, &options);
+        let etape = &scenario.etapes[0];
+        assert!(super::capturer_corps(&moteur, etape, "jsonrpc.json", br#"{"ok":true}"#).is_ok());
+        assert_eq!(
+            std::fs::read(dossier.join("jsonrpc.json")).unwrap_or_default(),
+            br#"{"ok":true}"#
+        );
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn valeur_retenue_est_utilisable_en_clair_et_masquee_a_l_affichage() {
+        let scenario = super::super::Scenario::analyser(
+            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+            std::path::Path::new("."),
+        ).expect("scénario de test valide");
+        let options = super::super::OptionsExecution {
+            dossier_captures: std::path::PathBuf::from("target/captures"),
+            environnement: Default::default(),
+            dossier_binaires: None,
+        };
+        let mut moteur = super::super::Moteur::nouveau(&scenario, &options);
+        moteur.secrets.push("secret".into());
+        super::retenir_secret(&mut moteur, "T", "avant-secret-apres".into());
+        assert_eq!(
+            moteur.variables.get("T").map(String::as_str),
+            Some("avant-secret-apres")
+        );
+        assert_eq!(moteur.masquer("T=avant-secret-apres"), "T=***");
+    }
+    // exigence: NSO-NB-JSONRPC-02
+    #[test]
+    fn variables_sont_resolues_dans_parametres_jsonrpc() {
+        let scenario = super::super::Scenario::analyser(
+            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+            std::path::Path::new("."),
+        ).expect("scénario de test valide");
+        let options = super::super::OptionsExecution {
+            dossier_captures: std::path::PathBuf::from("target/captures"),
+            environnement: std::collections::BTreeMap::from([("ID".into(), "node-7".into())]),
+            dossier_binaires: None,
+        };
+        let moteur = super::super::Moteur::nouveau(&scenario, &options);
+        let resolved = super::resoudre_json(
+            &serde_json::json!({"${ID}":"${ID}"}),
+            &moteur,
+            &scenario.etapes[0],
+        )
+        .unwrap_or_else(|_| panic!("paramètres résolus"));
+        assert_eq!(resolved, serde_json::json!({"node-7":"node-7"}));
+    }
     // exigence: NSO-NB-JSONRPC-02
     #[test]
     fn sous_arbre_json() {
@@ -298,7 +349,7 @@ mod tests {
             &serde_json::json!({"error":{"code":-32601}}),
             true
         ));
-        assert!(!super::statut_reussi(404));
-        assert!(super::statut_reussi(200));
+        assert!(!super::statut_correspond(None, 404));
+        assert!(super::statut_correspond(None, 200));
     }
 }

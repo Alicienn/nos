@@ -96,6 +96,7 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
                     etape.nom
                 ))
             })?;
+        let rep = retirer_echo(&rep, &ligne);
         let nettoyee = retirer_ansi(&rep);
         let sure = moteur.masquer(&nettoyee);
         sortie_etape.push_str(&sure);
@@ -119,9 +120,11 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
         }
         if let Some(invite) = &attendu.invite_finale {
             let invite = moteur.resoudre(invite, etape)?;
-            if !normalisee.lines().last().is_some_and(|l| {
-                l.trim() == invite || (invite.starts_with('(') && l.trim().ends_with(&invite))
-            }) {
+            if !normalisee
+                .lines()
+                .last()
+                .is_some_and(|l| normaliser_invite(l) == normaliser_invite(&invite))
+            {
                 return Err(attente(format!(
                     "invite finale attendue « {} », obtenue « {} »",
                     moteur.masquer(&invite),
@@ -241,7 +244,7 @@ pub(super) async fn executer_parallele(moteur: &Moteur<'_>, etape: &Etape) -> Re
                     etape.nom
                 ))
             })?;
-        sortie.push_str(&moteur.masquer(&retirer_ansi(&reponse)));
+        sortie.push_str(&moteur.masquer(&retirer_ansi(&retirer_echo(&reponse, &ligne))));
     }
     if let Some(attendu) = &etape.attendu {
         let mut pos = 0;
@@ -258,7 +261,7 @@ pub(super) async fn executer_parallele(moteur: &Moteur<'_>, etape: &Etape) -> Re
         }
         if let Some(invite) = invite {
             let last = sortie.lines().last().unwrap_or("").trim();
-            if !last.ends_with(&invite) {
+            if normaliser_invite(last) != normaliser_invite(&invite) {
                 return Err(attente(format!(
                     "invite finale attendue « {} »",
                     moteur.masquer(&invite)
@@ -352,18 +355,22 @@ async fn lire_jusqua_invite(
     invite_exacte: Option<&str>,
 ) -> Result<String, ()> {
     tokio::time::timeout(delai, async {
-        let mut out = String::new();
+        let mut out = Vec::new();
         loop {
             match canal.wait().await {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
                     if out.len().saturating_add(data.len()) > 1024 * 1024 {
                         return Err(());
                     }
-                    out.push_str(&String::from_utf8_lossy(&data));
-                    let propre = retirer_ansi(&out);
+                    out.extend_from_slice(&data);
+                    let decoded = texte_utf8_tamponne(&out);
+                    let (propre, complet) = retirer_ansi_incremental(&decoded);
+                    if !complet {
+                        continue;
+                    }
                     let derniere = propre.lines().last().unwrap_or("").trim();
                     if invite_reconnue(derniere, invite_exacte) {
-                        return Ok(out);
+                        return Ok(texte_utf8_tamponne(&out).into_owned());
                     }
                 }
                 Some(ChannelMsg::Close | ChannelMsg::Eof) | None => return Err(()),
@@ -377,14 +384,50 @@ async fn lire_jusqua_invite(
 
 fn invite_reconnue(derniere: &str, exacte: Option<&str>) -> bool {
     let ligne = derniere.trim();
-    exacte.is_some_and(|invite| {
-        ligne == invite || (invite.starts_with('(') && ligne.ends_with(invite))
-    }) || ligne == "Password:"
+    if let Some(invite) = exacte {
+        return normaliser_invite(ligne) == normaliser_invite(invite);
+    }
+    ligne == "Password:"
         || (ligne.ends_with('#') && !ligne.contains(['<', '>']))
         || (ligne.ends_with('>') && !ligne.contains('<'))
 }
 
+fn normaliser_invite(invite: &str) -> &str {
+    let invite = invite.trim();
+    invite
+        .find('(')
+        .filter(|i| *i > 0)
+        .and_then(|i| {
+            let suffixe = &invite[i..];
+            (suffixe.ends_with('#') || suffixe.ends_with('>')).then_some(suffixe)
+        })
+        .unwrap_or(invite)
+}
+
+fn retirer_echo(sortie: &str, commande: &str) -> String {
+    let Some((premiere, reste)) = sortie.split_once('\n') else {
+        return if sortie.trim_end_matches('\r').trim() == commande {
+            String::new()
+        } else {
+            sortie.to_owned()
+        };
+    };
+    if premiere.trim_end_matches('\r').trim() == commande {
+        reste.to_owned()
+    } else {
+        sortie.to_owned()
+    }
+}
+
+fn texte_utf8_tamponne(octets: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(octets)
+}
+
 fn retirer_ansi(s: &str) -> String {
+    retirer_ansi_incremental(s).0
+}
+
+fn retirer_ansi_incremental(s: &str) -> (String, bool) {
     let b = s.as_bytes();
     let mut out = String::new();
     let mut i = 0;
@@ -396,18 +439,26 @@ fn retirer_ansi(s: &str) -> String {
                 while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
                     i += 1;
                 }
-                i = i.saturating_add(1);
+                if i == b.len() {
+                    return (out, false);
+                }
+                i += 1;
             } else if i < b.len() && b[i] == b']' {
                 i += 1;
                 while i < b.len() && b[i] != 0x07 && !(b[i] == 0x1b && b.get(i + 1) == Some(&b'\\'))
                 {
                     i += 1;
                 }
+                if i == b.len() {
+                    return (out, false);
+                }
                 if b.get(i) == Some(&b'\x1b') {
                     i += 2;
                 } else {
-                    i = i.saturating_add(1);
+                    i += 1;
                 }
+            } else if i == b.len() {
+                return (out, false);
             }
         } else {
             let start = i;
@@ -417,11 +468,53 @@ fn retirer_ansi(s: &str) -> String {
             out.push_str(&String::from_utf8_lossy(&b[start..i]));
         }
     }
-    out
+    (out, true)
 }
 
 #[cfg(test)]
 mod tests {
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn echo_de_commande_ne_compte_pas_comme_sortie() {
+        assert_eq!(super::retirer_echo("show version\n", "show version"), "");
+        assert_eq!(
+            super::retirer_echo("show version\nVersion 1\n", "show version"),
+            "Version 1\n"
+        );
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn invite_exacte_n_accepte_pas_le_repli_generique() {
+        assert!(!super::invite_reconnue("R1#", Some("(config)#")));
+        assert!(super::invite_reconnue("(config)#", Some("(config)#")));
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn invite_finale_compare_exactement_le_mode_attendu() {
+        assert!(super::invite_reconnue("nos(config)#", Some("(config)#")));
+        assert!(super::invite_reconnue("nos(config)#", Some("nos(config)#")));
+        assert!(!super::invite_reconnue("nos(config)#", Some("(oper)#")));
+        assert!(!super::invite_reconnue("nos#", Some("(config)#")));
+    }
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn utf8_coupe_est_conserve_dans_le_tampon() {
+        let mut tampon = vec![0xC3];
+        assert!(super::texte_utf8_tamponne(&tampon).contains('\u{FFFD}'));
+        tampon.push(0xA9);
+        assert_eq!(super::texte_utf8_tamponne(&tampon), "é");
+    }
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn ansi_partiel_disparait_quand_le_buffer_est_complet() {
+        let mut tampon = "\x1b[31".to_string();
+        assert!(!super::retirer_ansi_incremental(&tampon).1);
+        tampon.push_str("mrouge\x1b[0m");
+        assert_eq!(
+            super::retirer_ansi_incremental(&tampon),
+            ("rouge".into(), true)
+        );
+    }
     // exigence: BRIEF-TEST-7
     #[test]
     fn retire_les_sequences_de_couleur() {

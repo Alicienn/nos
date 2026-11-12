@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -261,21 +262,14 @@ async fn requete_interne(
     .await
     .map_err(|_| execution(etape, "délai de connexion HTTPS dépassé"))?
     .map_err(|e| execution(etape, format!("connexion TLS impossible : {e}")))?;
-    let auth = format!(
-        "Basic {}",
-        base64(format!("{utilisateur}:{mot_de_passe}").as_bytes())
+    ajouter_entetes_automatiques(
+        &mut entetes,
+        &hote,
+        port,
+        &utilisateur,
+        &mot_de_passe,
+        corps.len(),
     );
-    entetes.push(("Authorization".into(), auth));
-    if !entetes.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
-        entetes.push(("Host".into(), format!("{hote}:{port}")));
-    }
-    entetes.push(("Connection".into(), "close".into()));
-    if !entetes
-        .iter()
-        .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-    {
-        entetes.push(("Content-Length".into(), corps.len().to_string()));
-    }
     if !requete_sans_injection(methode, chemin, &entetes) {
         return Err(execution(
             etape,
@@ -310,16 +304,64 @@ async fn requete_interne(
         }
         raw.extend_from_slice(&bloc[..n]);
     }
-    parser_reponse(&raw)
+    parser_reponse_methode(&raw, methode)
         .ok_or_else(|| execution(etape, "réponse HTTP/1.1 mal formée ou sans statut"))
 }
 
 fn requete_sans_injection(methode: &str, chemin: &str, entetes: &[(String, String)]) -> bool {
     !methode.contains(['\r', '\n'])
         && !chemin.contains(['\r', '\n'])
-        && entetes
-            .iter()
-            .all(|(k, v)| !k.contains(['\r', '\n']) && !v.contains(['\r', '\n']))
+        && entetes.iter().all(|(k, v)| {
+            !k.is_empty()
+                && k.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+                && !k.contains([':', ' ', '\t', '\r', '\n'])
+                && !v.contains(['\r', '\n'])
+        })
+}
+
+fn formater_host(hote: &str, port: u16) -> String {
+    let hote_host = if hote.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{hote}]")
+    } else {
+        hote.to_owned()
+    };
+    format!("{hote_host}:{port}")
+}
+
+fn ajouter_entetes_automatiques(
+    entetes: &mut Vec<(String, String)>,
+    hote: &str,
+    port: u16,
+    utilisateur: &str,
+    mot_de_passe: &str,
+    longueur: usize,
+) {
+    if !entetes
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+    {
+        let auth = format!(
+            "Basic {}",
+            base64(format!("{utilisateur}:{mot_de_passe}").as_bytes())
+        );
+        entetes.push(("Authorization".into(), auth));
+    }
+    if !entetes.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        entetes.push(("Host".into(), formater_host(hote, port)));
+    }
+    if !entetes
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("connection"))
+    {
+        entetes.push(("Connection".into(), "close".into()));
+    }
+    if !entetes
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+    {
+        entetes.push(("Content-Length".into(), longueur.to_string()));
+    }
 }
 
 fn dedoubler_entetes_speciaux(entetes: &mut Vec<(String, String)>) {
@@ -345,20 +387,20 @@ fn dedoubler_entetes_speciaux(entetes: &mut Vec<(String, String)>) {
     });
 }
 
-fn parser_reponse(raw: &[u8]) -> Option<ReponseHttp> {
+fn parser_reponse_methode(raw: &[u8], methode: &str) -> Option<ReponseHttp> {
     let mut restant = raw;
     loop {
         let fin = restant.windows(4).position(|w| w == b"\r\n\r\n")?;
         let entete = std::str::from_utf8(&restant[..fin]).ok()?;
         let ligne = entete.split("\r\n").next()?;
         if lire_statut(ligne)? != 100 {
-            return parser_reponse_finale(restant);
+            return parser_reponse_finale(restant, methode);
         }
         restant = restant.get(fin + 4..)?;
     }
 }
 
-fn parser_reponse_finale(raw: &[u8]) -> Option<ReponseHttp> {
+fn parser_reponse_finale(raw: &[u8], methode: &str) -> Option<ReponseHttp> {
     let fin = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let header = std::str::from_utf8(&raw[..fin]).ok()?;
     let mut lignes = header.split("\r\n");
@@ -371,13 +413,19 @@ fn parser_reponse_finale(raw: &[u8]) -> Option<ReponseHttp> {
         })
         .collect();
     let mut corps = raw.get(fin + 4..)?.to_vec();
-    if entetes
-        .iter()
-        .any(|(k, v)| k == "transfer-encoding" && v.eq_ignore_ascii_case("chunked"))
+    let sans_corps = methode.eq_ignore_ascii_case("HEAD") || statut == 304;
+    if sans_corps {
+        corps.clear();
+    }
+    if !sans_corps
+        && entetes
+            .iter()
+            .any(|(k, v)| k == "transfer-encoding" && v.eq_ignore_ascii_case("chunked"))
     {
         corps = decode_chunked(&corps)?;
     }
-    if !entetes.iter().any(|(k, _)| k == "transfer-encoding")
+    if !sans_corps
+        && !entetes.iter().any(|(k, _)| k == "transfer-encoding")
         && let Some((_, length)) = entetes.iter().find(|(k, _)| k == "content-length")
         && corps.len() != length.parse::<usize>().ok()?
     {
@@ -440,13 +488,7 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
     }
     if !parametres.is_empty() {
         uri.push(if uri.contains('?') { '&' } else { '?' });
-        uri.push_str(
-            &parametres
-                .iter()
-                .map(|(k, v)| format!("{}={}", encoder(k), encoder(v)))
-                .collect::<Vec<_>>()
-                .join("&"),
-        );
+        uri.push_str(&resoudre_parametres(parametres, moteur, etape)?.join("&"));
     }
     let mut headers: Vec<_> = en_tetes
         .iter()
@@ -460,7 +502,7 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
             {
                 headers.push(("Content-Type".into(), "application/yang-data+json".into()));
             }
-            serde_json::to_vec(v)
+            serde_json::to_vec(&resoudre_json(v, moteur, etape)?)
                 .map_err(|e| execution(etape, format!("corps JSON invalide : {e}")))?
         }
         Some(CorpsHttp::Xml(s)) => {
@@ -514,21 +556,7 @@ pub(super) async fn executer_parallele(
         let mut travaux: Vec<Travail<'_>> = Vec::with_capacity(branches.len());
         for (index, branche) in branches.iter().enumerate() {
             travaux.push(Box::pin(async move {
-                let branche_etape = Etape {
-                    nom: format!(
-                        "{} branche {} répétition {}",
-                        etape.nom,
-                        index + 1,
-                        repetition
-                    ),
-                    cible: Some(branche.cible.clone()),
-                    session: branche.session.clone(),
-                    action: *branche.action.clone(),
-                    attendu: branche.attendu.clone(),
-                    capturer_sous: None,
-                    delai_s: etape.delai_s.clone(),
-                    retenir: Default::default(),
-                };
+                let branche_etape = preparer_etape_branche(etape, branche, index + 1, repetition);
                 if matches!(branche_etape.action, Action::CliSsh { .. }) {
                     return super::cli_ssh::executer_parallele(moteur_ref, &branche_etape).await;
                 }
@@ -545,9 +573,7 @@ pub(super) async fn executer_parallele(
                         index + 1
                     )));
                 };
-                let mut uri = moteur_ref
-                    .resoudre(chemin, &branche_etape)
-                    .map_err(|_| attente("variable de chemin parallèle absente"))?;
+                let mut uri = moteur_ref.resoudre(chemin, &branche_etape)?;
                 if !uri.starts_with('/') {
                     return Err(attente(format!(
                         "branche {} : chemin HTTP invalide",
@@ -557,11 +583,7 @@ pub(super) async fn executer_parallele(
                 if !parametres.is_empty() {
                     uri.push(if uri.contains('?') { '&' } else { '?' });
                     uri.push_str(
-                        &parametres
-                            .iter()
-                            .map(|(k, v)| format!("{}={}", encoder(k), encoder(v)))
-                            .collect::<Vec<_>>()
-                            .join("&"),
+                        &resoudre_parametres(parametres, moteur_ref, &branche_etape)?.join("&"),
                     );
                 }
                 let mut headers: Vec<_> = en_tetes
@@ -579,7 +601,7 @@ pub(super) async fn executer_parallele(
                             headers
                                 .push(("Content-Type".into(), "application/yang-data+json".into()));
                         }
-                        serde_json::to_vec(v)
+                        serde_json::to_vec(&resoudre_json(v, moteur_ref, &branche_etape)?)
                             .map_err(|_| attente("corps JSON de branche invalide"))?
                     }
                     Some(CorpsHttp::Xml(v)) => {
@@ -592,10 +614,9 @@ pub(super) async fn executer_parallele(
                         }
                         moteur_ref.resoudre(v, &branche_etape)?.into_bytes()
                     }
-                    Some(CorpsHttp::Fichier(p)) => moteur_ref
-                        .lire_fichier(p, &branche_etape)
-                        .map(|(s, _)| s.into_bytes())
-                        .map_err(|_| attente("fichier de corps de branche absent"))?,
+                    Some(CorpsHttp::Fichier(p)) => {
+                        moteur_ref.lire_fichier(p, &branche_etape)?.0.into_bytes()
+                    }
                     None => Vec::new(),
                 };
                 let rep =
@@ -605,15 +626,39 @@ pub(super) async fn executer_parallele(
         }
         for (i, resultat) in joindre_tous(travaux).await.into_iter().enumerate() {
             if let Err(e) = resultat {
-                return Err(attente(format!(
-                    "branche {}, repetition {repetition} : {}",
-                    i + 1,
-                    raison_echec(e)
-                )));
+                return Err(echec_branche(e, i + 1, repetition));
             }
         }
     }
     Ok(())
+}
+
+fn preparer_etape_branche(
+    etape: &Etape,
+    branche: &super::Branche,
+    numero: usize,
+    repetition: u32,
+) -> Etape {
+    Etape {
+        nom: format!("{} branche {numero} répétition {repetition}", etape.nom),
+        cible: Some(branche.cible.clone()),
+        session: branche.session.clone(),
+        action: *branche.action.clone(),
+        attendu: branche.attendu.clone(),
+        capturer_sous: None,
+        // delai_s borne l'étape entière, pas chaque branche séparément.
+        delai_s: None,
+        retenir: Default::default(),
+    }
+}
+
+fn echec_branche(echec: Echec, branche: usize, repetition: u32) -> Echec {
+    match echec {
+        Echec::Attente(raison) => attente(format!(
+            "branche {branche}, repetition {repetition} (répétition) : {raison}"
+        )),
+        fatal @ Echec::Fatale(_) => fatal,
+    }
 }
 
 async fn joindre_tous(travaux: Vec<Travail<'_>>) -> Vec<Result<(), Echec>> {
@@ -642,13 +687,6 @@ async fn joindre_tous(travaux: Vec<Travail<'_>>) -> Vec<Result<(), Echec>> {
         .collect()
 }
 
-fn raison_echec(e: Echec) -> String {
-    match e {
-        Echec::Attente(s) => s,
-        Echec::Fatale(err) => err.to_string(),
-    }
-}
-
 fn encoder(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
@@ -666,96 +704,11 @@ fn json_contient(observe: &serde_json::Value, attendu: &serde_json::Value) -> bo
         (serde_json::Value::Object(o), serde_json::Value::Object(a)) => a
             .iter()
             .all(|(k, v)| o.get(k).is_some_and(|x| json_contient(x, v))),
-        (serde_json::Value::Array(o), serde_json::Value::Array(a)) => apparier(o, a),
+        (serde_json::Value::Array(o), serde_json::Value::Array(a)) => {
+            super::apparier_multiensemble(o, a, json_contient)
+        }
         _ => observe == attendu,
     }
-}
-
-fn apparier(observe: &[serde_json::Value], attendu: &[serde_json::Value]) -> bool {
-    if observe
-        .iter()
-        .chain(attendu)
-        .all(|v| !v.is_array() && !v.is_object())
-    {
-        let mut compte = std::collections::HashMap::<String, usize>::new();
-        for valeur in observe {
-            *compte.entry(valeur.to_string()).or_default() += 1;
-        }
-        return attendu.iter().all(|valeur| {
-            let Some(n) = compte.get_mut(&valeur.to_string()) else {
-                return false;
-            };
-            if *n == 0 {
-                false
-            } else {
-                *n -= 1;
-                true
-            }
-        });
-    }
-    let mut index = std::collections::HashMap::<String, Vec<usize>>::new();
-    for (i, valeur) in observe.iter().enumerate() {
-        index.entry(valeur.to_string()).or_default().push(i);
-    }
-    let mut observe_utilise = vec![false; observe.len()];
-    let mut attente_restante = Vec::new();
-    for valeur in attendu {
-        if let Some(i) = index.get_mut(&valeur.to_string()).and_then(Vec::pop) {
-            observe_utilise[i] = true;
-        } else {
-            attente_restante.push(valeur);
-        }
-    }
-    if attente_restante.is_empty() {
-        return true;
-    }
-    let observe_restant: Vec<_> = observe
-        .iter()
-        .enumerate()
-        .filter_map(|(i, v)| (!observe_utilise[i]).then_some(v))
-        .collect();
-    let mut associe_observe: Vec<Option<usize>> = vec![None; observe_restant.len()];
-    let mut associe_attendu: Vec<Option<usize>> = vec![None; attente_restante.len()];
-    for depart in 0..attente_restante.len() {
-        let mut attente = std::collections::VecDeque::from([depart]);
-        let mut visites_attendu = vec![false; attendu.len()];
-        visites_attendu[depart] = true;
-        let mut parent_observe = vec![None; observe_restant.len()];
-        let mut libre = None;
-        'recherche: while let Some(i) = attente.pop_front() {
-            for (j, item) in observe_restant.iter().enumerate() {
-                if parent_observe[j].is_none() && json_contient(item, attente_restante[i]) {
-                    parent_observe[j] = Some(i);
-                    if let Some(ancien) = associe_observe[j] {
-                        if !visites_attendu[ancien] {
-                            visites_attendu[ancien] = true;
-                            attente.push_back(ancien);
-                        }
-                    } else {
-                        libre = Some(j);
-                        break 'recherche;
-                    }
-                }
-            }
-        }
-        let Some(mut j) = libre else {
-            return false;
-        };
-        loop {
-            let Some(i) = parent_observe[j] else {
-                return false;
-            };
-            let ancien = associe_attendu[i];
-            associe_attendu[i] = Some(j);
-            associe_observe[j] = Some(i);
-            if let Some(ancien) = ancien {
-                j = ancien;
-            } else {
-                break;
-            }
-        }
-    }
-    true
 }
 
 pub(super) fn verifier(moteur: &Moteur<'_>, etape: &Etape, rep: &ReponseHttp) -> Result<(), Echec> {
@@ -765,6 +718,9 @@ pub(super) fn verifier(moteur: &Moteur<'_>, etape: &Etape, rep: &ReponseHttp) ->
     let Some(a) = &etape.attendu else {
         return Ok(());
     };
+    if etape_methode(etape).is_some_and(|m| m.eq_ignore_ascii_case("HEAD")) || rep.statut == 304 {
+        return Ok(());
+    }
     if let Some(s) = a.statut
         && rep.statut != s
     {
@@ -824,7 +780,7 @@ pub(super) fn verifier(moteur: &Moteur<'_>, etape: &Etape, rep: &ReponseHttp) ->
     Ok(())
 }
 
-fn statut_valide(attendu: Option<&super::Attendu>, statut: u16) -> bool {
+pub(super) fn statut_valide(attendu: Option<&super::Attendu>, statut: u16) -> bool {
     match attendu {
         None => (200..300).contains(&statut),
         Some(a) if a.statut.is_some() || !a.statut_parmi.is_empty() => true,
@@ -832,8 +788,54 @@ fn statut_valide(attendu: Option<&super::Attendu>, statut: u16) -> bool {
     }
 }
 
+fn etape_methode(etape: &Etape) -> Option<&str> {
+    match &etape.action {
+        Action::Restconf { methode, .. } => Some(methode),
+        _ => None,
+    }
+}
+
+fn resoudre_json(
+    valeur: &serde_json::Value,
+    moteur: &Moteur<'_>,
+    etape: &Etape,
+) -> Result<serde_json::Value, Echec> {
+    match valeur {
+        serde_json::Value::String(s) => Ok(serde_json::Value::String(moteur.resoudre(s, etape)?)),
+        serde_json::Value::Array(a) => a
+            .iter()
+            .map(|v| resoudre_json(v, moteur, etape))
+            .collect::<Result<Vec<_>, _>>()
+            .map(serde_json::Value::Array),
+        serde_json::Value::Object(o) => o
+            .iter()
+            .map(|(k, v)| Ok((moteur.resoudre(k, etape)?, resoudre_json(v, moteur, etape)?)))
+            .collect::<Result<serde_json::Map<_, _>, Echec>>()
+            .map(serde_json::Value::Object),
+        _ => Ok(valeur.clone()),
+    }
+}
+
+fn resoudre_parametres(
+    parametres: &BTreeMap<String, String>,
+    moteur: &Moteur<'_>,
+    etape: &Etape,
+) -> Result<Vec<String>, Echec> {
+    parametres
+        .iter()
+        .map(|(k, v)| {
+            Ok(format!(
+                "{}={}",
+                encoder(&moteur.resoudre(k, etape)?),
+                encoder(&moteur.resoudre(v, etape)?)
+            ))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::Echec;
     use std::time::Duration;
     // exigence: RFC8040-5.2-MUST-2
     #[test]
@@ -843,8 +845,139 @@ mod tests {
     // exigence: BRIEF-TEST-7
     #[test]
     fn parse_reponse_http_reconnait_statut() {
-        let r = super::parser_reponse(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let r = super::parser_reponse_methode(b"HTTP/1.1 204 No Content\r\n\r\n", "GET");
         assert_eq!(r.map(|x| x.statut), Some(204));
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn head_et_304_n_exigent_pas_de_corps_declare() {
+        let head =
+            super::parser_reponse_methode(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n", "HEAD");
+        let not_modified = super::parser_reponse_methode(
+            b"HTTP/1.1 304 Not Modified\r\nContent-Length: 12\r\n\r\n",
+            "GET",
+        );
+        assert!(head.is_some_and(|r| r.corps.is_empty()));
+        assert!(not_modified.is_some_and(|r| r.corps.is_empty()));
+    }
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn noms_entetes_interdits_refuses_et_entetes_speciaux_non_doubles() {
+        assert!(!super::requete_sans_injection(
+            "GET",
+            "/",
+            &[("X Bad".into(), "v".into())]
+        ));
+        assert!(!super::requete_sans_injection(
+            "GET",
+            "/",
+            &[("X:Bad".into(), "v".into())]
+        ));
+        let mut headers = vec![
+            ("Authorization".into(), "scenario".into()),
+            ("Connection".into(), "keep-alive".into()),
+        ];
+        super::ajouter_entetes_automatiques(&mut headers, "host", 443, "u", "p", 8);
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.as_str()),
+            Some("scenario")
+        );
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("connection"))
+                .count(),
+            1
+        );
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn host_ipv6_est_formate_avec_crochets() {
+        assert_eq!(
+            super::formater_host("2001:db8::1", 443),
+            "[2001:db8::1]:443"
+        );
+    }
+    // exigence: BRIEF-TEST-6
+    #[test]
+    fn erreur_fatale_de_branche_reste_fatale() {
+        let erreur =
+            Echec::Fatale(super::super::ErreurScenario::VariableManquante { nom: "X".into() });
+        assert!(matches!(
+            super::echec_branche(erreur, 2, 3),
+            Echec::Fatale(_)
+        ));
+        let attente = super::echec_branche(Echec::Attente("échec".into()), 2, 3);
+        assert!(
+            matches!(attente, Echec::Attente(ref raison) if raison.contains("branche 2, repetition 3"))
+        );
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn delai_parallele_ne_se_transmet_pas_aux_branches() {
+        let parent = super::super::Etape {
+            nom: "groupe".into(),
+            cible: None,
+            session: "principale".into(),
+            action: super::super::Action::Parallele {
+                repetitions: 1,
+                branches: Vec::new(),
+            },
+            attendu: None,
+            capturer_sous: None,
+            delai_s: Some(super::super::ValeurOuReference::Valeur(3)),
+            retenir: Default::default(),
+        };
+        let branche = super::super::Branche {
+            cible: "cible".into(),
+            session: "principale".into(),
+            action: Box::new(super::super::Action::Restconf {
+                methode: "GET".into(),
+                chemin: "/".into(),
+                parametres: Default::default(),
+                en_tetes: Default::default(),
+                corps: None,
+            }),
+            attendu: None,
+        };
+        let preparee = super::preparer_etape_branche(&parent, &branche, 1, 1);
+        assert!(parent.delai_s.is_some());
+        assert!(preparee.delai_s.is_none());
+    }
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn variables_sont_resolues_dans_parametres_et_corps_json() {
+        let scenario = super::super::Scenario::analyser(
+            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+            std::path::Path::new("."),
+        ).expect("scénario de test valide");
+        let options = super::super::OptionsExecution {
+            dossier_captures: std::path::PathBuf::from("target/captures"),
+            environnement: std::collections::BTreeMap::from([("ID".into(), "node 7".into())]),
+            dossier_binaires: None,
+        };
+        let moteur = super::super::Moteur::nouveau(&scenario, &options);
+        let etape = &scenario.etapes[0];
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("key".into(), "${ID}".into());
+        assert_eq!(
+            super::resoudre_parametres(&params, &moteur, etape)
+                .unwrap_or_else(|_| panic!("paramètres résolus")),
+            ["key=node%207"]
+        );
+        let json = super::resoudre_json(&serde_json::json!({"${ID}":"${ID}"}), &moteur, etape)
+            .unwrap_or_else(|_| panic!("corps résolu"));
+        assert_eq!(json, serde_json::json!({"node 7":"node 7"}));
     }
     // exigence: BRIEF-TEST-7
     #[test]
@@ -887,11 +1020,17 @@ mod tests {
     fn statut_http_et_longueur_sont_controles() {
         assert!(!super::statut_valide(None, 404));
         assert!(super::statut_valide(None, 204));
-        assert!(super::parser_reponse(b"HTTP/2 200 OK\r\n\r\n").is_none());
-        assert!(super::parser_reponse(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na").is_none());
+        assert!(super::parser_reponse_methode(b"HTTP/2 200 OK\r\n\r\n", "GET").is_none());
+        assert!(
+            super::parser_reponse_methode(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na", "GET")
+                .is_none()
+        );
         assert_eq!(
-            super::parser_reponse(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 Done\r\n\r\n")
-                .map(|r| r.statut),
+            super::parser_reponse_methode(
+                b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 Done\r\n\r\n",
+                "GET"
+            )
+            .map(|r| r.statut),
             Some(204)
         );
     }

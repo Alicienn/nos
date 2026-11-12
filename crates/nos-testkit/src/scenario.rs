@@ -1482,7 +1482,7 @@ fn lire_etape(rang: usize, valeur: &Value, lecture: &mut Lecture) -> Option<Etap
         })
         .unwrap_or_default();
     let attendu = match table.get("attendu") {
-        Some(valeur) => lire_attendu(valeur, &contexte, lecture),
+        Some(valeur) => lire_attendu(valeur, &contexte, lecture, actions.first().copied()),
         None => None,
     };
     let action = if actions.len() == 1 {
@@ -1504,22 +1504,42 @@ fn lire_etape(rang: usize, valeur: &Value, lecture: &mut Lecture) -> Option<Etap
     })
 }
 
-fn lire_attendu(valeur: &Value, contexte: &str, lecture: &mut Lecture) -> Option<Attendu> {
+fn lire_attendu(
+    valeur: &Value,
+    contexte: &str,
+    lecture: &mut Lecture,
+    action: Option<&str>,
+) -> Option<Attendu> {
     let contexte = format!("{contexte}, « attendu »");
     let vide = Mapping::new();
     let table = lecture.table(valeur, &vide, &contexte)?;
-    lecture.cles_inconnues(
-        table,
-        &[
-            "ok",
-            "erreur",
-            "contient_xml",
-            "egal_xml",
-            "capacites_contiennent",
-            "echec_connexion",
-            "identique",
-            "code_sortie",
-            "sortie_contient",
+    let toutes = [
+        "ok",
+        "erreur",
+        "contient_xml",
+        "egal_xml",
+        "capacites_contiennent",
+        "echec_connexion",
+        "identique",
+        "code_sortie",
+        "sortie_contient",
+        "statut",
+        "statut_parmi",
+        "en_tetes_contiennent",
+        "corps_json_contient",
+        "corps_json_egal",
+        "egal_xml",
+        "corps_vide",
+        "resultat_contient",
+        "erreur_type",
+        "cookie_pose",
+        "cookie_securise",
+        "invite_finale",
+        "duree_max_ms",
+    ];
+    let mut cles = Vec::new();
+    match action {
+        Some("restconf") => cles.extend([
             "statut",
             "statut_parmi",
             "en_tetes_contiennent",
@@ -1527,15 +1547,43 @@ fn lire_attendu(valeur: &Value, contexte: &str, lecture: &mut Lecture) -> Option
             "corps_json_egal",
             "egal_xml",
             "corps_vide",
+            "duree_max_ms",
+        ]),
+        Some("jsonrpc") => cles.extend([
+            "statut",
+            "statut_parmi",
             "resultat_contient",
             "erreur_type",
             "cookie_pose",
             "cookie_securise",
-            "invite_finale",
             "duree_max_ms",
-        ],
-        &contexte,
-    );
+        ]),
+        Some("cli_ssh") => cles.extend(["sortie_contient", "invite_finale", "duree_max_ms"]),
+        Some("parallele") | Some("attendre") => cles.push("duree_max_ms"),
+        Some("programme") => cles.extend(["code_sortie", "sortie_contient", "duree_max_ms"]),
+        Some("comparer") => cles.extend(["ok", "identique", "duree_max_ms"]),
+        Some("connecter") => cles.extend([
+            "ok",
+            "echec_connexion",
+            "capacites_contiennent",
+            "duree_max_ms",
+        ]),
+        Some("rpc") | Some("get-config") | Some("get") => {
+            cles.extend(["ok", "erreur", "contient_xml", "egal_xml", "duree_max_ms"])
+        }
+        Some("edit-config")
+        | Some("copy-config")
+        | Some("delete-config")
+        | Some("lock")
+        | Some("unlock")
+        | Some("commit")
+        | Some("discard-changes")
+        | Some("close-session")
+        | Some("kill-session") => cles.extend(["ok", "erreur", "duree_max_ms"]),
+        Some("capturer") => cles.push("duree_max_ms"),
+        _ => cles.extend(toutes),
+    }
+    lecture.cles_inconnues(table, &cles, &contexte);
     let mut attendu = Attendu {
         ok: lecture.booleen(table, "ok", &contexte).unwrap_or(false),
         echec_connexion: lecture
@@ -1857,9 +1905,12 @@ fn lire_parallele(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Opt
                 .get("session")
                 .and_then(texte_de)
                 .unwrap_or_else(|| "principale".into());
-            let attendu = m
-                .get("attendu")
-                .and_then(|v| lire_attendu(v, contexte, lecture));
+            let attendu = m.get("attendu").and_then(|v| {
+                let action = ["restconf", "jsonrpc", "cli_ssh"]
+                    .into_iter()
+                    .find(|key| m.contains_key(*key));
+                lire_attendu(v, contexte, lecture, action)
+            });
             let mut action = None;
             for key in ["restconf", "jsonrpc", "cli_ssh"] {
                 if let Some(v) = m.get(key) {
@@ -3022,7 +3073,7 @@ impl<'a> Moteur<'a> {
     /// Ferme les sessions puis arrête les simulateurs, quoi qu'il se soit passé.
     async fn nettoyer(&mut self) {
         for (_, session) in std::mem::take(&mut self.sessions_ssh) {
-            session.fermer().await;
+            let _ = fermer_ssh_borne(session.fermer()).await;
         }
         for (_, session) in std::mem::take(&mut self.sessions) {
             let _ = tokio::time::timeout(Duration::from_secs(5), session.close_session()).await;
@@ -3827,6 +3878,12 @@ impl<'a> Moteur<'a> {
     }
 }
 
+async fn fermer_ssh_borne<F: std::future::Future>(
+    fermeture: F,
+) -> Result<F::Output, tokio::time::error::Elapsed> {
+    tokio::time::timeout(Duration::from_secs(2), fermeture).await
+}
+
 /// Le contenu observé dans une réponse (voir [`Attendu`]).
 fn observer(reponse: &ReponseRpc, observe: Observe) -> Vec<NoeudXml> {
     match observe {
@@ -3885,13 +3942,122 @@ fn ecrire_capture_securisee(chemin: &Path, contenu: &[u8]) -> std::io::Result<()
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(0x20000); // O_NOFOLLOW
+        options.custom_flags(0o00400000); // O_NOFOLLOW (Linux/Android)
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x100); // O_NOFOLLOW (BSD family)
     }
     use std::io::Write;
     options.open(chemin)?.write_all(contenu)
+}
+
+fn apparier_multiensemble(
+    observe: &[serde_json::Value],
+    attendu: &[serde_json::Value],
+    correspond: impl Fn(&serde_json::Value, &serde_json::Value) -> bool,
+) -> bool {
+    let cle = |valeur: &serde_json::Value| valeur.to_string();
+    let mut index = std::collections::HashMap::<String, Vec<usize>>::new();
+    for (i, valeur) in observe.iter().enumerate() {
+        index.entry(cle(valeur)).or_default().push(i);
+    }
+    let mut utilise = vec![false; observe.len()];
+    let mut restants = Vec::new();
+    for valeur in attendu {
+        if let Some(i) = index.get_mut(&cle(valeur)).and_then(Vec::pop) {
+            utilise[i] = true;
+        } else {
+            restants.push(valeur);
+        }
+    }
+    if restants.is_empty() {
+        return true;
+    }
+    let observe_restant: Vec<_> = observe
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| (!utilise[i]).then_some(v))
+        .collect();
+    let mut associe_observe: Vec<Option<usize>> = vec![None; observe_restant.len()];
+    let mut associe_attendu: Vec<Option<usize>> = vec![None; restants.len()];
+    for depart in 0..restants.len() {
+        let mut file = std::collections::VecDeque::from([depart]);
+        let mut visites = vec![false; restants.len()];
+        visites[depart] = true;
+        let mut parent: Vec<Option<usize>> = vec![None; observe_restant.len()];
+        let mut libre = None;
+        'recherche: while let Some(i) = file.pop_front() {
+            for (j, item) in observe_restant.iter().enumerate() {
+                if parent[j].is_none() && correspond(item, restants[i]) {
+                    parent[j] = Some(i);
+                    if let Some(ancien) = associe_observe[j] {
+                        if !visites[ancien] {
+                            visites[ancien] = true;
+                            file.push_back(ancien);
+                        }
+                    } else {
+                        libre = Some(j);
+                        break 'recherche;
+                    }
+                }
+            }
+        }
+        let Some(mut j) = libre else {
+            return false;
+        };
+        loop {
+            let Some(i) = parent[j] else {
+                return false;
+            };
+            let ancien = associe_attendu[i];
+            associe_attendu[i] = Some(j);
+            associe_observe[j] = Some(i);
+            if let Some(ancien) = ancien {
+                j = ancien;
+            } else {
+                break;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod wp426_tests {
+    use super::*;
+
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn comparaison_multiensemble_partagee_respecte_les_doublons() {
+        assert!(!apparier_multiensemble(
+            &[serde_json::json!(1)],
+            &[serde_json::json!(1), serde_json::json!(1)],
+            |o, a| o == a,
+        ));
+        assert!(apparier_multiensemble(
+            &[serde_json::json!({"x":1,"y":2}), serde_json::json!({"x":1})],
+            &[serde_json::json!({"x":1}), serde_json::json!({"x":1,"y":2})],
+            |o, a| o == a,
+        ));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn attendu_d_un_autre_type_d_action_est_refuse() {
+        let scenario = "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes:\n  - nom: a\n    attendre: {secondes: 1}\n    attendu: {statut: 200}\n";
+        assert!(Scenario::analyser(scenario, Path::new(".")).is_err());
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -4394,7 +4560,7 @@ mod tests {
     #[test]
     fn analyse_valeurs_et_defauts() {
         let s = scenario(
-            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\nvariables: {N: 5, B: true, F: 1.5}\ncibles:\n  e:\n    type: netconf\n    hote: h\n    utilisateur: u\n    mot_de_passe: ${P}\n    port: '830'\n    delai_s: 7\netapes:\n  - nom: a\n    cible: e\n    session: s2\n    connecter: null\n    delai_s: 3\n    capturer_sous: x/y.xml\n  - nom: b\n    attendre: {secondes: '${S}'}\n    attendu: {sortie_contient: un, code_sortie: -1, identique: false, echec_connexion: true}\n",
+            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\nvariables: {N: 5, B: true, F: 1.5}\ncibles:\n  e:\n    type: netconf\n    hote: h\n    utilisateur: u\n    mot_de_passe: ${P}\n    port: '830'\n    delai_s: 7\netapes:\n  - nom: a\n    cible: e\n    session: s2\n    connecter: null\n    delai_s: 3\n    capturer_sous: x/y.xml\n",
         )
         .unwrap();
         assert_eq!(s.variables["N"], "5");
@@ -4408,7 +4574,17 @@ mod tests {
         assert_eq!(s.etapes[0].session, "s2");
         assert_eq!(s.etapes[0].delai_s, Some(ValeurOuReference::Valeur(3)));
         assert_eq!(s.etapes[0].capturer_sous.as_deref(), Some("x/y.xml"));
-        let a = s.etapes[1].attendu.clone().unwrap();
+        let yaml_attendu: Value = yaml_serde::from_str(
+            "{sortie_contient: un, code_sortie: -1, identique: false, echec_connexion: true}",
+        )
+        .unwrap();
+        let mut lecture = Lecture::nouvelle();
+        let a = lire_attendu(&yaml_attendu, "attendu générique", &mut lecture, None).unwrap();
+        assert!(
+            lecture.problemes.is_empty(),
+            "{}",
+            messages(&lecture.problemes)
+        );
         assert_eq!(a.sortie_contient, vec!["un".to_string()]);
         assert_eq!(a.code_sortie, Some(-1));
         assert_eq!(a.identique, Some(false));
@@ -4510,15 +4686,15 @@ mod tests {
             ),
             ("  - {nom: a, comparer: {a: x, b: y}}", "aucune étape"),
             (
-                "  - {nom: a, attendre: {secondes: 1}, attendu: {egal_xml: '<a'}}",
+                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {egal_xml: '<a'}}",
                 "XML invalide",
             ),
             (
-                "  - {nom: a, attendre: {secondes: 1}, attendu: {contient_xml: 'absent.xml'}}",
+                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {contient_xml: 'absent.xml'}}",
                 "introuvable",
             ),
             (
-                "  - {nom: a, attendre: {secondes: 1}, attendu: {contient_xml: 'capture:z.xml'}}",
+                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {contient_xml: 'capture:z.xml'}}",
                 "avant d'être écrite",
             ),
             ("  - {nom: a, rpc: {fichier: absent.xml}}", "introuvable"),
@@ -5029,5 +5205,12 @@ echo ok
         assert!(ecrire_capture_securisee(&lien, b"secret").is_err());
         assert_eq!(std::fs::read(&cible).expect("lecture cible"), b"original");
         std::fs::remove_dir_all(dossier).expect("nettoyage dossier temporaire");
+    }
+
+    // exigence: BRIEF-TEST-6
+    #[tokio::test]
+    async fn fermeture_ssh_est_bornee_a_deux_secondes() {
+        let fermeture = tokio::spawn(fermer_ssh_borne(std::future::pending::<()>()));
+        assert!(matches!(fermeture.await, Ok(Err(_))));
     }
 }
