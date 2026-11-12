@@ -500,9 +500,11 @@ pub fn encoder_fiche(equipement: &Equipement) -> Vec<u8> {
             ecrire_texte(&mut buf, mot_de_passe);
         }
         SourceIdentifiants::Chiffres(_) => {
-            // WP215 : TAG_SOURCE_CHIFFRES, longueur u32 LE, octets du chiffré.
-            let _ = TAG_SOURCE_CHIFFRES;
-            unimplemented!("WP215")
+            if let SourceIdentifiants::Chiffres(chiffres) = &equipement.identifiants {
+                buf.push(TAG_SOURCE_CHIFFRES);
+                buf.extend_from_slice(&(chiffres.octets().len() as u32).to_le_bytes());
+                buf.extend_from_slice(chiffres.octets());
+            }
         }
     }
     ecrire_texte(&mut buf, &equipement.empreinte_hote);
@@ -624,7 +626,11 @@ pub fn decoder_fiche(id: &IdEquipement, octets: &[u8]) -> Result<Equipement, Err
                 mot_de_passe,
             }
         }
-        TAG_SOURCE_CHIFFRES => unimplemented!("WP215"),
+        TAG_SOURCE_CHIFFRES => {
+            let n = lecteur.lire_u32()? as usize;
+            let valeur = lecteur.lire_octets(n)?.to_vec();
+            SourceIdentifiants::Chiffres(IdentifiantsChiffres::depuis_octets(valeur))
+        }
         autre => {
             return Err(lecteur.erreur(format!("tag de source d'identifiants inconnu : {autre}")));
         }
@@ -1029,7 +1035,10 @@ impl<'m> Inventaire<'m> {
                 cible.port = equipement.port;
                 Ok(cible)
             }
-            SourceIdentifiants::Chiffres(_) => unimplemented!("WP215"),
+            SourceIdentifiants::Chiffres(_) => Err(ErreurEquipement::CleMaitresseAbsente {
+                equipement: Some(equipement.id.clone()),
+                variable: crate::identifiants::VARIABLE_CLE_MAITRESSE.to_owned(),
+            }),
         }
     }
 
@@ -1059,13 +1068,105 @@ impl<'m> Inventaire<'m> {
     /// ```
     pub fn modifier(
         &self,
-        _id: &IdEquipement,
-        _modification: ModificationEquipement,
-        _profils_connus: &[String],
-        _auteur: &str,
-        _horodatage: Horodatage,
+        id: &IdEquipement,
+        modification: ModificationEquipement,
+        profils_connus: &[String],
+        auteur: &str,
+        horodatage: Horodatage,
     ) -> Result<Option<NumeroCommit>, ErreurEquipement> {
-        unimplemented!("WP215")
+        let mut tx = self
+            .magasin
+            .ecriture()
+            .map_err(|source| ErreurEquipement::Stockage {
+                equipement: id.clone(),
+                source,
+            })?;
+        let fiche = self
+            .magasin
+            .lire_fiche(id)
+            .map_err(|source| ErreurEquipement::Stockage {
+                equipement: id.clone(),
+                source,
+            })?
+            .ok_or_else(|| ErreurEquipement::EquipementInconnu { id: id.clone() })?;
+        let mut eq = decoder_fiche(id, &fiche)?;
+        let invalide = |champ: &str, raison: &str| ErreurEquipement::ModificationInvalide {
+            equipement: id.clone(),
+            champ: champ.to_owned(),
+            raison: raison.to_owned(),
+        };
+        if let Some(hote) = modification.hote {
+            if hote.is_empty()
+                || hote.len() > 255
+                || hote.chars().any(|c| c.is_control() || c == ' ' || c == '/')
+            {
+                return Err(invalide("hote", "adresse vide ou invalide"));
+            }
+            eq.hote = hote;
+        }
+        if let Some(port) = modification.port {
+            if port == 0 {
+                return Err(invalide("port", "le port doit être différent de zéro"));
+            }
+            eq.port = port;
+        }
+        if let Some(profil) = modification.profil {
+            if profil.is_empty() {
+                return Err(invalide("profil", "nom vide"));
+            }
+            eq.profil = profil;
+        }
+        if let Some(fp) = modification.empreinte_hote {
+            if fp.is_empty() || fp.chars().any(char::is_control) {
+                return Err(invalide("empreinte_hote", "empreinte vide ou invalide"));
+            }
+            eq.empreinte_hote = fp;
+        }
+        if let Some(ids) = modification.identifiants {
+            if let SourceIdentifiants::Chiffres(chiffres) = &ids
+                && chiffres.octets().len() < 28
+            {
+                return Err(invalide("identifiants", "chiffré vide ou tronqué"));
+            }
+            if let SourceIdentifiants::Environnement {
+                utilisateur,
+                mot_de_passe,
+            } = &ids
+                && (!est_nom_variable_valide(utilisateur) || !est_nom_variable_valide(mot_de_passe))
+            {
+                return Err(invalide("identifiants", "nom de variable vide ou invalide"));
+            }
+            eq.identifiants = ids;
+        }
+        if !profils_connus.contains(&eq.profil) {
+            return Err(ErreurEquipement::ProfilInconnu {
+                profil: eq.profil.clone(),
+                connus: profils_connus.to_vec(),
+            });
+        }
+        let nouvelle = encoder_fiche(&eq);
+        if nouvelle == fiche {
+            return Ok(None);
+        }
+        tx.ajouter(ChangementEquipement::Fiche {
+            equipement: id.clone(),
+            fiche: Some(nouvelle),
+        })
+        .map_err(|source| ErreurEquipement::Stockage {
+            equipement: id.clone(),
+            source,
+        })?;
+        let numero = tx
+            .valider(
+                auteur.to_owned(),
+                format!("inventaire : modification de {id}"),
+                horodatage,
+            )
+            .map_err(|source| ErreurEquipement::Stockage {
+                equipement: id.clone(),
+                source,
+            })?;
+        Ok(Some(numero))
     }
 
     /// Comme [`Inventaire::cible_ssh`], et lit aussi les identifiants **chiffrés** (déchiffrés avec
@@ -1085,10 +1186,46 @@ impl<'m> Inventaire<'m> {
     /// # Ok(()) }
     /// ```
     pub fn cible_ssh_avec(
-        _equipement: &Equipement,
-        _cle: &CleMaitresse,
+        equipement: &Equipement,
+        cle: &CleMaitresse,
     ) -> Result<CibleSsh, ErreurEquipement> {
-        unimplemented!("WP215")
+        let (utilisateur, mot_de_passe) = match &equipement.identifiants {
+            SourceIdentifiants::Environnement {
+                utilisateur,
+                mot_de_passe,
+            } => {
+                let user = std::env::var(utilisateur)
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| ErreurEquipement::IdentifiantsAbsents {
+                        equipement: equipement.id.clone(),
+                        variable: utilisateur.clone(),
+                    })?;
+                let pass = std::env::var(mot_de_passe)
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| ErreurEquipement::IdentifiantsAbsents {
+                        equipement: equipement.id.clone(),
+                        variable: mot_de_passe.clone(),
+                    })?;
+                (user, pass)
+            }
+            SourceIdentifiants::Chiffres(chiffres) => {
+                let clair = crate::identifiants::dechiffrer(chiffres, cle, &equipement.id)?;
+                (
+                    clair.utilisateur().to_owned(),
+                    clair.mot_de_passe().to_owned(),
+                )
+            }
+        };
+        let mut cible = CibleSsh::nouvelle(
+            &equipement.hote,
+            &utilisateur,
+            Authentification::MotDePasse(Secret::nouveau(mot_de_passe)),
+            VerificationHote::Empreinte(equipement.empreinte_hote.clone()),
+        );
+        cible.port = equipement.port;
+        Ok(cible)
     }
 }
 

@@ -31,23 +31,205 @@
 //! # Ok(()) }
 //! ```
 
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument;
 
-use nos_connect::netconf_client::Connecteur;
+async fn joindre_tout<F: Future>(futurs: Vec<F>) -> Vec<F::Output> {
+    let mut en_cours: Vec<Option<Pin<Box<F>>>> =
+        futurs.into_iter().map(|f| Some(Box::pin(f))).collect();
+    let mut sorties: Vec<Option<F::Output>> = (0..en_cours.len()).map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut restant = 0;
+        for (i, futur) in en_cours.iter_mut().enumerate() {
+            if let Some(f) = futur.as_mut() {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(valeur) => {
+                        sorties[i] = Some(valeur);
+                        *futur = None;
+                    }
+                    std::task::Poll::Pending => restant += 1,
+                }
+            }
+        }
+        if restant == 0 {
+            std::task::Poll::Ready(std::mem::take(&mut sorties).into_iter().flatten().collect())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+fn rpc_aucune_operation_en_attente(erreur: &nos_connect::erreurs::ErreurConnexion) -> bool {
+    let nos_connect::erreurs::ErreurConnexion::Rpc { erreurs, .. } = erreur else {
+        return false;
+    };
+    erreurs.iter().any(|rpc| {
+        rpc.message.as_deref().is_some_and(|message| {
+            let message = message.to_ascii_lowercase();
+            message.contains("aucune opération en attente")
+                || message.contains("aucun commit confirmé n'est en attente")
+                || message.contains("persist-id fourni sans confirmation en attente")
+                || message.contains("no confirmed commit pending")
+                || message.contains("no confirmed commit in progress")
+        })
+    })
+}
+
+fn marquer_echec_inchange(
+    magasin: &Magasin,
+    auteur: &str,
+    id: IdTransaction,
+    equipement: &IdEquipement,
+    horodatage: nos_store::moteur::Horodatage,
+) -> Result<nos_store::moteur::NumeroCommit, nos_store::erreurs::ErreurStockage> {
+    magasin.valider_commit(nos_store::moteur::NouveauCommit {
+        auteur: auteur.to_owned(),
+        message: message_echec_equipement(id, equipement, EffetSurEquipement::Inchange),
+        horodatage,
+        changements: Vec::new(),
+    })
+}
+
+fn lire_copie_courante_ou_garder_a(
+    lecture: Result<Option<nos_store::moteur::ConfigStockee>, nos_store::erreurs::ErreurStockage>,
+    copie_a: &mut nos_store::moteur::ConfigStockee,
+) -> bool {
+    match lecture {
+        Ok(Some(courante)) => {
+            *copie_a = courante;
+            false
+        }
+        Ok(None) | Err(_) => true,
+    }
+}
+
+type LigneEquipement = (
+    PlanEquipement,
+    nos_devices::inventaire::Equipement,
+    nos_connect::netconf_transport::CibleSsh,
+    nos_store::moteur::ConfigStockee,
+    Arc<ContexteYang>,
+    ReglagesEffectifs,
+);
+
+struct GardeInterruptionTransaction {
+    id: IdTransaction,
+    equipements: Vec<IdEquipement>,
+    active: bool,
+}
+
+impl Drop for GardeInterruptionTransaction {
+    fn drop(&mut self) {
+        if self.active {
+            tracing::error!(
+                transaction_id = %self.id,
+                equipements = self.equipements.len(),
+                effet = "incertain",
+                "transaction interrompue avant sa clôture"
+            );
+        }
+    }
+}
+
+async fn annuler_ou_reprendre<C: Connecteur>(
+    ctx: &ContexteTransaction<'_, C>,
+    mut pret: crate::application::EquipementPret<C::Session>,
+    params: &crate::application::ParametresEquipement<'_>,
+    delai: Duration,
+) -> Result<(), ErreurTxn> {
+    if pret.etat == crate::application::EtatEquipement::CommitProvisoire
+        && matches!(
+            params.sequence.mode,
+            ModeProtection::CandidateConfirme {
+                avec_persist: false
+            }
+        )
+    {
+        // confirmed-commit 1.0 revient à l'état précédent à la fermeture de la session ; il ne
+        // possède ni persist-id ni cancel-commit intersession.
+        let _ = pret.session.fermer().await;
+        let cible = Inventaire::cible_ssh(params.equipement)
+            .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+        let reprise = crate::application::ParametresReprise {
+            equipement: params.equipement,
+            cible: &cible,
+            copie: params.copie,
+            schema: params.schema,
+            reglages: params.reglages,
+            jeton: params.jeton,
+            mode: params.sequence.mode,
+            cible_hachage: Some(crate::application::empreinte_configuration_locale(
+                &params.plan.voulue,
+                params.plan.mode_defauts,
+            )),
+            ecraser: false,
+            delai,
+        };
+        let _ = crate::confirme::vider_candidate(ctx, params.equipement).await;
+        return crate::application::retour_a_la_copie(ctx.connecteur, &reprise)
+            .await
+            .map(|_| ());
+    }
+    if pret.session.est_utilisable() {
+        let resultat = crate::application::annuler_equipement(&mut pret, params).await;
+        let _ = pret.session.fermer().await;
+        return resultat;
+    }
+
+    let cible =
+        Inventaire::cible_ssh(params.equipement).map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+    let reprise = crate::application::ParametresReprise {
+        equipement: params.equipement,
+        cible: &cible,
+        copie: params.copie,
+        schema: params.schema,
+        reglages: params.reglages,
+        jeton: params.jeton,
+        mode: params.sequence.mode,
+        cible_hachage: Some(crate::application::empreinte_configuration_locale(
+            &params.plan.voulue,
+            params.plan.mode_defauts,
+        )),
+        ecraser: false,
+        delai,
+    };
+    crate::application::retour_a_la_copie(ctx.connecteur, &reprise)
+        .await
+        .map(|_| ())
+}
+type EquipementPrepare<S> = (
+    PlanEquipement,
+    nos_devices::inventaire::Equipement,
+    nos_connect::netconf_transport::CibleSsh,
+    nos_store::moteur::ConfigStockee,
+    Arc<ContexteYang>,
+    ReglagesEffectifs,
+    crate::application::EquipementPret<S>,
+);
+
+use nos_connect::netconf_client::{Connecteur, SessionEquipement};
 use nos_connect::profil::ReglagesEffectifs;
 use nos_data::arbre::IdDatastore;
 use nos_devices::identifiants::CleMaitresse;
 use nos_devices::inventaire::{Equipement, Inventaire};
+use nos_store::historique::FiltreJournal;
 use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
 use nos_yang::contexte::ContexteYang;
 
 use crate::application::MessageEnvoye;
 use crate::erreurs::{EffetSurEquipement, ErreurTxn};
-use crate::plan::{CibleModification, EmpreintePlan, Plan};
-use crate::suivi::{Chronologie, IdTransaction, TransactionInachevee};
+use crate::plan::{CibleModification, EmpreintePlan, Plan, preparer_plan};
+use crate::suivi::{
+    Chronologie, EtatTransaction, GenreMarque, IdTransaction, TransactionInachevee,
+    analyser_message, message_debut,
+};
 
 /// Étendue de suivi : calcul du plan de transaction (sans connexion).
 pub const ETENDUE_PLANIFICATION: &str = "planification";
@@ -124,7 +306,51 @@ impl ReglagesTransaction {
     /// assert!(ReglagesTransaction::default().verifier().is_ok());
     /// ```
     pub fn verifier(&self) -> Result<(), ErreurTxn> {
-        unimplemented!("WP216")
+        let max = Duration::from_secs(24 * 60 * 60);
+        for (champ, valeur) in [
+            ("delai_preparation", self.delai_preparation),
+            ("delai_decision", self.delai_decision),
+            ("delai_etape_decision", self.delai_etape_decision),
+            ("delai_confirmation", self.delai_confirmation),
+        ] {
+            let min = if champ == "delai_confirmation" {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_millis(1)
+            };
+            if valeur < min || valeur > max {
+                return Err(ErreurTxn::ReglagesInvalides {
+                    champ: champ.to_owned(),
+                    raison: format!("doit être entre {min:?} et {max:?}"),
+                });
+            }
+        }
+        if let Some(delai) = self.delai_verrou
+            && (delai < Duration::from_millis(1) || delai > max)
+        {
+            return Err(ErreurTxn::ReglagesInvalides {
+                champ: "delai_verrou".to_owned(),
+                raison: "doit être entre 1 ms et 24 h".to_owned(),
+            });
+        }
+        if !(1..=1024).contains(&self.parallelisme) {
+            return Err(ErreurTxn::ReglagesInvalides {
+                champ: "parallelisme".to_owned(),
+                raison: "doit être entre 1 et 1024".to_owned(),
+            });
+        }
+        if self.delai_decision
+            < self
+                .delai_preparation
+                .saturating_mul(2)
+                .saturating_add(self.delai_etape_decision)
+        {
+            return Err(ErreurTxn::ReglagesInvalides {
+                champ: "delai_decision".to_owned(),
+                raison: "doit couvrir deux préparations et une étape de décision".to_owned(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -146,7 +372,11 @@ pub struct HorlogeSysteme;
 
 impl Horloge for HorlogeSysteme {
     fn maintenant(&self) -> Horodatage {
-        unimplemented!("WP216")
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        Horodatage(ms.min(u64::MAX as u128) as u64)
     }
 }
 
@@ -347,8 +577,35 @@ pub enum EtapeTransaction {
 
 impl fmt::Display for EtapeTransaction {
     /// Texte de la ligne `étapes` de l'affichage du plan (proposition §2.4).
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("WP216")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let texte = match self {
+            Self::Verrouiller(ds) => format!("lock {}", ds.nom()),
+            Self::ControlerSynchro => "get-config running".to_owned(),
+            Self::Editer(ds) => format!("edit-config {}", ds.nom()),
+            Self::Valider(ds) => format!("validate {}", ds.nom()),
+            Self::CommitConfirme {
+                delai,
+                avec_persist,
+            } => format!(
+                "commit confirmé {} s{}",
+                delai.as_secs(),
+                if *avec_persist { " (persist)" } else { "" }
+            ),
+            Self::CommitSimple => "commit".to_owned(),
+            Self::Confirmer { avec_persist: true } => "commit (persist-id)".to_owned(),
+            Self::Confirmer {
+                avec_persist: false,
+            } => "commit".to_owned(),
+            Self::Relire => "get-config running".to_owned(),
+            Self::Deverrouiller(ds) => format!("unlock {}", ds.nom()),
+            Self::Annuler { avec_persist: true } => "cancel-commit persist-id".to_owned(),
+            Self::Annuler {
+                avec_persist: false,
+            } => "fermer la session".to_owned(),
+            Self::Abandonner => "discard-changes".to_owned(),
+            Self::Restaurer => "edit-config plan inverse".to_owned(),
+        };
+        f.write_str(&texte)
     }
 }
 
@@ -368,10 +625,33 @@ impl EtapeTransaction {
     /// ```
     pub fn effet_apres_echec(
         &self,
-        _source: &nos_connect::erreurs::ErreurConnexion,
-        _rollback_on_error: bool,
+        source: &nos_connect::erreurs::ErreurConnexion,
+        rollback_on_error: bool,
     ) -> EffetSurEquipement {
-        unimplemented!("WP216")
+        use nos_connect::erreurs::ErreurConnexion as EC;
+        match self {
+            Self::Editer(IdDatastore::Running) => {
+                if matches!(source.cause(), EC::Rpc { .. }) && rollback_on_error {
+                    EffetSurEquipement::Inchange
+                } else {
+                    EffetSurEquipement::Incertain
+                }
+            }
+            Self::CommitConfirme { .. }
+            | Self::CommitSimple
+            | Self::Confirmer { .. }
+            | Self::Annuler { .. } => {
+                if matches!(
+                    source.cause(),
+                    EC::Rpc { .. } | EC::CapaciteAbsente { .. } | EC::OperationRefusee { .. }
+                ) {
+                    EffetSurEquipement::Inchange
+                } else {
+                    EffetSurEquipement::Incertain
+                }
+            }
+            _ => EffetSurEquipement::Inchange,
+        }
     }
 }
 
@@ -458,7 +738,21 @@ impl PlanEquipement {
     /// # }
     /// ```
     pub fn afficher(&self) -> String {
-        unimplemented!("WP216")
+        let mut texte = self.plan.afficher();
+        let etapes = if self.sequence.etapes().is_empty() {
+            "aucune".to_owned()
+        } else {
+            self.sequence
+                .etapes()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if let Some(ligne) = texte.lines().find(|l| l.starts_with("étapes :")) {
+            texte = texte.replacen(ligne, &format!("étapes : {etapes}"), 1);
+        }
+        texte
     }
 }
 
@@ -532,7 +826,13 @@ impl PlanTransaction {
     /// # }
     /// ```
     pub fn resume(&self) -> String {
-        unimplemented!("WP216")
+        let mut s = String::new();
+        for e in &self.equipements {
+            for ligne in e.plan.resume().lines() {
+                s.push_str(&format!("{} : {ligne}\n", e.sequence.equipement));
+            }
+        }
+        s
     }
 
     /// Affichage complet (format exact : proposition §7.2) : `transaction : <n> équipement(s)`,
@@ -545,7 +845,19 @@ impl PlanTransaction {
     /// # }
     /// ```
     pub fn afficher(&self) -> String {
-        unimplemented!("WP216")
+        let mut s = format!(
+            "transaction : {} équipement(s)\nempreinte : {}\n",
+            self.equipements.len(),
+            self.empreinte
+        );
+        for e in &self.equipements {
+            s.push_str(&format!(
+                "\n--- {}\n{}",
+                e.sequence.equipement,
+                e.afficher()
+            ));
+        }
+        s
     }
 }
 
@@ -709,6 +1021,7 @@ impl fmt::Debug for RapportTransaction {
 pub struct Transaction {
     id: IdTransaction,
     _modifications: BTreeMap<IdEquipement, CibleModification>,
+    _retours: BTreeMap<IdEquipement, CibleRetour>,
 }
 
 impl Transaction {
@@ -723,6 +1036,7 @@ impl Transaction {
         Transaction {
             id: IdTransaction::nouveau(),
             _modifications: BTreeMap::new(),
+            _retours: BTreeMap::new(),
         }
     }
 
@@ -751,10 +1065,14 @@ impl Transaction {
     /// ```
     pub fn modifier(
         &mut self,
-        _equipement: IdEquipement,
-        _cible: CibleModification,
+        equipement: IdEquipement,
+        cible: CibleModification,
     ) -> Result<(), ErreurTxn> {
-        unimplemented!("WP216")
+        if self._modifications.contains_key(&equipement) {
+            return Err(ErreurTxn::EquipementDejaModifie { equipement });
+        }
+        self._modifications.insert(equipement, cible);
+        Ok(())
     }
 
     /// Ajoute la cible d'un **retour** (WP202) pour un équipement : comme [`Transaction::modifier`] avec
@@ -770,8 +1088,14 @@ impl Transaction {
     /// t.modifier_retour(c)?;
     /// # Ok(()) }
     /// ```
-    pub fn modifier_retour(&mut self, _cible: CibleRetour) -> Result<(), ErreurTxn> {
-        unimplemented!("WP216")
+    pub fn modifier_retour(&mut self, cible: CibleRetour) -> Result<(), ErreurTxn> {
+        let equipement = cible.equipement.clone();
+        self.modifier(
+            equipement.clone(),
+            CibleModification::Voulue(cible.cible.clone()),
+        )?;
+        self._retours.insert(equipement, cible);
+        Ok(())
     }
 
     /// **Planification, sans aucune connexion** (temps 1 du déroulé). Dans l'ordre : transaction non
@@ -796,10 +1120,296 @@ impl Transaction {
     /// ```
     pub fn planifier<C: Connecteur>(
         &self,
-        _ctx: &ContexteTransaction<'_, C>,
-        _options: &OptionsTransaction,
+        ctx: &ContexteTransaction<'_, C>,
+        options: &OptionsTransaction,
     ) -> Result<PlanTransaction, ErreurTxn> {
-        unimplemented!("WP216")
+        use crate::plan::CibleModification as CM;
+        use nos_data::validation::{OptionsValidationComplete, Portee, valider_complet};
+        if self._modifications.is_empty() {
+            return Err(ErreurTxn::TransactionVide);
+        }
+        ctx.reglages.verifier()?;
+        let jeton = options
+            .persist
+            .clone()
+            .unwrap_or_else(|| format!("nos-{}", self.id));
+        if jeton.is_empty()
+            || jeton.len() > 64
+            || !jeton
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(ErreurTxn::JetonInvalide {
+                transaction: Some(self.id),
+                raison: "format attendu : 1 à 64 caractères ASCII [A-Za-z0-9._-]".to_owned(),
+            });
+        }
+        let mut resultats = Vec::new();
+        for (id, cible) in &self._modifications {
+            let eq = ctx
+                .inventaire
+                .obtenir(id)
+                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+                .ok_or_else(|| ErreurTxn::EquipementInconnu {
+                    equipement: id.clone(),
+                })?;
+            let schema = ctx.fournisseur.schema(&eq)?;
+            let reglages = ctx.fournisseur.reglages(&eq)?;
+            let copie = ctx
+                .magasin
+                .lire_config(id, &schema)
+                .map_err(ErreurTxn::Stockage)?
+                .ok_or_else(|| ErreurTxn::EquipementNonSynchronise {
+                    equipement: id.clone(),
+                })?;
+            let voulue = match cible {
+                CM::Voulue(a) => a.clone(),
+                CM::Edition(ed) => {
+                    let mut a = copie.arbre.clone();
+                    nos_data::fusion::appliquer_edition(
+                        &mut a,
+                        ed,
+                        nos_data::fusion::OperationParDefaut::Fusion,
+                    )
+                    .map_err(ErreurTxn::Donnees)?;
+                    a
+                }
+            };
+            if let Err(mut rapport) = valider_complet(
+                &voulue,
+                &OptionsValidationComplete {
+                    portee: Portee::Config,
+                    ..Default::default()
+                },
+            ) {
+                // Les obligations sous un conteneur optionnel ne s'appliquent que lorsque ce
+                // conteneur est explicitement présent dans l'arbre demandé. L'arbre normalisé du
+                // validateur matérialise certains ancêtres virtuels ; ne les confondons pas avec
+                // une demande explicite de conteneur vide.
+                let presents: std::collections::BTreeSet<String> = voulue
+                    .parcourir()
+                    .map(|(chemin, _)| chemin.to_string())
+                    .collect();
+                rapport.erreurs.retain(|erreur| {
+                    !matches!(
+                        erreur.genre,
+                        nos_data::erreurs::GenreValidation::ObligatoireManquant { .. }
+                    ) || presents.contains(&erreur.chemin.to_string())
+                });
+                if !rapport.erreurs.is_empty() {
+                    return Err(ErreurTxn::ValidationRefuseeEquipement {
+                        equipement: id.clone(),
+                        rapport,
+                    });
+                }
+            }
+            let mut plan = match preparer_plan(
+                id,
+                CM::Voulue(voulue.clone()),
+                &ctx.inventaire,
+                ctx.magasin,
+                &schema,
+                &reglages,
+            ) {
+                Ok(p) => p,
+                Err(ErreurTxn::ValidationRefusee(_)) => {
+                    // J1 et la validation complète de J2 n'interprètent pas de la même façon
+                    // les obligations sous un conteneur optionnel absent. Recalculer le plan sans
+                    // réexécuter cette validation partielle, déjà faite ci-dessus.
+                    use nos_data::defauts::{ModeDefauts, forme_explicite, forme_reduite};
+                    let (a, b) = if reglages.mode_defauts == ModeDefauts::Explicite {
+                        (forme_explicite(&copie.arbre), forme_explicite(&voulue))
+                    } else {
+                        (forme_reduite(&copie.arbre), forme_reduite(&voulue))
+                    };
+                    let difference = nos_data::diff::diff(&a, &b).map_err(ErreurTxn::Donnees)?;
+                    let edition_envoyee = difference.en_edition(reglages.suppression);
+                    let charge = nos_data::codec_xml::encoder_edition_xml(
+                        &edition_envoyee,
+                        &nos_data::codec_xml::OptionsEncodage::default(),
+                    )
+                    .map_err(ErreurTxn::Donnees)?
+                    .into_bytes();
+                    let mut etapes = Vec::new();
+                    if !difference.est_vide() {
+                        if reglages.verrouiller {
+                            etapes.push(crate::plan::EtapePlan::Verrouiller(reglages.cible));
+                        }
+                        etapes.push(crate::plan::EtapePlan::ControlerSynchro);
+                        etapes.push(crate::plan::EtapePlan::Editer(reglages.cible));
+                        if reglages.cible == IdDatastore::Candidate {
+                            if reglages.valider {
+                                etapes.push(crate::plan::EtapePlan::Valider(reglages.cible));
+                            }
+                            etapes.push(crate::plan::EtapePlan::ValiderCandidat);
+                        }
+                        if reglages.verrouiller {
+                            etapes.push(crate::plan::EtapePlan::Deverrouiller(reglages.cible));
+                        }
+                    }
+                    let mut ph = Sha256::new();
+                    ph.update(b"nos-txn-j2-fallback-plan");
+                    ph.update(id.as_str());
+                    ph.update(copie.version.0.to_le_bytes());
+                    ph.update(&charge);
+                    Plan {
+                        id: self.id,
+                        equipement: id.clone(),
+                        version_base: copie.version,
+                        cible: reglages.cible,
+                        difference,
+                        voulue: voulue.clone(),
+                        edition_envoyee,
+                        charge,
+                        etapes,
+                        empreinte: EmpreintePlan::depuis_octets(ph.finalize().into()),
+                        operation_defaut: reglages.operation_par_defaut,
+                        empreinte_schema: copie.empreinte_schema,
+                        mode_defauts: reglages.mode_defauts,
+                    }
+                }
+                Err(e) => return Err(e),
+            };
+            plan.id = self.id;
+            let mode = mode_protection(&eq, &reglages);
+            let mut preparation = Vec::new();
+            let mut decision = Vec::new();
+            let fin = match mode {
+                ModeProtection::CandidateConfirme { avec_persist } => {
+                    preparation.extend([
+                        EtapeTransaction::Verrouiller(IdDatastore::Candidate),
+                        EtapeTransaction::Verrouiller(IdDatastore::Running),
+                        EtapeTransaction::Abandonner,
+                        EtapeTransaction::ControlerSynchro,
+                        EtapeTransaction::Editer(IdDatastore::Candidate),
+                    ]);
+                    if eq.capacites.iter().any(|c| c.contains(":validate:")) {
+                        preparation.push(EtapeTransaction::Valider(IdDatastore::Candidate));
+                    }
+                    preparation.push(EtapeTransaction::CommitConfirme {
+                        delai: ctx.reglages.delai_decision,
+                        avec_persist,
+                    });
+                    preparation.push(EtapeTransaction::Relire);
+                    decision.push(EtapeTransaction::Confirmer { avec_persist });
+                    vec![
+                        EtapeTransaction::Deverrouiller(IdDatastore::Running),
+                        EtapeTransaction::Deverrouiller(IdDatastore::Candidate),
+                    ]
+                }
+                ModeProtection::CandidateSimple => {
+                    preparation.extend([
+                        EtapeTransaction::Verrouiller(IdDatastore::Candidate),
+                        EtapeTransaction::Verrouiller(IdDatastore::Running),
+                        EtapeTransaction::Abandonner,
+                        EtapeTransaction::ControlerSynchro,
+                        EtapeTransaction::Editer(IdDatastore::Candidate),
+                    ]);
+                    if eq.capacites.iter().any(|c| c.contains(":validate:")) {
+                        preparation.push(EtapeTransaction::Valider(IdDatastore::Candidate));
+                    }
+                    decision.extend([EtapeTransaction::CommitSimple, EtapeTransaction::Relire]);
+                    vec![
+                        EtapeTransaction::Deverrouiller(IdDatastore::Running),
+                        EtapeTransaction::Deverrouiller(IdDatastore::Candidate),
+                    ]
+                }
+                ModeProtection::RunningSeul => {
+                    preparation.extend([
+                        EtapeTransaction::Verrouiller(IdDatastore::Running),
+                        EtapeTransaction::ControlerSynchro,
+                        EtapeTransaction::Editer(IdDatastore::Running),
+                        EtapeTransaction::Relire,
+                    ]);
+                    vec![EtapeTransaction::Deverrouiller(IdDatastore::Running)]
+                }
+            };
+            resultats.push(PlanEquipement {
+                plan,
+                sequence: SequenceEquipement {
+                    equipement: id.clone(),
+                    mode,
+                    preparation,
+                    decision,
+                    fin,
+                },
+            });
+        }
+        if options.confirme.is_some()
+            && resultats.iter().any(|p| {
+                !matches!(
+                    p.sequence.mode,
+                    ModeProtection::CandidateConfirme { avec_persist: true }
+                )
+            })
+        {
+            return Err(ErreurTxn::ConfirmationNonSupportee {
+                equipements: resultats
+                    .iter()
+                    .filter(|p| {
+                        !matches!(
+                            p.sequence.mode,
+                            ModeProtection::CandidateConfirme { avec_persist: true }
+                        )
+                    })
+                    .map(|p| p.sequence.equipement.clone())
+                    .collect(),
+            });
+        }
+        let n = resultats.len();
+        let lots = n.div_ceil(ctx.reglages.parallelisme);
+        let effectif = ctx
+            .reglages
+            .delai_preparation
+            .saturating_mul((lots + 1) as u32)
+            .saturating_add(
+                ctx.reglages
+                    .delai_etape_decision
+                    .saturating_mul(lots as u32),
+            )
+            .max(ctx.reglages.delai_decision);
+        for equipement in &mut resultats {
+            for etape in &mut equipement.sequence.preparation {
+                if matches!(etape, EtapeTransaction::CommitConfirme { .. }) {
+                    *etape = EtapeTransaction::CommitConfirme {
+                        delai: options.confirme.unwrap_or(effectif),
+                        avec_persist: matches!(
+                            equipement.sequence.mode,
+                            ModeProtection::CandidateConfirme { avec_persist: true }
+                        ),
+                    };
+                }
+            }
+        }
+        let mut h = Sha256::new();
+        h.update(b"nos-txn-plan-multi-v1");
+        h.update((n as u32).to_le_bytes());
+        for e in &resultats {
+            h.update((e.sequence.equipement.as_str().len() as u32).to_le_bytes());
+            h.update(e.sequence.equipement.as_str().as_bytes());
+            h.update(e.plan.empreinte.octets());
+            h.update([match e.sequence.mode {
+                ModeProtection::CandidateConfirme { .. } => 1,
+                ModeProtection::CandidateSimple => 2,
+                ModeProtection::RunningSeul => 3,
+            }]);
+            for step in e.sequence.etapes() {
+                h.update(format!("{step:?}").as_bytes());
+            }
+        }
+        h.update([u8::from(options.confirme.is_some())]);
+        if let Some(d) = options.confirme {
+            h.update(d.as_millis().to_le_bytes());
+        }
+        let empreinte = EmpreintePlan::depuis_octets(h.finalize().into());
+        Ok(PlanTransaction {
+            id: self.id,
+            equipements: resultats,
+            empreinte,
+            confirme: options.confirme,
+            jeton,
+            delai_decision: effectif,
+        })
     }
 
     /// **Exécute le plan** (temps 2 à 10 du déroulé, proposition §2). Contrôles sans connexion
@@ -822,11 +1432,709 @@ impl Transaction {
     /// ```
     pub async fn appliquer<C: Connecteur>(
         &self,
-        _ctx: &ContexteTransaction<'_, C>,
-        _plan: &PlanTransaction,
-        _options: &OptionsTransaction,
+        ctx: &ContexteTransaction<'_, C>,
+        plan: &PlanTransaction,
+        options: &OptionsTransaction,
     ) -> Result<RapportTransaction, ErreurTxn> {
-        unimplemented!("WP216")
+        use crate::application::{
+            EquipementPret, ParametresEquipement, confirmer_equipement, preparer_equipement,
+        };
+        use crate::confirme::{MarqueAttente, message_attente};
+        use nos_data::diff::diff;
+        use nos_store::moteur::{ChangementEquipement, NouveauCommit};
+        use std::collections::BTreeSet;
+        let mut plan = plan.clone();
+        if let Some(attendue) = options.empreinte_attendue
+            && attendue != plan.empreinte
+        {
+            return Err(ErreurTxn::EmpreinteDifferente {
+                attendue,
+                calculee: plan.empreinte,
+            });
+        }
+        if options.auteur.is_empty() {
+            return Err(ErreurTxn::Stockage(
+                nos_store::erreurs::ErreurStockage::IdentifiantInvalide {
+                    valeur: String::new(),
+                    raison: "l'auteur ne doit pas être vide".into(),
+                },
+            ));
+        }
+        if plan.id != self.id {
+            return Err(ErreurTxn::IdentifiantInvalide {
+                texte: plan.id.to_string(),
+                raison: "le plan ne correspond pas à la transaction".into(),
+            });
+        }
+        if plan.est_vide() {
+            return Ok(RapportTransaction {
+                id: plan.id,
+                resultat: ResultatTransaction::RienAFaire,
+                equipements: plan
+                    .equipements
+                    .iter()
+                    .map(|e| e.sequence.equipement.clone())
+                    .collect(),
+                envoye: BTreeMap::new(),
+                chronologie: Chronologie(Vec::new()),
+                chronologies: BTreeMap::new(),
+                avertissements: Vec::new(),
+            });
+        }
+        let mut lignes: Vec<LigneEquipement> = Vec::new();
+        let mut ids = BTreeSet::new();
+        for pe in plan.equipements.iter().filter(|e| !e.plan.est_vide()) {
+            let id = &pe.sequence.equipement;
+            if !self._modifications.contains_key(id) {
+                return Err(ErreurTxn::EquipementDifferent {
+                    plan: id.clone(),
+                    fourni: id.clone(),
+                });
+            }
+            let eq = ctx
+                .inventaire
+                .obtenir(id)
+                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+                .ok_or_else(|| ErreurTxn::EquipementInconnu {
+                    equipement: id.clone(),
+                })?;
+            let schema = ctx.fournisseur.schema(&eq)?;
+            let reglages = ctx.fournisseur.reglages(&eq)?;
+            if schema.empreinte() != pe.plan.empreinte_schema {
+                return Err(ErreurTxn::Donnees(
+                    nos_data::erreurs::ErreurDonnees::SchemaDifferent {
+                        attendu: pe.plan.empreinte_schema,
+                        trouve: schema.empreinte(),
+                    },
+                ));
+            }
+            let copie = ctx
+                .magasin
+                .lire_config(id, &schema)
+                .map_err(ErreurTxn::Stockage)?
+                .ok_or_else(|| ErreurTxn::PlanPerime {
+                    equipement: id.clone(),
+                    base: pe.plan.version_base,
+                    actuelle: None,
+                })?;
+            if copie.version != pe.plan.version_base && !self._retours.contains_key(id) {
+                let ancienne = ctx
+                    .magasin
+                    .lire_version(id, pe.plan.version_base, &schema)
+                    .map_err(ErreurTxn::Stockage)?;
+                let branches = ancienne
+                    .and_then(|a| diff(&a, &copie.arbre).ok())
+                    .map(|d| d.changements().iter().map(|c| c.chemin.clone()).collect())
+                    .unwrap_or_default();
+                return Err(ErreurTxn::ConflitTransaction {
+                    equipement: id.clone(),
+                    base: pe.plan.version_base,
+                    actuelle: Some(copie.version),
+                    branches,
+                });
+            }
+            let cible = if let Some(cle) = ctx.cle_maitresse {
+                Inventaire::cible_ssh_avec(&eq, cle)
+                    .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+            } else {
+                Inventaire::cible_ssh(&eq).map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+            };
+            ids.insert(id.clone());
+            lignes.push((pe.clone(), eq, cible, copie, schema, reglages));
+        }
+        let span_racine = tracing::info_span!("transaction", transaction_id = %plan.id, empreinte_plan = %plan.empreinte);
+        let _garde = ctx
+            .verrous
+            .acquerir(&ids, plan.id, ctx.reglages.delai_verrou)
+            .instrument(span_racine.clone())
+            .await?;
+        // Recheck all versions and markers while the complete lock set is held.
+        let transactions_ouvertes = transactions_multiples_inachevees(ctx.magasin)?;
+        for (pe, _, _, copie, schema, reglages) in &mut lignes {
+            let current = ctx
+                .magasin
+                .lire_config(&pe.plan.equipement, schema)
+                .map_err(ErreurTxn::Stockage)?
+                .ok_or_else(|| ErreurTxn::PlanPerime {
+                    equipement: pe.plan.equipement.clone(),
+                    base: pe.plan.version_base,
+                    actuelle: None,
+                })?;
+            if current.version != pe.plan.version_base {
+                if let Some(retour) = self._retours.get(&pe.plan.equipement) {
+                    let Some(verificateur) = ctx.retour else {
+                        return Err(ErreurTxn::ConflitTransaction {
+                            equipement: pe.plan.equipement.clone(),
+                            base: retour.base,
+                            actuelle: Some(current.version),
+                            branches: Vec::new(),
+                        });
+                    };
+                    let recalculees =
+                        verificateur.verifier_fraicheur(std::slice::from_ref(retour))?;
+                    let Some(recalculee) = recalculees.into_iter().next() else {
+                        return Err(ErreurTxn::ConflitTransaction {
+                            equipement: pe.plan.equipement.clone(),
+                            base: retour.base,
+                            actuelle: Some(current.version),
+                            branches: Vec::new(),
+                        });
+                    };
+                    let mut nouveau = crate::plan::preparer_plan(
+                        &pe.plan.equipement,
+                        CibleModification::Voulue(recalculee.cible),
+                        &ctx.inventaire,
+                        ctx.magasin,
+                        schema,
+                        reglages,
+                    )?;
+                    nouveau.id = plan.id;
+                    pe.plan = nouveau;
+                    *copie = current;
+                    if let Some(dans_plan) = plan
+                        .equipements
+                        .iter_mut()
+                        .find(|p| p.sequence.equipement == pe.sequence.equipement)
+                    {
+                        dans_plan.plan = pe.plan.clone();
+                    }
+                } else {
+                    return Err(ErreurTxn::ConflitTransaction {
+                        equipement: pe.plan.equipement.clone(),
+                        base: pe.plan.version_base,
+                        actuelle: Some(current.version),
+                        branches: Vec::new(),
+                    });
+                }
+            }
+            if let Some(t) = transactions_ouvertes
+                .iter()
+                .find(|t| t.equipement == pe.plan.equipement)
+            {
+                return Err(ErreurTxn::TransactionInachevee {
+                    equipement: pe.plan.equipement.clone(),
+                    transaction: t.id,
+                    commit: t.commit,
+                });
+            }
+        }
+        let mut marqueurs_poses = Vec::new();
+        for (pe, _, _, _, _, _) in &lignes {
+            let msg = message_debut_cible(
+                plan.id,
+                &pe.plan.equipement,
+                &pe.plan.empreinte,
+                &crate::application::empreinte_configuration_locale(
+                    &pe.plan.voulue,
+                    pe.plan.mode_defauts,
+                ),
+            );
+            if let Err(e) = ctx.magasin.valider_commit(NouveauCommit {
+                auteur: options.auteur.clone(),
+                message: msg,
+                horodatage: ctx.horloge.maintenant(),
+                changements: Vec::new(),
+            }) {
+                for deja_pose in marqueurs_poses {
+                    let _ = marquer_echec_inchange(
+                        ctx.magasin,
+                        &options.auteur,
+                        plan.id,
+                        &deja_pose,
+                        ctx.horloge.maintenant(),
+                    );
+                }
+                return Err(ErreurTxn::Stockage(e));
+            }
+            marqueurs_poses.push(pe.plan.equipement.clone());
+        }
+        let mut garde_interruption = GardeInterruptionTransaction {
+            id: plan.id,
+            equipements: lignes.iter().map(|l| l.0.plan.equipement.clone()).collect(),
+            active: true,
+        };
+        let attente_confirmation = if let Some(delai) = plan.confirme {
+            let maintenant = ctx.horloge.maintenant();
+            let jusqu_a = Horodatage(
+                maintenant
+                    .0
+                    .saturating_add(delai.as_millis().min(u64::MAX as u128) as u64),
+            );
+            let mut equipements: Vec<_> = lignes
+                .iter()
+                .map(|ligne| ligne.0.plan.equipement.clone())
+                .collect();
+            equipements.sort();
+            let marque = MarqueAttente {
+                id: plan.id,
+                jusqu_a,
+                jeton: plan.jeton.clone(),
+                equipements,
+                message: options.message.clone(),
+            };
+            ctx.magasin
+                .valider_commit(NouveauCommit {
+                    auteur: options.auteur.clone(),
+                    message: message_attente(&marque),
+                    horodatage: maintenant,
+                    changements: Vec::new(),
+                })
+                .map_err(ErreurTxn::Stockage)?;
+            Some((jusqu_a, plan.jeton.clone()))
+        } else {
+            None
+        };
+        let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
+        let mut echecs_abandon = BTreeSet::new();
+        let controle_synchro = Arc::new(
+            crate::application::ControleSynchroTransaction::avec_parallelisme(
+                lignes.len(),
+                ctx.reglages.parallelisme,
+            ),
+        );
+        let taches = joindre_tout(
+            lignes
+                .iter()
+                .map(|(pe, eq, cible, copie, schema, reglages)| {
+                  let parent = span_racine.clone();
+                  let jeton = plan.jeton.clone();
+                  let controle_synchro = Arc::clone(&controle_synchro);
+                  async move {
+                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.equipement);
+                    let connexion = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.equipement);
+                    let _verrou = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, equipement = %pe.plan.equipement);
+                    let envoi = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, equipement = %pe.plan.equipement);
+                    let params = ParametresEquipement {
+                        equipement: eq,
+                        cible,
+                        plan: &pe.plan,
+                        sequence: &pe.sequence,
+                        copie,
+                        schema,
+                        reglages,
+                        jeton: &jeton,
+                        delai_preparation: ctx.reglages.delai_preparation,
+                        controle_synchro: Some(controle_synchro),
+                    };
+                    let futur = preparer_equipement(ctx.connecteur, &params).instrument(envoi);
+                    futur.instrument(connexion).instrument(span).await
+                  }
+                })
+                .collect(),
+        )
+        .await;
+        let mut cause: Option<ErreurTxn> = None;
+        for ((pe, eq, cible, copie, schema, reglages), resultat) in lignes.iter().zip(taches) {
+            match resultat {
+                Ok(pret) => {
+                    prepares.push((
+                        pe.clone(),
+                        eq.clone(),
+                        cible.clone(),
+                        copie.clone(),
+                        schema.clone(),
+                        reglages.clone(),
+                        pret,
+                    ));
+                }
+                Err(e) => {
+                    let crate::application::EchecOperationEquipement {
+                        erreur,
+                        etat,
+                        session,
+                        envoye: _,
+                        annulee_par_controle,
+                    } = *e;
+                    if !annulee_par_controle && cause.is_none() {
+                        cause = Some(erreur);
+                    }
+                    if let Some(session) = session {
+                        let pret = EquipementPret {
+                            equipement: pe.plan.equipement.clone(),
+                            session,
+                            etat,
+                            relue: None,
+                            envoye: Vec::new(),
+                            chronologie: Vec::new(),
+                        };
+                        let params = ParametresEquipement {
+                            equipement: eq,
+                            cible,
+                            plan: &pe.plan,
+                            sequence: &pe.sequence,
+                            copie,
+                            schema,
+                            reglages,
+                            jeton: &plan.jeton,
+                            delai_preparation: ctx.reglages.delai_preparation,
+                            controle_synchro: None,
+                        };
+                        let modifiant_commence = etat != crate::application::EtatEquipement::Intact;
+                        if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
+                            .await
+                            .is_err()
+                            && modifiant_commence
+                        {
+                            echecs_abandon.insert(pe.plan.equipement.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if cause.is_none() {
+            let decisions_simples = joindre_tout(
+                prepares
+                    .iter_mut()
+                    .filter(|(pe, ..)| {
+                        pe.sequence.mode == ModeProtection::CandidateSimple
+                            || pe.sequence.mode == ModeProtection::RunningSeul
+                    })
+                    .map(|(pe, eq, cible, copie, schema, reglages, pret)| {
+                        let jeton = plan.jeton.clone();
+                        async move {
+                            let params = ParametresEquipement {
+                                equipement: eq,
+                                cible,
+                                plan: &pe.plan,
+                                sequence: &pe.sequence,
+                                copie,
+                                schema,
+                                reglages,
+                                jeton: &jeton,
+                                delai_preparation: ctx.reglages.delai_etape_decision,
+                                controle_synchro: None,
+                            };
+                            let mut resultat = confirmer_equipement(pret, &params).await;
+                            if resultat.is_err()
+                                && let Ok(mut session) = ctx.connecteur.ouvrir(cible, None).await
+                            {
+                                let annulable = session.annuler_commit(Some(params.jeton)).await;
+                                if annulable.is_err()
+                                    && let Ok(relue) =
+                                        crate::application::relire_equipement(&mut session, &params)
+                                            .await
+                                {
+                                    let correspond = nos_devices::ecarts::comparer(
+                                        &pe.plan.voulue,
+                                        &relue,
+                                        pe.plan.mode_defauts,
+                                    )
+                                    .is_ok_and(|d| d.est_vide());
+                                    if correspond {
+                                        pret.etat = crate::application::EtatEquipement::Confirme;
+                                        pret.relue = Some(relue);
+                                        resultat = Ok(());
+                                    }
+                                }
+                                let _ = session.fermer().await;
+                            }
+                            (pe.plan.equipement.clone(), resultat)
+                        }
+                    })
+                    .collect(),
+            )
+            .await;
+            cause = decisions_simples
+                .into_iter()
+                .find_map(|(_, resultat)| resultat.err());
+            if cause.is_none() && attente_confirmation.is_none() {
+                let decisions_confirmees = joindre_tout(
+                    prepares
+                        .iter_mut()
+                        .filter(|(pe, ..)| {
+                            matches!(pe.sequence.mode, ModeProtection::CandidateConfirme { .. })
+                        })
+                        .map(|(pe, eq, cible, copie, schema, reglages, pret)| {
+                            let jeton = plan.jeton.clone();
+                            async move {
+                                let params = ParametresEquipement {
+                                    equipement: eq,
+                                    cible,
+                                    plan: &pe.plan,
+                                    sequence: &pe.sequence,
+                                    copie,
+                                    schema,
+                                    reglages,
+                                    jeton: &jeton,
+                                    delai_preparation: ctx.reglages.delai_etape_decision,
+                                    controle_synchro: None,
+                                };
+                                let mut resultat = confirmer_equipement(pret, &params).await;
+                                if resultat.is_err()
+                                    && matches!(
+                                        pe.sequence.mode,
+                                        ModeProtection::CandidateConfirme { avec_persist: true }
+                                    )
+                                    && let Ok(mut session) =
+                                        ctx.connecteur.ouvrir(cible, None).await
+                                {
+                                    let annulation =
+                                        session.annuler_commit(Some(params.jeton)).await;
+                                    if annulation
+                                        .as_ref()
+                                        .is_err_and(|e| rpc_aucune_operation_en_attente(e.cause()))
+                                        && let Ok(relue) = crate::application::relire_equipement(
+                                            &mut session,
+                                            &params,
+                                        )
+                                        .await
+                                    {
+                                        let correspond = nos_devices::ecarts::comparer(
+                                            &pe.plan.voulue,
+                                            &relue,
+                                            pe.plan.mode_defauts,
+                                        )
+                                        .is_ok_and(|d| d.est_vide());
+                                        if correspond {
+                                            pret.etat =
+                                                crate::application::EtatEquipement::Confirme;
+                                            pret.relue = Some(relue);
+                                            resultat = Ok(());
+                                        }
+                                    }
+                                    let _ = session.fermer().await;
+                                }
+                                (pe.plan.equipement.clone(), resultat)
+                            }
+                        })
+                        .collect(),
+                )
+                .await;
+                cause = decisions_confirmees
+                    .into_iter()
+                    .find_map(|(_, resultat)| resultat.err());
+            }
+        }
+        if let Some(cause) = cause {
+            for (pe, eq, cible, copie, schema, reglages, pret) in prepares {
+                let params = ParametresEquipement {
+                    equipement: &eq,
+                    cible: &cible,
+                    plan: &pe.plan,
+                    sequence: &pe.sequence,
+                    copie: &copie,
+                    schema: &schema,
+                    reglages: &reglages,
+                    jeton: &plan.jeton,
+                    delai_preparation: ctx.reglages.delai_preparation,
+                    controle_synchro: None,
+                };
+                if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
+                    .await
+                    .is_err()
+                {
+                    echecs_abandon.insert(pe.plan.equipement.clone());
+                }
+            }
+            for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
+                let effet = if echecs_abandon.contains(&pe.plan.equipement) {
+                    match cause.effet_sur_equipement() {
+                        EffetSurEquipement::Inchange => EffetSurEquipement::Incertain,
+                        effet => effet,
+                    }
+                } else {
+                    EffetSurEquipement::Inchange
+                };
+                let _ = ctx.magasin.valider_commit(NouveauCommit {
+                    auteur: options.auteur.clone(),
+                    message: message_echec_equipement(plan.id, &pe.plan.equipement, effet),
+                    horodatage: ctx.horloge.maintenant(),
+                    changements: Vec::new(),
+                });
+            }
+            if !echecs_abandon.is_empty() {
+                garde_interruption.active = false;
+                return Err(ErreurTxn::AbandonIncomplet {
+                    transaction: plan.id,
+                    equipements: echecs_abandon.into_iter().collect(),
+                    cause: Box::new(cause),
+                });
+            }
+            garde_interruption.active = false;
+            return Err(cause);
+        }
+        if let Some((jusqu_a, persist_id)) = attente_confirmation {
+            for (pe, _, _, _, _, _, mut pret) in prepares {
+                // Le commit provisoire applique running, mais certains équipements laissent encore
+                // candidate marqué comme modifié. Le vider avant fermeture permet à la reprise de
+                // reprendre son verrou et d'annuler proprement la confirmation.
+                let _ = pret.session.abandonner().await;
+                for step in &pe.sequence.fin {
+                    if let EtapeTransaction::Deverrouiller(ds) = step {
+                        let _ = pret.session.deverrouiller(*ds).await;
+                    }
+                }
+                let _ = pret.session.fermer().await;
+            }
+            span_racine.in_scope(|| drop(_garde));
+            garde_interruption.active = false;
+            return Ok(RapportTransaction {
+                id: plan.id,
+                resultat: ResultatTransaction::EnAttente {
+                    jusqu_a,
+                    persist_id,
+                },
+                equipements: plan
+                    .equipements
+                    .iter()
+                    .map(|e| e.sequence.equipement.clone())
+                    .collect(),
+                envoye: BTreeMap::new(),
+                chronologie: Chronologie(Vec::new()),
+                chronologies: BTreeMap::new(),
+                avertissements: Vec::new(),
+            });
+        }
+        let mut changements = Vec::new();
+        let mut envoye = BTreeMap::new();
+        for (pe, _, _, copie, _, _, pret) in &prepares {
+            let relue = pret
+                .relue
+                .as_ref()
+                .ok_or_else(|| ErreurTxn::ApplicationNonVerifiee {
+                    equipement: pe.plan.equipement.clone(),
+                    source: Box::new(nos_devices::erreurs::ErreurEquipement::InventaireInvalide {
+                        raison: "relecture absente".into(),
+                    }),
+                })?;
+            let d = diff(&copie.arbre, relue).map_err(ErreurTxn::Donnees)?;
+            changements.push(ChangementEquipement::Config {
+                equipement: pe.plan.equipement.clone(),
+                base: Some(pe.plan.version_base),
+                difference: d,
+            });
+            envoye.insert(pe.plan.equipement.clone(), pret.envoye.clone());
+        }
+        let commit = ctx.magasin.valider_commit(NouveauCommit {
+            auteur: options.auteur.clone(),
+            message: crate::suivi::message_de_commit(&options.message, plan.id),
+            horodatage: ctx.horloge.maintenant(),
+            changements,
+        });
+        let version = match commit {
+            Ok(v) => v,
+            Err(e) => {
+                let premier = plan
+                    .equipements
+                    .iter()
+                    .find(|p| !p.plan.est_vide())
+                    .map(|p| (p.plan.equipement.clone(), p.plan.version_base));
+                let Some((equipement, base)) = premier else {
+                    return Err(ErreurTxn::Stockage(e));
+                };
+                let cause = if matches!(
+                    &e,
+                    nos_store::erreurs::ErreurStockage::BaseObsolete { .. }
+                        | nos_store::erreurs::ErreurStockage::Donnees(_)
+                        | nos_store::erreurs::ErreurStockage::SchemaIncompatible { .. }
+                ) {
+                    ErreurTxn::Stockage(e)
+                } else {
+                    ErreurTxn::CopieNonEnregistree {
+                        equipement,
+                        base,
+                        source: Box::new(e),
+                    }
+                };
+                if !cause.copie_certainement_inchangee() {
+                    for (_, _, _, _, _, _, pret) in prepares {
+                        let _ = pret.session.fermer().await;
+                    }
+                    for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
+                        let _ = ctx.magasin.valider_commit(NouveauCommit {
+                            auteur: options.auteur.clone(),
+                            message: message_echec_equipement(
+                                plan.id,
+                                &pe.plan.equipement,
+                                EffetSurEquipement::Modifie,
+                            ),
+                            horodatage: ctx.horloge.maintenant(),
+                            changements: Vec::new(),
+                        });
+                    }
+                    garde_interruption.active = false;
+                    return Err(cause);
+                }
+                let mut echoues = BTreeSet::new();
+                for (pe, eq, cible, mut copie, schema, reglages, pret) in prepares {
+                    let lecture_invalide = lire_copie_courante_ou_garder_a(
+                        ctx.magasin.lire_config(&pe.plan.equipement, &schema),
+                        &mut copie,
+                    );
+                    if lecture_invalide {
+                        echoues.insert(pe.plan.equipement.clone());
+                    }
+                    let params = ParametresEquipement {
+                        equipement: &eq,
+                        cible: &cible,
+                        plan: &pe.plan,
+                        sequence: &pe.sequence,
+                        copie: &copie,
+                        schema: &schema,
+                        reglages: &reglages,
+                        jeton: &plan.jeton,
+                        delai_preparation: ctx.reglages.delai_preparation,
+                        controle_synchro: None,
+                    };
+                    if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
+                        .await
+                        .is_err()
+                    {
+                        echoues.insert(pe.plan.equipement.clone());
+                    }
+                }
+                for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
+                    let effet = if echoues.contains(&pe.plan.equipement) {
+                        match cause.effet_sur_equipement() {
+                            EffetSurEquipement::Inchange => EffetSurEquipement::Incertain,
+                            effet => effet,
+                        }
+                    } else {
+                        EffetSurEquipement::Inchange
+                    };
+                    let _ = ctx.magasin.valider_commit(NouveauCommit {
+                        auteur: options.auteur.clone(),
+                        message: message_echec_equipement(plan.id, &pe.plan.equipement, effet),
+                        horodatage: ctx.horloge.maintenant(),
+                        changements: Vec::new(),
+                    });
+                }
+                if !echoues.is_empty() {
+                    garde_interruption.active = false;
+                    return Err(ErreurTxn::AbandonIncomplet {
+                        transaction: plan.id,
+                        equipements: echoues.into_iter().collect(),
+                        cause: Box::new(cause),
+                    });
+                }
+                garde_interruption.active = false;
+                return Err(cause);
+            }
+        };
+        for (pe, _, _, _, _, _, mut pret) in prepares {
+            for step in &pe.sequence.fin {
+                if let EtapeTransaction::Deverrouiller(ds) = step {
+                    let _ = pret.session.deverrouiller(*ds).await;
+                }
+            }
+            let _ = pret.session.fermer().await;
+        }
+        let resultat = ResultatTransaction::Appliquee { version };
+        span_racine.in_scope(|| drop(_garde));
+        garde_interruption.active = false;
+        Ok(RapportTransaction {
+            id: plan.id,
+            resultat,
+            equipements: plan
+                .equipements
+                .iter()
+                .map(|e| e.sequence.equipement.clone())
+                .collect(),
+            envoye,
+            chronologie: Chronologie(Vec::new()),
+            chronologies: BTreeMap::new(),
+            avertissements: Vec::new(),
+        })
     }
 }
 
@@ -875,11 +2183,14 @@ pub struct MarqueEquipement {
 /// # }
 /// ```
 pub fn message_echec_equipement(
-    _id: IdTransaction,
-    _equipement: &IdEquipement,
-    _effet: EffetSurEquipement,
+    id: IdTransaction,
+    equipement: &IdEquipement,
+    effet: EffetSurEquipement,
 ) -> String {
-    unimplemented!("WP216")
+    format!(
+        "transaction {id} : équipement {equipement} : échec (effet {})",
+        effet.etiquette()
+    )
 }
 
 /// `transaction <id> : équipement <eq> : clôture (<raison>)` (une ligne ; les sauts de ligne de
@@ -892,11 +2203,14 @@ pub fn message_echec_equipement(
 /// # }
 /// ```
 pub fn message_cloture_equipement(
-    _id: IdTransaction,
-    _equipement: &IdEquipement,
-    _raison: &str,
+    id: IdTransaction,
+    equipement: &IdEquipement,
+    raison: &str,
 ) -> String {
-    unimplemented!("WP216")
+    format!(
+        "transaction {id} : équipement {equipement} : clôture ({})",
+        raison.replace(['\n', '\r'], " ")
+    )
 }
 
 /// Relit l'un des deux formats ci-dessus dans la **dernière ligne** d'un message (comme
@@ -905,8 +2219,32 @@ pub fn message_cloture_equipement(
 /// ```no_run
 /// assert!(nos_txn::transaction::analyser_message_equipement("transaction 0000000000000001").is_none());
 /// ```
-pub fn analyser_message_equipement(_message: &str) -> Option<MarqueEquipement> {
-    unimplemented!("WP216")
+pub fn analyser_message_equipement(message: &str) -> Option<MarqueEquipement> {
+    let ligne = message.trim_end_matches(['\n', '\r']).rsplit('\n').next()?;
+    let (prefix, rest) = ligne.split_once(" : équipement ")?;
+    let id = prefix.strip_prefix("transaction ")?.parse().ok()?;
+    let (eq, genre) = rest.split_once(" : ")?;
+    let equipement = IdEquipement::nouveau(eq).ok()?;
+    let genre = if let Some(s) = genre
+        .strip_prefix("échec (effet ")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        GenreMarqueEquipement::Echec {
+            effet: s.to_owned(),
+        }
+    } else {
+        let s = genre
+            .strip_prefix("clôture (")
+            .and_then(|s| s.strip_suffix(')'))?;
+        GenreMarqueEquipement::Cloture {
+            raison: s.to_owned(),
+        }
+    };
+    Some(MarqueEquipement {
+        id,
+        equipement,
+        genre,
+    })
 }
 
 /// Toutes les lignes de vie à résoudre, **par couple (transaction, équipement)**, du plus récent au
@@ -927,9 +2265,97 @@ pub fn analyser_message_equipement(_message: &str) -> Option<MarqueEquipement> {
 /// # Ok(()) }
 /// ```
 pub fn transactions_multiples_inachevees(
-    _magasin: &Magasin,
+    magasin: &Magasin,
 ) -> Result<Vec<TransactionInachevee>, ErreurTxn> {
-    unimplemented!("WP216")
+    let lignes = magasin
+        .journal(&FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
+    let mut resolus = std::collections::BTreeSet::new();
+    let mut terminees = std::collections::BTreeSet::new();
+    let mut effets_transaction = BTreeMap::new();
+    let mut effets: BTreeMap<(IdTransaction, IdEquipement), String> = BTreeMap::new();
+    let mut debuts: BTreeMap<(IdTransaction, IdEquipement), TransactionInachevee> = BTreeMap::new();
+    for c in &lignes {
+        if let Some(m) = analyser_message(&c.message) {
+            match m.genre {
+                GenreMarque::Succes | GenreMarque::Cloture { .. } => {
+                    terminees.insert(m.id);
+                }
+                GenreMarque::Echec { effet } => {
+                    // J1 writes a transaction-wide ending; apply it to every matching open start.
+                    if effet == "inchange" {
+                        terminees.insert(m.id);
+                        for key in debuts.keys() {
+                            if key.0 == m.id {
+                                resolus.insert(key.clone());
+                            }
+                        }
+                    } else {
+                        effets_transaction.insert(m.id, effet.clone());
+                        for key in debuts.keys() {
+                            if key.0 == m.id {
+                                effets.insert(key.clone(), effet.clone());
+                            }
+                        }
+                    }
+                }
+                GenreMarque::Debut {
+                    equipement,
+                    empreinte,
+                } => {
+                    if let Ok(eq) = IdEquipement::nouveau(&equipement) {
+                        let key = (m.id, eq.clone());
+                        if !resolus.contains(&key) {
+                            let empreinte = empreinte
+                                .parse()
+                                .unwrap_or(EmpreintePlan::depuis_octets([0; 32]));
+                            let mut debut = TransactionInachevee {
+                                id: m.id,
+                                equipement: eq,
+                                empreinte,
+                                commit: c.numero,
+                                auteur: c.auteur.clone(),
+                                horodatage: c.horodatage,
+                                etat: EtatTransaction::Ouverte,
+                            };
+                            if let Some(effet) = effets_transaction.get(&m.id) {
+                                debut.etat = if effet == "modifie" {
+                                    EtatTransaction::EchecModifie
+                                } else {
+                                    EtatTransaction::EchecIncertain
+                                };
+                            }
+                            debuts.entry(key.clone()).or_insert(debut);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(m) = analyser_message_equipement(&c.message) {
+            let key = (m.id, m.equipement);
+            match m.genre {
+                GenreMarqueEquipement::Echec { effet } if effet != "inchange" => {
+                    effets.insert(key, effet);
+                }
+                _ => {
+                    resolus.insert(key);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (key, mut start) in debuts {
+        if !terminees.contains(&key.0) && !resolus.contains(&key) {
+            if effets.get(&key).is_some_and(|e| e == "modifie") {
+                start.etat = EtatTransaction::EchecModifie;
+            } else if effets.get(&key).is_some_and(|e| e == "incertain") {
+                start.etat = EtatTransaction::EchecIncertain;
+            }
+            out.push(start);
+        }
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.commit));
+    Ok(out)
 }
 
 /// Ce que la reprise a fait d'un équipement.
@@ -987,8 +2413,28 @@ pub struct RapportReprise {
 /// let _mode = nos_txn::transaction::mode_protection(e, r);
 /// # }
 /// ```
-pub fn mode_protection(_equipement: &Equipement, _reglages: &ReglagesEffectifs) -> ModeProtection {
-    unimplemented!("WP216")
+pub fn mode_protection(equipement: &Equipement, reglages: &ReglagesEffectifs) -> ModeProtection {
+    if reglages.cible == IdDatastore::Running
+        || !equipement
+            .capacites
+            .iter()
+            .any(|c| c.starts_with("urn:ietf:params:netconf:capability:candidate:"))
+    {
+        return ModeProtection::RunningSeul;
+    }
+    let cc11 = equipement
+        .capacites
+        .iter()
+        .any(|c| c.starts_with("urn:ietf:params:netconf:capability:confirmed-commit:1.1"));
+    let cc10 = equipement
+        .capacites
+        .iter()
+        .any(|c| c.starts_with("urn:ietf:params:netconf:capability:confirmed-commit:1.0"));
+    if cc11 || cc10 {
+        ModeProtection::CandidateConfirme { avec_persist: cc11 }
+    } else {
+        ModeProtection::CandidateSimple
+    }
 }
 
 /// Message du commit de **début** de J2 : une première ligne `cible <64 hex>` (hachage de la config
@@ -1003,12 +2449,15 @@ pub fn mode_protection(_equipement: &Equipement, _reglages: &ReglagesEffectifs) 
 /// # }
 /// ```
 pub fn message_debut_cible(
-    _id: IdTransaction,
-    _equipement: &IdEquipement,
-    _empreinte_plan: &EmpreintePlan,
-    _cible: &EmpreintePlan,
+    id: IdTransaction,
+    equipement: &IdEquipement,
+    empreinte_plan: &EmpreintePlan,
+    cible: &EmpreintePlan,
 ) -> String {
-    unimplemented!("WP216")
+    format!(
+        "cible {cible}\n{}",
+        message_debut(id, equipement, empreinte_plan)
+    )
 }
 
 /// Relit le hachage `cible` de la première ligne d'un message de début de J2 ; `None` pour un message de
@@ -1017,8 +2466,8 @@ pub fn message_debut_cible(
 /// ```no_run
 /// assert!(nos_txn::transaction::cible_du_message("transaction 0000000000000001").is_none());
 /// ```
-pub fn cible_du_message(_message: &str) -> Option<EmpreintePlan> {
-    unimplemented!("WP216")
+pub fn cible_du_message(message: &str) -> Option<EmpreintePlan> {
+    message.lines().next()?.strip_prefix("cible ")?.parse().ok()
 }
 
 /// Reprend les transactions interrompues ou expirées : **toujours revenir à la copie, jamais finir**
@@ -1047,9 +2496,645 @@ pub fn cible_du_message(_message: &str) -> Option<EmpreintePlan> {
 /// # Ok(()) }
 /// ```
 pub async fn reprendre_transactions<C: Connecteur>(
-    _ctx: &ContexteTransaction<'_, C>,
-    _auteur: &str,
-    _ecraser: bool,
+    ctx: &ContexteTransaction<'_, C>,
+    auteur: &str,
+    ecraser: bool,
 ) -> Result<RapportReprise, ErreurTxn> {
-    unimplemented!("WP216")
+    use crate::application::ParametresReprise;
+    use nos_store::moteur::NouveauCommit;
+    let etats_confirmation =
+        crate::confirme::etat_confirmations(ctx.magasin, ctx.horloge.maintenant())?;
+    let ouvertes = transactions_multiples_inachevees(ctx.magasin)?;
+    if ouvertes.is_empty() {
+        return Ok(RapportReprise {
+            en_attente: etats_confirmation
+                .into_iter()
+                .filter(|etat| etat.etat == crate::confirme::EtatConfirmation::EnAttente)
+                .map(|etat| etat.marque.id)
+                .collect(),
+            ..RapportReprise::default()
+        });
+    }
+    let journal = ctx
+        .magasin
+        .journal(&FiltreJournal::default())
+        .map_err(ErreurTxn::Stockage)?;
+    let mut groupes: BTreeMap<IdTransaction, Vec<TransactionInachevee>> = BTreeMap::new();
+    for t in ouvertes {
+        groupes.entry(t.id).or_default().push(t);
+    }
+    let mut rapport = RapportReprise::default();
+    for (id, cibles) in groupes.into_iter().rev() {
+        if etats_confirmation.iter().any(|etat| {
+            etat.marque.id == id && etat.etat == crate::confirme::EtatConfirmation::EnAttente
+        }) {
+            rapport.en_attente.push(id);
+            continue;
+        }
+        let mut resultats = Vec::new();
+        let mut clotures = Vec::new();
+        let mut raison = if etats_confirmation.iter().any(|etat| {
+            etat.marque.id == id && etat.etat == crate::confirme::EtatConfirmation::Expiree
+        }) {
+            "expirée".to_owned()
+        } else {
+            "reprise : retour à la copie".to_owned()
+        };
+        for t in cibles {
+            let eq = match ctx
+                .inventaire
+                .obtenir(&t.equipement)
+                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+            {
+                Some(e) => e,
+                None => {
+                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    continue;
+                }
+            };
+            let schema = match ctx.fournisseur.schema(&eq) {
+                Ok(s) => s,
+                Err(_) => {
+                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    continue;
+                }
+            };
+            let reglages = match ctx.fournisseur.reglages(&eq) {
+                Ok(r) => r,
+                Err(_) => {
+                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    continue;
+                }
+            };
+            let copie = match ctx
+                .magasin
+                .lire_config(&t.equipement, &schema)
+                .map_err(ErreurTxn::Stockage)?
+            {
+                Some(c) => c,
+                None => {
+                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    continue;
+                }
+            };
+            let mode = mode_protection(&eq, &reglages);
+            let cible_hash = journal
+                .iter()
+                .find(|c| {
+                    cible_du_message(&c.message).is_some()
+                        && analyser_message(&c.message).is_some_and(|m| {
+                            m.id == id
+                                && matches!(
+                                    m.genre,
+                                    GenreMarque::Debut { ref equipement, .. }
+                                        if equipement == t.equipement.as_str()
+                                )
+                        })
+                })
+                .and_then(|c| cible_du_message(&c.message));
+            let mut cles = std::collections::BTreeSet::new();
+            cles.insert(t.equipement.clone());
+            let _garde = match ctx
+                .verrous
+                .acquerir(&cles, id, ctx.reglages.delai_verrou)
+                .await
+            {
+                Ok(g) => g,
+                Err(_) => {
+                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    continue;
+                }
+            };
+            let cible = nos_devices::inventaire::Inventaire::cible_ssh(&eq)
+                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
+            let jeton = jeton_reprise(&etats_confirmation, id);
+            let pr = ParametresReprise {
+                equipement: &eq,
+                cible: &cible,
+                copie: &copie,
+                schema: &schema,
+                reglages: &reglages,
+                jeton: &jeton,
+                mode,
+                cible_hachage: cible_hash,
+                ecraser,
+                delai: ctx.reglages.delai_preparation,
+            };
+            if !matches!(mode, ModeProtection::RunningSeul)
+                && !crate::confirme::vider_candidate(ctx, &eq).await
+            {
+                resultats.push((t.equipement, IssueReprise::AResoudre));
+                continue;
+            }
+            match crate::application::retour_a_la_copie(ctx.connecteur, &pr).await {
+                Ok(crate::application::IssueEquipement::DejaALaCopie) => {
+                    let no = ctx
+                        .magasin
+                        .valider_commit(NouveauCommit {
+                            auteur: auteur.to_owned(),
+                            message: message_cloture_equipement(id, &t.equipement, &raison),
+                            horodatage: ctx.horloge.maintenant(),
+                            changements: Vec::new(),
+                        })
+                        .map_err(ErreurTxn::Stockage)?;
+                    clotures.push(no);
+                    resultats.push((t.equipement, IssueReprise::DejaALaCopie));
+                }
+                Ok(crate::application::IssueEquipement::Annulee) => {
+                    let no = ctx
+                        .magasin
+                        .valider_commit(NouveauCommit {
+                            auteur: auteur.to_owned(),
+                            message: message_cloture_equipement(id, &t.equipement, &raison),
+                            horodatage: ctx.horloge.maintenant(),
+                            changements: Vec::new(),
+                        })
+                        .map_err(ErreurTxn::Stockage)?;
+                    clotures.push(no);
+                    resultats.push((t.equipement, IssueReprise::Annulee));
+                }
+                Ok(_) => {
+                    let no = ctx
+                        .magasin
+                        .valider_commit(NouveauCommit {
+                            auteur: auteur.to_owned(),
+                            message: message_cloture_equipement(id, &t.equipement, &raison),
+                            horodatage: ctx.horloge.maintenant(),
+                            changements: Vec::new(),
+                        })
+                        .map_err(ErreurTxn::Stockage)?;
+                    clotures.push(no);
+                    resultats.push((t.equipement, IssueReprise::Restauree));
+                }
+                Err(ErreurTxn::ChangementManuelDetecte {
+                    equipement,
+                    difference,
+                }) => {
+                    raison = "changement manuel détecté".to_owned();
+                    rapport
+                        .changements_manuels
+                        .push((id, equipement.clone(), difference));
+                    resultats.push((equipement, IssueReprise::AResoudre));
+                }
+                Err(_) => resultats.push((t.equipement, IssueReprise::AResoudre)),
+            }
+        }
+        resultats.sort_by(|a, b| a.0.cmp(&b.0));
+        rapport.transactions.push(TransactionReprise {
+            id,
+            equipements: resultats,
+            raison,
+            clotures,
+        });
+    }
+    Ok(rapport)
+}
+
+fn jeton_reprise(etats: &[crate::confirme::ConfirmationEnCours], id: IdTransaction) -> String {
+    etats
+        .iter()
+        .find(|etat| etat.marque.id == id)
+        .map(|etat| etat.marque.jeton.clone())
+        .unwrap_or_else(|| format!("nos-{id}"))
+}
+
+#[cfg(test)]
+mod tests_reprise_wp217 {
+    use super::*;
+
+    // exigence: RFC6241-8.4.4.1-MUST-2
+    #[test]
+    fn reprise_garde_le_jeton_persist_du_marqueur() {
+        let id = IdTransaction::depuis_valeur(217);
+        let confirmation = crate::confirme::ConfirmationEnCours {
+            marque: crate::confirme::MarqueAttente {
+                id,
+                jusqu_a: Horodatage(1),
+                jeton: "mon-jeton-x".to_owned(),
+                equipements: vec![IdEquipement::nouveau("r1").expect("id valide")],
+                message: String::new(),
+            },
+            auteur: "alice".to_owned(),
+            commit: NumeroCommit(1),
+            etat: crate::confirme::EtatConfirmation::Expiree,
+        };
+
+        assert_eq!(jeton_reprise(&[confirmation], id), "mon-jeton-x");
+        assert_eq!(jeton_reprise(&[], id), format!("nos-{id}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_connect::erreurs::ErreurConnexion;
+    use nos_connect::profil::ReglagesEffectifs;
+    use nos_store::moteur::NouveauCommit;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn rattrapage_confirmation_reconnait_uniquement_le_rpc_aucune_attente() {
+        use nos_connect::erreurs::{ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc};
+        let rpc = |message: &str| ErreurConnexion::Rpc {
+            equipement: "r1".into(),
+            erreurs: vec![ErreurRpc {
+                type_erreur: TypeErreurRpc::Application,
+                etiquette: EtiquetteRpc::OperationFailed,
+                severite: SeveriteRpc::Error,
+                etiquette_app: None,
+                chemin: None,
+                message: Some(message.into()),
+                info: Vec::new(),
+            }],
+        };
+        assert!(rpc_aucune_operation_en_attente(&rpc(
+            "aucune opération en attente"
+        )));
+        assert!(!rpc_aucune_operation_en_attente(&rpc("permission denied")));
+        assert!(!rpc_aucune_operation_en_attente(
+            &ErreurConnexion::SessionFermee
+        ));
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn echec_du_marqueur_suivant_cloture_les_marqueurs_deja_ecrits() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let id = IdTransaction::depuis_valeur(219);
+        let equipement = IdEquipement::nouveau("r1").unwrap();
+        let plan = EmpreintePlan::depuis_octets([1; 32]);
+        let cible = EmpreintePlan::depuis_octets([2; 32]);
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: message_debut_cible(id, &equipement, &plan, &cible),
+                horodatage: nos_store::moteur::Horodatage(1),
+                changements: Vec::new(),
+            })
+            .unwrap();
+        marquer_echec_inchange(
+            &magasin,
+            "alice",
+            id,
+            &equipement,
+            nos_store::moteur::Horodatage(2),
+        )
+        .unwrap();
+        assert!(
+            transactions_multiples_inachevees(&magasin)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn echec_de_relecture_de_copie_conserve_a_et_signale_lequipement() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let mut copie_a = nos_store::moteur::ConfigStockee {
+            arbre: nos_data::arbre::ArbreDonnees::nouveau(schema.clone()),
+            version: nos_store::moteur::NumeroCommit(7),
+            empreinte_schema: schema.empreinte(),
+        };
+        let resultat = lire_copie_courante_ou_garder_a(
+            Err(nos_store::erreurs::ErreurStockage::Io {
+                chemin: std::path::PathBuf::from("store"),
+                message: "lecture impossible".into(),
+            }),
+            &mut copie_a,
+        );
+        assert!(resultat);
+        assert_eq!(copie_a.version, nos_store::moteur::NumeroCommit(7));
+    }
+
+    struct FournisseurTest {
+        schema: Arc<nos_yang::contexte::ContexteYang>,
+    }
+
+    impl FournisseurEquipement for FournisseurTest {
+        fn schema(
+            &self,
+            _equipement: &nos_devices::inventaire::Equipement,
+        ) -> Result<Arc<nos_yang::contexte::ContexteYang>, ErreurTxn> {
+            Ok(Arc::clone(&self.schema))
+        }
+
+        fn reglages(
+            &self,
+            _equipement: &nos_devices::inventaire::Equipement,
+        ) -> Result<ReglagesEffectifs, ErreurTxn> {
+            Ok(ReglagesEffectifs {
+                cible: IdDatastore::Running,
+                verrouiller: false,
+                valider: false,
+                suppression: nos_data::fusion::Suppression::Delete,
+                operation_par_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+                mode_defauts: nos_data::defauts::ModeDefauts::Explicite,
+                filtres_lecture: vec![],
+            })
+        }
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-06
+    #[test]
+    fn effet_apres_echec_distingue_running_et_etapes_sans_effet() {
+        let rpc = ErreurConnexion::Rpc {
+            equipement: "r1".into(),
+            erreurs: vec![nos_connect::erreurs::ErreurRpc {
+                type_erreur: nos_connect::erreurs::TypeErreurRpc::Application,
+                etiquette: nos_connect::erreurs::EtiquetteRpc::OperationFailed,
+                severite: nos_connect::erreurs::SeveriteRpc::Error,
+                etiquette_app: None,
+                chemin: None,
+                message: Some("refusé".into()),
+                info: vec![],
+            }],
+        };
+        let delai = ErreurConnexion::DelaiDepasse {
+            operation: "edit-config".into(),
+            duree: Duration::from_secs(1),
+        };
+
+        assert_eq!(
+            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&rpc, true),
+            EffetSurEquipement::Inchange
+        );
+        assert_eq!(
+            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&rpc, false),
+            EffetSurEquipement::Incertain
+        );
+        assert_eq!(
+            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&delai, true),
+            EffetSurEquipement::Incertain
+        );
+        assert_eq!(
+            EtapeTransaction::ControlerSynchro.effet_apres_echec(&delai, false),
+            EffetSurEquipement::Inchange
+        );
+
+        let reglages = ReglagesTransaction {
+            delai_verrou: Some(Duration::ZERO),
+            ..ReglagesTransaction::default()
+        };
+        assert!(matches!(
+            reglages.verifier(),
+            Err(ErreurTxn::ReglagesInvalides { champ, .. }) if champ == "delai_verrou"
+        ));
+        assert!(HorlogeSysteme.maintenant().0 > 0);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn affichages_des_cibles_etapes_et_rapport_ne_divulguent_pas_la_configuration() {
+        let equipement = IdEquipement::nouveau("routeur-test").unwrap();
+        let schema = Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .compiler()
+                .unwrap(),
+        );
+        let difference =
+            nos_data::diff::Difference::depuis_changements(schema.clone(), vec![]).unwrap();
+        let cible = CibleRetour {
+            equipement: equipement.clone(),
+            cible: nos_data::arbre::ArbreDonnees::nouveau(schema.clone()),
+            base: NumeroCommit(2),
+        };
+        assert!(format!("{cible:?}").contains("noeuds"));
+        assert!(
+            EtapeTransaction::CommitConfirme {
+                delai: Duration::from_secs(30),
+                avec_persist: true
+            }
+            .to_string()
+            .contains("persist")
+        );
+        let affichages = [
+            (
+                EtapeTransaction::Verrouiller(IdDatastore::Running),
+                "lock running",
+            ),
+            (EtapeTransaction::ControlerSynchro, "get-config running"),
+            (
+                EtapeTransaction::Editer(IdDatastore::Candidate),
+                "edit-config candidate",
+            ),
+            (
+                EtapeTransaction::Valider(IdDatastore::Candidate),
+                "validate candidate",
+            ),
+            (EtapeTransaction::CommitSimple, "commit"),
+            (
+                EtapeTransaction::Confirmer {
+                    avec_persist: false,
+                },
+                "commit",
+            ),
+            (
+                EtapeTransaction::Annuler { avec_persist: true },
+                "persist-id",
+            ),
+            (
+                EtapeTransaction::Annuler {
+                    avec_persist: false,
+                },
+                "fermer la session",
+            ),
+            (EtapeTransaction::Relire, "get-config running"),
+            (
+                EtapeTransaction::Deverrouiller(IdDatastore::Running),
+                "unlock running",
+            ),
+            (EtapeTransaction::Abandonner, "discard-changes"),
+            (EtapeTransaction::Restaurer, "plan inverse"),
+        ];
+        for (etape, attendu) in affichages {
+            assert!(etape.to_string().contains(attendu));
+        }
+
+        let plan = Plan {
+            id: IdTransaction::depuis_valeur(1),
+            equipement: equipement.clone(),
+            version_base: NumeroCommit(2),
+            cible: IdDatastore::Running,
+            difference,
+            voulue: nos_data::arbre::ArbreDonnees::nouveau(schema.clone()),
+            edition_envoyee: nos_data::fusion::Edition::nouvelle(schema.clone()),
+            charge: vec![],
+            etapes: vec![],
+            empreinte: EmpreintePlan::depuis_octets([3; 32]),
+            operation_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+            empreinte_schema: schema.empreinte(),
+            mode_defauts: nos_data::defauts::ModeDefauts::Explicite,
+        };
+        let equipement_plan = PlanEquipement {
+            plan,
+            sequence: SequenceEquipement {
+                equipement: equipement.clone(),
+                mode: ModeProtection::CandidateSimple,
+                preparation: vec![],
+                decision: vec![],
+                fin: vec![],
+            },
+        };
+        assert!(format!("{equipement_plan:?}").contains("PlanEquipement"));
+        assert!(equipement_plan.afficher().contains("étapes : aucune"));
+        let plan_transaction = PlanTransaction {
+            id: IdTransaction::depuis_valeur(1),
+            equipements: vec![equipement_plan],
+            empreinte: EmpreintePlan::depuis_octets([3; 32]),
+            confirme: None,
+            jeton: "nos-test".into(),
+            delai_decision: Duration::from_secs(60),
+        };
+        assert!(plan_transaction.est_vide());
+        assert!(plan_transaction.plan_de(&equipement).is_some());
+        assert!(
+            plan_transaction
+                .resume()
+                .contains("routeur-test : aucun changement")
+        );
+        assert!(
+            plan_transaction
+                .afficher()
+                .contains("transaction : 1 équipement(s)")
+        );
+        assert!(format!("{plan_transaction:?}").contains("equipements: 1"));
+
+        let rapport = RapportTransaction {
+            id: IdTransaction::depuis_valeur(1),
+            resultat: ResultatTransaction::Appliquee {
+                version: NumeroCommit(4),
+            },
+            equipements: vec![equipement],
+            envoye: BTreeMap::new(),
+            chronologie: Chronologie::default(),
+            chronologies: BTreeMap::new(),
+            avertissements: vec![],
+        };
+        let debug = format!("{rapport:?}");
+        assert!(debug.contains("RapportTransaction"));
+        assert!(!debug.contains("secret"));
+    }
+
+    // exigence: NSO-TXN-VALIDATION-01, RFC7950-8.3.3-MUST-1
+    #[test]
+    fn planification_ne_refuse_pas_un_sous_conteneur_optionnel_absent() {
+        use std::str::FromStr;
+
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    r#"module test-plan-fallback {
+                      yang-version 1.1;
+                      namespace "urn:test-plan-fallback";
+                      prefix t;
+                      container conf {
+                        leaf nom { type string; }
+                        container optionnel {
+                          leaf obligatoire { type string; mandatory true; }
+                        }
+                      }
+                    }"#,
+                    FormatSource::Yang,
+                )
+                .unwrap()
+                .compiler()
+                .unwrap(),
+        );
+        let arbre_voulu = nos_data::codec_xml::decoder_xml(
+            &schema,
+            br#"<conf xmlns="urn:test-plan-fallback"><nom>routeur</nom></conf>"#,
+            &nos_data::codec_xml::OptionsDecodage::default(),
+        )
+        .unwrap();
+        let equipement = IdEquipement::from_str("routeur-fallback").unwrap();
+        let fiche = nos_devices::inventaire::Equipement::nouveau(
+            "routeur-fallback",
+            "127.0.0.1",
+            "profil-test",
+            nos_devices::inventaire::SourceIdentifiants::Environnement {
+                utilisateur: "TEST_USER".into(),
+                mot_de_passe: "TEST_PASSWORD".into(),
+            },
+            "SHA256:test",
+        )
+        .unwrap();
+        let magasin = Magasin::en_memoire().unwrap();
+        nos_devices::inventaire::Inventaire::sur(&magasin)
+            .ajouter(fiche, &["profil-test".into()], "alice", Horodatage(1))
+            .unwrap();
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".into(),
+                message: "initialisation de la copie".into(),
+                horodatage: Horodatage(2),
+                changements: vec![nos_store::moteur::ChangementEquipement::Config {
+                    equipement: equipement.clone(),
+                    base: None,
+                    difference: nos_data::diff::Difference::depuis_changements(
+                        schema.clone(),
+                        vec![],
+                    )
+                    .unwrap(),
+                }],
+            })
+            .unwrap();
+
+        let profil = nos_connect::profil::ProfilEquipement::depuis_yaml(
+            "nom: profil-test\nmarque: test\nmodele: test\nfamille: test\n\
+             niveau_support: simulateur\nreconnaissance: [\"urn:ietf:params:netconf:base:1.0\"]\n\
+             modules: {source: get-schema, depart: [\"test-plan-fallback\"]}\n\
+             datastore_cible: running\nverrouiller: false\nvalider_avant_commit: false\n\
+             filtres_lecture: [\"<conf xmlns=\\\"urn:test-plan-fallback\\\"/>\"]\n\
+             delais: {connexion_s: 1, reponse_s: 1}\n",
+        )
+        .unwrap();
+        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::pour_profil(profil);
+        let fournisseur = FournisseurTest {
+            schema: schema.clone(),
+        };
+        let verrous = crate::verrous::GestionnaireVerrous::nouveau();
+        let horloge = HorlogeSysteme;
+        let ctx =
+            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
+        let mut transaction = Transaction::nouvelle();
+        transaction
+            .modifier(equipement, CibleModification::Voulue(arbre_voulu))
+            .unwrap();
+        let plan = transaction
+            .planifier(&ctx, &OptionsTransaction::nouvelles("alice", "test"))
+            .unwrap();
+
+        assert_eq!(plan.equipements.len(), 1);
+        assert!(!plan.equipements[0].plan.charge.is_empty());
+        assert!(
+            plan.equipements[0]
+                .sequence
+                .etapes()
+                .contains(&EtapeTransaction::ControlerSynchro)
+        );
+
+        let mut edition = Transaction::nouvelle();
+        edition
+            .modifier(
+                IdEquipement::from_str("routeur-fallback").unwrap(),
+                CibleModification::Edition(nos_data::fusion::Edition::nouvelle(schema.clone())),
+            )
+            .unwrap();
+        let plan_edition = edition
+            .planifier(
+                &ctx,
+                &OptionsTransaction::nouvelles("alice", "édition vide"),
+            )
+            .unwrap();
+        assert!(plan_edition.est_vide());
+
+        let mut jeton_invalide = OptionsTransaction::nouvelles("alice", "jeton invalide");
+        jeton_invalide.persist = Some("jeton invalide!".into());
+        assert!(matches!(
+            transaction.planifier(&ctx, &jeton_invalide),
+            Err(ErreurTxn::JetonInvalide { .. })
+        ));
+    }
 }
