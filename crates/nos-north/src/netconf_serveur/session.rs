@@ -126,6 +126,19 @@ fn reponse_taille_autorisee(taille: usize, maximum: usize) -> bool {
     taille <= maximum
 }
 
+fn taille_hello_autorisee(actuelle: usize, a_ajouter: usize) -> bool {
+    a_ajouter <= TAILLE_HELLO_MAX.saturating_sub(actuelle)
+}
+
+fn tronquer_message_id(message_id: &str) -> &str {
+    let fin = message_id
+        .char_indices()
+        .take_while(|(position, _)| *position < 256)
+        .last()
+        .map_or(0, |(position, caractere)| position + caractere.len_utf8());
+    &message_id[..fin]
+}
+
 fn doit_traiter_rpc(has_pending_data: bool) -> bool {
     !has_pending_data
 }
@@ -698,7 +711,7 @@ impl LecteurTrames {
                     break;
                 };
                 let fin = debut + rel;
-                if fin > self.taille_max {
+                if fin.saturating_sub(compaction) > self.taille_max {
                     return Err(erreur_xml(
                         EtiquetteErreur::TooBig,
                         "message NETCONF supérieur à la taille autorisée",
@@ -1508,7 +1521,7 @@ impl SessionSshNetconf {
         message_id: Option<&str>,
     ) -> Vec<u8> {
         let id = message_id
-            .map(|id| format!(" message-id=\"{}\"", echapper_xml(id)))
+            .map(|id| format!(" message-id=\"{}\"", echapper_xml(tronquer_message_id(id))))
             .unwrap_or_default();
         let info = if etiquette == EtiquetteErreur::MissingAttribute {
             "<error-info><bad-attribute>message-id</bad-attribute></error-info>"
@@ -1667,6 +1680,9 @@ impl SessionSshNetconf {
                     }
                     let trame = ecrire_trame(version, &reponse.xml);
                     session.data(channel, trame)?;
+                    if let Some(activite) = &self.activite {
+                        activite.send_replace(());
+                    }
                     if reponse.fermer_session {
                         self.fermer_apres_sortie = true;
                         self.fermer_si_vidangee(channel, session).await?;
@@ -1678,18 +1694,25 @@ impl SessionSshNetconf {
                         self.registre.compter_requete(ouverte.info.id, true);
                     }
                     let etiquette_reponse = etiquette_rpc_version(etiquette, version);
-                    session.data(
-                        channel,
-                        ecrire_trame(
-                            version,
-                            &Self::reponse_erreur(
-                                etiquette_reponse,
-                                &message_erreur,
-                                msg_id.as_deref(),
-                            ),
+                    let trame = ecrire_trame(
+                        version,
+                        &Self::reponse_erreur(
+                            etiquette_reponse,
+                            &message_erreur,
+                            msg_id.as_deref(),
                         ),
-                    )?;
-                    if !doit_fermer_apres_erreur(etiquette) {
+                    );
+                    let reponse_autorisee =
+                        reponse_taille_autorisee(trame.len(), self.limites.taille_reponse_max);
+                    if reponse_autorisee {
+                        session.data(channel, trame)?;
+                        if let Some(activite) = &self.activite {
+                            activite.send_replace(());
+                        }
+                    } else {
+                        self.fermer_apres_sortie = true;
+                    }
+                    if !doit_fermer_apres_erreur(etiquette) && reponse_autorisee {
                         continue;
                     }
                     self.fermer_apres_sortie = true;
@@ -1723,6 +1746,9 @@ impl SessionSshNetconf {
             }
             if !sortie.octets.is_empty() {
                 session.data(channel, sortie.octets)?;
+                if let Some(activite) = &self.activite {
+                    activite.send_replace(());
+                }
             }
             if sortie.fermer {
                 self.fermer_apres_sortie = true;
@@ -2199,10 +2225,19 @@ impl russh::server::Handler for SessionSshNetconf {
         if self.session.is_none() || self.canal != Some(channel) || self.ferme {
             return Ok(());
         }
+        if self.fermer_apres_sortie {
+            return Ok(());
+        }
         if self.fermeture.load(Ordering::Acquire) {
             self.ferme = true;
             session.close(channel)?;
             return Ok(());
+        }
+        if !self.rpc_en_attente.is_empty() {
+            self.traiter_rpc_en_attente(channel, session).await?;
+            if self.fermer_apres_sortie || self.ferme {
+                return Ok(());
+            }
         }
         if data.len() > self.limites.taille_message_max.saturating_add(64) {
             self.envoyer_erreur_puis_fermer(
@@ -2233,7 +2268,7 @@ impl russh::server::Handler for SessionSshNetconf {
             return self.traiter_cli_en_attente(channel, session).await;
         }
         let messages = if self.version.is_none() {
-            if data.len() > TAILLE_HELLO_MAX.saturating_sub(self.hello_tampon.len()) {
+            if !taille_hello_autorisee(self.hello_tampon.len(), data.len()) {
                 session.close(channel)?;
                 self.fermer_session().await;
                 return Ok(());
@@ -2483,10 +2518,26 @@ pub async fn demarrer_serveur_ssh(
     let delai_poignee_main = limites.delai_poignee_main;
     let tache = tokio::spawn(async move {
         loop {
-            let (socket, adresse) = listener.accept().await?;
+            let (socket, adresse) = match listener.accept().await {
+                Ok(connexion) => connexion,
+                Err(erreur) => {
+                    tracing::warn!(%erreur, "échec d'acceptation sur le serveur SSH; nouvelle tentative");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            if let Err(erreur) = socket.set_nodelay(true) {
+                tracing::warn!(%erreur, %adresse, "impossible d'activer TCP_NODELAY; connexion ignorée");
+                continue;
+            }
             let acceptation = tokio::time::Instant::now();
             let config = ssh_config.clone();
             let handler = server.new_client(Some(adresse));
+            if !handler.connexion_admise {
+                drop(handler);
+                drop(socket);
+                continue;
+            }
             let authentification = handler.auth_terminee.subscribe();
             let delai = delai_poignee_main;
             tokio::spawn(async move {
@@ -2548,13 +2599,453 @@ mod tests {
         analyser_hello, chercher_fin_hello, construire_hello_serveur, doit_fermer_apres_erreur,
         doit_traiter_rpc, echeance_poignee_main, ecrire_trame, etiquette_rpc_version,
         finaliser_session, normaliser_adresse, nouvelle_activite, reponse_taille_autorisee,
-        resultat_reponse_rpc, version_negociee,
+        resultat_reponse_rpc, taille_hello_autorisee, tronquer_message_id, version_negociee,
     };
     use crate::erreurs::{ErreurNord, EtiquetteErreur};
     use crate::tls::{Identite, LimitesPortes, Methode, Porte, RegistreSessions};
     use nos_store::moteur::Horodatage;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::SystemTime;
+
+    struct AuthSshTest;
+
+    impl crate::tls::Authentificateur for AuthSshTest {
+        fn verifier_mot_de_passe(
+            &self,
+            nom: &str,
+            mot_de_passe: &str,
+            adresse: IpAddr,
+            porte: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            if nom == "alice" && mot_de_passe == "secret" {
+                Ok(Identite::nouvelle(nom, Methode::MotDePasse, adresse, porte))
+            } else {
+                Err(ErreurNord::Authentification {
+                    raison: "refusée".to_owned(),
+                })
+            }
+        }
+
+        fn verifier_cle_publique(
+            &self,
+            _nom: &str,
+            _cle_openssh: &str,
+            _adresse: IpAddr,
+            _porte: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            Err(ErreurNord::Authentification {
+                raison: "refusée".to_owned(),
+            })
+        }
+
+        fn identite_depuis_certificat(
+            &self,
+            _der: &[u8],
+            _adresse: IpAddr,
+            _porte: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            Err(ErreurNord::Authentification {
+                raison: "refusée".to_owned(),
+            })
+        }
+    }
+
+    struct RpcSshTest;
+
+    impl TraitementRpc for RpcSshTest {
+        fn traiter_rpc<'a>(&'a self, _rpc: &'a [u8], _session: &'a InfoSession) -> FuturRpc<'a> {
+            Box::pin(async {
+                ReponseRpc {
+                    xml: b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><ok/></rpc-reply>".to_vec(),
+                    fermer_session: false,
+                }
+            })
+        }
+
+        fn session_fermee<'a>(
+            &'a self,
+            _session: &'a InfoSession,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            Box::pin(async {})
+        }
+    }
+
+    struct SessionCliSshTest;
+
+    impl super::SessionOctets for SessionCliSshTest {
+        fn ouverture(&mut self) -> Vec<u8> {
+            b"cli> ".to_vec()
+        }
+
+        fn redimensionner(&mut self, _terminal: &super::ParametresTerminal) {}
+
+        fn recevoir<'a>(
+            &'a mut self,
+            _octets: &'a [u8],
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = super::SortieSession> + Send + 'a>>
+        {
+            Box::pin(async {
+                super::SortieSession {
+                    octets: Vec::new(),
+                    fermer: false,
+                }
+            })
+        }
+    }
+
+    struct FabriqueCliSshTest {
+        verrou: Arc<std::sync::atomic::AtomicBool>,
+        liberes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl super::FabriqueSessionCli for FabriqueCliSshTest {
+        fn ouvrir(
+            &self,
+            _info: InfoSession,
+            _terminal: super::ParametresTerminal,
+        ) -> Box<dyn super::SessionOctets> {
+            self.verrou
+                .store(true, std::sync::atomic::Ordering::Release);
+            Box::new(SessionCliSshTest)
+        }
+
+        fn session_fermee<'a>(
+            &'a self,
+            _session: &'a InfoSession,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            Box::pin(async move {
+                self.verrou
+                    .store(false, std::sync::atomic::Ordering::Release);
+                self.liberes
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            })
+        }
+    }
+
+    struct SshClientTest;
+
+    impl russh::client::Handler for SshClientTest {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            _cle: &russh::keys::PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    fn cle_hote_test() -> (PathBuf, russh::keys::PrivateKey) {
+        use russh::keys::ssh_key::LineEnding;
+        use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
+
+        let graine = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duree| duree.as_nanos().to_le_bytes())
+            .unwrap_or([0; 16]);
+        let mut semence = [0u8; 32];
+        semence[..16].copy_from_slice(&graine);
+        semence[16..].copy_from_slice(&graine);
+        let cle = russh::keys::PrivateKey::new(
+            KeypairData::Ed25519(Ed25519Keypair::from_seed(&semence)),
+            "",
+        )
+        .unwrap_or_else(|erreur| panic!("clé SSH de test: {erreur}"));
+        let chemin =
+            std::env::temp_dir().join(format!("wp415-{}-{}.key", std::process::id(), semence[0]));
+        let pem = cle
+            .to_openssh(LineEnding::LF)
+            .unwrap_or_else(|erreur| panic!("encodage de la clé SSH de test: {erreur}"));
+        std::fs::write(&chemin, pem.as_bytes())
+            .unwrap_or_else(|erreur| panic!("écriture de la clé SSH de test: {erreur}"));
+        (chemin, cle)
+    }
+
+    async fn serveur_ssh_test(
+        limites: LimitesPortes,
+    ) -> (super::ServeurSsh, Arc<RegistreSessions>, PathBuf) {
+        let (chemin, _) = cle_hote_test();
+        let mut config = super::ConfigSsh::nouvelle(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            vec![super::CleHote {
+                algorithme: "ssh-ed25519".to_owned(),
+                chemin: chemin.clone(),
+            }],
+        );
+        config.algorithmes = super::AlgorithmesSsh::par_defaut()
+            .restreindre(None, None, Some(&["ssh-ed25519".to_owned()]), None)
+            .unwrap_or_else(|erreur| panic!("algorithmes SSH de test: {erreur}"));
+        let registre = Arc::new(RegistreSessions::nouveau(&limites));
+        let serveur = super::demarrer_serveur_ssh(
+            &config,
+            Arc::new(AuthSshTest),
+            super::SousSysteme::Netconf(Arc::new(RpcSshTest)),
+            registre.clone(),
+            &limites,
+        )
+        .await
+        .unwrap_or_else(|erreur| panic!("démarrage SSH de test: {erreur}"));
+        (serveur, registre, chemin)
+    }
+
+    async fn serveur_cli_ssh_test(
+        limites: LimitesPortes,
+        verrou: Arc<std::sync::atomic::AtomicBool>,
+        liberes: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> (super::ServeurSsh, Arc<RegistreSessions>, PathBuf) {
+        let (chemin, _) = cle_hote_test();
+        let mut config = super::ConfigSsh::nouvelle(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            vec![super::CleHote {
+                algorithme: "ssh-ed25519".to_owned(),
+                chemin: chemin.clone(),
+            }],
+        );
+        config.algorithmes = super::AlgorithmesSsh::par_defaut()
+            .restreindre(None, None, Some(&["ssh-ed25519".to_owned()]), None)
+            .unwrap_or_else(|erreur| panic!("algorithmes SSH de test: {erreur}"));
+        let registre = Arc::new(RegistreSessions::nouveau(&limites));
+        let fabrique = Arc::new(FabriqueCliSshTest { verrou, liberes });
+        let serveur = super::demarrer_serveur_ssh(
+            &config,
+            Arc::new(AuthSshTest),
+            super::SousSysteme::Cli(fabrique),
+            registre.clone(),
+            &limites,
+        )
+        .await
+        .unwrap_or_else(|erreur| panic!("démarrage SSH CLI de test: {erreur}"));
+        (serveur, registre, chemin)
+    }
+
+    async fn client_ssh_test(port: u16) -> russh::client::Handle<SshClientTest> {
+        let config = Arc::new(russh::client::Config::default());
+        let mut handle = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            russh::client::connect(config, ("127.0.0.1", port), SshClientTest),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("délai de connexion SSH de test"))
+        .unwrap_or_else(|erreur| panic!("connexion SSH de test: {erreur}"));
+        let resultat = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handle.authenticate_password("alice", "secret"),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("délai d'authentification SSH de test"))
+        .unwrap_or_else(|erreur| panic!("authentification SSH de test: {erreur}"));
+        assert!(resultat.success());
+        handle
+    }
+
+    async fn ouvrir_netconf_test(handle: &russh::client::Handle<SshClientTest>) {
+        let canal = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handle.channel_open_session(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("délai d'ouverture du canal SSH de test"))
+        .unwrap_or_else(|erreur| panic!("ouverture du canal SSH de test: {erreur}"));
+        canal
+            .request_subsystem(true, "netconf")
+            .await
+            .unwrap_or_else(|erreur| panic!("demande du sous-système de test: {erreur}"));
+    }
+
+    // exigence: RFC6242-6-MUST-2
+    #[tokio::test]
+    async fn client_muet_est_coupe_a_echeance_malgre_keepalive_ssh() {
+        let limites = LimitesPortes {
+            delai_poignee_main: std::time::Duration::from_millis(300),
+            ..LimitesPortes::default()
+        };
+        let (serveur, registre, chemin) = serveur_ssh_test(limites).await;
+        let connexion = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            russh::client::connect(
+                Arc::new(russh::client::Config::default()),
+                serveur.adresse_locale(),
+                SshClientTest,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("délai de négociation SSH de test"))
+        .unwrap_or_else(|erreur| panic!("négociation SSH de test: {erreur}"));
+        let handle = connexion;
+        let fin = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < fin && !handle.is_closed() {
+            let _ = handle.send_keepalive(false).await;
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(
+            handle.is_closed(),
+            "la poignée de main a résisté aux keepalive"
+        );
+        assert_eq!(registre.nombre(), 0);
+        serveur.arreter().await;
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    // exigence: RFC6241-2.1-MUST-2
+    #[tokio::test]
+    async fn session_netconf_inactive_sans_limite_n_est_pas_coupee() {
+        let limites = LimitesPortes {
+            inactivite_netconf: None,
+            ..LimitesPortes::default()
+        };
+        let (serveur, registre, chemin) = serveur_ssh_test(limites).await;
+        let handle = client_ssh_test(serveur.adresse_locale().port()).await;
+        ouvrir_netconf_test(&handle).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert_eq!(registre.nombre(), 1);
+        assert!(!handle.is_closed());
+        serveur.arreter().await;
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    // exigence: RFC6242-6-MUST-2
+    #[tokio::test]
+    async fn connexion_hors_limite_est_fermee_avant_la_banniere_ssh() {
+        let limites = LimitesPortes {
+            connexions_non_authentifiees_max: 0,
+            ..LimitesPortes::default()
+        };
+        let (serveur, _registre, chemin) = serveur_ssh_test(limites).await;
+        let mut socket = tokio::net::TcpStream::connect(serveur.adresse_locale())
+            .await
+            .unwrap_or_else(|erreur| panic!("connexion TCP de test: {erreur}"));
+        let mut octets = [0u8; 1];
+        let lus = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read(&mut socket, &mut octets),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("la connexion hors limite n'a pas été fermée"))
+        .unwrap_or_else(|erreur| panic!("lecture du socket de test: {erreur}"));
+        assert_eq!(lus, 0, "le serveur a émis une bannière SSH sans admission");
+        serveur.arreter().await;
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    // exigence: RFC6241-2.1-MUST-2
+    #[tokio::test]
+    async fn fermeture_tue_session_cli_ssh_et_libere_son_verrou() {
+        let verrou = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let liberes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (serveur, registre, chemin) =
+            serveur_cli_ssh_test(LimitesPortes::default(), verrou.clone(), liberes.clone()).await;
+        let handle = client_ssh_test(serveur.adresse_locale().port()).await;
+        let mut canal = handle
+            .channel_open_session()
+            .await
+            .unwrap_or_else(|erreur| panic!("ouverture du canal CLI: {erreur}"));
+        canal
+            .request_pty(true, "xterm", 80, 24, 0, 0, &[])
+            .await
+            .unwrap_or_else(|erreur| panic!("demande du terminal CLI: {erreur}"));
+        canal
+            .request_shell(true)
+            .await
+            .unwrap_or_else(|erreur| panic!("demande du shell CLI: {erreur}"));
+        let confirmation = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                match canal.wait().await {
+                    Some(russh::ChannelMsg::Success) => break true,
+                    Some(russh::ChannelMsg::Failure | russh::ChannelMsg::Close) | None => {
+                        break false;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("délai de confirmation du shell CLI"));
+        assert!(confirmation, "le serveur n'a pas accepté le shell CLI");
+        assert!(verrou.load(std::sync::atomic::Ordering::Acquire));
+        let session_cli = registre
+            .lister()
+            .into_iter()
+            .find(|session| session.identite.porte == Porte::Cli)
+            .unwrap_or_else(|| panic!("session CLI absente du registre"));
+        let administrateur = Identite::nouvelle(
+            "bob",
+            Methode::MotDePasse,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Porte::Netconf,
+        );
+        registre
+            .demander_fermeture(session_cli.id, &administrateur)
+            .unwrap_or_else(|erreur| panic!("demande de fermeture CLI: {erreur}"));
+        let fin = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < fin && registre.nombre() != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(registre.nombre(), 0);
+        assert!(!verrou.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(liberes.load(std::sync::atomic::Ordering::Acquire), 1);
+        serveur.arreter().await;
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    // exigence: RFC6241-3-MUST-2
+    #[tokio::test]
+    async fn fenetre_ssh_nulle_et_rpc_en_boucle_gardent_la_file_bornee() {
+        let limites = LimitesPortes {
+            taille_message_max: 1024,
+            ..LimitesPortes::default()
+        };
+        let (serveur, registre, chemin) = serveur_ssh_test(limites).await;
+        let configuration = Arc::new(russh::client::Config {
+            window_size: 0,
+            ..Default::default()
+        });
+        let mut handle = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            russh::client::connect(configuration, serveur.adresse_locale(), SshClientTest),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("délai de connexion avec fenêtre nulle"))
+        .unwrap_or_else(|erreur| panic!("connexion avec fenêtre nulle: {erreur}"));
+        let auth = handle
+            .authenticate_password("alice", "secret")
+            .await
+            .unwrap_or_else(|erreur| panic!("authentification avec fenêtre nulle: {erreur}"));
+        assert!(auth.success());
+        let canal = handle
+            .channel_open_session()
+            .await
+            .unwrap_or_else(|erreur| panic!("ouverture du canal à fenêtre nulle: {erreur}"));
+        canal
+            .request_subsystem(true, "netconf")
+            .await
+            .unwrap_or_else(|erreur| panic!("sous-système à fenêtre nulle: {erreur}"));
+        let hello = b"<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>]]>]]>";
+        canal
+            .data(&hello[..])
+            .await
+            .unwrap_or_else(|erreur| panic!("envoi du hello à fenêtre nulle: {erreur}"));
+        let rpc_mal_formee =
+            b"<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><]]>]]>";
+        for _ in 0..4096 {
+            if let Err(erreur) = canal.data(&rpc_mal_formee[..]).await {
+                panic!("le client SSH n'a pas pu émettre le flux borné: {erreur}");
+            }
+        }
+        assert_eq!(registre.nombre(), 1);
+        canal
+            .close()
+            .await
+            .unwrap_or_else(|erreur| panic!("fermeture du canal à fenêtre nulle: {erreur}"));
+        let fin = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < fin && registre.nombre() != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(registre.nombre(), 0);
+        serveur.arreter().await;
+        let _ = std::fs::remove_file(chemin);
+    }
 
     struct NettoyageVerifie {
         registre: Arc<RegistreSessions>,
@@ -2631,7 +3122,6 @@ mod tests {
 
     struct NettoyageSuspendu {
         debut: std::sync::atomic::AtomicBool,
-        poursuivre: tokio::sync::Notify,
     }
 
     impl TraitementRpc for NettoyageSuspendu {
@@ -2650,7 +3140,7 @@ mod tests {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
             Box::pin(async move {
                 self.debut.store(true, std::sync::atomic::Ordering::Release);
-                self.poursuivre.notified().await;
+                tokio::time::sleep(std::time::Duration::from_secs(6)).await;
             })
         }
     }
@@ -2755,10 +3245,21 @@ mod tests {
     // exigence: RFC6241-2.1-MUST-2
     #[test]
     fn signal_de_fermeture_du_registre_est_observable() {
-        let (emetteur, mut recepteur) = tokio::sync::watch::channel(false);
-        emetteur.send_replace(true);
-        assert!(recepteur.has_changed().unwrap_or(false));
-        assert!(*recepteur.borrow_and_update());
+        let limites = LimitesPortes::default();
+        let registre = RegistreSessions::nouveau(&limites);
+        let identite = Identite::nouvelle(
+            "alice",
+            Methode::MotDePasse,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Porte::Netconf,
+        );
+        let session = registre
+            .ouvrir(&identite, Horodatage(0))
+            .expect("session disponible");
+        let mut fermeture = session.fermeture;
+        registre.fermer(session.info.id);
+        assert!(*fermeture.borrow_and_update());
+        assert_eq!(registre.nombre(), 0);
     }
 
     // exigence: RFC6242-6-MUST-2
@@ -2780,25 +3281,45 @@ mod tests {
     // exigence: RFC6241-8.1-MUST-1
     #[test]
     fn limite_hello_est_de_64_kio() {
-        let hello_max = TAILLE_HELLO_MAX;
-        let hello = vec![b'x'; hello_max];
-        assert_eq!(hello.len(), hello_max);
-        assert!(hello_max.saturating_add(1) > hello_max);
+        let maximum = TAILLE_HELLO_MAX;
+        assert!(taille_hello_autorisee(0, maximum));
+        assert!(taille_hello_autorisee(maximum - 1, 1));
+        assert!(!taille_hello_autorisee(maximum, 1));
     }
 
     // exigence: RFC6241-4.5-MUST-2
     #[test]
     fn reponse_non_lue_ne_peut_pas_etre_mise_en_file_hors_fenetre() {
-        assert!(reponse_taille_autorisee(4096, 4096));
-        assert!(!reponse_taille_autorisee(4097, 4096));
+        let id = "'".repeat(16 * 1024 * 1024);
+        let reponse = super::SessionSshNetconf::reponse_erreur(
+            EtiquetteErreur::MalformedMessage,
+            "entrée invalide",
+            Some(&id),
+        );
+        assert!(reponse.len() < 4096);
+        assert!(reponse_taille_autorisee(reponse.len(), 4096));
+        assert!(!reponse_taille_autorisee(reponse.len(), reponse.len() - 1));
+        assert_eq!(tronquer_message_id(&id).len(), 256);
     }
 
     // exigence: RFC6241-2.1-MUST-2
     #[test]
     fn fermeture_atomicienne_est_idempotente() {
-        let fermeture = std::sync::atomic::AtomicBool::new(false);
-        assert!(!fermeture.swap(true, std::sync::atomic::Ordering::AcqRel));
-        assert!(fermeture.swap(true, std::sync::atomic::Ordering::AcqRel));
+        let limites = LimitesPortes::default();
+        let registre = RegistreSessions::nouveau(&limites);
+        let identite = Identite::nouvelle(
+            "alice",
+            Methode::MotDePasse,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Porte::Netconf,
+        );
+        let session = registre
+            .ouvrir(&identite, Horodatage(0))
+            .expect("session disponible");
+        registre.fermer(session.info.id);
+        registre.fermer(session.info.id);
+        assert_eq!(registre.nombre(), 0);
+        assert!(*session.fermeture.borrow());
     }
 
     // exigence: RFC6241-8.1-MUST-1
@@ -2925,7 +3446,6 @@ mod tests {
             .expect("session disponible");
         let traitement = Arc::new(NettoyageSuspendu {
             debut: std::sync::atomic::AtomicBool::new(false),
-            poursuivre: tokio::sync::Notify::new(),
         });
         let fin = tokio::spawn({
             let registre = registre.clone();
@@ -2936,8 +3456,11 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(traitement.debut.load(std::sync::atomic::Ordering::Acquire));
         assert!(!fin.is_finished());
-        traitement.poursuivre.notify_one();
-        assert!(fin.await.is_ok());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(8), fin)
+                .await
+                .is_ok_and(|resultat| resultat.is_ok())
+        );
     }
 
     // exigence: RFC6241-2.1-MUST-2
