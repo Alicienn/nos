@@ -28,9 +28,8 @@
 //! # Méthodes de J4
 //!
 //! [`MethodeRpc`] liste celles de J4 ; les abonnements (`subscribe_*`, `unsubscribe`, `get_subscriptions`)
-//! sont en J7 (`NSO-NB-JSONRPC-19`, `-22`) ; `comet` répond en J4 par un canal sans événement.
-//! Une
-//! méthode inconnue : `-32601`.
+//! sont en J7 (`NSO-NB-JSONRPC-19`, `-22`) ; `comet` est hors J4.
+//! Une méthode inconnue ou hors J4 : `-32601`.
 //!
 //! Corps : WP417.
 //!
@@ -464,7 +463,10 @@ fn lire_requete(v: Value) -> LectureRequete {
         e.type_ = "rpc.method.not_found".into();
         return Err((id, e));
     };
-    if matches!(methode, MethodeRpc::GetCase | MethodeRpc::RenameListEntry) {
+    if matches!(
+        methode,
+        MethodeRpc::Comet | MethodeRpc::GetCase | MethodeRpc::RenameListEntry
+    ) {
         return Err((id, methode_introuvable(nom)));
     }
     let params = o.get("params").cloned().unwrap_or_else(|| json!({}));
