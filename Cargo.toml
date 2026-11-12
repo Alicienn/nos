@@ -66,3 +66,11 @@ missing_docs = "warn"
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+# Profil de cargo-mutants (2026-11-11) : optimisé pour que chaque mutant se teste vite ; assertions de débogage et
+# contrôles de débordement gardés, pour que les tests se comportent exactement comme en profil test.
+[profile.mutants]
+inherits = "test"
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

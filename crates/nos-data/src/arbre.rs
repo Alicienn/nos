@@ -40,11 +40,14 @@
 //! un nœud marqué est **absent** (RFC 6243 §2.3.3, mode explicite) ; pour `==`, `diff` et
 //! `appliquer` (de `diff.rs`), il compte comme un nœud ordinaire.
 
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema, IdNoeudSchema};
-use nos_yang::schema::{GenreNoeud, NoeudSchema};
+use nos_yang::schema::{GenreNoeud, GenreType, NoeudSchema};
 
 use crate::chemin::{
     CheminDonnees, Etape, PasResolu, Predicat, avec_chemin, resoudre_depuis_contexte, resoudre_pas,
@@ -490,6 +493,29 @@ impl ArbreDonnees {
         }
     }
 
+    /// Réserve de la capacité pour au moins `capacite` nœuds supplémentaires dans l'arène interne.
+    ///
+    /// ```no_run
+    /// # fn exemple(a: &mut nos_data::arbre::ArbreDonnees) { a.reserver(1024); }
+    /// ```
+    #[doc(hidden)]
+    pub fn reserver(&mut self, capacite: usize) {
+        self.arene.noeuds.reserve(capacite);
+    }
+
+    /// Crée un constructeur en bloc réutilisant les préfixes de chemins et le cache de schéma.
+    ///
+    /// ```no_run
+    /// # fn exemple(a: &mut nos_data::arbre::ArbreDonnees) -> Result<(), nos_data::erreurs::ErreurDonnees> {
+    /// let mut c = a.constructeur();
+    /// c.inserer("/ex-reseau:reseau/description", Some("coeur"))?;
+    /// # Ok(()) }
+    /// ```
+    #[doc(hidden)]
+    pub fn constructeur(&mut self) -> ConstructeurArbre<'_> {
+        ConstructeurArbre::nouveau(self)
+    }
+
     /// Le contexte de schéma de l'arbre.
     ///
     /// ```no_run
@@ -630,14 +656,7 @@ impl ArbreDonnees {
         chemin: &CheminDonnees,
         texte: &str,
     ) -> Result<(), ErreurDonnees> {
-        let pas = resoudre_noeud(&self.schema, chemin)?;
-        verifier_feuille(&pas)?;
-        let noeud = pas.last().map(|p| p.noeud).ok_or_else(racine_non_noeud)?;
-        let chemin_feuille = chemin_de(&pas);
-        let valeur = Valeur::depuis_lexical(noeud, texte)
-            .map_err(|e| avec_chemin(e, chemin_feuille.clone()))?;
-        let valeur = valeur_normalisee(&self.schema, valeur, &chemin_feuille)?;
-        self.arene.ecrire_feuille(&self.schema, &pas, valeur)
+        definir_texte_interne(&self.schema, &mut self.arene, chemin, texte)
     }
 
     /// Crée le nœud sans valeur désigné par `chemin` : conteneur **avec** `presence`, entrée de
@@ -959,18 +978,78 @@ enum Place {
     Apres(Id),
 }
 
+/// Clé(s) d'identification d'une entrée de liste ou de liste de feuilles, évitant une allocation
+/// `Vec<Valeur>` sur le tas lorsqu'il y a zéro ou une seule clé.
+#[derive(Debug, Clone, Default)]
+enum CleEntree {
+    #[default]
+    Aucune,
+    Une(Valeur),
+    Plusieurs(Box<[Valeur]>),
+}
+
+impl CleEntree {
+    fn depuis_slice(cles: &[Valeur]) -> Self {
+        match cles {
+            [] => CleEntree::Aucune,
+            [une] => CleEntree::Une(une.clone()),
+            plusieurs => CleEntree::Plusieurs(plusieurs.into()),
+        }
+    }
+
+    fn as_slice(&self) -> &[Valeur] {
+        match self {
+            CleEntree::Aucune => &[],
+            CleEntree::Une(v) => std::slice::from_ref(v),
+            CleEntree::Plusieurs(s) => s,
+        }
+    }
+}
+
+impl Borrow<[Valeur]> for CleEntree {
+    fn borrow(&self) -> &[Valeur] {
+        self.as_slice()
+    }
+}
+
+impl PartialEq for CleEntree {
+    fn eq(&self, autre: &Self) -> bool {
+        self.as_slice() == autre.as_slice()
+    }
+}
+
+impl Eq for CleEntree {}
+
+impl PartialOrd for CleEntree {
+    fn partial_cmp(&self, autre: &Self) -> Option<Ordering> {
+        Some(self.cmp(autre))
+    }
+}
+
+impl Ord for CleEntree {
+    fn cmp(&self, autre: &Self) -> Ordering {
+        self.as_slice().cmp(autre.as_slice())
+    }
+}
+
+impl Hash for CleEntree {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
 /// Chaîne d'une liste `ordered-by user`.
 #[derive(Debug, Clone)]
 struct ListeUtilisateur {
     tete: Id,
     queue: Id,
-    index: HashMap<Vec<Valeur>, Id>,
+    index: HashMap<CleEntree, Id>,
 }
 
 #[derive(Debug, Clone)]
 enum Groupe {
     Un(Id),
-    Systeme(BTreeMap<Vec<Valeur>, Id>),
+    Systeme(BTreeMap<CleEntree, Id>),
     Utilisateur(Box<ListeUtilisateur>),
 }
 
@@ -981,6 +1060,16 @@ struct Fratrie {
 }
 
 impl Fratrie {
+    fn avec_capacite(capacite: usize) -> Self {
+        Fratrie {
+            groupes: if capacite == 0 {
+                Vec::new()
+            } else {
+                Vec::with_capacity(capacite)
+            },
+        }
+    }
+
     fn rang(&self, ordre: u64) -> Result<usize, usize> {
         self.groupes.binary_search_by_key(&ordre, |(o, _)| *o)
     }
@@ -1162,20 +1251,24 @@ fn normaliser_instance(
 }
 
 /// `definir_texte` : un `instance-identifier` est normalisé contre le schéma complet.
-fn valeur_normalisee(
+fn definir_texte_interne(
     schema: &ContexteYang,
-    valeur: Valeur,
-    chemin_feuille: &CheminDonnees,
-) -> Result<Valeur, ErreurDonnees> {
-    match &valeur {
-        Valeur::InstanceIdentifier(c) => Ok(Valeur::InstanceIdentifier(normaliser_instance(
-            schema,
-            c,
-            &valeur,
-            chemin_feuille,
-        )?)),
-        _ => Ok(valeur),
+    arene: &mut Arene,
+    chemin: &CheminDonnees,
+    texte: &str,
+) -> Result<(), ErreurDonnees> {
+    let pas = resoudre_noeud(schema, chemin)?;
+    verifier_feuille(&pas)?;
+    let noeud = pas.last().map(|p| p.noeud).ok_or_else(racine_non_noeud)?;
+    let valeur =
+        Valeur::depuis_lexical(noeud, texte).map_err(|e| avec_chemin(e, chemin_de(&pas)))?;
+    if let Valeur::InstanceIdentifier(c) = &valeur {
+        let chemin_feuille = chemin_de(&pas);
+        let normalisee =
+            Valeur::InstanceIdentifier(normaliser_instance(schema, c, &valeur, &chemin_feuille)?);
+        return arene.ecrire_feuille(schema, &pas, normalisee);
     }
+    arene.ecrire_feuille(schema, &pas, valeur)
 }
 
 /// `definir_feuille` et `definir_defaut` : un `instance-identifier` doit déjà être normalisé.
@@ -1274,10 +1367,49 @@ fn noeuds_egaux(a: &Arene, x: Id, b: &Arene, y: Id) -> bool {
     nx.schema == ny.schema && nx.valeur == ny.valeur && enfants_egaux(a, x, b, y)
 }
 
-/// Mêmes enfants, dans le même ordre, deux à deux égaux.
+/// Mêmes enfants, dans le même ordre, deux à deux égaux (sans allouer de vecteur intermédiaire).
 fn enfants_egaux(a: &Arene, x: Id, b: &Arene, y: Id) -> bool {
-    let (ex, ey) = (a.enfants_ids(x), b.enfants_ids(y));
-    ex.len() == ey.len() && ex.iter().zip(&ey).all(|(&i, &j)| noeuds_egaux(a, i, b, j))
+    let (fx, fy) = (&a.fratrie(x).groupes, &b.fratrie(y).groupes);
+    if fx.len() != fy.len() {
+        return false;
+    }
+    for ((ox, gx), (oy, gy)) in fx.iter().zip(fy) {
+        if ox != oy {
+            return false;
+        }
+        let ok = match (gx, gy) {
+            (Groupe::Un(ix), Groupe::Un(iy)) => noeuds_egaux(a, *ix, b, *iy),
+            (Groupe::Systeme(tx), Groupe::Systeme(ty)) => {
+                tx.len() == ty.len()
+                    && tx
+                        .values()
+                        .zip(ty.values())
+                        .all(|(&ix, &iy)| noeuds_egaux(a, ix, b, iy))
+            }
+            (Groupe::Utilisateur(lx), Groupe::Utilisateur(ly)) => {
+                if lx.index.len() != ly.index.len() {
+                    false
+                } else {
+                    let (mut cx, mut cy) = (lx.tete, ly.tete);
+                    let mut tous_egaux = true;
+                    while cx != AUCUN && cy != AUCUN {
+                        if !noeuds_egaux(a, cx, b, cy) {
+                            tous_egaux = false;
+                            break;
+                        }
+                        cx = a.noeud(cx).suiv;
+                        cy = b.noeud(cy).suiv;
+                    }
+                    tous_egaux && cx == AUCUN && cy == AUCUN
+                }
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 impl Arene {
@@ -1306,9 +1438,21 @@ impl Arene {
         }
     }
 
+    fn nb_enfants(&self, parent: Id) -> usize {
+        self.fratrie(parent)
+            .groupes
+            .iter()
+            .map(|(_, groupe)| match groupe {
+                Groupe::Un(_) => 1,
+                Groupe::Systeme(table) => table.len(),
+                Groupe::Utilisateur(liste) => liste.index.len(),
+            })
+            .sum()
+    }
+
     /// Les enfants du parent (`AUCUN` : les nœuds de premier niveau) dans l'ordre I5.
     fn enfants_ids(&self, parent: Id) -> Vec<Id> {
-        let mut ids = Vec::new();
+        let mut ids = Vec::with_capacity(self.nb_enfants(parent));
         for (_, groupe) in &self.fratrie(parent).groupes {
             match groupe {
                 Groupe::Un(id) => ids.push(*id),
@@ -1392,9 +1536,35 @@ impl Arene {
         id: Id,
         place: Place,
     ) {
-        let rang = match self.fratrie(parent).rang(ordre) {
-            Ok(rang) => rang,
-            Err(rang) => {
+        self.inserer_cle(
+            parent,
+            ordre,
+            genre,
+            CleEntree::depuis_slice(cles),
+            id,
+            place,
+        );
+    }
+
+    fn inserer_cle(
+        &mut self,
+        parent: Id,
+        ordre: u64,
+        genre: Genre,
+        cles: CleEntree,
+        id: Id,
+        place: Place,
+    ) {
+        let rang = match self.fratrie(parent).groupes.last() {
+            Some((dernier_ordre, _)) if ordre > *dernier_ordre => {
+                if genre == Genre::Un {
+                    self.fratrie_mut(parent)
+                        .groupes
+                        .push((ordre, Groupe::Un(id)));
+                    return;
+                }
+                let fratrie = self.fratrie_mut(parent);
+                let rang = fratrie.groupes.len();
                 let groupe = match genre {
                     Genre::Un => Groupe::Un(id),
                     Genre::Systeme => Groupe::Systeme(BTreeMap::new()),
@@ -1404,11 +1574,33 @@ impl Arene {
                         index: HashMap::new(),
                     })),
                 };
-                self.fratrie_mut(parent)
-                    .groupes
-                    .insert(rang, (ordre, groupe));
+                fratrie.groupes.push((ordre, groupe));
                 rang
             }
+            _ => match self.fratrie(parent).rang(ordre) {
+                Ok(rang) => rang,
+                Err(rang) => {
+                    if genre == Genre::Un {
+                        self.fratrie_mut(parent)
+                            .groupes
+                            .insert(rang, (ordre, Groupe::Un(id)));
+                        return;
+                    }
+                    let groupe = match genre {
+                        Genre::Un => Groupe::Un(id),
+                        Genre::Systeme => Groupe::Systeme(BTreeMap::new()),
+                        Genre::Utilisateur => Groupe::Utilisateur(Box::new(ListeUtilisateur {
+                            tete: AUCUN,
+                            queue: AUCUN,
+                            index: HashMap::new(),
+                        })),
+                    };
+                    self.fratrie_mut(parent)
+                        .groupes
+                        .insert(rang, (ordre, groupe));
+                    rang
+                }
+            },
         };
         let (tete, queue) = match self.fratrie(parent).groupes.get(rang) {
             Some((_, Groupe::Utilisateur(liste))) => (liste.tete, liste.queue),
@@ -1416,7 +1608,7 @@ impl Arene {
                 if let Some((_, Groupe::Systeme(table))) =
                     self.fratrie_mut(parent).groupes.get_mut(rang)
                 {
-                    table.insert(cles.to_vec(), id);
+                    table.insert(cles, id);
                 }
                 return;
             }
@@ -1451,7 +1643,7 @@ impl Arene {
             if suiv == AUCUN {
                 liste.queue = id;
             }
-            liste.index.insert(cles.to_vec(), id);
+            liste.index.insert(cles, id);
         }
     }
 
@@ -1512,12 +1704,30 @@ impl Arene {
             valeur,
             prec: AUCUN,
             suiv: AUCUN,
-            enfants: Fratrie::default(),
+            enfants: Fratrie::avec_capacite(if noeud.genre() == GenreNoeud::Liste {
+                cles.len()
+            } else {
+                0
+            }),
         });
         self.inserer(parent, ordre, genre_de(noeud), cles, id, place);
         if noeud.genre() == GenreNoeud::Liste {
-            for (cle, valeur) in noeud.cles().into_iter().zip(cles) {
-                self.creer_noeud(id, cle, &[], Some(valeur.clone()), false, Place::Tri);
+            for (rang_cle, (cle, valeur)) in noeud.cles().into_iter().zip(cles).enumerate() {
+                let ordre_cle = rang_cle as u64;
+                let id_cle = self.allouer(Noeud {
+                    schema: cle.id(),
+                    parent: id,
+                    ordre: ordre_cle,
+                    defaut: false,
+                    valeur: Some(valeur.clone()),
+                    prec: AUCUN,
+                    suiv: AUCUN,
+                    enfants: Fratrie::default(),
+                });
+                self.noeud_mut(id)
+                    .enfants
+                    .groupes
+                    .push((ordre_cle, Groupe::Un(id_cle)));
             }
         }
         id
@@ -1603,23 +1813,26 @@ impl Arene {
     ) -> Result<(), ErreurDonnees> {
         verifier_feuille(pas)?;
         let (dernier, ancetres) = pas.split_last().ok_or_else(racine_non_noeud)?;
-        let chemin = chemin_de(pas);
         valeur
             .conforme_a(dernier.noeud)
-            .map_err(|e| avec_chemin(e, chemin.clone()))?;
-        verifier_instance(schema, &valeur, &chemin)?;
+            .map_err(|e| avec_chemin(e, chemin_de(pas)))?;
+        if matches!(valeur, Valeur::InstanceIdentifier(_)) {
+            verifier_instance(schema, &valeur, &chemin_de(pas))?;
+        }
         if dernier.noeud.genre() == GenreNoeud::ListeFeuilles
             && dernier.cles.first() != Some(&valeur)
         {
             return Err(ErreurDonnees::PredicatInvalide {
-                chemin,
+                chemin: chemin_de(pas),
                 raison: "la valeur du prédicat [.='…'] diffère de la valeur écrite".to_owned(),
             });
         }
         if let Some(rang) = rang_de_cle(dernier.noeud)
             && ancetres.last().and_then(|parent| parent.cles.get(rang)) != Some(&valeur)
         {
-            return Err(ErreurDonnees::CleImmuable { chemin });
+            return Err(ErreurDonnees::CleImmuable {
+                chemin: chemin_de(pas),
+            });
         }
         let parent = self.assurer(ancetres);
         match self.chercher(parent, dernier.noeud, &dernier.cles) {
@@ -1954,6 +2167,907 @@ const fn exige_send_sync<T: Send + Sync>() {}
 const _: () = exige_send_sync::<ArbreDonnees>();
 const _: () = exige_send_sync::<SousArbre>();
 const _: () = exige_send_sync::<VueNoeud<'static>>();
+
+// ---------------------------------------------------------------------------------------------
+// Construction en bloc (accélération du décodage d'instantanés et de sous-arbres)
+// ---------------------------------------------------------------------------------------------
+
+const LONGUEUR_MAX_CHEMIN_DONNEES: usize = 4_096;
+const TAILLE_MAX_VALEUR_YANG: usize = 1_048_576;
+
+#[derive(Clone, Copy)]
+struct EnfantSchema<'a> {
+    module: &'a str,
+    nom: &'a str,
+    noeud: NoeudSchema<'a>,
+}
+
+enum TypeRapide {
+    ChaineLibre,
+    Uint8Libre,
+    Uint16Libre,
+    Uint32Libre,
+    Uint64Libre,
+    Int8Libre,
+    Int16Libre,
+    Int32Libre,
+    Int64Libre,
+    Booleen,
+    Vide,
+    Enumeration(Box<[String]>),
+    Autre,
+}
+
+struct InfoSchema<'a> {
+    noeud: NoeudSchema<'a>,
+    schema_id: IdNoeudSchema,
+    module: &'a str,
+    nom: &'a str,
+    genre: GenreNoeud,
+    ordre: u64,
+    genre_groupe: Genre,
+    est_cle: bool,
+    nb_enfants: usize,
+    enfants: Box<[EnfantSchema<'a>]>,
+    cles_idx: Box<[usize]>,
+    cles_schema: Box<[IdNoeudSchema]>,
+    autres_cas: Box<[NoeudSchema<'a>]>,
+    type_rapide: TypeRapide,
+}
+
+fn determiner_type_rapide(noeud: NoeudSchema<'_>) -> TypeRapide {
+    let Some(t) = noeud.type_feuille() else {
+        return TypeRapide::Autre;
+    };
+    match t.genre() {
+        GenreType::Chaine if t.longueurs().is_empty() && t.motifs().is_empty() => {
+            TypeRapide::ChaineLibre
+        }
+        GenreType::Uint8 if t.plages().is_empty() => TypeRapide::Uint8Libre,
+        GenreType::Uint16 if t.plages().is_empty() => TypeRapide::Uint16Libre,
+        GenreType::Uint32 if t.plages().is_empty() => TypeRapide::Uint32Libre,
+        GenreType::Uint64 if t.plages().is_empty() => TypeRapide::Uint64Libre,
+        GenreType::Int8 if t.plages().is_empty() => TypeRapide::Int8Libre,
+        GenreType::Int16 if t.plages().is_empty() => TypeRapide::Int16Libre,
+        GenreType::Int32 if t.plages().is_empty() => TypeRapide::Int32Libre,
+        GenreType::Int64 if t.plages().is_empty() => TypeRapide::Int64Libre,
+        GenreType::Booleen => TypeRapide::Booleen,
+        GenreType::Vide => TypeRapide::Vide,
+        GenreType::Enumeration => {
+            let noms: Vec<String> = t.enumerations().into_iter().map(|(nom, _)| nom).collect();
+            TypeRapide::Enumeration(noms.into_boxed_slice())
+        }
+        _ => TypeRapide::Autre,
+    }
+}
+
+fn texte_xml_valide_rapide(texte: &str) -> bool {
+    if texte.len() > TAILLE_MAX_VALEUR_YANG {
+        return false;
+    }
+    if texte.is_ascii() {
+        texte
+            .bytes()
+            .all(|b| b >= 0x20 || matches!(b, b'\t' | b'\n' | b'\r'))
+    } else {
+        texte.chars().all(|c| {
+            matches!(
+                c,
+                '\u{9}'
+                    | '\u{A}'
+                    | '\u{D}'
+                    | '\u{20}'..='\u{D7FF}'
+                    | '\u{E000}'..='\u{FFFD}'
+                    | '\u{10000}'..='\u{10FFFF}'
+            )
+        })
+    }
+}
+
+fn est_decimal_canonique(texte: &str, signe: bool) -> bool {
+    let octets = texte.as_bytes();
+    if octets.is_empty() {
+        return false;
+    }
+    if octets == b"0" {
+        return true;
+    }
+    let reste = if signe && octets[0] == b'-' {
+        &octets[1..]
+    } else {
+        octets
+    };
+    match reste.split_first() {
+        Some((&premier, suite)) => {
+            (b'1'..=b'9').contains(&premier) && suite.iter().all(u8::is_ascii_digit)
+        }
+        None => false,
+    }
+}
+
+impl InfoSchema<'_> {
+    fn lire_valeur(&self, texte: &str) -> Option<Valeur> {
+        match &self.type_rapide {
+            TypeRapide::ChaineLibre => {
+                if texte_xml_valide_rapide(texte) {
+                    Some(Valeur::Chaine(texte.to_owned()))
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Uint8Libre => {
+                if est_decimal_canonique(texte, false) {
+                    texte.parse::<u8>().ok().map(Valeur::Uint8)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Uint16Libre => {
+                if est_decimal_canonique(texte, false) {
+                    texte.parse::<u16>().ok().map(Valeur::Uint16)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Uint32Libre => {
+                if est_decimal_canonique(texte, false) {
+                    texte.parse::<u32>().ok().map(Valeur::Uint32)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Uint64Libre => {
+                if est_decimal_canonique(texte, false) {
+                    texte.parse::<u64>().ok().map(Valeur::Uint64)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Int8Libre => {
+                if est_decimal_canonique(texte, true) {
+                    texte.parse::<i8>().ok().map(Valeur::Int8)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Int16Libre => {
+                if est_decimal_canonique(texte, true) {
+                    texte.parse::<i16>().ok().map(Valeur::Int16)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Int32Libre => {
+                if est_decimal_canonique(texte, true) {
+                    texte.parse::<i32>().ok().map(Valeur::Int32)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Int64Libre => {
+                if est_decimal_canonique(texte, true) {
+                    texte.parse::<i64>().ok().map(Valeur::Int64)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Booleen => match texte {
+                "true" => Some(Valeur::Booleen(true)),
+                "false" => Some(Valeur::Booleen(false)),
+                _ => None,
+            },
+            TypeRapide::Vide => {
+                if texte.is_empty() {
+                    Some(Valeur::Vide)
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Enumeration(noms) => {
+                if texte.len() <= TAILLE_MAX_VALEUR_YANG && noms.iter().any(|n| n == texte) {
+                    Some(Valeur::Enumeration(texte.to_owned()))
+                } else {
+                    None
+                }
+            }
+            TypeRapide::Autre => {
+                let val = Valeur::depuis_lexical(self.noeud, texte).ok()?;
+                if matches!(val, Valeur::InstanceIdentifier(_)) {
+                    None
+                } else {
+                    val.conforme_a(self.noeud).ok()?;
+                    Some(val)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NiveauActif {
+    id_arene: Id,
+    idx_info: usize,
+    fin_chemin: usize,
+}
+
+#[derive(Clone)]
+struct PasRapide {
+    idx_info: usize,
+    cles: CleEntree,
+    fin_chemin: usize,
+}
+
+enum OperationFinale {
+    EcrireFeuille(Valeur),
+    CreerNoeud {
+        valeur: Option<Valeur>,
+        empiler_actif: bool,
+    },
+}
+
+enum AncetresResolus<'p, 'i, 'a> {
+    Aucun,
+    Un(&'p mut PasRapide, &'i InfoSchema<'a>),
+    Plusieurs(Vec<(&'p mut PasRapide, &'i InfoSchema<'a>)>),
+}
+
+/// Constructeur d'arbre optimisé pour l'insertion séquentielle de nœuds (parcours préfixe).
+///
+/// Réutilise le préfixe de chemin commun avec le nœud précédent ainsi que les métadonnées de
+/// schéma mises en cache par `IdNoeudSchema`. Tout chemin ou valeur qui sort du cas nominal
+/// (erreur, échappement de prédicat, `instance-identifier`, feuille clé) passe par le chemin
+/// complet (`CheminDonnees::analyser` puis `definir_texte` / `creer`), préservant strictement
+/// tous les invariants et toutes les erreurs de [`ArbreDonnees`].
+#[doc(hidden)]
+pub struct ConstructeurArbre<'a> {
+    schema: &'a ContexteYang,
+    arene: &'a mut Arene,
+    infos: Vec<Option<InfoSchema<'a>>>,
+    racines: Vec<EnfantSchema<'a>>,
+    pile: Vec<NiveauActif>,
+    chemin_actif: String,
+    tampon_pas: Vec<PasRapide>,
+}
+
+impl<'a> ConstructeurArbre<'a> {
+    fn nouveau(arbre: &'a mut ArbreDonnees) -> Self {
+        ConstructeurArbre {
+            schema: &arbre.schema,
+            arene: &mut arbre.arene,
+            infos: Vec::with_capacity(32),
+            racines: Vec::with_capacity(8),
+            pile: Vec::with_capacity(8),
+            chemin_actif: String::with_capacity(128),
+            tampon_pas: Vec::with_capacity(8),
+        }
+    }
+
+    /// Insère un nœud désigné par `chemin_texte` avec sa valeur lexicale éventuelle `valeur_texte`
+    /// (`Some(v)` pour `definir_texte`, `None` pour `creer`).
+    ///
+    /// ```no_run
+    /// # fn exemple(a: &mut nos_data::arbre::ArbreDonnees) -> Result<(), nos_data::erreurs::ErreurDonnees> {
+    /// let mut c = a.constructeur();
+    /// c.inserer("/ex-reseau:reseau/interface[nom='eth0']", None)?;
+    /// c.inserer("/ex-reseau:reseau/interface[nom='eth0']/mtu", Some("1500"))?;
+    /// # Ok(()) }
+    /// ```
+    pub fn inserer(
+        &mut self,
+        chemin_texte: &str,
+        valeur_texte: Option<&str>,
+    ) -> Result<(), ErreurDonnees> {
+        if self
+            .essayer_inserer_rapide(chemin_texte, valeur_texte)
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.inserer_repli(chemin_texte, valeur_texte)
+    }
+
+    fn inserer_repli(
+        &mut self,
+        chemin_texte: &str,
+        valeur_texte: Option<&str>,
+    ) -> Result<(), ErreurDonnees> {
+        self.pile.clear();
+        self.chemin_actif.clear();
+        let chemin = CheminDonnees::analyser(chemin_texte)?;
+        match valeur_texte {
+            Some(texte) => definir_texte_interne(self.schema, self.arene, &chemin, texte),
+            None => {
+                let pas = resoudre_noeud(self.schema, &chemin)?;
+                self.arene.creer_chemin(&pas).map(|_| ())
+            }
+        }
+    }
+
+    fn assurer_info(&mut self, noeud: NoeudSchema<'a>) -> usize {
+        let idx = noeud.id().rang() as usize;
+        if idx >= self.infos.len() {
+            self.infos.resize_with(idx + 1, || None);
+        }
+        if self.infos.get(idx).and_then(Option::as_ref).is_some() {
+            return idx;
+        }
+        let cles_noeuds: Box<[NoeudSchema<'a>]> = if noeud.genre() == GenreNoeud::Liste {
+            noeud.cles().into_boxed_slice()
+        } else {
+            Box::new([])
+        };
+        let mut cles_idx = Vec::with_capacity(cles_noeuds.len());
+        let mut cles_schema = Vec::with_capacity(cles_noeuds.len());
+        for &cle in &cles_noeuds {
+            cles_idx.push(self.assurer_info(cle));
+            cles_schema.push(cle.id());
+        }
+        let enfants_vec = noeud.enfants_donnees();
+        let nb_enfants = enfants_vec.len();
+        let enfants = enfants_vec
+            .into_iter()
+            .map(|e| EnfantSchema {
+                module: e.module(),
+                nom: e.nom(),
+                noeud: e,
+            })
+            .collect();
+        let info = InfoSchema {
+            noeud,
+            schema_id: noeud.id(),
+            module: noeud.module(),
+            nom: noeud.nom(),
+            genre: noeud.genre(),
+            ordre: ordre_de(noeud),
+            genre_groupe: genre_de(noeud),
+            est_cle: noeud.est_cle(),
+            nb_enfants,
+            enfants,
+            cles_idx: cles_idx.into_boxed_slice(),
+            cles_schema: cles_schema.into_boxed_slice(),
+            autres_cas: noeuds_des_autres_cas(noeud).into_boxed_slice(),
+            type_rapide: determiner_type_rapide(noeud),
+        };
+        if idx >= self.infos.len() {
+            self.infos.resize_with(idx + 1, || None);
+        }
+        if let Some(slot) = self.infos.get_mut(idx) {
+            *slot = Some(info);
+        }
+        idx
+    }
+
+    fn chercher_enfant(
+        &mut self,
+        parent_idx: Option<usize>,
+        module_opt: Option<&str>,
+        nom: &str,
+    ) -> Option<usize> {
+        let enfant_noeud = match parent_idx {
+            Some(p_idx) => {
+                let p_info = self.infos.get(p_idx)?.as_ref()?;
+                let module_cherche = module_opt.unwrap_or(p_info.module);
+                p_info
+                    .enfants
+                    .iter()
+                    .find(|e| e.nom == nom && e.module == module_cherche)?
+                    .noeud
+            }
+            None => {
+                let module_cherche = module_opt?;
+                if let Some(trouve) = self
+                    .racines
+                    .iter()
+                    .find(|r| r.nom == nom && r.module == module_cherche)
+                {
+                    trouve.noeud
+                } else {
+                    let noeud = self
+                        .schema
+                        .noeud(&format!("/{module_cherche}:{nom}"))
+                        .ok()?;
+                    if !noeud.genre().est_noeud_de_donnees() {
+                        return None;
+                    }
+                    self.racines.push(EnfantSchema {
+                        module: noeud.module(),
+                        nom: noeud.nom(),
+                        noeud,
+                    });
+                    noeud
+                }
+            }
+        };
+        Some(self.assurer_info(enfant_noeud))
+    }
+
+    fn lire_predicat_liste(
+        &self,
+        idx_enfant: usize,
+        chemin_texte: &str,
+        pos_crochet: usize,
+    ) -> Option<(CleEntree, usize)> {
+        let octets = chemin_texte.as_bytes();
+        let info_enfant = self.infos.get(idx_enfant)?.as_ref()?;
+        match &*info_enfant.cles_idx {
+            [] => None,
+            &[idx_cle] => {
+                let info_cle = self.infos.get(idx_cle)?.as_ref()?;
+                let nom_cle = info_cle.nom;
+                let apres_crochet = pos_crochet + 1;
+                let apres_nom = apres_crochet.checked_add(nom_cle.len())?;
+                if apres_nom + 2 > octets.len()
+                    || chemin_texte.get(apres_crochet..apres_nom)? != nom_cle
+                    || octets.get(apres_nom..apres_nom + 2)? != b"='"
+                {
+                    return None;
+                }
+                let debut_val = apres_nom + 2;
+                let long_val = octets.get(debut_val..)?.iter().position(|&b| b == b'\'')?;
+                let fin_val = debut_val + long_val;
+                let apres_pred = fin_val + 1;
+                if octets.get(apres_pred) != Some(&b']') {
+                    return None;
+                }
+                let fin_etape = apres_pred + 1;
+                if fin_etape < octets.len() && octets.get(fin_etape) != Some(&b'/') {
+                    return None;
+                }
+                let val_str = chemin_texte.get(debut_val..fin_val)?;
+                let val_cle = info_cle.lire_valeur(val_str)?;
+                Some((CleEntree::Une(val_cle), fin_etape))
+            }
+            cles_idx => {
+                let mut pos = pos_crochet;
+                let mut valeurs = Vec::with_capacity(cles_idx.len());
+                for &idx_cle in cles_idx {
+                    if octets.get(pos) != Some(&b'[') {
+                        return None;
+                    }
+                    let info_cle = self.infos.get(idx_cle)?.as_ref()?;
+                    let nom_cle = info_cle.nom;
+                    let apres_crochet = pos + 1;
+                    let apres_nom = apres_crochet.checked_add(nom_cle.len())?;
+                    if apres_nom + 2 > octets.len()
+                        || chemin_texte.get(apres_crochet..apres_nom)? != nom_cle
+                        || octets.get(apres_nom..apres_nom + 2)? != b"='"
+                    {
+                        return None;
+                    }
+                    let debut_val = apres_nom + 2;
+                    let long_val = octets.get(debut_val..)?.iter().position(|&b| b == b'\'')?;
+                    let fin_val = debut_val + long_val;
+                    let apres_pred = fin_val + 1;
+                    if octets.get(apres_pred) != Some(&b']') {
+                        return None;
+                    }
+                    let val_str = chemin_texte.get(debut_val..fin_val)?;
+                    let val_cle = info_cle.lire_valeur(val_str)?;
+                    valeurs.push(val_cle);
+                    pos = apres_pred + 1;
+                }
+                if pos < octets.len() && octets.get(pos) != Some(&b'/') {
+                    return None;
+                }
+                Some((CleEntree::Plusieurs(valeurs.into_boxed_slice()), pos))
+            }
+        }
+    }
+
+    fn lire_predicat_liste_feuilles(
+        &self,
+        idx_enfant: usize,
+        chemin_texte: &str,
+        pos_crochet: usize,
+    ) -> Option<(CleEntree, usize)> {
+        let octets = chemin_texte.as_bytes();
+        if octets.get(pos_crochet..pos_crochet + 4)? != b"[.='" {
+            return None;
+        }
+        let debut_val = pos_crochet + 4;
+        let long_val = octets.get(debut_val..)?.iter().position(|&b| b == b'\'')?;
+        let fin_val = debut_val + long_val;
+        let apres_pred = fin_val + 1;
+        if octets.get(apres_pred) != Some(&b']') {
+            return None;
+        }
+        let fin_etape = apres_pred + 1;
+        if fin_etape < octets.len() && octets.get(fin_etape) != Some(&b'/') {
+            return None;
+        }
+        let val_str = chemin_texte.get(debut_val..fin_val)?;
+        let info_enfant = self.infos.get(idx_enfant)?.as_ref()?;
+        let val = info_enfant.lire_valeur(val_str)?;
+        Some((CleEntree::Une(val), fin_etape))
+    }
+
+    fn essayer_inserer_rapide(
+        &mut self,
+        chemin_texte: &str,
+        valeur_texte: Option<&str>,
+    ) -> Option<()> {
+        let octets = chemin_texte.as_bytes();
+        if octets.len() <= 1
+            || octets.len() > LONGUEUR_MAX_CHEMIN_DONNEES
+            || octets.first() != Some(&b'/')
+        {
+            return None;
+        }
+
+        let mut nb_communs = self.pile.len();
+        while nb_communs > 0 {
+            let sommet = self.pile.get(nb_communs - 1)?;
+            let fin = sommet.fin_chemin;
+            if octets.len() > fin
+                && octets.get(fin) == Some(&b'/')
+                && octets.get(..fin) == self.chemin_actif.as_bytes().get(..fin)
+            {
+                break;
+            }
+            nb_communs -= 1;
+        }
+        let sommet_commun = if nb_communs > 0 {
+            Some(*self.pile.get(nb_communs - 1)?)
+        } else {
+            None
+        };
+        let pos_depart = sommet_commun.map_or(0, |n| n.fin_chemin);
+        if pos_depart > self.chemin_actif.len() {
+            return None;
+        }
+
+        self.tampon_pas.clear();
+        let mut pos = pos_depart;
+        let mut parent_info = sommet_commun.map(|n| n.idx_info);
+
+        while pos < octets.len() {
+            if octets.get(pos) != Some(&b'/') {
+                return None;
+            }
+            let debut_etape = pos + 1;
+            if debut_etape >= octets.len() {
+                return None;
+            }
+            let mut i = debut_etape;
+            let mut pos_deux_points = None;
+            while let Some(&b) = octets.get(i) {
+                if b == b'/' || b == b'[' {
+                    break;
+                }
+                if b == b':' {
+                    if pos_deux_points.is_some() {
+                        return None;
+                    }
+                    pos_deux_points = Some(i);
+                }
+                i += 1;
+            }
+            let fin_ident = i;
+            let (module_opt, nom) = match pos_deux_points {
+                Some(p) => {
+                    let m = chemin_texte.get(debut_etape..p)?;
+                    let n = chemin_texte.get(p + 1..fin_ident)?;
+                    if m.is_empty() || n.is_empty() {
+                        return None;
+                    }
+                    (Some(m), n)
+                }
+                None => {
+                    let n = chemin_texte.get(debut_etape..fin_ident)?;
+                    if n.is_empty() {
+                        return None;
+                    }
+                    (None, n)
+                }
+            };
+
+            let idx_enfant = self.chercher_enfant(parent_info, module_opt, nom)?;
+            let genre_enfant = self.infos.get(idx_enfant)?.as_ref()?.genre;
+
+            let (cles, fin_etape) = match octets.get(fin_ident) {
+                None | Some(&b'/') => {
+                    if matches!(genre_enfant, GenreNoeud::Liste | GenreNoeud::ListeFeuilles) {
+                        return None;
+                    }
+                    (CleEntree::Aucune, fin_ident)
+                }
+                Some(&b'[') => match genre_enfant {
+                    GenreNoeud::Liste => {
+                        self.lire_predicat_liste(idx_enfant, chemin_texte, fin_ident)?
+                    }
+                    GenreNoeud::ListeFeuilles => {
+                        self.lire_predicat_liste_feuilles(idx_enfant, chemin_texte, fin_ident)?
+                    }
+                    _ => return None,
+                },
+                Some(_) => return None,
+            };
+
+            if fin_etape < octets.len()
+                && !matches!(
+                    genre_enfant,
+                    GenreNoeud::Conteneur { .. } | GenreNoeud::Liste
+                )
+            {
+                return None;
+            }
+
+            self.tampon_pas.push(PasRapide {
+                idx_info: idx_enfant,
+                cles,
+                fin_chemin: fin_etape,
+            });
+            parent_info = Some(idx_enfant);
+            pos = fin_etape;
+        }
+
+        let infos = &self.infos;
+        let (dernier_pas, ancetres_pas) = self.tampon_pas.split_last_mut()?;
+        let info_dernier = infos.get(dernier_pas.idx_info)?.as_ref()?;
+        if info_dernier.genre == GenreNoeud::Liste
+            && dernier_pas.cles.as_slice().len() != info_dernier.cles_schema.len()
+        {
+            return None;
+        }
+        let op_finale = match valeur_texte {
+            Some(texte) => {
+                if !matches!(
+                    info_dernier.genre,
+                    GenreNoeud::Feuille | GenreNoeud::ListeFeuilles
+                ) || info_dernier.est_cle
+                {
+                    return None;
+                }
+                let val = info_dernier.lire_valeur(texte)?;
+                if info_dernier.genre == GenreNoeud::ListeFeuilles
+                    && dernier_pas.cles.as_slice().first() != Some(&val)
+                {
+                    return None;
+                }
+                OperationFinale::EcrireFeuille(val)
+            }
+            None => match info_dernier.genre {
+                GenreNoeud::Conteneur { presence: true } | GenreNoeud::Liste => {
+                    OperationFinale::CreerNoeud {
+                        valeur: None,
+                        empiler_actif: true,
+                    }
+                }
+                GenreNoeud::ListeFeuilles => OperationFinale::CreerNoeud {
+                    valeur: Some(dernier_pas.cles.as_slice().first()?.clone()),
+                    empiler_actif: false,
+                },
+                GenreNoeud::Feuille
+                    if matches!(info_dernier.type_rapide, TypeRapide::Vide)
+                        && !info_dernier.est_cle =>
+                {
+                    OperationFinale::CreerNoeud {
+                        valeur: Some(Valeur::Vide),
+                        empiler_actif: false,
+                    }
+                }
+                _ => return None,
+            },
+        };
+
+        let empiler_dernier = matches!(
+            op_finale,
+            OperationFinale::CreerNoeud {
+                empiler_actif: true,
+                ..
+            }
+        );
+        let fin_actif = if empiler_dernier {
+            dernier_pas.fin_chemin
+        } else {
+            ancetres_pas.last().map_or(pos_depart, |p| p.fin_chemin)
+        };
+        let suffixe_actif = chemin_texte.get(pos_depart..fin_actif)?;
+
+        let ancetres_resolus = match ancetres_pas {
+            [] => AncetresResolus::Aucun,
+            [pas0] => {
+                let info0 = infos.get(pas0.idx_info)?.as_ref()?;
+                if info0.genre == GenreNoeud::Liste
+                    && pas0.cles.as_slice().len() != info0.cles_schema.len()
+                {
+                    return None;
+                }
+                AncetresResolus::Un(pas0, info0)
+            }
+            plusieurs => {
+                let mut vec = Vec::with_capacity(plusieurs.len());
+                for pas in plusieurs {
+                    let info = infos.get(pas.idx_info)?.as_ref()?;
+                    if info.genre == GenreNoeud::Liste
+                        && pas.cles.as_slice().len() != info.cles_schema.len()
+                    {
+                        return None;
+                    }
+                    vec.push((pas, info));
+                }
+                AncetresResolus::Plusieurs(vec)
+            }
+        };
+
+        // Toutes les vérifications et lectures pouvant échouer ont réussi :
+        // aucune opération ci-dessous n'est faillible, la mutation de l'arène est atomique.
+        self.pile.truncate(nb_communs);
+        self.chemin_actif.truncate(pos_depart);
+        self.chemin_actif.push_str(suffixe_actif);
+
+        let mut parent_id = sommet_commun.map_or(AUCUN, |n| n.id_arene);
+        match ancetres_resolus {
+            AncetresResolus::Aucun => {}
+            AncetresResolus::Un(pas, info_pas) => {
+                let cles = std::mem::take(&mut pas.cles);
+                let id = self.arene.assurer_pas_rapide(parent_id, info_pas, cles);
+                self.pile.push(NiveauActif {
+                    id_arene: id,
+                    idx_info: pas.idx_info,
+                    fin_chemin: pas.fin_chemin,
+                });
+                parent_id = id;
+            }
+            AncetresResolus::Plusieurs(liste) => {
+                for (pas, info_pas) in liste {
+                    let cles = std::mem::take(&mut pas.cles);
+                    let id = self.arene.assurer_pas_rapide(parent_id, info_pas, cles);
+                    self.pile.push(NiveauActif {
+                        id_arene: id,
+                        idx_info: pas.idx_info,
+                        fin_chemin: pas.fin_chemin,
+                    });
+                    parent_id = id;
+                }
+            }
+        }
+
+        let cles_dernier = std::mem::take(&mut dernier_pas.cles);
+        match op_finale {
+            OperationFinale::EcrireFeuille(valeur) => {
+                self.arene
+                    .ecrire_feuille_pas_rapide(parent_id, info_dernier, cles_dernier, valeur);
+            }
+            OperationFinale::CreerNoeud {
+                valeur,
+                empiler_actif,
+            } => {
+                let id = self.arene.creer_noeud_pas_rapide(
+                    parent_id,
+                    info_dernier,
+                    cles_dernier,
+                    valeur,
+                );
+                if empiler_actif {
+                    self.pile.push(NiveauActif {
+                        id_arene: id,
+                        idx_info: dernier_pas.idx_info,
+                        fin_chemin: dernier_pas.fin_chemin,
+                    });
+                }
+            }
+        }
+        self.tampon_pas.clear();
+        Some(())
+    }
+}
+
+impl Arene {
+    fn chercher_par_ordre(&self, parent: Id, ordre: u64, cles: &[Valeur]) -> Option<Id> {
+        let groupes = &self.fratrie(parent).groupes;
+        let groupe = match groupes.last() {
+            Some((dernier_ordre, _)) if ordre > *dernier_ordre => return None,
+            Some((dernier_ordre, g)) if ordre == *dernier_ordre => g,
+            _ => {
+                let rang = groupes.binary_search_by_key(&ordre, |(o, _)| *o).ok()?;
+                &groupes.get(rang)?.1
+            }
+        };
+        match groupe {
+            Groupe::Un(id) => Some(*id),
+            Groupe::Systeme(table) => {
+                if let Some((derniere_cle, _)) = table.last_key_value()
+                    && cles > derniere_cle.as_slice()
+                {
+                    return None;
+                }
+                table.get(cles).copied()
+            }
+            Groupe::Utilisateur(liste) => liste.index.get(cles).copied(),
+        }
+    }
+
+    fn allouer_et_inserer_rapide(
+        &mut self,
+        parent: Id,
+        info: &InfoSchema<'_>,
+        cles: CleEntree,
+        valeur: Option<Valeur>,
+    ) -> Id {
+        let id = self.allouer(Noeud {
+            schema: info.schema_id,
+            parent,
+            ordre: info.ordre,
+            defaut: false,
+            valeur,
+            prec: AUCUN,
+            suiv: AUCUN,
+            enfants: Fratrie::avec_capacite(info.nb_enfants),
+        });
+        if info.genre == GenreNoeud::Liste {
+            for (rang_cle, (&schema_cle, val_cle)) in
+                info.cles_schema.iter().zip(cles.as_slice()).enumerate()
+            {
+                let ordre_cle = rang_cle as u64;
+                let id_cle = self.allouer(Noeud {
+                    schema: schema_cle,
+                    parent: id,
+                    ordre: ordre_cle,
+                    defaut: false,
+                    valeur: Some(val_cle.clone()),
+                    prec: AUCUN,
+                    suiv: AUCUN,
+                    enfants: Fratrie::default(),
+                });
+                self.noeud_mut(id)
+                    .enfants
+                    .groupes
+                    .push((ordre_cle, Groupe::Un(id_cle)));
+            }
+        }
+        self.inserer_cle(parent, info.ordre, info.genre_groupe, cles, id, Place::Tri);
+        id
+    }
+
+    fn assurer_pas_rapide(&mut self, parent: Id, info: &InfoSchema<'_>, cles: CleEntree) -> Id {
+        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+            return id;
+        }
+        for &autre in &info.autres_cas {
+            self.supprimer_groupe(parent, autre);
+        }
+        self.allouer_et_inserer_rapide(parent, info, cles, None)
+    }
+
+    fn creer_noeud_pas_rapide(
+        &mut self,
+        parent: Id,
+        info: &InfoSchema<'_>,
+        cles: CleEntree,
+        valeur: Option<Valeur>,
+    ) -> Id {
+        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+            self.noeud_mut(id).defaut = false;
+            return id;
+        }
+        for &autre in &info.autres_cas {
+            self.supprimer_groupe(parent, autre);
+        }
+        self.allouer_et_inserer_rapide(parent, info, cles, valeur)
+    }
+
+    fn ecrire_feuille_pas_rapide(
+        &mut self,
+        parent: Id,
+        info: &InfoSchema<'_>,
+        cles: CleEntree,
+        valeur: Valeur,
+    ) {
+        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+            let existant = self.noeud_mut(id);
+            existant.defaut = false;
+            if info.genre == GenreNoeud::Feuille {
+                existant.valeur = Some(valeur);
+            }
+            return;
+        }
+        for &autre in &info.autres_cas {
+            self.supprimer_groupe(parent, autre);
+        }
+        self.allouer_et_inserer_rapide(parent, info, cles, Some(valeur));
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -2781,5 +3895,386 @@ mod tests {
             "trop lent : {:?}",
             debut.elapsed()
         );
+    }
+
+    // exigence: BRIEF-TECH-6
+    #[test]
+    fn constructeur_arbre_reproduit_arbre_et_verifie_erreurs() {
+        let mut attendu = arbre();
+        txt(&mut attendu, &format!("{}/mtu", i("eth0")), "1500");
+        cree(&mut attendu, &format!("{}/etiquettes[.='e1']", i("eth0")));
+        cree(&mut attendu, &format!("{}/etiquettes[.='e2']", i("eth0")));
+        cree(&mut attendu, "/t-unite:autre/paire[a='1'][b='2']");
+        txt(&mut attendu, &format!("{}/vlan", i("eth0")), "42");
+
+        let mut construit = arbre();
+        construit.reserver(32);
+        {
+            let mut c = construit.constructeur();
+            c.inserer(&i("eth0"), None).expect("interface eth0");
+            c.inserer(&format!("{}/mtu", i("eth0")), Some("1500"))
+                .expect("mtu");
+            c.inserer(&format!("{}/etiquettes[.='e1']", i("eth0")), None)
+                .expect("etiquette e1");
+            c.inserer(&format!("{}/etiquettes[.='e2']", i("eth0")), Some("e2"))
+                .expect("etiquette e2");
+            c.inserer("/t-unite:autre/paire[a='1'][b='2']", None)
+                .expect("paire multi-clés");
+            // Changement de cas de choix via le constructeur (I3) :
+            c.inserer(&format!("{}/vlans[.='9']", i("eth0")), None)
+                .expect("cas vlans");
+            c.inserer(&format!("{}/vlan", i("eth0")), Some("42"))
+                .expect("cas vlan remplace vlans");
+        }
+        coherent(&construit);
+        assert_eq!(construit, attendu);
+        assert!(!existe(&construit, &format!("{}/vlans[.='9']", i("eth0"))));
+
+        // Vérification de l'atomicité et du rejet des chemins/valeurs invalides :
+        let sauvegarde = construit.clone();
+        {
+            let mut c = construit.constructeur();
+            assert!(matches!(
+                c.inserer("/t-unite:racine/inconnu", Some("x")),
+                Err(ErreurDonnees::CheminInconnu { .. })
+            ));
+            assert!(matches!(
+                c.inserer(&format!("{}/mtu", i("eth0")), Some("99999")),
+                Err(ErreurDonnees::ValeurInvalide { .. })
+            ));
+            assert!(matches!(
+                c.inserer(&format!("{}/nom", i("eth0")), Some("eth1")),
+                Err(ErreurDonnees::CleImmuable { .. })
+            ));
+            assert!(matches!(
+                c.inserer("/", None),
+                Err(ErreurDonnees::GenreIncompatible { .. })
+            ));
+        }
+        assert_eq!(construit, sauvegarde);
+    }
+
+    fn contexte_equivalence() -> Arc<ContexteYang> {
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+        let yang_extra = r#"
+module t-equiv {
+  yang-version 1.1;
+  namespace "urn:nos:test:equiv";
+  prefix te;
+  container bloc {
+    leaf u {
+      type union {
+        type string { length "1"; }
+        type uint8;
+      }
+    }
+    leaf entier-u8 { type uint8; }
+    leaf entier-i8 { type int8; }
+    leaf texte { type string; }
+    list element {
+      key "code";
+      leaf code {
+        type uint16 { range "10..100"; }
+      }
+      leaf label { type string; }
+    }
+    choice mode {
+      case cas-a {
+        container ca {
+          presence "ca";
+          leaf x { type uint8; }
+        }
+      }
+      case cas-b {
+        container cb {
+          presence "cb";
+          leaf y { type uint8; }
+        }
+      }
+    }
+  }
+}
+"#;
+        let b = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(crate::valeur::essais::MODULE, FormatSource::Yang)
+            .expect("module t-unite")
+            .ajouter_module_texte(yang_extra, FormatSource::Yang)
+            .expect("module t-equiv");
+        Arc::new(b.compiler().expect("compilation contexte_equivalence"))
+    }
+
+    fn appliquer_chemin_normal(
+        arbre: &mut ArbreDonnees,
+        chemin_texte: &str,
+        valeur_texte: Option<&str>,
+    ) -> Result<(), ErreurDonnees> {
+        let chemin = CheminDonnees::analyser(chemin_texte)?;
+        match valeur_texte {
+            Some(texte) => arbre.definir_texte(&chemin, texte),
+            None => arbre.creer(&chemin).map(|_| ()),
+        }
+    }
+
+    // exigence: RFC7950-8.1-MUST-6
+    #[test]
+    fn definir_texte_et_constructeur_refusent_union_forme_canonique_instable() {
+        let ctx = contexte_equivalence();
+        let noeud_u = ctx.noeud("/t-equiv:bloc/u").expect("feuille union u");
+        // "+5" est accepté par depuis_lexical (membre uint8, canonisé en "5"), mais sa forme
+        // canonique "5" est capturée par le 1er membre (string), donc conforme_a la rejette (I1/I14).
+        let v_lex = Valeur::depuis_lexical(noeud_u, "+5").expect("depuis_lexical accepte +5");
+        assert_eq!(v_lex, Valeur::Uint8(5));
+        assert!(matches!(
+            v_lex.conforme_a(noeud_u),
+            Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+
+        for invalide in ["+5", "007"] {
+            let mut a_norm = ArbreDonnees::nouveau(Arc::clone(&ctx));
+            let mut a_rap = ArbreDonnees::nouveau(Arc::clone(&ctx));
+            let err_norm = appliquer_chemin_normal(&mut a_norm, "/t-equiv:bloc/u", Some(invalide))
+                .expect_err("definir_texte doit refuser la valeur d'union instable");
+            let err_rap = a_rap
+                .constructeur()
+                .inserer("/t-equiv:bloc/u", Some(invalide))
+                .expect_err("constructeur doit refuser la valeur d'union instable");
+            assert_eq!(err_rap, err_norm);
+            assert!(matches!(err_norm, ErreurDonnees::ValeurInvalide { .. }));
+            assert!(a_norm.est_vide());
+            assert_eq!(a_rap, a_norm);
+        }
+
+        // Une valeur stable ("5" retenue par le 1er membre string) est acceptée des deux côtés.
+        let mut a_norm = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        let mut a_rap = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        appliquer_chemin_normal(&mut a_norm, "/t-equiv:bloc/u", Some("5")).expect("normal 5");
+        a_rap
+            .constructeur()
+            .inserer("/t-equiv:bloc/u", Some("5"))
+            .expect("rapide 5");
+        assert_eq!(a_rap, a_norm);
+        assert_eq!(
+            a_rap
+                .obtenir(&ch("/t-equiv:bloc/u"))
+                .and_then(|v| v.valeur()),
+            Some(&Valeur::Chaine("5".to_owned()))
+        );
+    }
+
+    // exigence: RFC7950-8.1-MUST-6
+    #[test]
+    fn equivalence_chemin_rapide_et_chemin_normal() {
+        let ctx = contexte_equivalence();
+        let cas: Vec<(&str, Option<&str>)> = vec![
+            // 1. Entiers : +5, 007, -0 (signé accepté, non signé refusé), hors plage
+            ("/t-equiv:bloc/entier-u8", Some("+5")),
+            ("/t-equiv:bloc/entier-u8", Some("007")),
+            ("/t-equiv:bloc/entier-u8", Some("-0")),
+            ("/t-equiv:bloc/entier-i8", Some("+5")),
+            ("/t-equiv:bloc/entier-i8", Some("007")),
+            ("/t-equiv:bloc/entier-i8", Some("-0")),
+            ("/t-equiv:bloc/entier-u8", Some("256")),
+            ("/t-equiv:bloc/entier-i8", Some("-129")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("+1500")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("00700")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("-0")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("67")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("9217")),
+            // 2. Chaîne avec caractère interdit (\u{1})
+            ("/t-equiv:bloc/texte", Some("a\u{1}b")),
+            (
+                "/t-unite:racine/interface[nom='eth0']/description",
+                Some("\u{1}"),
+            ),
+            // 3. Union du point 1
+            ("/t-equiv:bloc/u", Some("+5")),
+            ("/t-equiv:bloc/u", Some("007")),
+            ("/t-equiv:bloc/u", Some("42")),
+            ("/t-equiv:bloc/u", Some("invalide")),
+            // 4. Clé avec apostrophe (valide entre guillemets et invalide entre apostrophes)
+            ("/t-unite:racine/interface[nom=\"eth'0\"]", None),
+            (
+                "/t-unite:racine/interface[nom=\"eth'0\"]/description",
+                Some("apostrophe"),
+            ),
+            (
+                "/t-unite:racine/interface[nom='eth'0']/description",
+                Some("x"),
+            ),
+            // 5. Clés multiples dans le désordre (et valeurs non canoniques)
+            (
+                "/t-unite:racine/voisin[vrf='bleu'][adresse='10']/poids",
+                Some("5"),
+            ),
+            ("/t-unite:autre/paire[b='2'][a='1']", None),
+            ("/t-unite:autre/paire[b='004'][a='+3']", None),
+            // 6. Clé de type non rapide (uint16 avec range "10..100")
+            (
+                "/t-equiv:bloc/element[code='42']/label",
+                Some("quarante-deux"),
+            ),
+            ("/t-equiv:bloc/element[code='+50']/label", Some("cinquante")),
+            (
+                "/t-equiv:bloc/element[code='5']/label",
+                Some("hors-plage-bas"),
+            ),
+            (
+                "/t-equiv:bloc/element[code='200']/label",
+                Some("hors-plage-haut"),
+            ),
+            // 7. Doublons (réinsertion d'entrées, écrasement de feuille, clé dupliquée dans prédicat)
+            ("/t-unite:racine/interface[nom='eth0']", None),
+            ("/t-unite:racine/interface[nom='eth0']", None),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("1500")),
+            ("/t-unite:racine/interface[nom='eth0']/mtu", Some("9000")),
+            (
+                "/t-unite:racine/interface[nom='eth0']/groupes[.='g1']",
+                None,
+            ),
+            (
+                "/t-unite:racine/interface[nom='eth0']/groupes[.='g2']",
+                None,
+            ),
+            (
+                "/t-unite:racine/interface[nom='eth0']/groupes[.='g1']",
+                None,
+            ),
+            ("/t-unite:racine/interface[nom='eth0'][nom='eth0']", None),
+            ("/t-unite:autre/paire[a='1'][a='1'][b='2']", None),
+            // 8. Chemin inconnu
+            ("/inconnu:racine", None),
+            ("/t-unite:inconnu", None),
+            ("/t-unite:racine/inconnu", Some("x")),
+            ("/t-unite:racine/interface[nom='eth0']/inconnu", Some("x")),
+            // 9. Liste de feuilles dont la valeur diffère du prédicat (et cas égal)
+            (
+                "/t-unite:racine/interface[nom='eth0']/etiquettes[.='e1']",
+                Some("e2"),
+            ),
+            (
+                "/t-unite:racine/interface[nom='eth0']/etiquettes[.='e1']",
+                Some("e1"),
+            ),
+            ("/t-unite:racine/libres[.='10']", Some("20")),
+            ("/t-unite:racine/libres[.='10']", Some("+10")),
+            // 10. instance-identifier (canonique, à normaliser, et invalides)
+            (
+                "/t-unite:racine/ref",
+                Some("/t-unite:autre/paire[a='1'][b='2']"),
+            ),
+            (
+                "/t-unite:racine/ref",
+                Some("/t-unite:autre/paire[b='002'][a='+1']"),
+            ),
+            ("/t-unite:racine/ref", Some("/t-unite:autre/paire[a='1']")),
+            ("/t-unite:racine/ref", Some("/t-unite:autre/inconnu")),
+        ];
+
+        // A. Vérification pas à pas en séquence continue (avec réutilisation du préfixe actif)
+        let mut seq_norm = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        let mut seq_rap = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        {
+            let mut constructeur = seq_rap.constructeur();
+            for &(chemin_txt, val_opt) in &cas {
+                let res_norm = appliquer_chemin_normal(&mut seq_norm, chemin_txt, val_opt);
+                let res_rap = constructeur.inserer(chemin_txt, val_opt);
+                assert_eq!(
+                    res_rap, res_norm,
+                    "écart en séquence sur ({chemin_txt:?}, {val_opt:?})"
+                );
+            }
+        }
+        coherent(&seq_norm);
+        coherent(&seq_rap);
+        assert_eq!(seq_rap, seq_norm);
+
+        // B. Vérification isolée de chaque opération (état d'arbre et erreur après chaque cas),
+        //    avec préchauffage appliqué dans le même ordre des deux côtés.
+        for &(chemin_txt, val_opt) in &cas {
+            let mut iso_norm = seq_norm.clone();
+            let mut iso_rap = seq_rap.clone();
+            let _ = appliquer_chemin_normal(
+                &mut iso_norm,
+                "/t-unite:racine/interface[nom='eth0']",
+                None,
+            );
+            let res_norm = appliquer_chemin_normal(&mut iso_norm, chemin_txt, val_opt);
+            let res_rap = {
+                let mut c = iso_rap.constructeur();
+                let _ = c.inserer("/t-unite:racine/interface[nom='eth0']", None);
+                c.inserer(chemin_txt, val_opt)
+            };
+            assert_eq!(
+                res_rap, res_norm,
+                "écart isolé sur ({chemin_txt:?}, {val_opt:?})"
+            );
+            coherent(&iso_rap);
+            assert_eq!(
+                iso_rap, iso_norm,
+                "arbre différent après ({chemin_txt:?}, {val_opt:?})"
+            );
+        }
+    }
+
+    // exigence: RFC7950-8.1-MUST-6
+    #[test]
+    fn essayer_inserer_rapide_et_inserer_sans_mutation_partielle() {
+        let ctx = contexte_equivalence();
+        let mut a = ArbreDonnees::nouveau(Arc::clone(&ctx));
+        {
+            let mut c = a.constructeur();
+            c.inserer("/t-equiv:bloc/ca/x", Some("10"))
+                .expect("initialisation cas-a");
+            c.inserer("/t-unite:racine/interface[nom='eth0']/mtu", Some("1500"))
+                .expect("initialisation eth0");
+
+            let chemin_actif_avant = c.chemin_actif.clone();
+            let len_pile_avant = c.pile.len();
+            let vivants_avant = c.arene.vivants;
+
+            // 1. Échec sur un chemin multi-pas qui basculerait de cas de choix (`ca` -> `cb`)
+            //    ou créerait une nouvelle entrée de liste (`eth99`) : `essayer_inserer_rapide`
+            //    doit renvoyer `None` sans modifier ni l'arène, ni `pile`, ni `chemin_actif`.
+            for (chemin_echec, val_echec) in [
+                ("/t-equiv:bloc/cb/y", Some("999")),
+                ("/t-equiv:bloc/cb/y", Some("+7")),
+                ("/t-equiv:bloc/cb/inconnu", Some("1")),
+                ("/t-unite:racine/interface[nom='eth99']/mtu", Some("99999")),
+                ("/t-unite:racine/interface[nom=\"eth99\"]/mtu", Some("1500")),
+                ("/t-unite:racine/interface[nom='eth99']/nom", Some("eth99")),
+            ] {
+                assert_eq!(
+                    c.essayer_inserer_rapide(chemin_echec, val_echec),
+                    None,
+                    "essayer_inserer_rapide devait refuser ({chemin_echec}, {val_echec:?})"
+                );
+                assert_eq!(c.arene.vivants, vivants_avant);
+                assert_eq!(c.pile.len(), len_pile_avant);
+                assert_eq!(c.chemin_actif, chemin_actif_avant);
+            }
+        }
+        coherent(&a);
+        assert!(existe(&a, "/t-equiv:bloc/ca/x"));
+        assert!(!existe(&a, "/t-equiv:bloc/cb"));
+        assert!(!existe(&a, "/t-unite:racine/interface[nom='eth99']"));
+
+        // 2. Via `inserer`, une erreur sur la feuille finale ne doit ni supprimer l'ancien cas
+        //    de choix `ca`, ni créer le conteneur `cb` ou l'entrée `eth99`.
+        let sauvegarde = a.clone();
+        {
+            let mut c = a.constructeur();
+            c.inserer("/t-equiv:bloc/ca/x", Some("10"))
+                .expect("préchauffage sur ca");
+            assert!(matches!(
+                c.inserer("/t-equiv:bloc/cb/y", Some("999")),
+                Err(ErreurDonnees::ValeurInvalide { .. })
+            ));
+            assert!(matches!(
+                c.inserer("/t-unite:racine/interface[nom='eth99']/mtu", Some("99999")),
+                Err(ErreurDonnees::ValeurInvalide { .. })
+            ));
+        }
+        coherent(&a);
+        assert_eq!(a, sauvegarde);
     }
 }

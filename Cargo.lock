@@ -3360,6 +3360,7 @@ name = "nos-services"
 version = "0.0.0"
 dependencies = [
  "criterion",
+ "nos-connect",
  "nos-data",
  "nos-devices",
  "nos-store",
