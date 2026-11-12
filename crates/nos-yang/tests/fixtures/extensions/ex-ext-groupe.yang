@@ -1,0 +1,26 @@
+module ex-ext-groupe {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-groupe";
+  prefix grp;
+
+  import ex-ext-def {
+    prefix def;
+  }
+
+  grouping g {
+    container c {
+      def:marque "dans-groupe";
+      leaf x {
+        type string;
+      }
+    }
+  }
+
+  container a {
+    uses g;
+  }
+
+  container b {
+    uses g;
+  }
+}

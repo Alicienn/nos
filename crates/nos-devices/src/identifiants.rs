@@ -459,4 +459,60 @@ mod tests {
     fn base64_refuse_une_cle_tronquee() {
         assert!(CleMaitresse::depuis_base64("AA==").is_err());
     }
+
+    // exigence: BRIEF-SEC-2
+    #[test]
+    fn base64_refuse_les_bits_de_remplissage_non_nuls() {
+        // 32 octets nuls encodés en base 64 sans remplissage ; le dernier symbole
+        // change seulement les bits inutilisés et ne doit pas être accepté.
+        let cle_non_canonique = format!("{}B", "A".repeat(42));
+        assert!(CleMaitresse::depuis_base64(&cle_non_canonique).is_err());
+    }
+
+    // exigence: BRIEF-SEC-2
+    #[test]
+    fn dechiffrement_refuse_champs_vides_et_octets_trailing_authentifies() {
+        let cle = CleMaitresse::depuis_octets([0x37; TAILLE_CLE]);
+        let id = IdEquipement::nouveau("routeur-format").expect("id valide");
+        let chiffrer_clair = |clair: &[u8]| {
+            let cipher = Aes256Gcm::new_from_slice(&cle._octets).expect("clé AES valide");
+            let nonce = [0x19; TAILLE_NONCE];
+            let aad = [b"nos-identifiants-v1\0".as_slice(), id.as_str().as_bytes()].concat();
+            let chiffre = cipher
+                .encrypt(
+                    &Nonce::from(nonce),
+                    Payload {
+                        msg: clair,
+                        aad: &aad,
+                    },
+                )
+                .expect("chiffrement réussi");
+            let mut octets = nonce.to_vec();
+            octets.extend_from_slice(&chiffre);
+            IdentifiantsChiffres::depuis_octets(octets)
+        };
+
+        let mut utilisateur_vide = Vec::new();
+        utilisateur_vide.extend_from_slice(&0u32.to_le_bytes());
+        utilisateur_vide.extend_from_slice(&1u32.to_le_bytes());
+        utilisateur_vide.extend_from_slice(b"x");
+        assert!(dechiffrer(&chiffrer_clair(&utilisateur_vide), &cle, &id).is_err());
+
+        let mut trailing = Vec::new();
+        trailing.extend_from_slice(&1u32.to_le_bytes());
+        trailing.extend_from_slice(b"u");
+        trailing.extend_from_slice(&1u32.to_le_bytes());
+        trailing.extend_from_slice(b"p!");
+        assert!(dechiffrer(&chiffrer_clair(&trailing), &cle, &id).is_err());
+    }
+
+    // exigence: BRIEF-SEC-2
+    #[test]
+    fn dechiffrement_refuse_la_longueur_exacte_du_nonce_et_de_l_etiquette() {
+        let chiffres = IdentifiantsChiffres::depuis_octets(vec![0; TAILLE_NONCE + 16]);
+        let cle = CleMaitresse::depuis_octets([0x61; TAILLE_CLE]);
+        let id = IdEquipement::nouveau("routeur-limite").expect("id valide");
+
+        assert!(dechiffrer(&chiffres, &cle, &id).is_err());
+    }
 }
