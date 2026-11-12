@@ -290,7 +290,8 @@ fn open_inventory_redb(p: &Path, cache: usize) -> R<usize> {
     }
     Ok(n)
 }
-fn s6_redb(cache: usize) -> R<u64> {
+fn s6_redb(cache: usize) -> R<(PathBuf, u64, Duration)> {
+    let debut = Instant::now();
     let p = dir("s6-redb")?;
     let db = redb_new(&p, cache)?;
     for e in 0..equipements() {
@@ -316,15 +317,8 @@ fn s6_redb(cache: usize) -> R<u64> {
         tx.commit()?;
     }
     let bytes = fs::metadata(p.join("store.redb"))?.len();
-    eprintln!(
-        "MESURE S6 redb scenario={} grosses={} petites={} taille_octets={bytes}",
-        if gros() { "gros" } else { "petit" },
-        equipements(),
-        S6_PETITES
-    );
     drop(db);
-    clean(&p)?;
-    Ok(bytes)
+    Ok((p, bytes, debut.elapsed()))
 }
 fn vmhwm_kib() -> R<u64> {
     let s = fs::read_to_string("/proc/self/status")?;
@@ -393,7 +387,8 @@ fn s2_rocks(cache: usize) -> R<()> {
     clean(&p)
 }
 #[cfg(feature = "rocksdb")]
-fn s6_rocks(cache: usize) -> R<u64> {
+fn s6_rocks(cache: usize) -> R<(PathBuf, u64, Duration)> {
+    let debut = Instant::now();
     use rocksdb::{DB, WriteOptions};
     let p = dir("s6-rocks")?;
     let db = DB::open(&rocks_options(cache), &p)?;
@@ -414,14 +409,7 @@ fn s6_rocks(cache: usize) -> R<u64> {
     }
     drop(db);
     let bytes = dir_size(&p)?;
-    eprintln!(
-        "MESURE S6 rocksdb scenario={} grosses={} petites={} taille_octets={bytes}",
-        if gros() { "gros" } else { "petit" },
-        equipements(),
-        S6_PETITES
-    );
-    clean(&p)?;
-    Ok(bytes)
+    Ok((p, bytes, debut.elapsed()))
 }
 #[cfg(feature = "rocksdb")]
 fn dir_size(p: &Path) -> R<u64> {
@@ -567,9 +555,19 @@ fn mesurer(c: &mut Criterion) {
         let fixture = Fixture::new(p, ());
         b.iter(|| black_box(open_inventory_redb(&fixture.path, 64).unwrap()));
     });
+    let (s6_redb_path, s6_redb_bytes, s6_redb_build) = s6_redb(64).unwrap();
+    eprintln!(
+        "MESURE S6 redb scenario={} grosses={} petites={} taille_octets={} construction_ms={:.3}",
+        if gros() { "gros" } else { "petit" },
+        equipements(),
+        S6_PETITES,
+        s6_redb_bytes,
+        s6_redb_build.as_secs_f64() * 1000.0
+    );
     g.bench_function("S6/redb_octets_disque", |b| {
-        b.iter(|| black_box(s6_redb(64).unwrap()))
+        b.iter(|| black_box(fs::metadata(s6_redb_path.join("store.redb")).unwrap().len()))
     });
+    clean(&s6_redb_path).unwrap();
     #[cfg(feature = "rocksdb")]
     {
         g.bench_function(
@@ -629,9 +627,19 @@ fn mesurer(c: &mut Criterion) {
             let fixture = Fixture::new(p, ());
             b.iter(|| black_box(open_inventory_rocks(&fixture.path, 64).unwrap()));
         });
+        let (s6_rocks_path, s6_rocks_bytes, s6_rocks_build) = s6_rocks(64).unwrap();
+        eprintln!(
+            "MESURE S6 rocksdb scenario={} grosses={} petites={} taille_octets={} construction_ms={:.3}",
+            if gros() { "gros" } else { "petit" },
+            equipements(),
+            S6_PETITES,
+            s6_rocks_bytes,
+            s6_rocks_build.as_secs_f64() * 1000.0
+        );
         g.bench_function("S6/rocksdb_octets_disque", |b| {
-            b.iter(|| black_box(s6_rocks(64).unwrap()))
+            b.iter(|| black_box(dir_size(&s6_rocks_path).unwrap()))
         });
+        clean(&s6_rocks_path).unwrap();
     }
     g.finish();
 }
