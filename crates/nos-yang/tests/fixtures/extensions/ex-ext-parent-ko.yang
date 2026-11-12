@@ -1,0 +1,18 @@
+module ex-ext-parent-ko {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-parent-ko";
+  prefix pko;
+
+  import ex-ext-def {
+    prefix def;
+  }
+
+  include ex-ext-sub-ko;
+
+  container zone {
+    def:marque "dans-parent";
+    leaf f {
+      type string;
+    }
+  }
+}

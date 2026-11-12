@@ -1,0 +1,19 @@
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="pont-contextes">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device tags="nocreate">
+      <name>{/equipement}</name>
+      <config>
+        <?save-context depart?>
+        <?set-root-node {/modeles}?>
+        <?set-context-node {modele[nom = 'base']}?>
+        <?copy-tree {/modeles/modele[nom = 'base']/acl}?>
+        <?switch-context depart?>
+        <?if-ned-id ned-exemple-1.0?>
+          <extra xmlns="urn:exemple:extra"><valeur>1</valeur></extra>
+        <?else?>
+          <extra xmlns="urn:exemple:extra"><valeur>2</valeur></extra>
+        <?end?>
+      </config>
+    </device>
+  </devices>
+</config-template>
