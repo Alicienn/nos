@@ -1,0 +1,36 @@
+module ex-ext-doublon {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-doublon";
+  prefix dbl;
+
+  import tailf-ncs {
+    prefix ncs;
+  }
+
+  description "Même point sur deux listes, deux points sur une liste (inventé).";
+
+  list p1 {
+    key "id";
+    ncs:servicepoint "commun";
+    leaf id {
+      type string;
+    }
+  }
+
+  list p2 {
+    key "id";
+    ncs:servicepoint "commun";
+    leaf id {
+      type string;
+    }
+  }
+
+  list double {
+    key "id";
+    ncs:servicepoint "premier";
+    ncs:servicepoint "second";
+    leaf id {
+      type string;
+    }
+  }
+}

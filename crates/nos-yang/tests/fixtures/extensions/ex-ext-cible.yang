@@ -1,0 +1,16 @@
+module ex-ext-cible {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-cible";
+  prefix cib;
+
+  import ex-ext-def {
+    prefix def;
+  }
+
+  container cible {
+    def:marque "propre";
+    leaf l {
+      type string;
+    }
+  }
+}

@@ -1,0 +1,42 @@
+module ex-ext-genres {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-genres";
+  prefix gen;
+
+  import tailf-ncs {
+    prefix ncs;
+  }
+
+  description "servicepoint posé sur plusieurs genres de nœuds (inventé).";
+
+  container conteneur {
+    ncs:servicepoint "c-point";
+    leaf a {
+      type string;
+    }
+  }
+
+  leaf feuille {
+    type string;
+    ncs:servicepoint "f-point";
+  }
+
+  leaf-list liste-feuilles {
+    type string;
+    ncs:servicepoint "lf-point";
+  }
+
+  choice choix {
+    ncs:servicepoint "ch-point";
+    leaf cx {
+      type string;
+    }
+  }
+
+  list simple {
+    key "id";
+    leaf id {
+      type string;
+    }
+  }
+}
