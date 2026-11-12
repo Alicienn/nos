@@ -122,8 +122,64 @@ fn chercher_fin_hello(tampon: &[u8], position: &mut usize) -> Option<usize> {
     fin
 }
 
-fn reponse_dans_fenetre(fenetre: usize, taille: usize, maximum: usize) -> bool {
-    taille <= maximum && taille <= fenetre
+fn reponse_taille_autorisee(taille: usize, maximum: usize) -> bool {
+    taille <= maximum
+}
+
+fn doit_traiter_rpc(has_pending_data: bool) -> bool {
+    !has_pending_data
+}
+
+fn doit_fermer_apres_erreur(etiquette: EtiquetteErreur) -> bool {
+    etiquette != EtiquetteErreur::MissingAttribute
+}
+
+fn etiquette_rpc_version(etiquette: EtiquetteErreur, version: VersionBase) -> EtiquetteErreur {
+    if version == VersionBase::V1_0 && etiquette == EtiquetteErreur::MalformedMessage {
+        EtiquetteErreur::OperationFailed
+    } else {
+        etiquette
+    }
+}
+
+fn nouvelle_activite(changements: &mut tokio::sync::watch::Receiver<()>) -> bool {
+    if changements.has_changed().is_ok_and(|changed| changed) {
+        let _ = changements.borrow_and_update();
+        true
+    } else {
+        false
+    }
+}
+
+fn echeance_poignee_main(
+    debut: tokio::time::Instant,
+    delai: Duration,
+) -> Option<tokio::time::Instant> {
+    debut.checked_add(delai)
+}
+
+fn delai_inactivite_russh(netconf: bool, limites: &LimitesPortes) -> Option<Duration> {
+    if netconf {
+        limites.inactivite_netconf
+    } else {
+        limites.inactivite_cli
+    }
+}
+
+fn normaliser_adresse(adresse: IpAddr) -> IpAddr {
+    match adresse {
+        IpAddr::V6(ip) => {
+            if let Some(ipv4) = ip.to_ipv4_mapped() {
+                IpAddr::V4(ipv4)
+            } else {
+                let octets = ip.octets();
+                let mut prefixe = [0u8; 16];
+                prefixe[..8].copy_from_slice(&octets[..8]);
+                IpAddr::V6(prefixe.into())
+            }
+        }
+        ipv4 => ipv4,
+    }
 }
 
 fn racine_namespace_netconf(e: &quick_xml::events::BytesStart<'_>) -> bool {
@@ -136,6 +192,13 @@ fn racine_namespace_netconf(e: &quick_xml::events::BytesStart<'_>) -> bool {
         a.key.as_ref() == attribut_namespace
             && a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .is_ok_and(|v| v == "urn:ietf:params:xml:ns:netconf:base:1.0")
+    })
+}
+
+fn attributs_sans_doublon(e: &quick_xml::events::BytesStart<'_>) -> bool {
+    let mut noms = std::collections::HashSet::new();
+    e.attributes().with_checks(true).all(|attribut| {
+        attribut.is_ok_and(|attribut| noms.insert(attribut.key.as_ref().to_owned()))
     })
 }
 
@@ -170,6 +233,12 @@ fn analyser_document(octets: &[u8], racine_attendue: &str) -> Result<(), ErreurN
                 ));
             }
             Ok(Event::Start(e)) => {
+                if !attributs_sans_doublon(&e) {
+                    return Err(erreur_xml(
+                        EtiquetteErreur::MalformedMessage,
+                        "attribut XML dupliqué ou invalide",
+                    ));
+                }
                 if pile.is_empty() {
                     if racine_vue || racine_fermee {
                         return Err(erreur_xml(
@@ -195,6 +264,12 @@ fn analyser_document(octets: &[u8], racine_attendue: &str) -> Result<(), ErreurN
                 pile.push(e.name().as_ref().to_owned());
             }
             Ok(Event::Empty(e)) => {
+                if !attributs_sans_doublon(&e) {
+                    return Err(erreur_xml(
+                        EtiquetteErreur::MalformedMessage,
+                        "attribut XML dupliqué ou invalide",
+                    ));
+                }
                 if pile.is_empty() {
                     if racine_vue || racine_fermee {
                         return Err(erreur_xml(
@@ -402,6 +477,14 @@ pub fn analyser_hello(octets: &[u8]) -> Result<Hello, ErreurNord> {
                     valeur_id.push_str(e.as_ref());
                 }
             }
+            Ok(Event::CData(e)) => {
+                if dans_capacite {
+                    valeur_capacite.push_str(e.as_ref());
+                }
+                if dans_id {
+                    valeur_id.push_str(e.as_ref());
+                }
+            }
             Ok(Event::GeneralRef(reference)) => {
                 let Some(valeur) = reference
                     .resolve_char_ref()
@@ -597,13 +680,13 @@ impl LecteurTrames {
         let mut compaction = 0usize;
         match self.version {
             VersionBase::V1_0 => loop {
-                let debut = self.position.saturating_sub(5);
+                let debut = self.position;
                 let Some(rel) = self
                     .tampon
                     .get(debut..)
                     .and_then(|s| s.windows(6).position(|w| w == b"]]>]]>"))
                 else {
-                    self.position = self.tampon.len();
+                    self.position = self.tampon.len().saturating_sub(5);
                     if self.tampon.len().saturating_sub(compaction)
                         > self.taille_max.saturating_add(5)
                     {
@@ -851,8 +934,7 @@ pub trait TraitementRpc: Send + Sync {
 }
 
 async fn notifier_session_fermee(traitement: Arc<dyn TraitementRpc>, info: &InfoSession) {
-    let nettoyage = traitement.session_fermee(info);
-    let _ = tokio::time::timeout(Duration::from_secs(5), nettoyage).await;
+    traitement.session_fermee(info).await;
 }
 
 async fn finaliser_session(
@@ -954,6 +1036,32 @@ pub trait FabriqueSessionCli: Send + Sync {
     /// Ouvre la session d'un utilisateur déjà authentifié et enregistré dans le
     /// [`RegistreSessions`] (`info` en vient).
     fn ouvrir(&self, info: InfoSession, terminal: ParametresTerminal) -> Box<dyn SessionOctets>;
+
+    /// Libère les verrous et commits confirmés à la fermeture de la session CLI.
+    fn session_fermee<'a>(
+        &'a self,
+        session: &'a InfoSession,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+}
+
+struct NettoyageFabriqueCli(Arc<dyn FabriqueSessionCli>);
+
+impl TraitementRpc for NettoyageFabriqueCli {
+    fn traiter_rpc<'a>(&'a self, _rpc: &'a [u8], _session: &'a InfoSession) -> FuturRpc<'a> {
+        Box::pin(async {
+            ReponseRpc {
+                xml: Vec::new(),
+                fermer_session: false,
+            }
+        })
+    }
+
+    fn session_fermee<'a>(
+        &'a self,
+        session: &'a InfoSession,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        self.0.session_fermee(session)
+    }
 }
 
 /// Sous-système que le serveur SSH sert.
@@ -1241,6 +1349,7 @@ struct CompteurConnexions {
 
 impl CompteurConnexions {
     fn admettre(&self, adresse: IpAddr, limites: &LimitesPortes) -> bool {
+        let adresse = normaliser_adresse(adresse);
         let mut etat = self
             .etat
             .lock()
@@ -1265,6 +1374,7 @@ impl CompteurConnexions {
     }
 
     fn retirer(&self, adresse: IpAddr, non_authentifiee: bool) {
+        let adresse = normaliser_adresse(adresse);
         let mut etat = self
             .etat
             .lock()
@@ -1295,11 +1405,18 @@ impl russh::server::Server for ServeurInterne {
             .map(|a| a.ip())
             .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
         let admise = self.connexions.admettre(adresse, &self.limites);
+        let (auth_terminee, _) = tokio::sync::watch::channel(false);
         SessionSshNetconf {
             auth: self.auth.clone(),
             traitement: match &self.mode {
                 ModeSsh::Netconf(t) => Some(t.clone()),
                 ModeSsh::Cli(_) => None,
+            },
+            nettoyage_cli: match &self.mode {
+                ModeSsh::Cli(f) => {
+                    Some(Arc::new(NettoyageFabriqueCli(f.clone())) as Arc<dyn TraitementRpc>)
+                }
+                ModeSsh::Netconf(_) => None,
             },
             fabrique_cli: match &self.mode {
                 ModeSsh::Cli(f) => Some(f.clone()),
@@ -1311,6 +1428,7 @@ impl russh::server::Server for ServeurInterne {
             adresse,
             connexions: self.connexions.clone(),
             connexion_admise: admise,
+            auth_terminee,
             authentifiee: false,
             identite: None,
             session: None,
@@ -1328,8 +1446,12 @@ impl russh::server::Server for ServeurInterne {
                 VersionBase::V1_0,
                 self.limites.taille_message_max,
             )),
+            rpc_en_attente: std::collections::VecDeque::new(),
+            rpc_en_attente_octets: 0,
+            cli_en_attente: std::collections::VecDeque::new(),
+            cli_en_attente_octets: 0,
+            fermer_apres_sortie: false,
             version: None,
-            dernier_octet: std::time::Instant::now(),
             ferme: false,
         }
     }
@@ -1338,6 +1460,7 @@ impl russh::server::Server for ServeurInterne {
 struct SessionSshNetconf {
     auth: Arc<dyn Authentificateur>,
     traitement: Option<Arc<dyn TraitementRpc>>,
+    nettoyage_cli: Option<Arc<dyn TraitementRpc>>,
     fabrique_cli: Option<Arc<dyn FabriqueSessionCli>>,
     registre: Arc<RegistreSessions>,
     limites: LimitesPortes,
@@ -1345,6 +1468,7 @@ struct SessionSshNetconf {
     adresse: IpAddr,
     connexions: Arc<CompteurConnexions>,
     connexion_admise: bool,
+    auth_terminee: tokio::sync::watch::Sender<bool>,
     authentifiee: bool,
     identite: Option<Identite>,
     session: Option<crate::tls::SessionOuverte>,
@@ -1359,8 +1483,12 @@ struct SessionSshNetconf {
     traitement_en_cours: Arc<tokio::sync::Mutex<()>>,
     terminal: ParametresTerminal,
     lecteur: Option<LecteurTrames>,
+    rpc_en_attente: std::collections::VecDeque<Vec<u8>>,
+    rpc_en_attente_octets: usize,
+    cli_en_attente: std::collections::VecDeque<Vec<u8>>,
+    cli_en_attente_octets: usize,
+    fermer_apres_sortie: bool,
     version: Option<VersionBase>,
-    dernier_octet: std::time::Instant,
     ferme: bool,
 }
 
@@ -1455,7 +1583,14 @@ impl SessionSshNetconf {
         if let Some(ouverte) = self.session.take()
             && !nettoyage_deja_demarre
         {
-            finaliser_session(&self.registre, self.traitement.clone(), &ouverte.info).await;
+            finaliser_session(
+                &self.registre,
+                self.traitement
+                    .clone()
+                    .or_else(|| self.nettoyage_cli.clone()),
+                &ouverte.info,
+            )
+            .await;
         }
         self.session_cli.take();
     }
@@ -1475,15 +1610,140 @@ impl SessionSshNetconf {
         };
         let erreur = Self::reponse_erreur(etiquette, message, message_id);
         let trame = ecrire_trame(version, &erreur);
-        if reponse_dans_fenetre(
-            session.sender_window_size(channel),
-            trame.len(),
-            self.limites.taille_reponse_max,
-        ) {
+        if reponse_taille_autorisee(trame.len(), self.limites.taille_reponse_max) {
             session.data(channel, trame)?;
         }
-        session.close(channel)?;
-        self.fermer_session().await;
+        self.fermer_apres_sortie = true;
+        self.fermer_si_vidangee(channel, session).await?;
+        Ok(())
+    }
+
+    async fn traiter_rpc_en_attente(
+        &mut self,
+        channel: ChannelId,
+        session: &mut SessionSsh,
+    ) -> Result<(), russh::Error> {
+        while !self.rpc_en_attente.is_empty() {
+            if !doit_traiter_rpc(session.has_pending_data(channel)) {
+                break;
+            }
+            let Some(message) = self.rpc_en_attente.pop_front() else {
+                break;
+            };
+            self.rpc_en_attente_octets = self
+                .rpc_en_attente_octets
+                .saturating_sub(message.len().saturating_add(std::mem::size_of::<Vec<u8>>()));
+            if self.fermeture.load(Ordering::Acquire) {
+                self.ferme = true;
+                session.close(channel)?;
+                return Ok(());
+            }
+            let version = self.version.unwrap_or(VersionBase::V1_0);
+            match Self::valider_rpc(&message) {
+                Ok(()) => {
+                    let Some(ouverte) = self.session.as_ref() else {
+                        return Ok(());
+                    };
+                    let Some(traitement) = self.traitement.as_ref() else {
+                        session.close(channel)?;
+                        self.fermer_session().await;
+                        return Ok(());
+                    };
+                    let id = ouverte.info.id;
+                    let _garde = self.traitement_en_cours.clone().lock_owned().await;
+                    let reponse = traitement.traiter_rpc(&message, &ouverte.info).await;
+                    self.registre
+                        .compter_requete(id, reponse_contient_rpc_error(&reponse.xml));
+                    if reponse.xml.len() > self.limites.taille_reponse_max {
+                        self.envoyer_erreur_puis_fermer(
+                            channel,
+                            EtiquetteErreur::TooBig,
+                            "réponse NETCONF supérieure à la taille autorisée",
+                            Self::message_id(&message).as_deref(),
+                            session,
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                    let trame = ecrire_trame(version, &reponse.xml);
+                    session.data(channel, trame)?;
+                    if reponse.fermer_session {
+                        self.fermer_apres_sortie = true;
+                        self.fermer_si_vidangee(channel, session).await?;
+                        return Ok(());
+                    }
+                }
+                Err((etiquette, message_erreur, msg_id)) => {
+                    if let Some(ouverte) = self.session.as_ref() {
+                        self.registre.compter_requete(ouverte.info.id, true);
+                    }
+                    let etiquette_reponse = etiquette_rpc_version(etiquette, version);
+                    session.data(
+                        channel,
+                        ecrire_trame(
+                            version,
+                            &Self::reponse_erreur(
+                                etiquette_reponse,
+                                &message_erreur,
+                                msg_id.as_deref(),
+                            ),
+                        ),
+                    )?;
+                    if !doit_fermer_apres_erreur(etiquette) {
+                        continue;
+                    }
+                    self.fermer_apres_sortie = true;
+                    self.fermer_si_vidangee(channel, session).await?;
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn traiter_cli_en_attente(
+        &mut self,
+        channel: ChannelId,
+        session: &mut SessionSsh,
+    ) -> Result<(), russh::Error> {
+        while !self.cli_en_attente.is_empty() && !session.has_pending_data(channel) {
+            let Some(octets) = self.cli_en_attente.pop_front() else {
+                break;
+            };
+            self.cli_en_attente_octets = self.cli_en_attente_octets.saturating_sub(octets.len());
+            let Some(cli) = self.session_cli.as_mut() else {
+                return Ok(());
+            };
+            let traitement_garde = self.traitement_en_cours.clone().lock_owned().await;
+            let sortie = cli.recevoir(&octets).await;
+            if sortie.octets.len() > self.limites.taille_reponse_max {
+                session.close(channel)?;
+                self.fermer_session().await;
+                return Ok(());
+            }
+            if !sortie.octets.is_empty() {
+                session.data(channel, sortie.octets)?;
+            }
+            if sortie.fermer {
+                self.fermer_apres_sortie = true;
+                self.fermer_si_vidangee(channel, session).await?;
+                return Ok(());
+            }
+            drop(traitement_garde);
+        }
+        Ok(())
+    }
+
+    async fn fermer_si_vidangee(
+        &mut self,
+        channel: ChannelId,
+        session: &mut SessionSsh,
+    ) -> Result<(), russh::Error> {
+        if self.fermer_apres_sortie && !session.has_pending_data(channel) {
+            self.fermer_apres_sortie = false;
+            session.close(channel)?;
+            self.fermer_session().await;
+        }
         Ok(())
     }
 }
@@ -1501,7 +1761,10 @@ impl Drop for SessionSshNetconf {
         let Some(ouverte) = self.session.take() else {
             return;
         };
-        let traitement = self.traitement.clone();
+        let traitement = self
+            .traitement
+            .clone()
+            .or_else(|| self.nettoyage_cli.clone());
         let registre = self.registre.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
@@ -1517,11 +1780,28 @@ impl russh::server::Handler for SessionSshNetconf {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        if !self.connexion_admise {
+            return Err(russh::Error::Disconnect);
+        }
         Ok(Auth::reject())
+    }
+
+    async fn auth_publickey_offered(
+        &mut self,
+        _user: &str,
+        _offer: russh::server::PublicKeyOffer<'_>,
+    ) -> Result<Auth, Self::Error> {
+        if !self.connexion_admise {
+            return Err(russh::Error::Disconnect);
+        }
+        Ok(Auth::Accept)
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         if !self.connexion_admise || self.authentifiee {
+            if !self.connexion_admise {
+                return Err(russh::Error::Disconnect);
+            }
             return Ok(Auth::reject());
         }
         let porte = if self.traitement.is_some() {
@@ -1545,6 +1825,7 @@ impl russh::server::Handler for SessionSshNetconf {
                 self.connexions.authentifier();
                 self.authentifiee = true;
                 self.identite = Some(id);
+                self.auth_terminee.send_replace(true);
                 Ok(Auth::Accept)
             }
             _ => Ok(Auth::reject()),
@@ -1557,6 +1838,9 @@ impl russh::server::Handler for SessionSshNetconf {
         key: russh::server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         if !self.connexion_admise || self.authentifiee {
+            if !self.connexion_admise {
+                return Err(russh::Error::Disconnect);
+            }
             return Ok(Auth::reject());
         }
         let porte = if self.traitement.is_some() {
@@ -1589,6 +1873,7 @@ impl russh::server::Handler for SessionSshNetconf {
                 self.connexions.authentifier();
                 self.authentifiee = true;
                 self.identite = Some(id);
+                self.auth_terminee.send_replace(true);
                 Ok(Auth::Accept)
             }
             _ => Ok(Auth::reject()),
@@ -1671,8 +1956,8 @@ impl russh::server::Handler for SessionSshNetconf {
         tokio::spawn(async move {
             tokio::select! {
                 _ = tokio::time::sleep(hello_timeout) => {
+                    let _garde = hello_rpc.lock().await;
                     if !*hello_etat.borrow() && !hello_fermeture.swap(true, Ordering::AcqRel) {
-                        let _garde = hello_rpc.lock().await;
                         let _ = hello_handle.close(hello_channel).await;
                         finaliser_session(&hello_registre, hello_traitement, &hello_info).await;
                     }
@@ -1694,8 +1979,11 @@ impl russh::server::Handler for SessionSshNetconf {
                 loop {
                     tokio::select! {
                         _ = tokio::time::sleep(delai) => {
+                            let _garde = rpc.lock().await;
+                            if nouvelle_activite(&mut changements) {
+                                continue;
+                            }
                             if !fermeture.swap(true, Ordering::AcqRel) {
-                                let _garde = rpc.lock().await;
                                 let _ = handle.close(canal).await;
                                 finaliser_session(&registre, traitement, &info).await;
                             }
@@ -1720,14 +2008,13 @@ impl russh::server::Handler for SessionSshNetconf {
             let canal = channel;
             let rpc = self.traitement_en_cours.clone();
             tokio::spawn(async move {
-                if fermeture.changed().await.is_ok()
-                    && *fermeture.borrow()
-                    && !requested.swap(true, Ordering::AcqRel)
-                {
+                if fermeture.changed().await.is_ok() && *fermeture.borrow() {
                     let _garde = rpc.lock().await;
-                    let _ = handle.close(canal).await;
-                    if let Some(info) = info {
-                        finaliser_session(&registre, traitement, &info).await;
+                    if !requested.swap(true, Ordering::AcqRel) {
+                        let _ = handle.close(canal).await;
+                        if let Some(info) = info {
+                            finaliser_session(&registre, traitement, &info).await;
+                        }
                     }
                 }
             });
@@ -1786,10 +2073,29 @@ impl russh::server::Handler for SessionSshNetconf {
         self.session = Some(ouverte);
         self.session_cli = Some(session_cli);
         self.handle_ssh = Some(session.handle());
+        let mut fermeture_session = self.session.as_ref().map(|s| s.fermeture.clone());
+        if let Some(mut fermeture_session) = fermeture_session.take() {
+            let requested = self.fermeture.clone();
+            let registre = self.registre.clone();
+            let traitement = self.nettoyage_cli.clone();
+            let info_fermeture = info.clone();
+            let handle = session.handle();
+            let rpc = self.traitement_en_cours.clone();
+            tokio::spawn(async move {
+                if fermeture_session.changed().await.is_ok() && *fermeture_session.borrow() {
+                    let _garde = rpc.lock().await;
+                    if !requested.swap(true, Ordering::AcqRel) {
+                        let _ = handle.close(channel).await;
+                        finaliser_session(&registre, traitement, &info_fermeture).await;
+                    }
+                }
+            });
+        }
         if let Some(delai) = self.limites.inactivite_cli {
             let (activite, mut changements) = tokio::sync::watch::channel(());
             self.activite = Some(activite);
             let registre = self.registre.clone();
+            let traitement = self.nettoyage_cli.clone();
             let fermeture = self.fermeture.clone();
             let handle = session.handle();
             let canal = channel;
@@ -1798,11 +2104,15 @@ impl russh::server::Handler for SessionSshNetconf {
                 loop {
                     tokio::select! {
                         _ = tokio::time::sleep(delai) => {
-                            if !fermeture.swap(true, Ordering::AcqRel) {
-                                let _garde = rpc.lock().await;
-                                let _ = handle.close(canal).await;
-                                finaliser_session(&registre, None, &info).await;
+                            let _garde = rpc.lock().await;
+                            if nouvelle_activite(&mut changements) {
+                                continue;
                             }
+                            if !fermeture.swap(true, Ordering::AcqRel) {
+                                let _ = handle.close(canal).await;
+                                finaliser_session(&registre, traitement, &info).await;
+                            }
+                            break;
                         }
                         resultat = changements.changed() => {
                             if resultat.is_err() { break; }
@@ -1905,37 +2215,22 @@ impl russh::server::Handler for SessionSshNetconf {
             .await?;
             return Ok(());
         }
-        let delai_inactivite = if self.traitement.is_some() {
-            self.limites.inactivite_netconf
-        } else {
-            self.limites.inactivite_cli
-        };
-        if delai_inactivite.is_some_and(|d| self.dernier_octet.elapsed() >= d) {
-            session.close(channel)?;
-            self.fermer_session().await;
-            return Ok(());
-        }
-        self.dernier_octet = std::time::Instant::now();
         if let Some(activite) = &self.activite {
             activite.send_replace(());
         }
-        if let Some(cli) = self.session_cli.as_mut() {
-            let traitement_garde = self.traitement_en_cours.clone().lock_owned().await;
-            let sortie = cli.recevoir(data).await;
-            if sortie.octets.len() > self.limites.taille_reponse_max {
+        if self.session_cli.is_some() {
+            if data
+                .len()
+                .checked_add(self.cli_en_attente_octets)
+                .is_none_or(|taille| taille > self.limites.taille_message_max.saturating_add(64))
+            {
                 session.close(channel)?;
                 self.fermer_session().await;
                 return Ok(());
             }
-            if !sortie.octets.is_empty() {
-                session.data(channel, sortie.octets)?;
-            }
-            if sortie.fermer {
-                session.close(channel)?;
-                self.fermer_session().await;
-            }
-            drop(traitement_garde);
-            return Ok(());
+            self.cli_en_attente_octets = self.cli_en_attente_octets.saturating_add(data.len());
+            self.cli_en_attente.push_back(data.to_vec());
+            return self.traiter_cli_en_attente(channel, session).await;
         }
         let messages = if self.version.is_none() {
             if data.len() > TAILLE_HELLO_MAX.saturating_sub(self.hello_tampon.len()) {
@@ -2013,83 +2308,43 @@ impl russh::server::Handler for SessionSshNetconf {
                 }
             }
         };
-        for message in messages {
-            if self.fermeture.load(Ordering::Acquire) {
-                self.ferme = true;
-                session.close(channel)?;
+        let taille_a_ajouter = messages.iter().fold(0usize, |total, message| {
+            total.saturating_add(message.len().saturating_add(std::mem::size_of::<Vec<u8>>()))
+        });
+        if taille_a_ajouter
+            .checked_add(self.rpc_en_attente_octets)
+            .is_none_or(|taille| taille > self.limites.taille_message_max.saturating_add(64))
+        {
+            self.envoyer_erreur_puis_fermer(
+                channel,
+                EtiquetteErreur::TooBig,
+                "file de rpc en attente supérieure à la taille autorisée",
+                None,
+                session,
+            )
+            .await?;
+            return Ok(());
+        }
+        self.rpc_en_attente_octets = self.rpc_en_attente_octets.saturating_add(taille_a_ajouter);
+        self.rpc_en_attente.extend(messages);
+        self.traiter_rpc_en_attente(channel, session).await
+    }
+
+    async fn window_adjusted(
+        &mut self,
+        channel: ChannelId,
+        _new_size: u32,
+        session: &mut SessionSsh,
+    ) -> Result<(), Self::Error> {
+        if self.canal == Some(channel) {
+            self.fermer_si_vidangee(channel, session).await?;
+            if self.ferme {
                 return Ok(());
             }
-            let version = self.version.unwrap_or(VersionBase::V1_0);
-            match Self::valider_rpc(&message) {
-                Ok(()) => {
-                    let Some(ouverte) = self.session.as_ref() else {
-                        return Ok(());
-                    };
-                    let Some(traitement) = self.traitement.as_ref() else {
-                        session.close(channel)?;
-                        self.fermer_session().await;
-                        return Ok(());
-                    };
-                    let id = ouverte.info.id;
-                    let _garde = self.traitement_en_cours.clone().lock_owned().await;
-                    let reponse = traitement.traiter_rpc(&message, &ouverte.info).await;
-                    self.registre
-                        .compter_requete(id, reponse_contient_rpc_error(&reponse.xml));
-                    if reponse.xml.len() > self.limites.taille_reponse_max {
-                        self.envoyer_erreur_puis_fermer(
-                            channel,
-                            EtiquetteErreur::TooBig,
-                            "réponse NETCONF supérieure à la taille autorisée",
-                            Self::message_id(&message).as_deref(),
-                            session,
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                    let trame = ecrire_trame(version, &reponse.xml);
-                    if !reponse_dans_fenetre(
-                        session.sender_window_size(channel),
-                        trame.len(),
-                        self.limites.taille_reponse_max,
-                    ) {
-                        session.close(channel)?;
-                        self.fermer_session().await;
-                        return Ok(());
-                    }
-                    session.data(channel, trame)?;
-                    if reponse.fermer_session {
-                        session.close(channel)?;
-                        self.fermer_session().await;
-                        return Ok(());
-                    }
-                }
-                Err((etiquette, message_erreur, msg_id)) => {
-                    if let Some(ouverte) = self.session.as_ref() {
-                        self.registre.compter_requete(ouverte.info.id, true);
-                    }
-                    if etiquette == EtiquetteErreur::MalformedMessage
-                        && version == VersionBase::V1_0
-                    {
-                        session.close(channel)?;
-                        self.fermer_session().await;
-                        return Ok(());
-                    }
-                    let err = Self::reponse_erreur(etiquette, &message_erreur, msg_id.as_deref());
-                    let trame = ecrire_trame(version, &err);
-                    if !reponse_dans_fenetre(
-                        session.sender_window_size(channel),
-                        trame.len(),
-                        self.limites.taille_reponse_max,
-                    ) {
-                        session.close(channel)?;
-                        self.fermer_session().await;
-                        return Ok(());
-                    }
-                    session.data(channel, trame)?;
-                    session.close(channel)?;
-                    self.fermer_session().await;
-                    return Ok(());
-                }
+            if self.session_cli.is_some() {
+                self.traiter_cli_en_attente(channel, session).await?;
+            } else if !self.rpc_en_attente.is_empty() {
+                self.traiter_rpc_en_attente(channel, session).await?;
             }
         }
         Ok(())
@@ -2214,13 +2469,7 @@ pub async fn demarrer_serveur_ssh(
         auth_rejection_time_initial: Some(Duration::ZERO),
         max_auth_attempts: usize::try_from(limites.essais_authentification_max)
             .unwrap_or(usize::MAX),
-        inactivity_timeout: Some(
-            limites
-                .delai_poignee_main
-                .min(limites.delai_hello)
-                .min(limites.inactivite_netconf.unwrap_or(Duration::MAX))
-                .min(limites.inactivite_cli.unwrap_or(Duration::MAX)),
-        ),
+        inactivity_timeout: delai_inactivite_russh(matches!(&mode, ModeSsh::Netconf(_)), limites),
         ..Default::default()
     });
     let mut server = ServeurInterne {
@@ -2231,7 +2480,63 @@ pub async fn demarrer_serveur_ssh(
         cles_utilisateur: config.algorithmes.cles_utilisateur.clone(),
         connexions: Arc::new(CompteurConnexions::default()),
     };
-    let tache = tokio::spawn(async move { server.run_on_socket(ssh_config, &listener).await });
+    let delai_poignee_main = limites.delai_poignee_main;
+    let tache = tokio::spawn(async move {
+        loop {
+            let (socket, adresse) = listener.accept().await?;
+            let acceptation = tokio::time::Instant::now();
+            let config = ssh_config.clone();
+            let handler = server.new_client(Some(adresse));
+            let authentification = handler.auth_terminee.subscribe();
+            let delai = delai_poignee_main;
+            tokio::spawn(async move {
+                let echeance = echeance_poignee_main(acceptation, delai);
+                let minuteur = async move {
+                    if let Some(echeance) = echeance {
+                        tokio::time::sleep_until(echeance).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                tokio::pin!(minuteur);
+                let session = tokio::select! {
+                    resultat = russh::server::run_stream(config, socket, handler) => match resultat {
+                        Ok(session) => session,
+                        Err(_) => return,
+                    },
+                    _ = &mut minuteur => return,
+                };
+                let handle = session.handle();
+                tokio::pin!(session);
+                let mut attente_authentification_rx = authentification.clone();
+                let attente_authentification = async move {
+                    loop {
+                        if *attente_authentification_rx.borrow_and_update() {
+                            return;
+                        }
+                        if attente_authentification_rx.changed().await.is_err() {
+                            return;
+                        }
+                    }
+                };
+                tokio::pin!(attente_authentification);
+                tokio::select! {
+                    _ = &mut session => {},
+                    _ = &mut attente_authentification => { let _ = session.await; },
+                    _ = &mut minuteur => {
+                        if !*authentification.borrow() {
+                            let _ = handle.disconnect(
+                                russh::Disconnect::ByApplication,
+                                "délai de poignée de main dépassé".to_owned(),
+                                String::new(),
+                            ).await;
+                        }
+                        let _ = session.await;
+                    }
+                }
+            });
+        }
+    });
     Ok(ServeurSsh { adresse, tache })
 }
 
@@ -2240,13 +2545,15 @@ mod tests {
     use super::{
         CompteurConnexions, FuturRpc, Hello, InfoSession, LecteurTrames, ReponseRpc,
         ResultatReponseRpc, TAILLE_HELLO_MAX, TraitementRpc, VersionBase, analyser_document,
-        analyser_hello, chercher_fin_hello, construire_hello_serveur, ecrire_trame,
-        finaliser_session, reponse_dans_fenetre, resultat_reponse_rpc, version_negociee,
+        analyser_hello, chercher_fin_hello, construire_hello_serveur, doit_fermer_apres_erreur,
+        doit_traiter_rpc, echeance_poignee_main, ecrire_trame, etiquette_rpc_version,
+        finaliser_session, normaliser_adresse, nouvelle_activite, reponse_taille_autorisee,
+        resultat_reponse_rpc, version_negociee,
     };
     use crate::erreurs::{ErreurNord, EtiquetteErreur};
     use crate::tls::{Identite, LimitesPortes, Methode, Porte, RegistreSessions};
     use nos_store::moteur::Horodatage;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::sync::Arc;
 
     struct NettoyageVerifie {
@@ -2274,6 +2581,76 @@ mod tests {
                     std::sync::atomic::Ordering::Release,
                 );
                 assert_ne!(session.id, 0);
+            })
+        }
+    }
+
+    struct SessionCliTest;
+
+    impl super::SessionOctets for SessionCliTest {
+        fn ouverture(&mut self) -> Vec<u8> {
+            Vec::new()
+        }
+
+        fn redimensionner(&mut self, _terminal: &super::ParametresTerminal) {}
+
+        fn recevoir<'a>(
+            &'a mut self,
+            _octets: &'a [u8],
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = super::SortieSession> + Send + 'a>>
+        {
+            Box::pin(async {
+                super::SortieSession {
+                    octets: Vec::new(),
+                    fermer: false,
+                }
+            })
+        }
+    }
+
+    struct FabriqueCliTest(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl super::FabriqueSessionCli for FabriqueCliTest {
+        fn ouvrir(
+            &self,
+            _info: InfoSession,
+            _terminal: super::ParametresTerminal,
+        ) -> Box<dyn super::SessionOctets> {
+            Box::new(SessionCliTest)
+        }
+
+        fn session_fermee<'a>(
+            &'a self,
+            _session: &'a InfoSession,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            Box::pin(async move {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            })
+        }
+    }
+
+    struct NettoyageSuspendu {
+        debut: std::sync::atomic::AtomicBool,
+        poursuivre: tokio::sync::Notify,
+    }
+
+    impl TraitementRpc for NettoyageSuspendu {
+        fn traiter_rpc<'a>(&'a self, _rpc: &'a [u8], _session: &'a InfoSession) -> FuturRpc<'a> {
+            Box::pin(async {
+                ReponseRpc {
+                    xml: Vec::new(),
+                    fermer_session: false,
+                }
+            })
+        }
+
+        fn session_fermee<'a>(
+            &'a self,
+            _session: &'a InfoSession,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            Box::pin(async move {
+                self.debut.store(true, std::sync::atomic::Ordering::Release);
+                self.poursuivre.notified().await;
             })
         }
     }
@@ -2412,9 +2789,8 @@ mod tests {
     // exigence: RFC6241-4.5-MUST-2
     #[test]
     fn reponse_non_lue_ne_peut_pas_etre_mise_en_file_hors_fenetre() {
-        assert!(reponse_dans_fenetre(128, 128, 1024));
-        assert!(!reponse_dans_fenetre(127, 128, 1024));
-        assert!(!reponse_dans_fenetre(4096, 4097, 4096));
+        assert!(reponse_taille_autorisee(4096, 4096));
+        assert!(!reponse_taille_autorisee(4097, 4096));
     }
 
     // exigence: RFC6241-2.1-MUST-2
@@ -2532,5 +2908,164 @@ mod tests {
                 .session_absente
                 .load(std::sync::atomic::Ordering::Acquire)
         );
+    }
+
+    // exigence: RFC6241-2.1-MUST-2
+    #[tokio::test]
+    async fn finaliser_attend_la_fin_complete_du_nettoyage() {
+        let registre = Arc::new(RegistreSessions::nouveau(&LimitesPortes::default()));
+        let identite = Identite::nouvelle(
+            "alice",
+            Methode::MotDePasse,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Porte::Netconf,
+        );
+        let session = registre
+            .ouvrir(&identite, Horodatage(2))
+            .expect("session disponible");
+        let traitement = Arc::new(NettoyageSuspendu {
+            debut: std::sync::atomic::AtomicBool::new(false),
+            poursuivre: tokio::sync::Notify::new(),
+        });
+        let fin = tokio::spawn({
+            let registre = registre.clone();
+            let traitement = traitement.clone();
+            let info = session.info.clone();
+            async move { finaliser_session(&registre, Some(traitement), &info).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(traitement.debut.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!fin.is_finished());
+        traitement.poursuivre.notify_one();
+        assert!(fin.await.is_ok());
+    }
+
+    // exigence: RFC6241-2.1-MUST-2
+    #[tokio::test]
+    async fn finaliser_session_cli_appelle_le_hook_de_nettoyage() {
+        let registre = Arc::new(RegistreSessions::nouveau(&LimitesPortes::default()));
+        let identite = Identite::nouvelle(
+            "alice",
+            Methode::MotDePasse,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Porte::Cli,
+        );
+        let session = registre
+            .ouvrir(&identite, Horodatage(3))
+            .expect("session disponible");
+        let appels = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fabrique: Arc<dyn super::FabriqueSessionCli> =
+            Arc::new(FabriqueCliTest(appels.clone()));
+        let traitement: Arc<dyn TraitementRpc> = Arc::new(super::NettoyageFabriqueCli(fabrique));
+        finaliser_session(&registre, Some(traitement), &session.info).await;
+        assert_eq!(appels.load(std::sync::atomic::Ordering::Acquire), 1);
+        assert_eq!(registre.nombre(), 0);
+    }
+
+    // exigence: RFC6242-6-MUST-2
+    #[test]
+    fn poignee_main_a_echeance_absolue_et_inactivite_optionnelle() {
+        let debut = tokio::time::Instant::now();
+        let delai = std::time::Duration::from_secs(30);
+        assert_eq!(
+            echeance_poignee_main(debut, delai),
+            debut.checked_add(delai)
+        );
+        let limites = LimitesPortes::default();
+        assert_eq!(super::delai_inactivite_russh(true, &limites), None);
+        assert_eq!(super::delai_inactivite_russh(false, &limites), None);
+    }
+
+    // exigence: RFC6241-2.1-MUST-2
+    #[test]
+    fn activite_recente_reinitialise_apres_attente_du_verrou_rpc() {
+        let (emetteur, mut recepteur) = tokio::sync::watch::channel(());
+        assert!(!nouvelle_activite(&mut recepteur));
+        emetteur.send_replace(());
+        assert!(nouvelle_activite(&mut recepteur));
+        assert!(!nouvelle_activite(&mut recepteur));
+    }
+
+    // exigence: RFC6242-6-MUST-2
+    #[test]
+    fn adresse_mappée_ipv4_et_prefixe_ipv6_partagent_le_compteur() {
+        let mappee: IpAddr = "::ffff:192.0.2.9"
+            .parse()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        assert_eq!(
+            normaliser_adresse(mappee),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9))
+        );
+        let gauche = IpAddr::V6(
+            "2001:db8:1:2::1"
+                .parse::<Ipv6Addr>()
+                .unwrap_or(Ipv6Addr::UNSPECIFIED),
+        );
+        let droite = IpAddr::V6(
+            "2001:db8:1:2:ffff::9"
+                .parse::<Ipv6Addr>()
+                .unwrap_or(Ipv6Addr::UNSPECIFIED),
+        );
+        assert_eq!(normaliser_adresse(gauche), normaliser_adresse(droite));
+    }
+
+    // exigence: RFC6241-4.5-MUST-2
+    #[test]
+    fn rpc_suivante_attend_la_vidange_de_la_reponse_ssh() {
+        assert!(!doit_traiter_rpc(true));
+        assert!(doit_traiter_rpc(false));
+        assert!(reponse_taille_autorisee(4096, 4096));
+        assert!(!reponse_taille_autorisee(4097, 4096));
+    }
+
+    // exigence: RFC6241-4.1-MUST-2
+    #[test]
+    fn rpc_sans_message_id_est_recuperable_malformed_message_ferme() {
+        let sans_id = b"<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"/>";
+        let mal_formee = b"<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><";
+        assert!(matches!(
+            super::SessionSshNetconf::valider_rpc(sans_id),
+            Err((EtiquetteErreur::MissingAttribute, _, _))
+        ));
+        let Err((etiquette, _, _)) = super::SessionSshNetconf::valider_rpc(mal_formee) else {
+            panic!("XML mal formé accepté")
+        };
+        assert_eq!(etiquette, EtiquetteErreur::MalformedMessage);
+        assert!(!doit_fermer_apres_erreur(EtiquetteErreur::MissingAttribute));
+        assert!(doit_fermer_apres_erreur(EtiquetteErreur::MalformedMessage));
+        assert_eq!(
+            etiquette_rpc_version(EtiquetteErreur::MalformedMessage, VersionBase::V1_0),
+            EtiquetteErreur::OperationFailed
+        );
+        assert_eq!(
+            etiquette_rpc_version(EtiquetteErreur::MalformedMessage, VersionBase::V1_1),
+            EtiquetteErreur::MalformedMessage
+        );
+    }
+
+    // exigence: RFC6242-4.3-MUST-1
+    #[test]
+    fn delimiteur_1_0_recherche_apres_le_delimiteur_consomme() {
+        let mut lecteur = LecteurTrames::nouveau(VersionBase::V1_0, 128);
+        assert_eq!(
+            lecteur.alimenter(b"<rpc/>]]>]]>]]>").ok(),
+            Some(vec![b"<rpc/>".to_vec()])
+        );
+        assert_eq!(lecteur.alimenter(b"]]>").ok(), Some(vec![Vec::new()]));
+    }
+
+    // exigence: NSO-NB-NCCAPA-09
+    #[test]
+    fn hello_lit_cdata_et_refuse_attributs_dupliqués() {
+        let cdata = b"<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><capabilities><capability><![CDATA[urn:ietf:params:netconf:base:1.0]]></capability></capabilities></hello>";
+        assert!(analyser_hello(cdata).is_ok(), "{:?}", analyser_hello(cdata));
+        let doublon = b"<hello a=\"1\" a=\"2\"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>";
+        assert!(matches!(
+            analyser_hello(doublon),
+            Err(ErreurNord::Protocole {
+                etiquette: EtiquetteErreur::MalformedMessage,
+                ..
+            })
+        ));
     }
 }
