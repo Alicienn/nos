@@ -3367,6 +3367,7 @@ dependencies = [
  "nos-txn",
  "nos-yang",
  "proptest",
+ "quick-xml",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
