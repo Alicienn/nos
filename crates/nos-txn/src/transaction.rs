@@ -1987,19 +1987,7 @@ impl Transaction {
             }
             let _ = pret.session.fermer().await;
         }
-        let resultat = if let Some(d) = plan.confirme {
-            ResultatTransaction::EnAttente {
-                jusqu_a: Horodatage(
-                    ctx.horloge
-                        .maintenant()
-                        .0
-                        .saturating_add(d.as_millis().min(u64::MAX as u128) as u64),
-                ),
-                persist_id: plan.jeton.clone(),
-            }
-        } else {
-            ResultatTransaction::Appliquee { version }
-        };
+        let resultat = ResultatTransaction::Appliquee { version };
         span_racine.in_scope(|| drop(_garde));
         garde_interruption.active = false;
         Ok(RapportTransaction {
@@ -2354,7 +2342,7 @@ pub fn cible_du_message(message: &str) -> Option<EmpreintePlan> {
     message.lines().next()?.strip_prefix("cible ")?.parse().ok()
 }
 
-fn empreinte_cible(
+pub(crate) fn empreinte_cible(
     arbre: &nos_data::arbre::ArbreDonnees,
     mode: nos_data::defauts::ModeDefauts,
 ) -> EmpreintePlan {
@@ -2510,7 +2498,7 @@ pub async fn reprendre_transactions<C: Connecteur>(
             };
             let cible = nos_devices::inventaire::Inventaire::cible_ssh(&eq)
                 .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
-            let jeton = format!("nos-{id}");
+            let jeton = jeton_reprise(&etats_confirmation, id);
             let pr = ParametresReprise {
                 equipement: &eq,
                 cible: &cible,
@@ -2591,4 +2579,38 @@ pub async fn reprendre_transactions<C: Connecteur>(
         });
     }
     Ok(rapport)
+}
+
+fn jeton_reprise(etats: &[crate::confirme::ConfirmationEnCours], id: IdTransaction) -> String {
+    etats
+        .iter()
+        .find(|etat| etat.marque.id == id)
+        .map(|etat| etat.marque.jeton.clone())
+        .unwrap_or_else(|| format!("nos-{id}"))
+}
+
+#[cfg(test)]
+mod tests_reprise_wp217 {
+    use super::*;
+
+    // exigence: RFC6241-8.4.4.1-MUST-2
+    #[test]
+    fn reprise_garde_le_jeton_persist_du_marqueur() {
+        let id = IdTransaction::depuis_valeur(217);
+        let confirmation = crate::confirme::ConfirmationEnCours {
+            marque: crate::confirme::MarqueAttente {
+                id,
+                jusqu_a: Horodatage(1),
+                jeton: "mon-jeton-x".to_owned(),
+                equipements: vec![IdEquipement::nouveau("r1").expect("id valide")],
+                message: String::new(),
+            },
+            auteur: "alice".to_owned(),
+            commit: NumeroCommit(1),
+            etat: crate::confirme::EtatConfirmation::Expiree,
+        };
+
+        assert_eq!(jeton_reprise(&[confirmation], id), "mon-jeton-x");
+        assert_eq!(jeton_reprise(&[], id), format!("nos-{id}"));
+    }
 }

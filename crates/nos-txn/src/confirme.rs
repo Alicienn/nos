@@ -180,8 +180,8 @@ pub enum EtatConfirmation {
 /// assert!(nos_txn::confirme::analyser_message_confirmation_en_cours(&m).is_some());
 /// # }
 /// ```
-pub fn message_confirmation_en_cours(_id: IdTransaction, _jeton: &str) -> String {
-    format!("transaction {_id} : confirmation en cours (jeton {_jeton})")
+pub fn message_confirmation_en_cours(id: IdTransaction, jeton: &str) -> String {
+    format!("transaction {id} : confirmation en cours (jeton {jeton})")
 }
 
 /// Relit le marqueur « confirmation en cours » : rend l'identifiant et le jeton ; `None` pour tout autre
@@ -202,37 +202,6 @@ pub fn analyser_message_confirmation_en_cours(_message: &str) -> Option<(IdTrans
         return None;
     }
     Some((id.parse().ok()?, jeton.to_owned()))
-}
-
-/// Hachage (SHA-256, `EmpreintePlan`) d'une config voulue : `"nos-txn-cible-v1"`, puis le XML canonique
-/// (`encoder_xml` de `nos-data`, compact) de la forme normalisée (`forme_reduite`, ou `forme_explicite` en
-/// mode `Explicite`, comme `calculer_plan`). Écrit dans la première ligne du marqueur de début de J2
-/// (`cible`) ; `confirmer` et `reprendre` le recalculent depuis la **relecture** pour savoir si
-/// l'équipement porte bien la config de la transaction.
-///
-/// ```no_run
-/// # fn exemple(a: &nos_data::arbre::ArbreDonnees, m: nos_data::defauts::ModeDefauts) {
-/// let _h = nos_txn::confirme::empreinte_configuration(a, m);
-/// # }
-/// ```
-pub fn empreinte_configuration(
-    arbre: &nos_data::arbre::ArbreDonnees,
-    mode: nos_data::defauts::ModeDefauts,
-) -> crate::plan::EmpreintePlan {
-    use sha2::Digest;
-    let normalise = if mode == nos_data::defauts::ModeDefauts::Explicite {
-        nos_data::defauts::forme_explicite(arbre)
-    } else {
-        nos_data::defauts::forme_reduite(arbre)
-    };
-    let xml = nos_data::codec_xml::encoder_xml(
-        &normalise,
-        &nos_data::codec_xml::OptionsEncodage::default(),
-    );
-    let mut h = sha2::Sha256::new();
-    h.update(b"nos-txn-cible-v1");
-    h.update(xml.as_bytes());
-    crate::plan::EmpreintePlan::depuis_octets(h.finalize().into())
 }
 
 /// Une confirmation qui n'est pas terminée.
@@ -303,13 +272,10 @@ pub fn etat_confirmations(
                     actifs.remove(&m.id);
                 }
                 GenreMarque::Cloture { .. } => {
-                    if let Some(actif) = actifs.get(&m.id) {
-                        clotures.entry(m.id).or_default();
-                        let nb = clotures.get(&m.id).map_or(0, BTreeSet::len);
-                        if nb >= actif.marque.equipements.len() {
-                            actifs.remove(&m.id);
-                        }
-                    }
+                    // Clôture globale du format J1. Les clôtures J2 par équipement sont
+                    // traitées par le marqueur dédié parsé ci-dessous.
+                    actifs.remove(&m.id);
+                    clotures.remove(&m.id);
                 }
                 _ => {}
             }
@@ -436,7 +402,35 @@ pub async fn confirmer<C: Connecteur>(
     if options.auteur.is_empty() {
         return Err(auteur_vide());
     }
-    let attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    let mut attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    if attente.etat == EtatConfirmation::Expiree {
+        return Err(ErreurTxn::ConfirmationExpiree {
+            transaction: attente.marque.id,
+            jusqu_a: attente.marque.jusqu_a,
+        });
+    }
+    verifier_jeton(
+        attente.marque.id,
+        options
+            .persist_id
+            .as_deref()
+            .unwrap_or(&attente.marque.jeton),
+        &attente.marque.jeton,
+    )?;
+    let garde = ctx
+        .verrous
+        .acquerir(
+            &attente.marque.equipements.iter().cloned().collect(),
+            attente.marque.id,
+            ctx.reglages.delai_verrou,
+        )
+        .await?;
+    // Le verrou peut avoir attendu une opération concurrente ; relire l'état terminal après lui.
+    attente = selectionner(
+        ctx.magasin,
+        ctx.horloge.maintenant(),
+        Some(attente.marque.id),
+    )?;
     if attente.etat == EtatConfirmation::Expiree {
         return Err(ErreurTxn::ConfirmationExpiree {
             transaction: attente.marque.id,
@@ -448,14 +442,6 @@ pub async fn confirmer<C: Connecteur>(
         .as_deref()
         .unwrap_or(&attente.marque.jeton);
     verifier_jeton(attente.marque.id, jeton, &attente.marque.jeton)?;
-    let garde = ctx
-        .verrous
-        .acquerir(
-            &attente.marque.equipements.iter().cloned().collect(),
-            attente.marque.id,
-            ctx.reglages.delai_verrou,
-        )
-        .await?;
     let en_cours = NouveauCommit {
         auteur: options.auteur.clone(),
         message: message_confirmation_en_cours(attente.marque.id, jeton),
@@ -505,13 +491,15 @@ pub async fn confirmer<C: Connecteur>(
         };
         match crate::application::confirmer_par_jeton(ctx.connecteur, &params).await {
             Ok(relue) => {
-                let h = empreinte_configuration(&relue, reglages.mode_defauts);
+                let h = crate::transaction::empreinte_cible(&relue, reglages.mode_defauts);
                 if !h_cible.is_some_and(|cible_attendue| h == cible_attendue) {
                     let err = ErreurTxn::VerificationEchouee {
                         equipement: id_eq.clone(),
                         difference: diff(&copie.arbre, &relue).map_err(ErreurTxn::Donnees)?,
                     };
-                    let echoues = rollback_confirmation(ctx, &attente, jeton, &journal).await;
+                    let echoues =
+                        rollback_confirmation(ctx, &attente, jeton, &journal, &options.auteur)
+                            .await;
                     if !echoues.is_empty() {
                         return Err(ErreurTxn::AbandonIncomplet {
                             transaction: attente.marque.id,
@@ -531,10 +519,21 @@ pub async fn confirmer<C: Connecteur>(
                 touched.push(id_eq.clone());
             }
             Err(e) => {
-                if let Some(relue) = relire_apres_confirmation::<C>(ctx, &equipement, &schema).await
-                    && h_cible.is_some_and(|attendue| {
-                        empreinte_configuration(&relue, reglages.mode_defauts) == attendue
+                let annulation_reussie =
+                    annuler_commit_en_attente(ctx.connecteur, &cible, jeton).await;
+                let relue = if annulation_reussie {
+                    None
+                } else {
+                    relire_apres_confirmation::<C>(ctx, &equipement, &schema).await
+                };
+                let hachage_correspond = relue.as_ref().is_some_and(|relue| {
+                    h_cible.is_some_and(|attendue| {
+                        crate::transaction::empreinte_cible(relue, reglages.mode_defauts)
+                            == attendue
                     })
+                });
+                if confirmation_appliquee_apres_erreur(annulation_reussie, hachage_correspond)
+                    && let Some(relue) = relue
                 {
                     ajouter_changement_confirmation(
                         &mut changements,
@@ -546,7 +545,8 @@ pub async fn confirmer<C: Connecteur>(
                     touched.push(id_eq.clone());
                     continue;
                 }
-                let echoues = rollback_confirmation(ctx, &attente, jeton, &journal).await;
+                let echoues =
+                    rollback_confirmation(ctx, &attente, jeton, &journal, &options.auteur).await;
                 if !echoues.is_empty() {
                     return Err(ErreurTxn::AbandonIncomplet {
                         transaction: attente.marque.id,
@@ -565,15 +565,50 @@ pub async fn confirmer<C: Connecteur>(
             .unwrap_or(&attente.marque.message),
         attente.marque.id,
     );
-    let version = ctx
-        .magasin
-        .valider_commit(NouveauCommit {
-            auteur: options.auteur.clone(),
-            message,
-            horodatage: ctx.horloge.maintenant(),
-            changements,
-        })
-        .map_err(ErreurTxn::Stockage)?;
+    let base_change = changements.iter().find_map(|changement| match changement {
+        ChangementEquipement::Config {
+            equipement,
+            base: Some(base),
+            ..
+        } => Some((equipement.clone(), *base)),
+        _ => None,
+    });
+    let commit = ctx.magasin.valider_commit(NouveauCommit {
+        auteur: options.auteur.clone(),
+        message,
+        horodatage: ctx.horloge.maintenant(),
+        changements,
+    });
+    let version = match commit {
+        Ok(version) => version,
+        Err(source)
+            if matches!(
+                &source,
+                nos_store::erreurs::ErreurStockage::BaseObsolete { .. }
+            ) =>
+        {
+            let echoues =
+                rollback_confirmation(ctx, &attente, jeton, &journal, &options.auteur).await;
+            if !echoues.is_empty() {
+                return Err(ErreurTxn::AbandonIncomplet {
+                    transaction: attente.marque.id,
+                    equipements: echoues,
+                    cause: Box::new(ErreurTxn::Stockage(source)),
+                });
+            }
+            return Err(ErreurTxn::Stockage(source));
+        }
+        Err(source) => {
+            let Some((equipement, base)) = base_change else {
+                return Err(ErreurTxn::Stockage(source));
+            };
+            return Err(ErreurTxn::CopieNonEnregistree {
+                equipement,
+                base,
+                source: Box::new(source),
+            });
+        }
+    };
     drop(garde);
     Ok(RapportConfirmation {
         id: attente.marque.id,
@@ -626,6 +661,24 @@ async fn relire_apres_confirmation<C: Connecteur>(
     Some(arbre)
 }
 
+/// `true` si `cancel-commit` a confirmé qu'une attente portant ce jeton existe encore.
+fn confirmation_appliquee_apres_erreur(annulation_reussie: bool, hachage_correspond: bool) -> bool {
+    !annulation_reussie && hachage_correspond
+}
+
+async fn annuler_commit_en_attente<C: Connecteur>(
+    connecteur: &C,
+    cible: &nos_connect::netconf_transport::CibleSsh,
+    jeton: &str,
+) -> bool {
+    let Ok(mut session) = connecteur.ouvrir(cible, None).await else {
+        return false;
+    };
+    let resultat = session.annuler_commit(Some(jeton)).await.is_ok();
+    let _ = session.fermer().await;
+    resultat
+}
+
 /// Annule une transaction en attente : pour chaque équipement `cancel-commit` avec `persist-id`,
 /// relecture (la copie est retrouvée, sinon restauration), clôture `clôture (annulée)` par équipement.
 /// Aucun commit de config. Mêmes erreurs que [`confirmer`] ; un équipement injoignable donne
@@ -646,7 +699,34 @@ pub async fn annuler<C: Connecteur>(
     if options.auteur.is_empty() {
         return Err(auteur_vide());
     }
-    let attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    let mut attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    if attente.etat == EtatConfirmation::Expiree {
+        return Err(ErreurTxn::ConfirmationExpiree {
+            transaction: attente.marque.id,
+            jusqu_a: attente.marque.jusqu_a,
+        });
+    }
+    verifier_jeton(
+        attente.marque.id,
+        options
+            .persist_id
+            .as_deref()
+            .unwrap_or(&attente.marque.jeton),
+        &attente.marque.jeton,
+    )?;
+    let garde = ctx
+        .verrous
+        .acquerir(
+            &attente.marque.equipements.iter().cloned().collect(),
+            attente.marque.id,
+            ctx.reglages.delai_verrou,
+        )
+        .await?;
+    attente = selectionner(
+        ctx.magasin,
+        ctx.horloge.maintenant(),
+        Some(attente.marque.id),
+    )?;
     if attente.etat == EtatConfirmation::Expiree {
         return Err(ErreurTxn::ConfirmationExpiree {
             transaction: attente.marque.id,
@@ -658,14 +738,6 @@ pub async fn annuler<C: Connecteur>(
         .as_deref()
         .unwrap_or(&attente.marque.jeton);
     verifier_jeton(attente.marque.id, jeton, &attente.marque.jeton)?;
-    let garde = ctx
-        .verrous
-        .acquerir(
-            &attente.marque.equipements.iter().cloned().collect(),
-            attente.marque.id,
-            ctx.reglages.delai_verrou,
-        )
-        .await?;
     let journal = ctx
         .magasin
         .journal(&FiltreJournal::default())
@@ -785,7 +857,34 @@ pub async fn prolonger<C: Connecteur>(
             raison: "délai de prolongation hors limites".into(),
         });
     }
-    let attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    let mut attente = selectionner(ctx.magasin, ctx.horloge.maintenant(), id)?;
+    if attente.etat == EtatConfirmation::Expiree {
+        return Err(ErreurTxn::ConfirmationExpiree {
+            transaction: attente.marque.id,
+            jusqu_a: attente.marque.jusqu_a,
+        });
+    }
+    verifier_jeton(
+        attente.marque.id,
+        options
+            .persist_id
+            .as_deref()
+            .unwrap_or(&attente.marque.jeton),
+        &attente.marque.jeton,
+    )?;
+    let garde = ctx
+        .verrous
+        .acquerir(
+            &attente.marque.equipements.iter().cloned().collect(),
+            attente.marque.id,
+            ctx.reglages.delai_verrou,
+        )
+        .await?;
+    attente = selectionner(
+        ctx.magasin,
+        ctx.horloge.maintenant(),
+        Some(attente.marque.id),
+    )?;
     if attente.etat == EtatConfirmation::Expiree {
         return Err(ErreurTxn::ConfirmationExpiree {
             transaction: attente.marque.id,
@@ -797,14 +896,6 @@ pub async fn prolonger<C: Connecteur>(
         .as_deref()
         .unwrap_or(&attente.marque.jeton);
     verifier_jeton(attente.marque.id, jeton, &attente.marque.jeton)?;
-    let garde = ctx
-        .verrous
-        .acquerir(
-            &attente.marque.equipements.iter().cloned().collect(),
-            attente.marque.id,
-            ctx.reglages.delai_verrou,
-        )
-        .await?;
     let maintenant = ctx.horloge.maintenant();
     let jusqu_a = Horodatage(
         maintenant
@@ -932,6 +1023,7 @@ async fn rollback_confirmation<C: Connecteur>(
     attente: &ConfirmationEnCours,
     jeton: &str,
     journal: &[nos_store::historique::ResumeCommit],
+    auteur: &str,
 ) -> Vec<IdEquipement> {
     let mut echoues = Vec::new();
     for id_eq in &attente.marque.equipements {
@@ -977,6 +1069,23 @@ async fn rollback_confirmation<C: Connecteur>(
             .is_err()
         {
             echoues.push(id_eq.clone());
+            continue;
+        }
+        if ctx
+            .magasin
+            .valider_commit(NouveauCommit {
+                auteur: auteur.to_owned(),
+                message: crate::transaction::message_cloture_equipement(
+                    attente.marque.id,
+                    id_eq,
+                    "confirmation échouée : retour à la copie",
+                ),
+                horodatage: ctx.horloge.maintenant(),
+                changements: Vec::new(),
+            })
+            .is_err()
+        {
+            echoues.push(id_eq.clone());
         }
     }
     echoues
@@ -1000,6 +1109,171 @@ pub(crate) async fn vider_candidate<C: Connecteur>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nos_connect::netconf_client::{Connecteur, SessionEquipement};
+    use nos_connect::netconf_transport::{Authentification, CibleSsh, Secret, VerificationHote};
+    use nos_testkit::sim_netconf::{Authentification as AuthSim, ConfigSimulateur, Simulateur};
+
+    // exigence: RFC6241-8.4.1-MUST-3
+    #[test]
+    fn relecture_cible_ne_suffit_pas_si_cancel_commit_reussit() {
+        // Une cible encore en running n'est pas confirmée tant que le jeton est annulable.
+        assert!(!confirmation_appliquee_apres_erreur(true, true));
+        assert!(confirmation_appliquee_apres_erreur(false, true));
+        assert!(!confirmation_appliquee_apres_erreur(false, false));
+    }
+
+    // exigence: BRIEF-TRACE-1
+    #[test]
+    fn etat_confirmation_se_ferme_apres_cloture_par_equipement() {
+        let magasin = Magasin::en_memoire().expect("magasin mémoire");
+        let id = IdTransaction::depuis_valeur(217);
+        let equipement = IdEquipement::nouveau("r1").expect("id valide");
+        let marque = MarqueAttente {
+            id,
+            jusqu_a: Horodatage(1_700_000_090_000),
+            jeton: "persist-217".to_owned(),
+            equipements: vec![equipement.clone()],
+            message: String::new(),
+        };
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_attente(&marque),
+                horodatage: Horodatage(1_700_000_000_000),
+                changements: Vec::new(),
+            })
+            .expect("marqueur d'attente écrit");
+        assert_eq!(
+            etat_confirmations(&magasin, Horodatage(1_700_000_000_001))
+                .expect("état")
+                .len(),
+            1
+        );
+
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: crate::transaction::message_cloture_equipement(id, &equipement, "annulée"),
+                horodatage: Horodatage(1_700_000_000_002),
+                changements: Vec::new(),
+            })
+            .expect("clôture écrite");
+        assert!(
+            etat_confirmations(&magasin, Horodatage(1_700_000_000_003))
+                .expect("état")
+                .is_empty()
+        );
+    }
+
+    // exigence: BRIEF-TEST-6
+    #[test]
+    fn selection_apres_verrou_observe_une_confirmation_deja_terminee() {
+        let magasin = Magasin::en_memoire().expect("magasin mémoire");
+        let id = IdTransaction::depuis_valeur(218);
+        let marque = MarqueAttente {
+            id,
+            jusqu_a: Horodatage(1_700_000_090_000),
+            jeton: "persist-218".to_owned(),
+            equipements: vec![IdEquipement::nouveau("r1").expect("id valide")],
+            message: String::new(),
+        };
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_attente(&marque),
+                horodatage: Horodatage(1_700_000_000_000),
+                changements: Vec::new(),
+            })
+            .expect("attente écrite");
+        assert!(selectionner(&magasin, Horodatage(1_700_000_000_001), Some(id)).is_ok());
+        magasin
+            .valider_commit(NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: message_de_commit("confirmée", id),
+                horodatage: Horodatage(1_700_000_000_002),
+                changements: Vec::new(),
+            })
+            .expect("confirmation concurrente écrite");
+        assert!(matches!(
+            selectionner(&magasin, Horodatage(1_700_000_000_003), Some(id)),
+            Err(ErreurTxn::ConfirmationInconnue { .. })
+        ));
+    }
+
+    // exigence: BRIEF-TEST-2
+    #[test]
+    fn refus_base_obsolete_est_un_echec_certain_du_magasin() {
+        let erreur = ErreurTxn::Stockage(nos_store::erreurs::ErreurStockage::BaseObsolete {
+            equipement: IdEquipement::nouveau("r1").expect("id valide"),
+            attendue: Some(NumeroCommit(1)),
+            actuelle: Some(NumeroCommit(2)),
+        });
+        assert!(erreur.copie_certainement_inchangee());
+    }
+
+    // exigence: RFC6241-8.4.1-MUST-3
+    #[tokio::test]
+    async fn simulateur_attente_annulable_empeche_la_confirmation_rejouee() {
+        let utilisateur = "wp217-r1";
+        let mot_de_passe = "mot-de-passe-test";
+        let config = ConfigSimulateur::nouvelle_j2(
+            "sim-wp217-r1",
+            AuthSim::MotDePasse {
+                utilisateur: utilisateur.to_owned(),
+                mot_de_passe: mot_de_passe.to_owned(),
+            },
+        );
+        let sim = Simulateur::demarrer(config)
+            .await
+            .expect("simulateur démarré");
+        let mut cible = CibleSsh::nouvelle(
+            "127.0.0.1",
+            utilisateur,
+            Authentification::MotDePasse(Secret::nouveau(mot_de_passe.to_owned())),
+            VerificationHote::Empreinte(sim.empreinte_cle_hote()),
+        );
+        cible.port = sim.adresse().port();
+        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::nouveau();
+        let mut session = connecteur
+            .ouvrir(&cible, None)
+            .await
+            .expect("session ouverte");
+        session
+            .commit_confirme(Duration::from_secs(30), Some("persist-r1"))
+            .await
+            .expect("commit confirmé en attente");
+        session.fermer().await.expect("session fermée");
+
+        assert!(annuler_commit_en_attente(&connecteur, &cible, "persist-r1").await);
+
+        let mut session = connecteur
+            .ouvrir(&cible, None)
+            .await
+            .expect("session rouverte");
+        session
+            .commit_confirme(Duration::from_secs(30), Some("persist-r1-confirmed"))
+            .await
+            .expect("seconde attente confirmée");
+        session.fermer().await.expect("session fermée");
+        let mut session = connecteur
+            .ouvrir(&cible, None)
+            .await
+            .expect("session rouverte");
+        session
+            .confirmer_commit(Some("persist-r1-confirmed"))
+            .await
+            .expect("confirmation du commit");
+        session.fermer().await.expect("session fermée");
+        assert!(!annuler_commit_en_attente(&connecteur, &cible, "persist-r1-confirmed").await);
+        let mut cible_absente = CibleSsh::nouvelle(
+            "127.0.0.1",
+            utilisateur,
+            Authentification::MotDePasse(Secret::nouveau(mot_de_passe.to_owned())),
+            VerificationHote::Empreinte(sim.empreinte_cle_hote()),
+        );
+        cible_absente.port = 1;
+        assert!(!annuler_commit_en_attente(&connecteur, &cible_absente, "persist-r1").await);
+    }
 
     // exigence: BRIEF-TRACE-1
     #[test]
