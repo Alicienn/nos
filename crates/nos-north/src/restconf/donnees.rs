@@ -9,8 +9,8 @@
 //! 2. L'URI est analysé **en deux passes** : [`extraire_equipement`] (pure) repère
 //!    `devices/device=<id>/config` ; le routeur charge alors le schéma de cet équipement
 //!    (`Coeur::schema_equipement`) ; [`analyser_uri`] décode ensuite avec le schéma préchargé.
-//! 3. Une lecture appelle `Coeur::lire_config` ou `lire_etat`, puis `encoder_json_cible` ou
-//!    l'encodeur XML. Une écriture appelle `Coeur::preparer_plan` puis `appliquer_plan` : **une**
+//! 3. Une lecture appelle `Coeur::lire_config` ou `lire_etat`, puis encode le chemin demandé. Une
+//!    écriture appelle `Coeur::preparer_plan` puis `appliquer_plan` : **une**
 //!    transaction M4, **sans passer par `candidate`** (qui est partagé et protégé par les verrous).
 //!    Le comportement est celui de `RFC8040-1.4-MUST-1` (validation puis commit aussitôt). Message
 //!    de commit `restconf <MÉTHODE> <uri>` ; la réponse porte `Nos-Transaction-Id`. Un verrou
@@ -275,22 +275,24 @@ pub fn extraire_equipement(uri: &str) -> Result<ExtractionUri, ErreurNord> {
     let path = uri.split('?').next().unwrap_or_default();
     let segments = path.strip_prefix("/restconf/data/").unwrap_or("");
     let parts: Vec<&str> = segments.split('/').collect();
-    for i in 0..parts.len().saturating_sub(2) {
-        if parts[i] == "ncs:devices"
-            && parts[i + 1].starts_with("device=")
-            && parts[i + 2] == "config"
-        {
-            let id_texte = decode_pct(parts[i + 1].strip_prefix("device=").unwrap_or(""))?;
-            let id = IdEquipement::nouveau(&id_texte).map_err(|_| {
-                protocole(
-                    EtiquetteErreur::InvalidValue,
-                    "identifiant d'équipement invalide",
-                )
-            })?;
-            let reste = parts.get(i + 3..).unwrap_or_default().join("/");
-            return Ok(ExtractionUri {
-                equipement: Some((id, reste)),
-            });
+    if parts.first() == Some(&"ncs:devices") {
+        for i in 0..parts.len().saturating_sub(2) {
+            if parts[i] == "ncs:devices"
+                && parts[i + 1].starts_with("device=")
+                && parts[i + 2] == "config"
+            {
+                let id_texte = decode_pct(parts[i + 1].strip_prefix("device=").unwrap_or(""))?;
+                let id = IdEquipement::nouveau(&id_texte).map_err(|_| {
+                    protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "identifiant d'équipement invalide",
+                    )
+                })?;
+                let reste = parts.get(i + 3..).unwrap_or_default().join("/");
+                return Ok(ExtractionUri {
+                    equipement: Some((id, reste)),
+                });
+            }
         }
     }
     Ok(ExtractionUri { equipement: None })
@@ -554,15 +556,26 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
             return reponse_erreur(&e, situation, format_accept(requete));
         }
     };
+    if let Err(error) =
+        contexte
+            .coeur
+            .autoriser(&requete.identite, ActionAcces::Lecture, &ressource)
+    {
+        return reponse_erreur(&error, SituationHttp::Generale, format_accept(requete));
+    }
     let contenu = parametre_uri(&requete.uri, "content");
     let contenu = contenu.as_deref().unwrap_or("all");
-    let etat = match contexte
-        .coeur
-        .lire_etat(&requete.identite, &ressource)
-        .await
-    {
-        Ok(arbre) => arbre,
-        Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete)),
+    let etat = if contenu == "config" {
+        None
+    } else {
+        match contexte
+            .coeur
+            .lire_etat(&requete.identite, &ressource)
+            .await
+        {
+            Ok(arbre) => arbre,
+            Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format_accept(requete)),
+        }
     };
     let config = if contenu == "nonconfig" {
         Ok(None)
@@ -733,16 +746,19 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
             format,
         );
     }
-    if requete
-        .en_tete("If-None-Match")
-        .is_some_and(|v| etag_condition_correspond(v, &etag, true))
+    let etat_versionne = contenu == "config";
+    if etat_versionne
+        && requete
+            .en_tete("If-None-Match")
+            .is_some_and(|v| etag_condition_correspond(v, &etag, true))
     {
         let mut rep = ReponseRestconf::vide(304);
         rep.en_tetes.push(("ETag".into(), etag));
         rep.en_tetes.push(("Last-Modified".into(), last_modified));
         return rep;
     }
-    if requete.en_tete("If-None-Match").is_none()
+    if etat_versionne
+        && requete.en_tete("If-None-Match").is_none()
         && let Some(date) = requete.en_tete("If-Modified-Since")
         && date_en_secondes(date)
             .zip(date_en_secondes(&last_modified))
@@ -835,7 +851,7 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
         )
         .map(|s| s.into_bytes()),
         FormatCorps::Xml => Ok(encoder_xml(
-            &arbre,
+            &arbre.extraire(&chemins_cible_xml(&arbre, chemin, schema_lecture)),
             &OptionsEncodage {
                 enveloppe: Some(nos_data::codec_xml::Enveloppe::Data),
                 ..OptionsEncodage::default()
@@ -905,8 +921,6 @@ fn valider_parametres_uri(uri: &str, methode: MethodeHttp) -> Result<(), ErreurN
         return Ok(());
     };
     let mut vus = std::collections::BTreeSet::new();
-    let mut insert: Option<String> = None;
-    let mut point = false;
     for pair in query.split('&') {
         let Some((nom, valeur)) = pair.split_once('=') else {
             return Err(protocole(
@@ -955,22 +969,18 @@ fn valider_parametres_uri(uri: &str, methode: MethodeHttp) -> Result<(), ErreurN
                 }
             }
             "insert" if methode == MethodeHttp::Post => {
-                if !matches!(valeur.as_str(), "first" | "last" | "before" | "after") {
-                    return Err(protocole(
-                        EtiquetteErreur::InvalidValue,
-                        "valeur insert invalide",
-                    ));
-                }
-                insert = Some(valeur);
+                let _ = valeur;
+                return Err(protocole(
+                    EtiquetteErreur::InvalidValue,
+                    "les paramètres insert/point ne sont pas pris en charge",
+                ));
             }
             "point" if methode == MethodeHttp::Post => {
-                if valeur.is_empty() {
-                    return Err(protocole(
-                        EtiquetteErreur::InvalidValue,
-                        "valeur point invalide",
-                    ));
-                }
-                point = true;
+                let _ = valeur;
+                return Err(protocole(
+                    EtiquetteErreur::InvalidValue,
+                    "les paramètres insert/point ne sont pas pris en charge",
+                ));
             }
             _ => {
                 return Err(protocole(
@@ -979,14 +989,6 @@ fn valider_parametres_uri(uri: &str, methode: MethodeHttp) -> Result<(), ErreurN
                 ));
             }
         }
-    }
-    if point && !matches!(insert.as_deref(), Some("before" | "after"))
-        || matches!(insert.as_deref(), Some("before" | "after")) && !point
-    {
-        return Err(protocole(
-            EtiquetteErreur::InvalidValue,
-            "paramètres insert et point incohérents",
-        ));
     }
     Ok(())
 }
@@ -1074,14 +1076,7 @@ pub async fn creer(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repo
                     .flatten()
             })
     });
-    let posted_path = location.as_deref().and_then(|uri| {
-        let suffix = uri
-            .split('?')
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches("/restconf/data/");
-        uri_vers_chemin(suffix, &schema).ok()
-    });
+    let posted_path = chemin_instance_post(&decoded, &chemin, &schema);
     if posted_path
         .as_ref()
         .is_some_and(|path| running.obtenir(path).is_some())
@@ -1455,15 +1450,19 @@ fn protocole(etiquette: EtiquetteErreur, message: &str) -> ErreurNord {
 fn erreur_donnees(e: nos_data::erreurs::ErreurDonnees, uri: bool) -> ErreurNord {
     let tag = EtiquetteErreur::depuis_texte(e.etiquette_netconf())
         .unwrap_or(EtiquetteErreur::OperationFailed);
-    let message = e.to_string();
-    let situation = if uri
+    let message = if matches!(&e, nos_data::erreurs::ErreurDonnees::Validation(_)) {
+        e.to_string()
+    } else {
+        "données RESTCONF invalides".to_owned()
+    };
+    let message = if uri
         && matches!(
             tag,
             EtiquetteErreur::UnknownElement | EtiquetteErreur::InvalidValue
         ) {
-        "ressource absente"
+        format!("ressource absente : {message}")
     } else {
-        "données RESTCONF invalides"
+        message
     };
     let chemin = e.chemin().map(ToString::to_string).or_else(|| {
         if let nos_data::erreurs::ErreurDonnees::Validation(rapport) = &e {
@@ -1476,7 +1475,7 @@ fn erreur_donnees(e: nos_data::erreurs::ErreurDonnees, uri: bool) -> ErreurNord 
         type_erreur: TypeErreur::Application,
         etiquette: tag,
         chemin,
-        message: format!("{situation} : {message}"),
+        message,
         app_tag: e.etiquette_application().map(str::to_owned),
         info: Vec::new(),
     }
@@ -1625,7 +1624,10 @@ fn uri_vers_chemin(uri: &str, schema: &ContexteYang) -> Result<CheminDonnees, Er
                     Predicat::Cles(canoniques)
                 }
                 nos_yang::schema::GenreNoeud::ListeFeuilles if valeurs.len() == 1 => {
-                    Predicat::Valeur(valeurs.into_iter().next().unwrap_or_default())
+                    let value = nos_data::valeur::Valeur::depuis_lexical(noeud, &valeurs[0])
+                        .map_err(|e| erreur_donnees(e, false))?
+                        .canonique();
+                    Predicat::Valeur(value)
                 }
                 nos_yang::schema::GenreNoeud::ListeFeuilles => {
                     return Err(protocole(
@@ -1916,7 +1918,7 @@ fn erreur_chemin_absent(erreur: &ErreurNord) -> bool {
 
 fn allow_ressource(uri: &str) -> &'static str {
     let path = uri.split('?').next().unwrap_or_default();
-    if path.starts_with("/restconf/operations/") {
+    if path == "/restconf/operations" || path.starts_with("/restconf/operations/") {
         "POST, OPTIONS"
     } else if matches!(path, "/restconf/data" | "/restconf/data/") {
         "GET, HEAD, OPTIONS, POST, PUT, PATCH"
@@ -2017,10 +2019,44 @@ fn decoder_corps(
             let (octets, chemin_parent) = envelopper_xml_contexte(&schema, &req.corps, &contexte)?;
             let arbre = decoder_xml(&schema, &octets, &OptionsDecodage::default())?;
             match &contexte {
-                ContexteDecodageJson::Ressource(path) if arbre.obtenir(path).is_none() => {
-                    Err(nos_data::erreurs::ErreurDonnees::CheminInconnu {
-                        chemin: path.clone(),
-                    })
+                ContexteDecodageJson::Ressource(path) => {
+                    let parent = CheminDonnees::depuis_etapes(
+                        path.etapes()[..path.etapes().len().saturating_sub(1)].to_vec(),
+                    );
+                    let cles_parent = schema
+                        .noeud(&chemin_schema_sans_predicats(&parent))
+                        .ok()
+                        .filter(|node| matches!(node.genre(), nos_yang::schema::GenreNoeud::Liste))
+                        .map(|node| {
+                            node.cles()
+                                .iter()
+                                .map(|key| key.nom().to_owned())
+                                .collect::<std::collections::BTreeSet<_>>()
+                        })
+                        .unwrap_or_default();
+                    let enfants: Vec<_> = arbre
+                        .parcourir()
+                        .filter(|(candidate, node)| {
+                            candidate.etapes().len() == parent.etapes().len() + 1
+                                && candidate.etapes()[..parent.etapes().len()] == *parent.etapes()
+                                && !cles_parent.contains(node.nom())
+                        })
+                        .map(|(candidate, _)| candidate)
+                        .collect();
+                    if arbre.obtenir(path).is_none()
+                        || enfants.len() != 1
+                        || arbre.parcourir().any(|(candidate, _)| {
+                            !chemins_ancetre_ou_descendant(&candidate, path)
+                                && !est_cle_parent_xml(&schema, &candidate, path)
+                        })
+                    {
+                        Err(nos_data::erreurs::ErreurDonnees::GenreIncompatible {
+                            chemin: path.clone(),
+                            raison: "le corps XML doit se limiter à la ressource URI".into(),
+                        })
+                    } else {
+                        Ok(arbre)
+                    }
                 }
                 ContexteDecodageJson::Enfant(parent) => {
                     let enfants = arbre
@@ -2043,6 +2079,42 @@ fn decoder_corps(
             }
         }
     }
+}
+
+fn chemins_ancetre_ou_descendant(a: &CheminDonnees, b: &CheminDonnees) -> bool {
+    if a.etapes().len() <= b.etapes().len() {
+        a.etapes() == &b.etapes()[..a.etapes().len()]
+    } else {
+        b.etapes() == &a.etapes()[..b.etapes().len()]
+    }
+}
+
+fn est_cle_parent_xml(
+    schema: &ContexteYang,
+    candidate: &CheminDonnees,
+    ressource: &CheminDonnees,
+) -> bool {
+    ressource.etapes().iter().enumerate().any(|(index, step)| {
+        if !matches!(step.predicat, Predicat::Cles(_))
+            || candidate.etapes().len() != index + 2
+            || candidate.etapes()[..=index] != ressource.etapes()[..=index]
+        {
+            return false;
+        }
+        let list_path = CheminDonnees::depuis_etapes(
+            ressource.etapes()[..=index]
+                .iter()
+                .map(|step| Etape::simple(step.module.as_deref(), &step.nom))
+                .collect(),
+        );
+        schema.noeud(&list_path.to_string()).is_ok_and(|node| {
+            matches!(node.genre(), nos_yang::schema::GenreNoeud::Liste)
+                && node
+                    .cles()
+                    .iter()
+                    .any(|key| key.nom() == candidate.etapes()[index + 1].nom)
+        })
+    })
 }
 
 fn envelopper_xml_contexte(
@@ -2085,6 +2157,26 @@ fn envelopper_xml_contexte(
             )
             .as_bytes(),
         );
+        if let (nos_yang::schema::GenreNoeud::Liste, Predicat::Cles(values)) =
+            (node.genre(), &step.predicat)
+        {
+            for (key, value) in values {
+                let key_node = schema
+                    .noeud(&format!("{schema_path}/{}", key))
+                    .map_err(|_| nos_data::erreurs::ErreurDonnees::CheminInconnu {
+                        chemin: schema_path.clone(),
+                    })?;
+                let key_module = schema.module(key_node.module()).ok_or_else(|| {
+                    nos_data::erreurs::ErreurDonnees::CheminInconnu {
+                        chemin: schema_path.clone(),
+                    }
+                })?;
+                let key_tag = format!("{}:{}", key_module.prefixe, key_node.nom());
+                wrapped.extend_from_slice(
+                    format!("<{key_tag}>{}</{key_tag}>", xml_escape(value)).as_bytes(),
+                );
+            }
+        }
         open.push(tag);
     }
     wrapped.extend_from_slice(corps);
@@ -2103,6 +2195,34 @@ fn schema_noeud_liste(schema: &ContexteYang, chemin: &CheminDonnees) -> bool {
                 nos_yang::schema::GenreNoeud::Liste | nos_yang::schema::GenreNoeud::ListeFeuilles
             )
         })
+}
+
+fn chemins_cible_xml(
+    arbre: &nos_data::arbre::ArbreDonnees,
+    chemin: &CheminDonnees,
+    schema: &ContexteYang,
+) -> Vec<CheminDonnees> {
+    if chemin.etapes().last().is_some_and(|step| {
+        matches!(step.predicat, Predicat::Aucun) && schema_noeud_liste(schema, chemin)
+    }) {
+        let parent_len = chemin.etapes().len().saturating_sub(1);
+        let parent = &chemin.etapes()[..parent_len];
+        arbre
+            .parcourir()
+            .filter_map(|(candidate, _)| {
+                (candidate.etapes().len() == parent_len + 1
+                    && candidate.etapes()[..parent_len] == *parent
+                    && candidate
+                        .etapes()
+                        .last()
+                        .zip(chemin.etapes().last())
+                        .is_some_and(|(a, b)| a.module == b.module && a.nom == b.nom))
+                .then_some(candidate)
+            })
+            .collect()
+    } else {
+        vec![chemin.clone()]
+    }
 }
 
 fn chemin_schema_sans_predicats(chemin: &CheminDonnees) -> String {
@@ -2273,6 +2393,35 @@ fn location_post_arbre(
     ))
 }
 
+fn chemin_instance_post(
+    arbre: &nos_data::arbre::ArbreDonnees,
+    parent: &CheminDonnees,
+    schema: &ContexteYang,
+) -> Option<CheminDonnees> {
+    let keys = if schema
+        .noeud(&chemin_schema_sans_predicats(parent))
+        .is_ok_and(|node| matches!(node.genre(), nos_yang::schema::GenreNoeud::Liste))
+    {
+        schema
+            .noeud(&chemin_schema_sans_predicats(parent))
+            .ok()?
+            .cles()
+            .iter()
+            .map(|key| key.nom())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    arbre.parcourir().find_map(|(path, node)| {
+        let direct_child = path.etapes().len() == parent.etapes().len() + 1
+            && path.etapes()[..parent.etapes().len()] == *parent.etapes();
+        let is_key = keys
+            .iter()
+            .any(|key| node.nom() == *key && path.etapes().len() == parent.etapes().len() + 1);
+        (direct_child && !is_key).then_some(path)
+    })
+}
+
 fn fusionner_arbre(
     cible: &mut nos_data::arbre::ArbreDonnees,
     source: &nos_data::arbre::ArbreDonnees,
@@ -2417,7 +2566,7 @@ fn empreinte_http(
         use std::fmt::Write;
         let _ = write!(hex, "{byte:02x}");
     }
-    format!("\"{hex}\"")
+    format!("W/\"{hex}\"")
 }
 
 fn etag_condition_correspond(condition: &str, etag: &str, faible: bool) -> bool {
@@ -2426,12 +2575,12 @@ fn etag_condition_correspond(condition: &str, etag: &str, faible: bool) -> bool 
         if candidate == "*" {
             return true;
         }
-        if !faible && candidate.starts_with("W/") {
-            return false;
+        if !faible {
+            return candidate == etag;
         }
         let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
         let target = etag.strip_prefix("W/").unwrap_or(etag);
-        faible && candidate == target || !faible && candidate == etag
+        candidate == target
     })
 }
 
@@ -2539,8 +2688,19 @@ async fn verifier_preconditions(
             || !etag
                 .as_deref()
                 .is_some_and(|tag| etag_condition_correspond(condition, tag, false))
+    }) || req.en_tete("If-None-Match").is_some_and(|condition| {
+        existe
+            && etag
+                .as_deref()
+                .is_some_and(|tag| etag_condition_correspond(condition, tag, true))
     }) || (req.en_tete("If-Match").is_none()
         && req.en_tete("If-Unmodified-Since").is_some_and(|condition| {
+            match (date_en_secondes(condition), date_en_secondes(&modifie)) {
+                (Some(condition), Some(modifie)) => modifie > condition,
+                _ => false,
+            }
+        }))
+        || (req.en_tete("If-Modified-Since").is_some_and(|condition| {
             match (date_en_secondes(condition), date_en_secondes(&modifie)) {
                 (Some(condition), Some(modifie)) => modifie > condition,
                 _ => false,
@@ -2710,7 +2870,7 @@ mod tests {
         cible_racine_lecture, date_en_secondes, date_http, decode_pct, decoder_corps,
         doit_inclure_etat, empreinte_http, erreur_chemin_absent, etag_condition_correspond,
         extraire_equipement, json_post_multiple, location_post, location_post_arbre, protocole,
-        reponse_erreur, selection_json_chemin, uri_vers_chemin, valider_parametres_uri,
+        reponse_erreur, selection_json_chemin, traiter, uri_vers_chemin, valider_parametres_uri,
     };
     use crate::erreurs::{EtiquetteErreur, SituationHttp};
     use crate::restconf::requete::MethodeHttp;
@@ -2899,13 +3059,261 @@ mod tests {
                     r#"module ex-rest { yang-version 1.1; namespace "urn:ex:rest"; prefix ex;
                        container top { leaf keep { type string; } leaf added { type string; }
                          leaf secret { type string; } leaf other { type string; }
-                         list item { key "id"; leaf id { type uint16; } }
+                         list item { key "id"; leaf id { type uint16; } leaf secret { type string; } }
                        } }"#,
                     nos_yang::contexte::FormatSource::Yang,
                 )
                 .expect("module valide")
                 .compiler()
                 .expect("schéma valide"),
+        )
+    }
+
+    struct CoeurRequete {
+        serveur: std::sync::Arc<nos_yang::contexte::ContexteYang>,
+        equipement: std::sync::Arc<nos_yang::contexte::ContexteYang>,
+        running: std::sync::Mutex<nos_data::arbre::ArbreDonnees>,
+        lecture_interdite: Option<String>,
+    }
+
+    fn erreur_coeur_test() -> crate::erreurs::ErreurNord {
+        crate::erreurs::ErreurNord::Usage {
+            message: "appel inattendu dans le cœur de test".into(),
+        }
+    }
+
+    impl crate::tls::Coeur for CoeurRequete {
+        fn schema_serveur(&self) -> std::sync::Arc<nos_yang::contexte::ContexteYang> {
+            self.serveur.clone()
+        }
+
+        fn schema_equipement(
+            &self,
+            _id: &nos_store::moteur::IdEquipement,
+        ) -> crate::tls::FuturCoeur<'_, std::sync::Arc<nos_yang::contexte::ContexteYang>> {
+            Box::pin(std::future::ready(Ok(self.equipement.clone())))
+        }
+
+        fn lister_equipements(
+            &self,
+        ) -> crate::tls::FuturCoeur<'_, Vec<nos_store::moteur::IdEquipement>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+
+        fn lire_config(
+            &self,
+            _identite: &crate::tls::Identite,
+            _datastore: crate::tls::Datastore,
+            cible: &crate::tls::CibleNord,
+            _version: crate::tls::VersionLue,
+        ) -> crate::tls::FuturCoeur<'_, Option<nos_data::arbre::ArbreDonnees>> {
+            let arbre = self.running.lock().ok().map(|tree| match cible {
+                crate::tls::CibleNord::Serveur(_) => tree.clone(),
+                crate::tls::CibleNord::Equipement { .. } => tree.clone(),
+            });
+            Box::pin(std::future::ready(Ok(arbre)))
+        }
+
+        fn lire_etat(
+            &self,
+            _identite: &crate::tls::Identite,
+            _cible: &crate::tls::CibleNord,
+        ) -> crate::tls::FuturCoeur<'_, Option<nos_data::arbre::ArbreDonnees>> {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+
+        fn preparer_plan(
+            &self,
+            _identite: &crate::tls::Identite,
+            _modifications: Vec<crate::tls::ModificationNord>,
+        ) -> crate::tls::FuturCoeur<'_, crate::tls::PlanNord> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn preparer_plan_candidate(
+            &self,
+            _identite: &crate::tls::Identite,
+        ) -> crate::tls::FuturCoeur<'_, crate::tls::PlanNord> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn appliquer_plan(
+            &self,
+            _identite: &crate::tls::Identite,
+            _plan: &crate::tls::PlanNord,
+            _options: &crate::tls::OptionsCommitNord,
+        ) -> crate::tls::FuturCoeur<'_, crate::tls::ResultatCommitNord> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn modifier_candidate(
+            &self,
+            _identite: &crate::tls::Identite,
+            _modifications: Vec<crate::tls::ModificationNord>,
+        ) -> crate::tls::FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn valider(
+            &self,
+            _identite: &crate::tls::Identite,
+            _datastore: crate::tls::Datastore,
+        ) -> crate::tls::FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn annuler_candidate(
+            &self,
+            _identite: &crate::tls::Identite,
+        ) -> crate::tls::FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn poser_verrou(
+            &self,
+            _identite: &crate::tls::Identite,
+            _datastore: crate::tls::Datastore,
+        ) -> crate::tls::FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn liberer_verrou(
+            &self,
+            _identite: &crate::tls::Identite,
+            _datastore: crate::tls::Datastore,
+        ) -> crate::tls::FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn session_terminee(&self, _session: u32) -> crate::tls::FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn tenant_verrou(
+            &self,
+            _datastore: crate::tls::Datastore,
+        ) -> crate::tls::FuturCoeur<'_, Option<crate::tls::VerrouNord>> {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+
+        fn etat_confirmation(
+            &self,
+        ) -> crate::tls::FuturCoeur<'_, Option<crate::tls::EtatConfirmationNord>> {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+
+        fn confirmer(
+            &self,
+            _identite: &crate::tls::Identite,
+            _persist_id: Option<&str>,
+        ) -> crate::tls::FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn annuler_confirmation(
+            &self,
+            _identite: &crate::tls::Identite,
+            _persist_id: Option<&str>,
+        ) -> crate::tls::FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn executer_operation(
+            &self,
+            _identite: &crate::tls::Identite,
+            _equipement: Option<&nos_store::moteur::IdEquipement>,
+            _entree: nos_data::codec_json::ArbreOperation,
+        ) -> crate::tls::FuturCoeur<'_, Option<nos_data::codec_json::ArbreOperation>> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn source_module(
+            &self,
+            _nom: &str,
+            _revision: Option<&str>,
+        ) -> crate::tls::FuturCoeur<'_, String> {
+            Box::pin(std::future::ready(Err(erreur_coeur_test())))
+        }
+
+        fn historique(
+            &self,
+            _identite: &crate::tls::Identite,
+            _limite: usize,
+        ) -> crate::tls::FuturCoeur<'_, Vec<nos_store::historique::ResumeCommit>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+
+        fn autoriser(
+            &self,
+            _identite: &crate::tls::Identite,
+            action: crate::tls::ActionAcces,
+            cible: &crate::tls::CibleNord,
+        ) -> Result<(), crate::erreurs::ErreurNord> {
+            if action == crate::tls::ActionAcces::Lecture
+                && self.lecture_interdite.as_deref() == Some(&cible.chemin().to_string())
+            {
+                Err(crate::erreurs::ErreurNord::Protocole {
+                    type_erreur: crate::erreurs::TypeErreur::Application,
+                    etiquette: EtiquetteErreur::AccessDenied,
+                    chemin: None,
+                    message: "accès refusé".into(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct AuthentificateurTest;
+
+    impl crate::tls::Authentificateur for AuthentificateurTest {
+        fn verifier_mot_de_passe(
+            &self,
+            _nom: &str,
+            _mot_de_passe: &str,
+            _adresse: std::net::IpAddr,
+            _porte: crate::tls::Porte,
+        ) -> Result<crate::tls::Identite, crate::erreurs::ErreurNord> {
+            Err(erreur_coeur_test())
+        }
+
+        fn verifier_cle_publique(
+            &self,
+            _nom: &str,
+            _cle_openssh: &str,
+            _adresse: std::net::IpAddr,
+            _porte: crate::tls::Porte,
+        ) -> Result<crate::tls::Identite, crate::erreurs::ErreurNord> {
+            Err(erreur_coeur_test())
+        }
+
+        fn identite_depuis_certificat(
+            &self,
+            _der: &[u8],
+            _adresse: std::net::IpAddr,
+            _porte: crate::tls::Porte,
+        ) -> Result<crate::tls::Identite, crate::erreurs::ErreurNord> {
+            Err(erreur_coeur_test())
+        }
+    }
+
+    fn contexte_requete(
+        schema_serveur: std::sync::Arc<nos_yang::contexte::ContexteYang>,
+        schema_equipement: std::sync::Arc<nos_yang::contexte::ContexteYang>,
+        running: nos_data::arbre::ArbreDonnees,
+        lecture_interdite: Option<&str>,
+    ) -> crate::tls::ContextePortes {
+        crate::tls::ContextePortes::nouveau(
+            std::sync::Arc::new(CoeurRequete {
+                serveur: schema_serveur,
+                equipement: schema_equipement,
+                running: std::sync::Mutex::new(running),
+                lecture_interdite: lecture_interdite.map(str::to_owned),
+            }),
+            std::sync::Arc::new(AuthentificateurTest),
+            crate::tls::LimitesPortes::default(),
         )
     }
 
@@ -3172,5 +3580,234 @@ mod tests {
             nos_data::chemin::Predicat::Cles(vec![("id".into(), "42".into())])
         );
         assert!(uri_vers_chemin("ex-rest:top/item/id", &schema).is_err());
+    }
+
+    fn requete_test(
+        methode: MethodeHttp,
+        uri: &str,
+        content_type: Option<&str>,
+        corps: &[u8],
+    ) -> crate::restconf::donnees::RequeteRestconf {
+        let mut headers = vec![("Accept".to_owned(), "application/yang-data+json".to_owned())];
+        if let Some(content_type) = content_type {
+            headers.push(("Content-Type".to_owned(), content_type.to_owned()));
+        }
+        crate::restconf::donnees::RequeteRestconf {
+            methode,
+            uri: uri.to_owned(),
+            en_tetes: headers,
+            corps: corps.to_vec(),
+            identite: crate::tls::Identite::nouvelle(
+                "tester",
+                crate::tls::Methode::MotDePasse,
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                crate::tls::Porte::Restconf,
+            ),
+        }
+    }
+
+    // NACM autorise la racine mais refuse le chemin de données demandé.
+    // exigence: WP412-REVUE-T13
+    #[tokio::test]
+    async fn requete_get_refusee_par_nacm_sur_le_chemin_cible() {
+        let schema = schema_test();
+        let tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        let context = contexte_requete(schema.clone(), schema, tree, Some("/ex-rest:top/secret"));
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top/secret",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(response.statut, 403);
+        assert!(String::from_utf8_lossy(&response.corps).contains("access-denied"));
+    }
+
+    // Un PUT XML de la ressource refuse tout frère qui ne se trouve pas sous son URI.
+    // exigence: WP412-REVUE-T14
+    #[tokio::test]
+    async fn requete_put_xml_refuse_les_ressources_soeurs_injectees() {
+        let schema = schema_test();
+        let tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Put,
+                "/restconf/data/ex-rest:top/secret",
+                Some("application/yang-data+xml"),
+                br#"<secret xmlns="urn:ex:rest">x</secret><other xmlns="urn:ex:rest">y</other>"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.statut, 400);
+        assert!(!response.corps.is_empty());
+    }
+
+    // Le contrôle data-exists POST utilise le chemin d'instance porté par l'arbre décodé.
+    // exigence: WP412-REVUE-T15
+    #[tokio::test]
+    async fn requete_post_equipement_detecte_instance_deja_existante() {
+        let schema = schema_test();
+        let serveur = std::sync::Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    r#"module ncs { yang-version 1.1; namespace "urn:nos:ncs"; prefix ncs;
+                       container devices { list device { key "name"; leaf name { type string; }
+                         container config; } } }"#,
+                    nos_yang::contexte::FormatSource::Yang,
+                )
+                .expect("module de montage valide")
+                .compiler()
+                .expect("schéma de montage valide"),
+        );
+        let mut running = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        running
+            .definir_texte(
+                &CheminDonnees::analyser("/ex-rest:top/item[id='42']/id")
+                    .expect("chemin de clé valide"),
+                "42",
+            )
+            .expect("instance existante valide");
+        let context = contexte_requete(serveur, schema, running, None);
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Post,
+                "/restconf/data/ncs:devices/device=r1/config/ex-rest:top",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:item":[{"id":42}]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(
+            response.statut,
+            409,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
+        );
+        assert!(String::from_utf8_lossy(&response.corps).contains("data-exists"));
+    }
+
+    #[tokio::test]
+    async fn requete_get_xml_encode_seulement_la_ressource_cible() {
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/secret").expect("chemin cible valide"),
+            "secret",
+        )
+        .expect("feuille cible valide");
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/other").expect("chemin frère valide"),
+            "frère",
+        )
+        .expect("feuille sœur valide");
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let mut request = requete_test(
+            MethodeHttp::Get,
+            "/restconf/data/ex-rest:top/secret",
+            None,
+            &[],
+        );
+        request.en_tetes[0].1 = "application/yang-data+xml".into();
+        let response = traiter(&context, &request).await;
+        let xml = String::from_utf8_lossy(&response.corps);
+        assert_eq!(response.statut, 200);
+        assert!(xml.contains("<secret>secret</secret>"));
+        assert!(!xml.contains("<other>"));
+    }
+
+    #[test]
+    fn xml_corps_sous_instance_liste_reconstruit_les_cles_parentes() {
+        let schema = schema_test();
+        let uri_path =
+            uri_vers_chemin("ex-rest:top/item=42/secret", &schema).expect("chemin URI valide");
+        let request = requete_test(
+            MethodeHttp::Put,
+            "/restconf/data/ex-rest:top/item=42/secret",
+            Some("application/yang-data+xml"),
+            br#"<secret xmlns="urn:ex:rest">s</secret>"#,
+        );
+        let decoded = decoder_corps(
+            schema,
+            &request,
+            FormatCorps::Xml,
+            nos_data::codec_json::ContexteDecodageJson::Ressource(uri_path.clone()),
+        )
+        .expect("le corps XML est contextualisé avec la clé parent");
+        assert!(decoded.obtenir(&uri_path).is_some());
+    }
+
+    #[tokio::test]
+    async fn requete_put_if_none_match_etoile_refuse_ressource_existante() {
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/secret").expect("chemin existant valide"),
+            "avant",
+        )
+        .expect("ressource existante valide");
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let mut request = requete_test(
+            MethodeHttp::Put,
+            "/restconf/data/ex-rest:top/secret",
+            Some("application/yang-data+json"),
+            br#"{"ex-rest:secret":"apres"}"#,
+        );
+        request.en_tetes.push(("If-None-Match".into(), "*".into()));
+        let response = traiter(&context, &request).await;
+        assert_eq!(response.statut, 412);
+    }
+
+    #[test]
+    fn mesure_release_get_ressource_60_mio() {
+        const TAILLE: usize = 1024 * 1024;
+        const INSTANCES: u16 = 60;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let schema = schema_test();
+        let mut state = 0x9e37_79b9_u32;
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        for id in 0..INSTANCES {
+            let mut value = String::with_capacity(TAILLE);
+            while value.len() < TAILLE {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                value.push(char::from(HEX[((state >> 4) & 0x0f) as usize]));
+                value.push(char::from(HEX[(state & 0x0f) as usize]));
+            }
+            let path = format!("/ex-rest:top/item[id='{id}']/secret");
+            tree.definir_texte(
+                &CheminDonnees::analyser(&path).expect("chemin de donnée valide"),
+                &value,
+            )
+            .expect("valeur d'instance valide");
+        }
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let request = requete_test(
+            MethodeHttp::Get,
+            "/restconf/data/ex-rest:top/item",
+            None,
+            &[],
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime de mesure valide");
+        let start = std::time::Instant::now();
+        let response = runtime.block_on(traiter(&context, &request));
+        let elapsed = start.elapsed();
+        assert_eq!(response.statut, 200);
+        assert!(response.corps.len() >= TAILLE * usize::from(INSTANCES));
+        println!(
+            "PERF release GET target=60MiB response_bytes={} elapsed_ms={}",
+            response.corps.len(),
+            elapsed.as_millis()
+        );
     }
 }
