@@ -94,7 +94,7 @@
 //!   a été touché, puis `unlock`), seulement si `session.est_utilisable()` ; sinon la fermeture rend
 //!   le verrou et, `candidate` étant toujours verrouillé, les changements non validés sont abandonnés
 //!   (RFC 6241 §8.3.5.2) ;
-//! - échec **du** point d'effet : voir [`pour_echec`](crate::erreurs::EffetSurEquipement::pour_echec) : `<rpc-error>` sur
+//! - échec **du** point d'effet : voir [`crate::erreurs::EffetSurEquipement::pour_echec`] : `<rpc-error>` sur
 //!   `commit` → `running` inchangé (`RFC6241-8.3.4.1-MUST-1`), nettoyage ; sinon `Incertain`,
 //!   aucun nettoyage possible (session inutilisable), session fermée ;
 //! - échec d'un `unlock` du plan **après** la relecture, ou d'un `unlock` / `discard-changes` de
