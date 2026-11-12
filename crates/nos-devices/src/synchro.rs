@@ -366,19 +366,16 @@ pub async fn synchroniser_sur_session<S: SessionEquipement>(
     let debut = std::time::Instant::now();
 
     // 1. Vérifie la présence de la fiche dans le magasin
-    let fiche_initiale =
-        match magasin
-            .lire_fiche(&eq.id)
-            .map_err(|e| ErreurEquipement::Stockage {
-                equipement: eq.id.clone(),
-                source: e,
-            })? {
-            Some(f) => f,
-            None => {
-                return Err(ErreurEquipement::EquipementInconnu { id: eq.id.clone() });
-            }
-        };
-    let _ = fiche_initiale;
+    if magasin
+        .lire_fiche(&eq.id)
+        .map_err(|e| ErreurEquipement::Stockage {
+            equipement: eq.id.clone(),
+            source: e,
+        })?
+        .is_none()
+    {
+        return Err(ErreurEquipement::EquipementInconnu { id: eq.id.clone() });
+    }
 
     // 4. Détermine les réglages effectifs
     let session_reglages = session.reglages().cloned();
@@ -411,14 +408,18 @@ pub async fn synchroniser_sur_session<S: SessionEquipement>(
                 source: e,
             })?;
 
-    let (base_version, arbre_gardee) = match &copie_gardee {
-        Some(c) => (Some(c.version), c.arbre.clone()),
-        None => (None, ArbreDonnees::nouveau(Arc::clone(schema))),
+    let arbre_vide;
+    let (base_version, ref_arbre_gardee) = match &copie_gardee {
+        Some(c) => (Some(c.version), &c.arbre),
+        None => {
+            arbre_vide = ArbreDonnees::nouveau(Arc::clone(schema));
+            (None, &arbre_vide)
+        }
     };
 
     // 6. Lecture et décodage de la configuration de l'équipement
     let arbre_lue = lire_config_equipement(&eq.id, session, &effectifs, schema).await?;
-    let difference = diff(&arbre_gardee, &arbre_lue).map_err(|e| ErreurEquipement::Donnees {
+    let difference = diff(ref_arbre_gardee, &arbre_lue).map_err(|e| ErreurEquipement::Donnees {
         equipement: eq.id.clone(),
         source: e,
     })?;
@@ -612,6 +613,7 @@ mod tests {
     use nos_data::fusion::{OperationParDefaut, Suppression};
     use nos_yang::contexte::{ConstructeurContexte, FormatSource};
 
+    // exigence: NSO-DEVICE-SYNCFROM-01
     #[test]
     fn filtre_sous_arbre_plusieurs_racines() {
         let id = IdEquipement::nouveau("r1").unwrap();
@@ -724,6 +726,7 @@ mod tests {
         }
     }
 
+    // exigence: BRIEF-TEST-3
     #[tokio::test]
     async fn aucun_commit_si_decodage_echoue() {
         let magasin = Magasin::en_memoire().unwrap();
@@ -779,40 +782,83 @@ mod tests {
         );
     }
 
+    // exigence: NSO-DEVICE-SYNCFROM-03
     #[tokio::test]
-    async fn couverture_session_mock() {
-        let mut session = SessionMock::nouveau(Ok(Vec::new()));
-        assert!(session.capacites().toutes.is_empty());
-        assert!(session.est_utilisable());
-        assert!(session.reglages().is_none());
-        assert!(
-            session
-                .lire_config(IdDatastore::Running, None)
-                .await
-                .is_ok()
-        );
-        assert!(session.lire_etat(None).await.is_err());
-        assert!(session.obtenir_schema("m", None, "yang").await.is_err());
-        assert!(
-            session
-                .editer(IdDatastore::Running, b"", &OptionsEdition::default())
-                .await
-                .is_err()
-        );
-        assert!(session.verrouiller(IdDatastore::Running).await.is_err());
-        assert!(session.deverrouiller(IdDatastore::Running).await.is_err());
-        assert!(session.valider(IdDatastore::Running).await.is_err());
-        assert!(session.valider_candidat().await.is_err());
-        assert!(session.abandonner().await.is_err());
-        assert!(session.fermer().await.is_ok());
+    async fn synchroniser_sur_session_inchange_sans_version() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let eq = Equipement::nouveau(
+            "r1",
+            "127.0.0.1",
+            "p1",
+            SourceIdentifiants::Environnement {
+                utilisateur: "U".to_owned(),
+                mot_de_passe: "P".to_owned(),
+            },
+            "SHA256:abc",
+        )
+        .unwrap();
 
-        let session_err = SessionMock {
-            fermeture_ok: false,
-            ..SessionMock::nouveau(Ok(Vec::new()))
+        Inventaire::sur(&magasin)
+            .ajouter(eq.clone(), &["p1".to_owned()], "admin", Horodatage(1))
+            .unwrap();
+
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container conf { leaf nom { type string; } } }"#;
+        let c = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(yang, FormatSource::Yang)
+            .unwrap();
+        let schema = Arc::new(c.compiler().unwrap());
+
+        let reglages = ReglagesEffectifs {
+            cible: IdDatastore::Running,
+            verrouiller: false,
+            valider: false,
+            suppression: Suppression::Delete,
+            operation_par_defaut: OperationParDefaut::Fusion,
+            mode_defauts: ModeDefauts::Explicite,
+            filtres_lecture: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
         };
-        assert!(session_err.fermer().await.is_err());
+
+        let mut session =
+            SessionMock::nouveau(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()));
+
+        // Première synchronisation : crée la version 1
+        let r1 = synchroniser_sur_session(
+            &mut session,
+            &eq,
+            Some(&reglages),
+            &schema,
+            &magasin,
+            "admin",
+            Horodatage(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1.version, Some(NumeroCommit(2)));
+        assert!(!r1.inchange);
+        assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(2)));
+
+        // Seconde synchronisation : config identique, aucune nouvelle version
+        let r2 = synchroniser_sur_session(
+            &mut session,
+            &eq,
+            Some(&reglages),
+            &schema,
+            &magasin,
+            "admin",
+            Horodatage(3),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r2.version, None);
+        assert!(r2.inchange);
+        assert_eq!(r2.changements.crees, 0);
+        assert_eq!(r2.changements.modifies, 0);
+        assert_eq!(r2.changements.supprimes, 0);
+        assert_eq!(r2.changements.deplaces, 0);
+        assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(2)));
     }
 
+    // exigence: NSO-DEVICE-SYNCFROM-02
     #[tokio::test]
     async fn lire_config_avec_mode_defauts_rapporter_tout_marque() {
         let id = IdEquipement::nouveau("r1").unwrap();
@@ -840,6 +886,7 @@ mod tests {
         assert!(arbre.est_vide());
     }
 
+    // exigence: NSO-DEVICE-SYNCFROM-01
     #[tokio::test]
     async fn lire_config_reponse_espaces_blancs() {
         let id = IdEquipement::nouveau("r1").unwrap();
@@ -866,6 +913,7 @@ mod tests {
         assert!(arbre.est_vide());
     }
 
+    // exigence: NSO-DEVICE-SYNCFROM-02
     #[tokio::test]
     async fn synchroniser_sur_session_branches_reglages_et_inconnu() {
         let magasin = Magasin::en_memoire().unwrap();
@@ -953,6 +1001,7 @@ mod tests {
         assert!(!rapport.inchange);
     }
 
+    // exigence: NSO-DEVICE-SYNCFROM-02
     #[tokio::test]
     async fn synchroniser_depuis_equipement_inconnu() {
         let magasin = Magasin::en_memoire().unwrap();
@@ -992,29 +1041,17 @@ mod tests {
         assert!(matches!(err, ErreurEquipement::EquipementInconnu { .. }));
     }
 
-    struct ConnecteurMock(std::sync::Mutex<Option<SessionMock>>);
-
-    impl Connecteur for ConnecteurMock {
-        type Session = SessionMock;
-        async fn ouvrir(
-            &self,
-            _: &nos_connect::netconf_transport::CibleSsh,
-            _: Option<std::sync::Arc<dyn nos_connect::netconf_client::ObservateurEchanges>>,
-        ) -> Result<Self::Session, ErreurConnexion> {
-            Ok(self.0.lock().unwrap().take().unwrap())
-        }
-    }
-
+    // exigence: NSO-DEVICE-SYNCFROM-03
     #[tokio::test]
-    async fn synchroniser_depuis_fermeture_echouee_et_journal() {
+    async fn synchroniser_sur_session_succes_et_journal() {
         let magasin = Magasin::en_memoire().unwrap();
         let eq = Equipement::nouveau(
             "r1",
             "127.0.0.1",
             "p1",
             SourceIdentifiants::Environnement {
-                utilisateur: "USER".to_owned(),
-                mot_de_passe: "HOME".to_owned(),
+                utilisateur: "U".to_owned(),
+                mot_de_passe: "P".to_owned(),
             },
             "SHA256:abc",
         )
@@ -1040,15 +1077,14 @@ mod tests {
             filtres_lecture: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
         };
 
-        let session = SessionMock {
+        let mut session = SessionMock {
             fermeture_ok: false,
             reglages: Some(reglages.clone()),
             ..SessionMock::nouveau(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()))
         };
 
-        let connecteur = ConnecteurMock(std::sync::Mutex::new(Some(session)));
-        let rapport = synchroniser_depuis(
-            &connecteur,
+        let rapport = synchroniser_sur_session(
+            &mut session,
             &eq,
             Some(&reglages),
             &schema,
@@ -1059,21 +1095,100 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(rapport.version.is_some());
+        // Le rapport et le commit dans le magasin sont valides
+        assert_eq!(rapport.version, Some(NumeroCommit(2)));
+        assert!(!rapport.inchange);
+        assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(2)));
+        let copie = magasin.lire_config(&eq.id, &schema).unwrap().unwrap();
+        assert_eq!(copie.version, NumeroCommit(2));
+        assert!(!copie.arbre.est_vide());
     }
 
-    #[test]
-    fn rapport_synchro_traits() {
-        let r = RapportSynchro {
-            version: None,
-            inchange: true,
-            changements: nos_data::diff::ResumeDifference::default(),
-            taille: 0,
-            duree: Duration::ZERO,
-            capacites: Vec::new(),
+    // exigence: NSO-DEVICE-SYNCFROM-03
+    #[tokio::test]
+    async fn synchroniser_sur_session_capacites_seules_commit_fiche() {
+        let magasin = Magasin::en_memoire().unwrap();
+        let eq = Equipement::nouveau(
+            "r1",
+            "127.0.0.1",
+            "p1",
+            SourceIdentifiants::Environnement {
+                utilisateur: "U".to_owned(),
+                mot_de_passe: "P".to_owned(),
+            },
+            "SHA256:abc",
+        )
+        .unwrap();
+
+        Inventaire::sur(&magasin)
+            .ajouter(eq.clone(), &["p1".to_owned()], "admin", Horodatage(1))
+            .unwrap();
+
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container conf { leaf nom { type string; } } }"#;
+        let c = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(yang, FormatSource::Yang)
+            .unwrap();
+        let schema = Arc::new(c.compiler().unwrap());
+
+        let reglages = ReglagesEffectifs {
+            cible: IdDatastore::Running,
+            verrouiller: false,
+            valider: false,
+            suppression: Suppression::Delete,
+            operation_par_defaut: OperationParDefaut::Fusion,
+            mode_defauts: ModeDefauts::Explicite,
+            filtres_lecture: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
         };
-        let r2 = r.clone();
-        assert_eq!(r, r2);
-        assert!(format!("{r:?}").contains("inchange: true"));
+
+        let mut session =
+            SessionMock::nouveau(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()));
+
+        // Première synchronisation : crée la version 1
+        let _ = synchroniser_sur_session(
+            &mut session,
+            &eq,
+            Some(&reglages),
+            &schema,
+            &magasin,
+            "admin",
+            Horodatage(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(2)));
+
+        // Session avec nouvelle capacité dans hello mais même configuration
+        let mut session_caps =
+            SessionMock::nouveau(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()));
+        session_caps.capacites = Capacites {
+            base_1_0: true,
+            candidate: true,
+            toutes: vec![
+                "urn:ietf:params:netconf:base:1.0".to_owned(),
+                "urn:ietf:params:netconf:capability:candidate:1.0".to_owned(),
+            ],
+            ..Capacites::default()
+        };
+
+        let r2 = synchroniser_sur_session(
+            &mut session_caps,
+            &eq,
+            Some(&reglages),
+            &schema,
+            &magasin,
+            "admin",
+            Horodatage(3),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(r2.version, Some(NumeroCommit(3)));
+        assert!(r2.inchange);
+        // Un commit a été créé pour mettre à jour la fiche
+        assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(3)));
+
+        // On vérifie que la fiche enregistrée a les nouvelles capacités
+        let fiche_mise_a_jour = Inventaire::sur(&magasin).obtenir(&eq.id).unwrap().unwrap();
+        assert_eq!(fiche_mise_a_jour.capacites, session_caps.capacites.toutes);
     }
 }

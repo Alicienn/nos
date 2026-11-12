@@ -154,6 +154,20 @@ fn ecarts_comparaison_50k(c: &mut Criterion) {
             black_box(res);
         });
     });
+
+    c.bench_function("ecarts_comparaison_50k_explicite", |bencher| {
+        bencher.iter(|| {
+            let res = ok_ou_panique(
+                comparer(
+                    black_box(&gardee),
+                    black_box(&lue),
+                    black_box(ModeDefauts::Explicite),
+                ),
+                "comparer",
+            );
+            black_box(res);
+        });
+    });
 }
 
 fn ecarts_simulateur_50k(c: &mut Criterion) {
