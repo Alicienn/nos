@@ -128,7 +128,7 @@ pub struct EffetEquipement {
 /// println!("{} {} -> {}", l.position, l.expression, l.resultat);
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LigneTrace {
     /// Position de l'expression.
     pub position: PositionTemplate,
@@ -140,6 +140,18 @@ pub struct LigneTrace {
     pub noeud_contexte: CheminDonnees,
     /// Opération de l'élément englobant (`None` hors élément).
     pub operation: Option<OperationTemplate>,
+}
+
+impl std::fmt::Debug for LigneTrace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LigneTrace")
+            .field("position", &self.position)
+            .field("expression", &self.expression)
+            .field("resultat", &"<résultat>")
+            .field("noeud_contexte", &self.noeud_contexte)
+            .field("operation", &self.operation)
+            .finish()
+    }
 }
 
 /// Résultat d'un template : les effets dans l'ordre d'émission, et la trace éventuelle.
@@ -384,21 +396,19 @@ impl Template {
     /// # Ok(()) }
     /// ```
     pub fn appliquer(&self, contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurTemplate> {
-        let mut template = self.clone();
-        ajuster_positions_config(&mut template.racine);
-        let mut evaluation = Evaluation::nouvelle(&template, contexte);
-        if template.type_rappel != super::TypeRappel::Create {
-            let position = match &template.racine {
+        let mut evaluation = Evaluation::nouvelle(self, contexte);
+        if self.type_rappel != super::TypeRappel::Create {
+            let position = match &self.racine {
                 NoeudTemplate::Element { position, .. } => position.clone(),
-                _ => PositionTemplate::nouvelle(template.nom(), 1, 1),
+                _ => PositionTemplate::nouvelle(self.nom(), 1, 1),
             };
             return Err(ErreurTemplate::InstructionNonSupportee {
                 position,
                 nom: "cbtype".into(),
             });
         }
-        evaluation.controles_statiques(&template.racine)?;
-        if let NoeudTemplate::Element { enfants, .. } = &template.racine {
+        evaluation.controles_statiques(&self.racine)?;
+        if let NoeudTemplate::Element { enfants, .. } = &self.racine {
             evaluation.evaluer_sequence(enfants, Portee::Racine, 0)?;
         }
         Ok(Effets::nouveau(evaluation.effets).avec_trace(evaluation.trace))
@@ -536,10 +546,28 @@ struct Evaluation<'a, 'b> {
     effets: Vec<EffetEquipement>,
     trace: Vec<LigneTrace>,
     iterations: usize,
+    expressions: BTreeMap<String, Expression>,
+    prefixes_compiles: Prefixes,
+    fonctions_compilees: Vec<(String, Arc<dyn FonctionXPath>)>,
+    index_effets: BTreeMap<(String, CheminDonnees), (usize, OperationTemplate)>,
+    espaces_connus: std::collections::BTreeSet<String>,
 }
 
 impl<'a, 'b> Evaluation<'a, 'b> {
     fn nouvelle(template: &'a Template, contexte: &'b ContexteTemplate<'b>) -> Self {
+        let espaces_connus = contexte
+            .schemas
+            .equipements()
+            .iter()
+            .filter_map(|nom| contexte.schemas.schema(nom))
+            .flat_map(|schema| {
+                schema
+                    .modules()
+                    .iter()
+                    .map(|module| module.espace_de_noms.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         Self {
             template,
             contexte,
@@ -554,14 +582,28 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             effets: Vec::new(),
             trace: Vec::new(),
             iterations: 0,
+            expressions: BTreeMap::new(),
+            prefixes_compiles: prefixes_template(template, contexte),
+            fonctions_compilees: fonctions_nso()
+                .into_iter()
+                .map(|(name, f)| (name.to_owned(), f))
+                .chain(
+                    contexte
+                        .fonctions
+                        .iter()
+                        .map(|(name, f)| (name.clone(), Arc::clone(f))),
+                )
+                .collect(),
+            index_effets: BTreeMap::new(),
+            espaces_connus,
         }
     }
 
     fn controles_statiques(&self, n: &NoeudTemplate) -> Result<(), ErreurTemplate> {
-        self.controles_statistiques_scope(n, Portee::Racine)
+        self.controles_statiques_scope(n, Portee::Racine)
     }
 
-    fn controles_statistiques_scope(
+    fn controles_statiques_scope(
         &self,
         n: &NoeudTemplate,
         scope: Portee,
@@ -576,7 +618,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             } => {
                 if nom == "config-template" {
                     for c in enfants {
-                        self.controles_statistiques_scope(c, Portee::Racine)?;
+                        self.controles_statiques_scope(c, Portee::Racine)?;
                     }
                     return Ok(());
                 }
@@ -593,23 +635,14 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                         });
                     }
                 };
-                if scope == Portee::Config
-                    && espace_de_noms.starts_with("urn:")
-                    && self.contexte.schemas.equipements().iter().all(|e| {
-                        self.contexte
-                            .schemas
-                            .schema(e)
-                            .and_then(|s| s.module_par_espace_de_noms(espace_de_noms))
-                            .is_none()
-                    })
-                {
+                if scope == Portee::Config && !self.espaces_connus.contains(espace_de_noms) {
                     return Err(ErreurTemplate::EspaceDeNomsInconnu {
                         position: position.clone(),
                         espace: espace_de_noms.clone(),
                     });
                 }
                 for c in enfants {
-                    self.controles_statistiques_scope(c, child_scope)?;
+                    self.controles_statiques_scope(c, child_scope)?;
                 }
                 Ok(())
             }
@@ -634,12 +667,12 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 } => {
                     for (_, body) in branches {
                         for child in body {
-                            self.controles_statistiques_scope(child, scope)?;
+                            self.controles_statiques_scope(child, scope)?;
                         }
                     }
                     if let Some(body) = sinon {
                         for child in body {
-                            self.controles_statistiques_scope(child, scope)?;
+                            self.controles_statiques_scope(child, scope)?;
                         }
                     }
                     Ok(())
@@ -647,7 +680,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 InstructionTemplate::PourChaque { corps, .. }
                 | InstructionTemplate::Pour { corps, .. } => {
                     for child in corps {
-                        self.controles_statistiques_scope(child, scope)?;
+                        self.controles_statiques_scope(child, scope)?;
                     }
                     Ok(())
                 }
@@ -664,17 +697,18 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         profondeur: usize,
     ) -> Result<(), ErreurTemplate> {
         if profondeur > self.contexte.limites.profondeur {
-            return Err(self.limite(
-                LimiteTemplate::Profondeur,
-                &PositionTemplate::nouvelle(self.template.nom(), 1, 1),
-            ));
+            let position = nodes
+                .first()
+                .map(position_noeud)
+                .unwrap_or_else(|| PositionTemplate::nouvelle(self.template.nom(), 1, 1));
+            return Err(self.limite(LimiteTemplate::Profondeur, &position));
         }
         let old_node = self.noeud.clone();
         let old_root = self.racine.clone();
         let old_device = self.appareil.clone();
         let old_vars = self.variables.clone();
         for node in nodes {
-            self.evaluer_noeud(node, portee, profondeur + 1)?;
+            self.evaluer_noeud(node, portee, profondeur)?;
         }
         self.noeud = old_node;
         self.racine = old_root;
@@ -759,20 +793,21 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         pos: &PositionTemplate,
         profondeur: usize,
     ) -> Result<(), ErreurTemplate> {
-        let name = enfants
-            .iter()
-            .find_map(|n| match n {
-                NoeudTemplate::Element { nom, enfants, .. } if nom == "name" => {
-                    enfants.iter().find_map(|c| match c {
-                        NoeudTemplate::Texte { segments, .. } => {
-                            self.evaluer_valeur(segments, pos).ok().flatten()
-                        }
-                        _ => None,
-                    })
+        let mut name = None;
+        for child in enfants {
+            if let NoeudTemplate::Element { nom, enfants, .. } = child
+                && nom == "name"
+            {
+                for text in enfants {
+                    if let NoeudTemplate::Texte { segments, position } = text {
+                        name = self.evaluer_valeur(segments, position)?;
+                        break;
+                    }
                 }
-                _ => None,
-            })
-            .unwrap_or_default();
+                break;
+            }
+        }
+        let name = name.unwrap_or_default();
         if self.contexte.schemas.schema(&name).is_none() {
             if attrs.operation == Some(OperationTemplate::SansCreation) {
                 return Ok(());
@@ -1002,6 +1037,16 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     &self.cible,
                     Etape::nouvelle(Some(module), nom, Predicat::Valeur(typed.canonique())),
                 );
+                let exists = self.existe_config(&device, &entry);
+                if op == OperationTemplate::Creation && exists {
+                    return Err(ErreurTemplate::CreationExistante {
+                        position: pos.clone(),
+                        chemin: entry,
+                    });
+                }
+                if op == OperationTemplate::SansCreation && !exists {
+                    continue;
+                }
                 let insertion = self.insertion(attrs, target, &entry, pos)?;
                 self.push_effect(device.clone(), entry, op, Some(typed), insertion, pos)?;
             }
@@ -1009,6 +1054,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         }
         let keys = target.cles();
         let mut values = vec![(Vec::<(String, String)>::new(), None::<CheminDonnees>)];
+        let mut multiple_key_seen = false;
         for key in keys {
             let Some(child) = enfants
                 .iter()
@@ -1059,23 +1105,27 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 } else {
                     vec![(String::new(), None)]
                 };
-            if choices.len() > 1
-                && values
-                    .iter()
-                    .any(|(v, _)| v.iter().any(|(n, _)| n != key.nom()))
-            {
+            if choices.len() > 1 && multiple_key_seen {
                 return Err(ErreurTemplate::ValeurInvalide {
                     position: pos.clone(),
                     chemin: self.cible.clone(),
                     raison: "plusieurs clés de liste produisent chacune plusieurs nœuds".into(),
                 });
             }
+            if choices.len() > 1 {
+                multiple_key_seen = true;
+            }
             let mut expanded = Vec::new();
             for (old, context) in values {
                 for (value, node_context) in &choices {
                     let mut row = old.clone();
                     row.push((key.nom().to_owned(), value.clone()));
-                    expanded.push((row, node_context.clone().or(context.clone())));
+                    let selected_context = if choices.len() > 1 {
+                        node_context.clone()
+                    } else {
+                        context.clone().or(node_context.clone())
+                    };
+                    expanded.push((row, selected_context));
                 }
             }
             values = expanded;
@@ -1104,7 +1154,15 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             if let Some(context) = context {
                 self.noeud = context;
             }
-            self.evaluer_sequence(enfants, Portee::Config, profondeur + 1)?;
+            let key_names: Vec<&str> = target.cles().iter().map(|key| key.nom()).collect();
+            let children_without_keys: Vec<NoeudTemplate> = enfants
+                .iter()
+                .filter(|child| {
+                    !matches!(child, NoeudTemplate::Element { nom, .. } if key_names.contains(&nom.as_str()))
+                })
+                .cloned()
+                .collect();
+            self.evaluer_sequence(&children_without_keys, Portee::Config, profondeur + 1)?;
             self.cible = old_target;
             self.noeud = old_context;
         }
@@ -1187,35 +1245,49 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             candidate_path.etapes().last().cloned().unwrap_or_else(|| {
                 Etape::nouvelle(Some(module), name, Predicat::Cles(keys.to_vec()))
             });
-        let children = self
+        let mut children: Vec<Etape> = self
             .contexte
             .configs
             .and_then(|configs| configs.get(self.appareil.as_deref().unwrap_or_default()))
             .map(|tree| {
-                if self.cible.est_racine() {
+                let nodes = if self.cible.est_racine() {
                     tree.racines()
                 } else {
                     tree.obtenir(&self.cible)
                         .map(|node| node.enfants())
                         .unwrap_or_default()
-                }
-            });
-        let indices = children.map(|children| {
-            let candidate = children
-                .iter()
-                .position(|child| child.etape() == candidate_step);
-            let guard = children
-                .iter()
-                .position(|child| child.etape() == guard_step);
+                };
+                nodes.iter().map(|node| node.etape().clone()).collect()
+            })
+            .unwrap_or_default();
+        for effect in &self.effets {
+            if effect.equipement != self.appareil.as_deref().unwrap_or_default()
+                || parent_path(&effect.chemin) != self.cible
+            {
+                continue;
+            }
+            let step = effect.chemin.etapes().last();
+            let Some(step) = step else {
+                continue;
+            };
+            if effect.operation == OperationTemplate::Suppression {
+                children.retain(|child| child != step);
+            } else if !children.iter().any(|child| child == step) {
+                children.push(step.clone());
+            }
+        }
+        let indices = {
+            let candidate = children.iter().position(|child| child == &candidate_step);
+            let guard = children.iter().position(|child| child == &guard_step);
             let value_step = match &requested {
                 PositionInsertion::Avant(step) | PositionInsertion::Apres(step) => Some(step),
                 _ => None,
             };
-            let value = value_step
-                .and_then(|wanted| children.iter().position(|child| child.etape() == *wanted));
+            let value =
+                value_step.and_then(|wanted| children.iter().position(|child| child == wanted));
             (candidate, guard, value)
-        });
-        if let Some((Some(candidate), Some(guard_index), value)) = indices {
+        };
+        if let (Some(candidate), Some(guard_index), value) = indices {
             let place = match requested {
                 PositionInsertion::Premier => candidate < guard_index,
                 PositionInsertion::Dernier => candidate > guard_index,
@@ -1379,18 +1451,34 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                         chemin: "copy-tree hors de config".into(),
                     });
                 }
-                let copy_context = if self.racine.est_racine() {
-                    self.racine.clone()
-                } else {
-                    self.noeud.clone()
-                };
+                let copy_context = self.noeud.clone();
                 let copy_root = self.racine.clone();
-                let v = self.evaluer_expr_ctx(
-                    &expression.texte,
+                let prefixe_cible = expression
+                    .texte
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != ':')
+                    .find_map(|part| {
+                        part.split_once(':').and_then(|(prefix, _)| {
+                            self.prefixes_compiles
+                                .module(prefix)
+                                .map(|_| prefix.to_owned())
+                        })
+                    });
+                let expression_source = prefixe_cible.as_deref().map_or_else(
+                    || expression.texte.clone(),
+                    |prefixe| qualifier_predicats_non_qualifies(&expression.texte, prefixe),
+                );
+                let v = self.evaluer_expr_ctx_module(
+                    &expression_source,
                     &expression.position,
                     &copy_context,
                     &copy_root,
+                    None,
                 )?;
+                if self.contexte.trace
+                    && let Some(trace) = self.trace.last_mut()
+                {
+                    trace.expression = expression.texte.clone();
+                }
                 let ValeurXPath::Noeuds(nodes) = v else {
                     return Err(self.xpath_type(position));
                 };
@@ -1538,20 +1626,16 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         node: &CheminDonnees,
         root: &CheminDonnees,
     ) -> Result<ValeurXPath, ErreurTemplate> {
-        let courant = node
-            .etapes()
-            .first()
-            .and_then(|e| e.module.as_deref())
-            .unwrap_or("");
-        let mut prefixes = self.contexte.prefixes.clone().avec_module_courant(courant);
-        for module in self.contexte.donnees.schema().modules() {
-            prefixes = prefixes.avec(&module.nom, &module.nom);
-        }
-        for (p, ns) in &self.template.prefixes {
-            if let Some(m) = self.contexte.donnees.schema().module_par_espace_de_noms(ns) {
-                prefixes = prefixes.avec(p, &m.nom);
-            }
-        }
+        self.evaluer_expr_ctx_module(text, pos, node, root, None)
+    }
+    fn evaluer_expr_ctx_module(
+        &mut self,
+        text: &str,
+        pos: &PositionTemplate,
+        node: &CheminDonnees,
+        root: &CheminDonnees,
+        module_courant: Option<&str>,
+    ) -> Result<ValeurXPath, ErreurTemplate> {
         let rewritten = reecrire_chemins_absolus(text, root);
         if text.trim() != "/" && text.trim_end().ends_with('/') && !text.trim_end().ends_with("//")
         {
@@ -1563,8 +1647,22 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 pos,
             ));
         }
-        let expr =
-            Expression::analyser(&rewritten, &prefixes).map_err(|e| self.convert_xpath(e, pos))?;
+        let cache_key = module_courant.map_or_else(
+            || rewritten.clone(),
+            |module| format!("{rewritten}\0{module}"),
+        );
+        if !self.expressions.contains_key(&cache_key) {
+            let prefixes = module_courant.map_or_else(
+                || self.prefixes_compiles.clone(),
+                |module| self.prefixes_compiles.clone().avec_module_courant(module),
+            );
+            let expression = Expression::analyser(&rewritten, &prefixes)
+                .map_err(|e| self.convert_xpath(e, pos))?;
+            self.expressions.insert(cache_key.clone(), expression);
+        }
+        let Some(expr) = self.expressions.get(&cache_key) else {
+            return Err(self.xpath_type(pos));
+        };
         let mut ctx = ContexteXPath::nouveau(self.contexte.donnees, node);
         for (name, value) in &self.contexte.variables {
             ctx = ctx.avec_variable(name, ValeurXPath::Chaine(value.clone()));
@@ -1579,10 +1677,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         if let Some(device) = &self.appareil {
             ctx = ctx.avec_variable("DEVICE", ValeurXPath::Chaine(device.clone()));
         }
-        for (name, f) in fonctions_nso() {
-            ctx = ctx.avec_fonction(name, f);
-        }
-        for (name, f) in &self.contexte.fonctions {
+        for (name, f) in &self.fonctions_compilees {
             ctx = ctx.avec_fonction(name, Arc::clone(f));
         }
         let v = expr.evaluer(&ctx).map_err(|e| self.convert_xpath(e, pos))?;
@@ -1704,16 +1799,23 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         Ok(())
     }
     fn existe_config(&self, dev: &str, path: &CheminDonnees) -> bool {
-        for effect in self.effets.iter().rev() {
-            if effect.equipement != dev || !is_descendant(path, &effect.chemin) {
-                continue;
+        let exact = self.index_effets.get(&(dev.to_owned(), path.clone()));
+        let mut reset: Option<usize> = None;
+        for depth in 0..path.etapes().len() {
+            let ancestor = CheminDonnees::depuis_etapes(path.etapes()[..=depth].to_vec());
+            if let Some((serial, operation)) = self.index_effets.get(&(dev.to_owned(), ancestor))
+                && *operation == OperationTemplate::Suppression
+            {
+                reset = Some(reset.map_or(*serial, |previous| previous.max(*serial)));
             }
-            if path == &effect.chemin {
-                return effect.operation != OperationTemplate::Suppression;
-            }
-            if effect.operation == OperationTemplate::Suppression {
-                return false;
-            }
+        }
+        if let Some((serial, operation)) = exact
+            && reset.is_none_or(|reset_serial| *serial > reset_serial)
+        {
+            return *operation != OperationTemplate::Suppression;
+        }
+        if reset.is_some() {
+            return false;
         }
         self.contexte
             .configs
@@ -1733,6 +1835,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         if self.effets.len() >= self.contexte.limites.effets {
             return Err(self.limite(LimiteTemplate::Effets, pos));
         }
+        let serial = self.effets.len();
+        self.index_effets
+            .insert((dev.clone(), path.clone()), (serial, op));
         self.effets.push(EffetEquipement {
             equipement: dev,
             chemin: path,
@@ -1771,6 +1876,45 @@ fn append_step(path: &CheminDonnees, step: Etape) -> CheminDonnees {
     steps.push(step);
     CheminDonnees::depuis_etapes(steps)
 }
+
+fn position_noeud(node: &NoeudTemplate) -> PositionTemplate {
+    match node {
+        NoeudTemplate::Element { position, .. } | NoeudTemplate::Texte { position, .. } => {
+            position.clone()
+        }
+        NoeudTemplate::Instruction(instruction) => match instruction {
+            InstructionTemplate::Set { position, .. }
+            | InstructionTemplate::Si { position, .. }
+            | InstructionTemplate::PourChaque { position, .. }
+            | InstructionTemplate::Pour { position, .. }
+            | InstructionTemplate::CopieArbre { position, .. }
+            | InstructionTemplate::ChangerRacine { position, .. }
+            | InstructionTemplate::ChangerContexte { position, .. }
+            | InstructionTemplate::SauverContexte { position, .. }
+            | InstructionTemplate::BasculerContexte { position, .. }
+            | InstructionTemplate::SiNedId { position, .. } => position.clone(),
+        },
+    }
+}
+
+fn prefixes_template(template: &Template, contexte: &ContexteTemplate<'_>) -> Prefixes {
+    let courant = contexte
+        .instance
+        .etapes()
+        .first()
+        .and_then(|e| e.module.as_deref())
+        .unwrap_or("");
+    let mut prefixes = contexte.prefixes.clone().avec_module_courant(courant);
+    for module in contexte.donnees.schema().modules() {
+        prefixes = prefixes.avec(&module.nom, &module.nom);
+    }
+    for (prefixe, espace) in &template.prefixes {
+        if let Some(module) = contexte.donnees.schema().module_par_espace_de_noms(espace) {
+            prefixes = prefixes.avec(prefixe, &module.nom);
+        }
+    }
+    prefixes
+}
 fn parent_path(path: &CheminDonnees) -> CheminDonnees {
     CheminDonnees::depuis_etapes(
         path.etapes()
@@ -1780,6 +1924,9 @@ fn parent_path(path: &CheminDonnees) -> CheminDonnees {
     )
 }
 fn reecrire_chemins_absolus(text: &str, root: &CheminDonnees) -> String {
+    if root.est_racine() && text.trim() == "/" {
+        return "/".into();
+    }
     let prefix = if root.est_racine() {
         String::new()
     } else {
@@ -1815,7 +1962,7 @@ fn reecrire_chemins_absolus(text: &str, root: &CheminDonnees) -> String {
             )
         {
             if root.est_racine() {
-                if text != "/" {
+                if text.trim() != "/" {
                     output.push('/');
                 }
             } else {
@@ -1833,6 +1980,57 @@ fn is_descendant(path: &CheminDonnees, root: &CheminDonnees) -> bool {
     path.etapes().starts_with(root.etapes())
 }
 
+fn qualifier_predicats_non_qualifies(expression: &str, prefixe: &str) -> String {
+    let mut output = String::with_capacity(expression.len());
+    let mut predicate_depth = 0usize;
+    let mut quote = None;
+    let mut chars = expression.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if let Some(delimiter) = quote {
+            output.push(ch);
+            if ch == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            output.push(ch);
+            continue;
+        }
+        if ch == '[' {
+            predicate_depth = predicate_depth.saturating_add(1);
+            output.push(ch);
+            continue;
+        }
+        if ch == ']' {
+            predicate_depth = predicate_depth.saturating_sub(1);
+            output.push(ch);
+            continue;
+        }
+        if predicate_depth > 0 && (ch.is_ascii_alphabetic() || ch == '_') {
+            let mut token = String::from(ch);
+            while let Some((_, next)) = chars.peek().copied()
+                && (next.is_ascii_alphanumeric() || next == '_' || next == '-' || next == ':')
+            {
+                token.push(next);
+                chars.next();
+            }
+            let is_operator = matches!(token.as_str(), "and" | "or" | "mod" | "div");
+            let is_qualified =
+                token.contains(':') || chars.peek().is_some_and(|(_, next)| *next == '(');
+            if !is_operator && !is_qualified {
+                output.push_str(prefixe);
+                output.push(':');
+            }
+            output.push_str(&token);
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+}
+
 fn retirer_predicats(path: &str) -> String {
     let mut output = String::with_capacity(path.len());
     let mut profondeur = 0usize;
@@ -1845,121 +2043,6 @@ fn retirer_predicats(path: &str) -> String {
         }
     }
     output
-}
-
-fn ajuster_positions_config(node: &mut NoeudTemplate) {
-    if let NoeudTemplate::Element { nom, enfants, .. } = node {
-        if nom == "config" {
-            for child in enfants {
-                decaler_positions(child);
-            }
-        } else {
-            for child in enfants {
-                ajuster_positions_config(child);
-            }
-        }
-    }
-}
-
-fn decaler_positions(node: &mut NoeudTemplate) {
-    fn shift(pos: &mut PositionTemplate) {
-        pos.ligne = pos.ligne.saturating_sub(1).max(1);
-    }
-    fn segments(items: &mut [SegmentValeur]) {
-        for item in items {
-            if let SegmentValeur::Expression { position, .. } = item {
-                shift(position);
-            }
-        }
-    }
-    match node {
-        NoeudTemplate::Element {
-            enfants, position, ..
-        } => {
-            shift(position);
-            for child in enfants {
-                decaler_positions(child);
-            }
-        }
-        NoeudTemplate::Texte {
-            segments: parts,
-            position,
-        } => {
-            shift(position);
-            segments(parts);
-        }
-        NoeudTemplate::Instruction(inst) => match inst {
-            InstructionTemplate::Set {
-                valeur, position, ..
-            } => {
-                shift(position);
-                segments(valeur);
-            }
-            InstructionTemplate::Si {
-                branches,
-                sinon,
-                position,
-            } => {
-                shift(position);
-                for (condition, body) in branches {
-                    segments(condition);
-                    for child in body {
-                        decaler_positions(child);
-                    }
-                }
-                if let Some(body) = sinon {
-                    for child in body {
-                        decaler_positions(child);
-                    }
-                }
-            }
-            InstructionTemplate::PourChaque {
-                expression,
-                corps,
-                position,
-            } => {
-                shift(position);
-                shift(&mut expression.position);
-                for child in corps {
-                    decaler_positions(child);
-                }
-            }
-            InstructionTemplate::Pour {
-                initialisation,
-                condition,
-                pas,
-                corps,
-                position,
-            } => {
-                shift(position);
-                shift(&mut condition.position);
-                for a in initialisation.iter_mut().chain(pas.iter_mut()) {
-                    segments(&mut a.valeur);
-                }
-                for child in corps {
-                    decaler_positions(child);
-                }
-            }
-            InstructionTemplate::CopieArbre {
-                expression,
-                position,
-            }
-            | InstructionTemplate::ChangerRacine {
-                expression,
-                position,
-            }
-            | InstructionTemplate::ChangerContexte {
-                expression,
-                position,
-            } => {
-                shift(position);
-                shift(&mut expression.position);
-            }
-            InstructionTemplate::SauverContexte { position, .. }
-            | InstructionTemplate::BasculerContexte { position, .. }
-            | InstructionTemplate::SiNedId { position, .. } => shift(position),
-        },
-    }
 }
 
 /// Garde de compilation : `Send + Sync`.
@@ -1989,6 +2072,79 @@ mod tests {
         fn equipements(&self) -> Vec<String> {
             self.1.clone()
         }
+    }
+
+    struct Fixture {
+        arbre: ArbreDonnees,
+        instance: CheminDonnees,
+        schemas: Arc<dyn FournisseurSchemas>,
+    }
+
+    fn fixture() -> Fixture {
+        let schema = compiler(&[
+            r#"module svc { yang-version 1.1; namespace "urn:test:service"; prefix s;
+                list service { key name; leaf name { type string; }
+                    list ep { key id; leaf id { type string; } } } }"#,
+            r#"module dev { yang-version 1.1; namespace "urn:test:device"; prefix d;
+                list item { key name; leaf name { type string; } leaf value { type string; } }
+                leaf-list label { type string; } leaf value { type string; } }"#,
+        ]);
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let instance = CheminDonnees::analyser("/svc:service[name='s1']");
+        assert!(instance.is_ok());
+        let Ok(instance) = instance else {
+            return Fixture {
+                arbre,
+                instance: CheminDonnees::racine(),
+                schemas: Arc::new(SchemaEquipements(schema, vec!["r1".into()])),
+            };
+        };
+        assert!(
+            arbre
+                .definir_texte(
+                    &CheminDonnees::analyser("/svc:service[name='s1']/name").unwrap_or_default(),
+                    "s1"
+                )
+                .is_ok()
+        );
+        Fixture {
+            arbre,
+            instance,
+            schemas: Arc::new(SchemaEquipements(schema, vec!["r1".into()])),
+        }
+    }
+
+    fn template(body: &str) -> Template {
+        let source = format!(
+            r#"<config-template xmlns="http://tail-f.com/ns/config/1.0" xmlns:n="urn:test:ncs" xmlns:d="urn:test:device"><devices xmlns="urn:test:ncs"><device><name>r1</name><config>{body}</config></device></devices></config-template>"#
+        );
+        match Template::analyser("test.xml", &source) {
+            Ok(template) => template,
+            Err(error) => panic!("template de test invalide: {error}"),
+        }
+    }
+
+    fn template_nom_equipement(value: &str) -> Template {
+        let source = format!(
+            r#"<config-template xmlns="http://tail-f.com/ns/config/1.0"><devices><device><name>{value}</name><config/></device></devices></config-template>"#
+        );
+        match Template::analyser("test.xml", &source) {
+            Ok(template) => template,
+            Err(error) => panic!("template de test invalide: {error}"),
+        }
+    }
+
+    fn appliquer(
+        f: &Fixture,
+        template: &Template,
+        configs: Option<&EtatEquipements>,
+    ) -> Result<Effets, ErreurTemplate> {
+        let mut contexte =
+            ContexteTemplate::nouveau(&f.arbre, f.instance.clone(), Arc::clone(&f.schemas));
+        if let Some(configs) = configs {
+            contexte = contexte.avec_configs(configs);
+        }
+        template.appliquer(&contexte)
     }
 
     fn compiler(modules: &[&str]) -> Arc<ContexteYang> {
@@ -2083,5 +2239,80 @@ mod tests {
                 assert_eq!(effets.effets()[499].equipement, "r499");
             }
         }
+    }
+
+    #[test]
+    fn cle_de_liste_ne_produit_pas_deffet_unitaire() {
+        let f = fixture();
+        let t = template(r#"<item xmlns="urn:test:device"><name>x</name><value>v</value></item>"#);
+        let result = appliquer(&f, &t, None);
+        assert!(result.is_ok());
+        let effects = result.map(|e| e.effets().to_vec()).unwrap_or_default();
+        assert_eq!(effects.len(), 2);
+        assert!(
+            effects
+                .iter()
+                .all(|e| !e.chemin.to_string().ends_with("/name"))
+        );
+    }
+
+    #[test]
+    fn namespace_inconnu_sans_prefixe_urn_est_refuse() {
+        let f = fixture();
+        let t = template(r#"<unknown xmlns="http://other.example/schema"/>"#);
+        let result = appliquer(&f, &t, None);
+        assert!(matches!(
+            result,
+            Err(ErreurTemplate::EspaceDeNomsInconnu { .. })
+        ));
+    }
+
+    #[test]
+    fn feuille_liste_nocreate_absente_nemet_rien_et_create_existant_echoue() {
+        let f = fixture();
+        let nocreate = template(r#"<label xmlns="urn:test:device" tags="nocreate">x</label>"#);
+        let result = appliquer(&f, &nocreate, None);
+        assert!(result.is_ok());
+        assert!(result.is_ok_and(|e| e.est_vide()));
+
+        let mut config = ArbreDonnees::nouveau(Arc::clone(&compiler(&[
+            r#"module dev { yang-version 1.1; namespace "urn:test:device"; prefix d; leaf-list label { type string; } }"#,
+        ])));
+        let path = CheminDonnees::analyser("/dev:label[.='x']");
+        assert!(path.is_ok());
+        if let Ok(path) = path {
+            assert!(config.definir_texte(&path, "x").is_ok());
+        }
+        let configs = BTreeMap::from([("r1".to_owned(), config)]);
+        let create = template(r#"<label xmlns="urn:test:device" tags="create">x</label>"#);
+        let result = appliquer(&f, &create, Some(&configs));
+        assert!(matches!(
+            result,
+            Err(ErreurTemplate::CreationExistante { .. })
+        ));
+    }
+
+    #[test]
+    fn copy_tree_apres_set_root_garde_le_contexte_de_linstance() {
+        let mut f = fixture();
+        let path = CheminDonnees::analyser("/dev:value");
+        assert!(path.is_ok());
+        if let Ok(path) = path {
+            assert!(f.arbre.definir_texte(&path, "source").is_ok());
+        }
+        let t = template("<?set-root-node {/}?><?copy-tree {/d:value}?>");
+        let result = appliquer(&f, &t, None);
+        assert!(result.is_ok());
+        assert_eq!(result.map(|e| e.effets().len()).unwrap_or_default(), 1);
+    }
+
+    #[test]
+    fn erreur_de_variable_du_nom_equipement_est_propagee() {
+        let f = fixture();
+        let t = template_nom_equipement("{$absente}");
+        let result = appliquer(&f, &t, None);
+        assert!(
+            matches!(result, Err(ErreurTemplate::VariableAbsente { nom, .. }) if nom == "absente")
+        );
     }
 }
