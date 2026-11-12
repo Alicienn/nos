@@ -44,7 +44,9 @@
 //! texte = longueur u32 petit-boutiste, puis octets UTF-8
 //! ```
 //!
-//! Aucun octet après la dernière capacité. Le tag de source 2 et suivants sont réservés (J2). Le
+//! Aucun octet après la dernière capacité. Tag de source 2 (J2, WP203) : identifiants chiffrés,
+//! `2 | n u32 petit-boutiste | n octets` à la place de `utilisateur` et `mot_de_passe` ; les tags 3 et
+//! suivants sont réservés ; une fiche sans identifiants chiffrés garde les octets de J1 (tag 1). Le
 //! décodeur ne réserve jamais de mémoire d'après une longueur annoncée (`n` est borné par les octets
 //! restants). Un octet qui ne respecte pas le format donne [`ErreurEquipement::FicheCorrompue`],
 //! jamais un `panic!`.
@@ -90,6 +92,7 @@ use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
 use nos_store::moteur::{ChangementEquipement, Horodatage, IdEquipement, Magasin, NumeroCommit};
 
 use crate::erreurs::ErreurEquipement;
+use crate::identifiants::{CleMaitresse, IdentifiantsChiffres};
 
 /// Port NETCONF par défaut (830, `NSO-DEVICE-ARBRE-04`).
 pub const PORT_PAR_DEFAUT: u16 = PORT_NETCONF_DEFAUT;
@@ -97,6 +100,8 @@ pub const PORT_PAR_DEFAUT: u16 = PORT_NETCONF_DEFAUT;
 const MAGIE_FICHE: &[u8; 5] = b"NOSEQ";
 const VERSION_FICHE: u8 = 1;
 const TAG_SOURCE_ENVIRONNEMENT: u8 = 1;
+/// Tag de fiche des identifiants chiffrés (J2, WP203) : `2 | n u32 LE | n octets` (nonce, chiffré, étiquette).
+const TAG_SOURCE_CHIFFRES: u8 = 2;
 
 /// Vérifie la validité d'un nom de variable d'environnement : `[A-Za-z_][A-Za-z0-9_]*`.
 fn est_nom_variable_valide(nom: &str) -> bool {
@@ -132,6 +137,9 @@ pub enum SourceIdentifiants {
         /// Nom de la variable qui porte le mot de passe.
         mot_de_passe: String,
     },
+    /// **J2** : utilisateur et mot de passe **chiffrés** (AES-256-GCM, voir `identifiants`), stockés
+    /// dans la fiche (tag 2). `Debug` n'écrit qu'une taille.
+    Chiffres(IdentifiantsChiffres),
 }
 
 impl fmt::Display for SourceIdentifiants {
@@ -146,8 +154,36 @@ impl fmt::Display for SourceIdentifiants {
                 f,
                 "variables d'environnement {utilisateur} (utilisateur) et {mot_de_passe} (mot de passe)"
             ),
+            SourceIdentifiants::Chiffres(_) => f.write_str("identifiants chiffrés"),
         }
     }
+}
+
+/// Modification d'une fiche d'équipement (`Inventaire::modifier`). Chaque champ `Some` remplace la
+/// valeur actuelle ; `None` la laisse **telle quelle** (octets identiques). `Default` : aucune
+/// modification. Les capacités ne se modifient pas ici (`memoriser_capacites`).
+///
+/// `Debug` n'écrit jamais d'octet de secret (`SourceIdentifiants::Chiffres` n'écrit qu'une taille).
+///
+/// ```
+/// use nos_devices::inventaire::ModificationEquipement;
+///
+/// let m = ModificationEquipement { port: Some(2022), ..ModificationEquipement::default() };
+/// assert!(m.hote.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModificationEquipement {
+    /// Nouvelle adresse (mêmes règles que `Equipement::valider`).
+    pub hote: Option<String>,
+    /// Nouveau port (≠ 0).
+    pub port: Option<u16>,
+    /// Nouveau profil (doit figurer dans `profils_connus`).
+    pub profil: Option<String>,
+    /// Nouvelle empreinte de clé d'hôte.
+    pub empreinte_hote: Option<String>,
+    /// Nouvelle source d'identifiants (typiquement `SourceIdentifiants::Chiffres`, produite par
+    /// `chiffrer`).
+    pub identifiants: Option<SourceIdentifiants>,
 }
 
 /// Une fiche d'équipement de l'inventaire.
@@ -325,6 +361,8 @@ impl Equipement {
                     });
                 }
             }
+            // J2 : un chiffré n'a pas de forme à contrôler ici (contrôlé au déchiffrement).
+            SourceIdentifiants::Chiffres(_) => {}
         }
 
         if self.empreinte_hote.is_empty() || self.empreinte_hote.chars().any(|c| c.is_control()) {
@@ -461,6 +499,11 @@ pub fn encoder_fiche(equipement: &Equipement) -> Vec<u8> {
             ecrire_texte(&mut buf, utilisateur);
             ecrire_texte(&mut buf, mot_de_passe);
         }
+        SourceIdentifiants::Chiffres(_) => {
+            // WP215 : TAG_SOURCE_CHIFFRES, longueur u32 LE, octets du chiffré.
+            let _ = TAG_SOURCE_CHIFFRES;
+            unimplemented!("WP215")
+        }
     }
     ecrire_texte(&mut buf, &equipement.empreinte_hote);
     let n = equipement.capacites.len() as u32;
@@ -581,6 +624,7 @@ pub fn decoder_fiche(id: &IdEquipement, octets: &[u8]) -> Result<Equipement, Err
                 mot_de_passe,
             }
         }
+        TAG_SOURCE_CHIFFRES => unimplemented!("WP215"),
         autre => {
             return Err(lecteur.erreur(format!("tag de source d'identifiants inconnu : {autre}")));
         }
@@ -985,7 +1029,66 @@ impl<'m> Inventaire<'m> {
                 cible.port = equipement.port;
                 Ok(cible)
             }
+            SourceIdentifiants::Chiffres(_) => unimplemented!("WP215"),
         }
+    }
+
+    /// **Modifie** la fiche d'un équipement : **un commit**, message `inventaire : modification de
+    /// <id>`, auteur et horodatage donnés. Lecture et écriture sous une même transaction d'écriture du
+    /// magasin (deux modifications concurrentes de champs différents ne se perdent pas).
+    ///
+    /// Ordre des contrôles : équipement présent (`EquipementInconnu`) ; fiche lisible
+    /// (`FicheCorrompue`) ; champs refusés (`ModificationInvalide` qui nomme le champ : hôte vide ou
+    /// invalide, port 0, empreinte vide, identifiants vides) ; profil absent de `profils_connus`
+    /// (`ProfilInconnu`). Si la fiche modifiée est **égale** à l'actuelle : `Ok(None)`, aucun commit, fiche
+    /// inchangée octet pour octet. Les capacités et les identifiants non visés sont conservés tels
+    /// quels. Une fiche sans identifiants chiffrés garde le format de J1 (tag 1).
+    ///
+    /// # Erreurs
+    ///
+    /// Celles ci-dessus, plus [`ErreurEquipement::Stockage`].
+    ///
+    /// ```no_run
+    /// # use nos_devices::inventaire::{Inventaire, ModificationEquipement, nom_equipement};
+    /// # use nos_store::moteur::Horodatage;
+    /// # fn exemple(inv: Inventaire<'_>) -> Result<(), nos_devices::erreurs::ErreurEquipement> {
+    /// let m = ModificationEquipement { hote: Some("192.0.2.99".to_owned()), ..ModificationEquipement::default() };
+    /// let commit = inv.modifier(&nom_equipement("r1")?, m, &["nokia-sros".to_owned()], "alice", Horodatage(5))?;
+    /// println!("{commit:?}");
+    /// # Ok(()) }
+    /// ```
+    pub fn modifier(
+        &self,
+        _id: &IdEquipement,
+        _modification: ModificationEquipement,
+        _profils_connus: &[String],
+        _auteur: &str,
+        _horodatage: Horodatage,
+    ) -> Result<Option<NumeroCommit>, ErreurEquipement> {
+        unimplemented!("WP215")
+    }
+
+    /// Comme [`Inventaire::cible_ssh`], et lit aussi les identifiants **chiffrés** (déchiffrés avec
+    /// `cle`). Pour des identifiants par variables d'environnement, `cle` n'est pas utilisée.
+    ///
+    /// # Erreurs
+    ///
+    /// Celles de `cible_ssh`, plus [`ErreurEquipement::DechiffrementImpossible`]. `cible_ssh` (sans clé)
+    /// sur une fiche chiffrée rend [`ErreurEquipement::CleMaitresseAbsente`] qui nomme l'équipement.
+    ///
+    /// ```no_run
+    /// # use nos_devices::identifiants::CleMaitresse;
+    /// # use nos_devices::inventaire::{Equipement, Inventaire};
+    /// # fn exemple(r1: &Equipement, cle: &CleMaitresse) -> Result<(), nos_devices::erreurs::ErreurEquipement> {
+    /// let cible = Inventaire::cible_ssh_avec(r1, cle)?;
+    /// println!("{}", cible.adresse());
+    /// # Ok(()) }
+    /// ```
+    pub fn cible_ssh_avec(
+        _equipement: &Equipement,
+        _cle: &CleMaitresse,
+    ) -> Result<CibleSsh, ErreurEquipement> {
+        unimplemented!("WP215")
     }
 }
 
