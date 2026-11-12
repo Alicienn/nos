@@ -20,7 +20,7 @@
 //! ```
 //!
 //! `<ms>` : millisecondes Unix UTC. `<jeton>` : `[A-Za-z0-9._-]{1,64}`. Équipements triés, séparés par
-//! une virgule sans espace. Message vide : le marqueur seul. [`analyser_message`](crate::suivi::analyser_message)
+//! une virgule sans espace. Message vide : le marqueur seul. [`crate::suivi::analyser_message`]
 //! de J1 **ne reconnaît pas** cette ligne (J1 inchangé) : le début de chaque équipement reste donc
 //! « ouvert » pour J1 (donc `appliquer_plan` refuse). L'auteur est celui du commit.
 //!
