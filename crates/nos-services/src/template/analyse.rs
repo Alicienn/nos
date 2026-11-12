@@ -1039,6 +1039,41 @@ fn attribute_value_pos(source: &str, start: usize, name: &str) -> usize {
         })
         .unwrap_or(start)
 }
+fn raw_value_offset(source: &str, base: usize, decoded: &str, decoded_offset: usize) -> usize {
+    let Some(prefix) = decoded.get(..decoded_offset) else {
+        return base.saturating_add(decoded_offset);
+    };
+    let target_chars = prefix.chars().count();
+    let mut raw_offset = base;
+    let mut decoded_chars = 0usize;
+    while decoded_chars < target_chars {
+        let Some(rest) = source.get(raw_offset..) else {
+            return base.saturating_add(decoded_offset);
+        };
+        if let Some(entity) = rest.strip_prefix('&') {
+            let Some(end) = entity.find(';') else {
+                return base.saturating_add(decoded_offset);
+            };
+            let spelling = &rest[..=end + 1];
+            let Ok(value) = quick_xml::escape::unescape(spelling) else {
+                return base.saturating_add(decoded_offset);
+            };
+            let count = value.chars().count();
+            if count == 0 || decoded_chars.saturating_add(count) > target_chars {
+                return base.saturating_add(decoded_offset);
+            }
+            decoded_chars += count;
+            raw_offset += spelling.len();
+        } else {
+            let Some(ch) = rest.chars().next() else {
+                return base.saturating_add(decoded_offset);
+            };
+            decoded_chars += 1;
+            raw_offset += ch.len_utf8();
+        }
+    }
+    raw_offset
+}
 fn parse_value(
     t: &str,
     base: usize,
@@ -1055,13 +1090,14 @@ fn parse_value(
         if !stat.is_empty() {
             out.push(SegmentValeur::Statique(std::mem::take(&mut stat)));
         }
+        let expression_offset = raw_value_offset(s, base, t, i);
         let end = find_expr_end(t, i + 1)
-            .ok_or_else(|| exprerr(n, s, base + i, &t[i..], "accolade non fermée"))?;
+            .ok_or_else(|| exprerr(n, s, expression_offset, &t[i..], "accolade non fermée"))?;
         let exp = t[i + 1..end].trim();
         if exp.is_empty() {
-            return Err(exprerr(n, s, base + i, "{}", "expression vide"));
+            return Err(exprerr(n, s, expression_offset, "{}", "expression vide"));
         }
-        let ep = base + i;
+        let ep = expression_offset;
         let txt = exp.to_owned();
         if !deps.contains(&txt) {
             deps.push(txt.clone());
@@ -1640,6 +1676,22 @@ mod tests {
             parse_value(source, 0, "t.xml", source, &mut dependances).expect("valeur bien formée");
         assert_eq!(segments.len(), 3);
         assert_eq!(dependances, vec!["/a"]);
+    }
+
+    // exigence: BRIEF-TECH-4, NSO-TEMPLATE-VALEUR-02
+    #[test]
+    fn positions_apres_entites_comptent_la_source_brute() {
+        let source = "&lt;&gt;&amp;&quot;&apos;&#47;{/x}";
+        let decoded = "<>&\"'/{/x}";
+        let mut dependances = Vec::new();
+        let segments = parse_value(decoded, 0, "t.xml", source, &mut dependances)
+            .expect("références XML valides");
+        assert_eq!(segments[0], SegmentValeur::Statique("<>&\"'/".into()));
+        assert!(matches!(
+            &segments[1],
+            SegmentValeur::Expression { texte, position }
+                if texte == "/x" && (position.ligne, position.colonne) == (1, 31)
+        ));
     }
 
     // exigence: NSO-TEMPLATE-BOUCLE-04
