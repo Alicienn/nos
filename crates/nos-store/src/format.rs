@@ -186,21 +186,25 @@ impl CommitEnregistre {
         let changements = commit
             .changements
             .iter()
-            .map(|c| match c {
+            .filter_map(|c| match c {
                 ChangementEquipement::Config {
                     equipement,
                     base,
                     difference,
-                } => ChangementEnregistre::Config {
+                } => Some(ChangementEnregistre::Config {
                     equipement: equipement.clone(),
                     base: *base,
                     empreinte_schema: difference.empreinte_schema(),
                     difference: difference.clone(),
-                },
-                ChangementEquipement::Fiche { equipement, fiche } => ChangementEnregistre::Fiche {
-                    equipement: equipement.clone(),
-                    fiche: fiche.clone(),
-                },
+                }),
+                ChangementEquipement::Fiche { equipement, fiche } => {
+                    Some(ChangementEnregistre::Fiche {
+                        equipement: equipement.clone(),
+                        fiche: fiche.clone(),
+                    })
+                }
+                // Les annexes ne sont pas des changements d'équipement : voir `AnnexeEnregistree`.
+                ChangementEquipement::Annexe { .. } => None,
             })
             .collect();
 
@@ -210,6 +214,47 @@ impl CommitEnregistre {
             horodatage: commit.horodatage,
             changements,
         }
+    }
+}
+
+/// Une annexe telle qu'elle est écrite dans le journal (WP325T) : même sens que
+/// [`crate::moteur::ChangementEquipement::Annexe`].
+///
+/// **Choix de forme** (écart avec la spec de WP325T, qui ajoutait une variante
+/// `ChangementEnregistre::Annexe`) : `ChangementEnregistre`, `CommitEnregistre`, `EntreeJournal` et
+/// `DetailCommit` sont construits par des tests verrouillés de J1 et par `nos-north`
+/// (`match` exhaustif, littéraux de structure) ; y ajouter une variante ou un champ casserait ces
+/// fichiers, qui ne sont pas à ce WP. Les annexes d'un commit forment donc une **liste à part**,
+/// dans l'ordre où elles figuraient dans le commit, écrite après les changements d'équipement
+/// (balise de fin de corps nouvelle, voir [`encoder_entree_avec_annexes`]). `VERSION_FORMAT` reste 1.
+///
+/// ```no_run
+/// # use nos_store::format::AnnexeEnregistree;
+/// let a = AnnexeEnregistree { cle: "service_memoire/a".to_owned(), octets: Some(vec![1]) };
+/// assert_eq!(a.octets, Some(vec![1]));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnexeEnregistree {
+    /// Clé de l'annexe.
+    pub cle: String,
+    /// Nouveaux octets, ou `None` pour un retrait.
+    pub octets: Option<Vec<u8>>,
+}
+
+impl AnnexeEnregistree {
+    /// Les annexes d'un commit à enregistrer, dans l'ordre du commit (les autres changements sont
+    /// ignorés).
+    ///
+    /// ```no_run
+    /// # use nos_store::format::AnnexeEnregistree;
+    /// # use nos_store::moteur::NouveauCommit;
+    /// # fn exemple(commit: &NouveauCommit) {
+    /// let _annexes = AnnexeEnregistree::depuis_commit(commit);
+    /// # }
+    /// ```
+    pub fn depuis_commit(commit: &NouveauCommit) -> Vec<AnnexeEnregistree> {
+        let _ = commit;
+        unimplemented!("WP325")
     }
 }
 
@@ -1619,6 +1664,39 @@ impl EtatApplique {
         &self.fiches
     }
 
+    /// Comme [`EtatApplique::appliquer`], plus les annexes de l'entrée : écritures et retraits
+    /// s'appliquent dans l'ordre, en même temps que les changements d'équipement (atomique : en cas
+    /// d'erreur, l'état, annexes comprises, est inchangé). [`EtatApplique::appliquer`] seul
+    /// n'applique aucune annexe.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::{AnnexeEnregistree, EntreeJournal, EtatApplique, FournisseurSchemas};
+    /// # fn exemple(etat: &mut EtatApplique, e: &EntreeJournal, a: &[AnnexeEnregistree], s: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// etat.appliquer_avec_annexes(e, a, s)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn appliquer_avec_annexes(
+        &mut self,
+        entree: &EntreeJournal,
+        annexes: &[AnnexeEnregistree],
+        schemas: &dyn FournisseurSchemas,
+    ) -> Result<(), ErreurStockage> {
+        let _ = (entree, annexes, schemas);
+        unimplemented!("WP325")
+    }
+
+    /// Les annexes courantes, par clé (vide tant qu'aucune entrée avec annexe n'a été appliquée).
+    ///
+    /// ```no_run
+    /// # use nos_store::format::EtatApplique;
+    /// # fn exemple(etat: &EtatApplique) {
+    /// let _n = etat.annexes().len();
+    /// # }
+    /// ```
+    pub fn annexes(&self) -> &BTreeMap<String, Vec<u8>> {
+        unimplemented!("WP325")
+    }
+
     /// Index du dernier commit appliqué (0 si aucun).
     ///
     /// ```no_run
@@ -1632,7 +1710,87 @@ impl EtatApplique {
     }
 }
 
+/// Comme [`encoder_entree`], plus les annexes du commit.
+///
+/// Sans annexe (`annexes` vide), le résultat est **octet pour octet** celui de [`encoder_entree`]
+/// (une entrée de J1 garde ses octets). Avec annexes : une balise de fin de corps nouvelle (la
+/// suivante libre), le nombre d'annexes, puis pour chacune, dans l'ordre, sa clé et ses octets
+/// (retrait codé à part), avant la somme de contrôle. Un programme de J1 qui lirait ces octets les
+/// refuse ([`ErreurStockage::Corrompu`], octets résiduels en fin de corps). La liste `equipements`
+/// de l'en-tête ne compte pas les annexes.
+///
+/// # Erreurs
+///
+/// Celles de [`encoder_entree`], plus [`ErreurStockage::IdentifiantInvalide`] (clé refusée par
+/// `valider_cle_annexe`) et [`ErreurStockage::EspaceInsuffisant`] (annexe de plus de `u32::MAX`
+/// octets).
+///
+/// ```no_run
+/// # use nos_store::format::{encoder_entree_avec_annexes, AnnexeEnregistree, EntreeJournal};
+/// # fn exemple(e: &EntreeJournal, a: &[AnnexeEnregistree]) -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let octets = encoder_entree_avec_annexes(e, a)?;
+/// # let _ = octets;
+/// # Ok(()) }
+/// ```
+pub fn encoder_entree_avec_annexes(
+    entree: &EntreeJournal,
+    annexes: &[AnnexeEnregistree],
+) -> Result<Vec<u8>, ErreurStockage> {
+    let _ = (entree, annexes);
+    unimplemented!("WP325")
+}
+
+/// Comme [`decoder_entree`], plus les annexes. Lit aussi une entrée de J1 (liste d'annexes vide).
+/// [`decoder_entree`] **refuse** (`Corrompu`) une entrée qui porte des annexes : tout lecteur de
+/// journal de ce crate (`detail_commit`, `journal`, `lire_version`...) doit passer par cette
+/// fonction, sans quoi un commit avec annexe deviendrait illisible.
+///
+/// # Erreurs
+///
+/// Celles de [`decoder_entree`] ; [`ErreurStockage::Corrompu`] pour une annexe tronquée, une clé
+/// refusée ou une balise inconnue.
+///
+/// ```no_run
+/// # use nos_store::format::{decoder_entree_avec_annexes, FournisseurSchemas};
+/// # fn exemple(octets: &[u8], schemas: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let (entree, annexes) = decoder_entree_avec_annexes(octets, schemas)?;
+/// # let _ = (entree, annexes);
+/// # Ok(()) }
+/// ```
+pub fn decoder_entree_avec_annexes(
+    octets: &[u8],
+    schemas: &dyn FournisseurSchemas,
+) -> Result<(EntreeJournal, Vec<AnnexeEnregistree>), ErreurStockage> {
+    let _ = (octets, schemas);
+    unimplemented!("WP325")
+}
+
 impl Magasin {
+    /// Annexes écrites par le commit `numero`, dans l'ordre du commit (`None` si ce commit n'existe
+    /// pas ; liste vide si le commit n'a pas d'annexe). Les annexes n'apparaissent pas dans
+    /// `detail_commit` (voir [`AnnexeEnregistree`]).
+    ///
+    /// # Erreurs
+    ///
+    /// Celles de [`decoder_entree_avec_annexes`].
+    ///
+    /// ```no_run
+    /// # use nos_store::format::FournisseurSchemas;
+    /// # use nos_store::moteur::{Magasin, NumeroCommit};
+    /// # fn exemple(m: &Magasin, schemas: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let annexes = m.annexes_du_commit(NumeroCommit(3), schemas)?;
+    /// # let _ = annexes;
+    /// # Ok(()) }
+    /// ```
+    pub fn annexes_du_commit(
+        &self,
+        numero: NumeroCommit,
+        schemas: &dyn FournisseurSchemas,
+    ) -> Result<Option<Vec<AnnexeEnregistree>>, ErreurStockage> {
+        let _ = (numero, schemas);
+        unimplemented!("WP325")
+    }
+
     /// Vérifie l'invariant **S1** : rejoue tout le journal depuis un état vide
     /// ([`EtatApplique`]) et compare le résultat à l'état stocké (tables `configs`, `fiches`,
     /// `versions`, `meta`). Lecture seule ; travaille sur un instantané ; sert aussi de base à la
