@@ -995,7 +995,8 @@ mod tests {
         assert_eq!(formater_position(&pos5), "avant [k=\"a'b\"]");
     }
 
-    // exigence: BRIEF-TEST-1 (test unitaire interne : contrat nos-data de comparaison entre schémas identiques uniquement)
+    // Test unitaire interne : contrat nos-data de comparaison entre schémas identiques uniquement.
+    // exigence: BRIEF-TEST-1
     #[test]
     fn comparer_schemas_differents() {
         let ctx1 = contexte();
@@ -1119,7 +1120,8 @@ mod tests {
         ));
     }
 
-    // exigence: BRIEF-TEST-1 (test unitaire interne : priorité aux réglages de la session en cas de discordance d'arguments)
+    // Test unitaire interne : priorité aux réglages de la session en cas de discordance d'arguments.
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn verifier_ecarts_sur_session_reglages_differents_priorite_session() {
         let magasin = Magasin::en_memoire().expect("magasin");
@@ -1171,7 +1173,8 @@ mod tests {
         assert_eq!(rapport.etat, EtatSynchro::EnPhase);
     }
 
-    // exigence: BRIEF-TEST-1 (test unitaire interne : non-régression robustesse à la fermeture de session)
+    // Test unitaire interne : non-régression robustesse à la fermeture de session.
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn verifier_ecarts_connecteur_fermeture_erreur_ne_bloque_pas() {
         let magasin = Magasin::en_memoire().expect("magasin");
