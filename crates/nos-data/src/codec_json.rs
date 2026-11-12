@@ -1,4 +1,4 @@
-//! Codec JSON (RFC 7951) des arbres de données YANG, avec `serde_json` (contrat de WP401).
+//! Codec JSON (RFC 7951) des arbres de données YANG.
 //!
 //! Même forme d'API que [`crate::codec_xml`] : [`decoder_json`] et [`decoder_json_detaille`] lisent,
 //! [`encoder_json`], [`encoder_json_cible`] et [`encoder_json_vers`] écrivent. Les entrées et sorties
@@ -13,12 +13,11 @@
 //!   et colonne). Texte plus long que `taille_max` : `TailleExcessive`, contrôlé avant toute
 //!   lecture. Aucune entrée ne fait paniquer le lecteur.
 //! - **Profondeur** : chaque objet et chaque tableau JSON ouvre un niveau (la valeur de premier
-//!   niveau est au niveau 1) ; au-delà de `min(profondeur_max, 128)` : `ProfondeurExcessive`.
-//!   `serde_json` limite sa récursion à 128 niveaux et sa `Value` perd l'ordre des membres et écrase
-//!   les doublons : le scanner préalable, récursif et borné à 128, détecte la profondeur et les
-//!   doublons. L'ordre des membres d'objet n'est pas conservé ; il affecte l'ordre des éléments
-//!   ignorés et des enfants d'opération. Les tableaux conservent l'ordre `ordered-by user`.
-//!   `encoder_json_vers` construit d'abord la chaîne complète : ce n'est pas un vrai flux.
+//!   niveau est au niveau 1) ; au-delà de `profondeur_max` (256 par défaut) :
+//!   `ProfondeurExcessive`. L'analyseur JSON strict maison conserve l'ordre des membres et le
+//!   lexique exact des nombres ; doublons détectés pendant l'analyse. Les tableaux conservent aussi
+//!   l'ordre `ordered-by user`. `encoder_json_vers` construit d'abord la chaîne complète : ce n'est
+//!   pas un vrai flux.
 //! - Un membre en double dans un même objet (I-JSON, RFC 7951 §7, qui renvoie à RFC 7493 §2.3) :
 //!   `MembreJsonEnDouble`. Le même nœud écrit sous deux orthographes (`mtu` et `ex-reseau:mtu`)
 //!   n'est pas le même nom de membre : `ElementDuplique`.
@@ -54,7 +53,12 @@
 //!   longueur que `"nom"`, dont chaque élément est `null` ou un objet de métadonnées (autre
 //!   longueur ou autre forme : `GenreIncompatible`). `"@nom"` sans `"nom"` : `CheminInconnu`. Toute
 //!   autre métadonnée est rejetée (`AttributInconnu`) avec `Inconnus::Rejeter`, ou ajoutée à la
-//!   liste des éléments ignorés avec `Inconnus::Ignorer`.
+//!   liste des éléments ignorés avec `Inconnus::Ignorer`. `"@@nom"` suit l'échappement RFC 7951
+//!   d'un nom de donnée qui commence par `@` ; si le schéma ne le connaît pas, il est rejeté ou
+//!   ignoré comme membre, pas comme métadonnée.
+//! - `Inconnus::Ignorer` s'applique aussi aux paramètres inconnus des opérations. Les membres
+//!   ignorés par `decoder_json_detaille` et les enfants d'opération sont parcourus dans l'ordre du
+//!   document.
 //!
 //! # Sortie canonique (octet pour octet)
 //!
@@ -96,6 +100,498 @@ use crate::erreurs::ErreurDonnees;
 use crate::valeur::Valeur;
 use crate::validation::Portee;
 
+/// Arbre syntaxique JSON propre au décodeur : les objets sont ordonnés et les nombres restent
+/// lexicaux afin de ne perdre ni précision entière ni représentation décimale.
+#[derive(Debug, Clone, PartialEq)]
+enum JsonValeur {
+    Object(JsonObjet),
+    Array(Vec<JsonValeur>),
+    String(String),
+    Number(String),
+    Bool(bool),
+    Null,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct JsonObjet {
+    champs: Vec<(String, JsonValeur)>,
+    index: HashMap<String, usize>,
+}
+impl JsonObjet {
+    fn from_entries(champs: Vec<(String, JsonValeur)>) -> Self {
+        let index = champs
+            .iter()
+            .enumerate()
+            .map(|(i, (key, _))| (key.clone(), i))
+            .collect();
+        Self { champs, index }
+    }
+    fn push(&mut self, key: String, value: JsonValeur) {
+        let i = self.champs.len();
+        self.index.insert(key.clone(), i);
+        self.champs.push((key, value));
+    }
+    fn len(&self) -> usize {
+        self.champs.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.champs.is_empty()
+    }
+    fn iter(&self) -> std::slice::Iter<'_, (String, JsonValeur)> {
+        self.champs.iter()
+    }
+    fn get(&self, key: &str) -> Option<&JsonValeur> {
+        self.index
+            .get(key)
+            .and_then(|i| self.champs.get(*i))
+            .map(|(_, v)| v)
+    }
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.champs.iter().map(|(k, _)| k)
+    }
+    fn remove(&mut self, key: &str) -> Option<JsonValeur> {
+        let i = self.index.remove(key)?;
+        let value = self.champs.remove(i).1;
+        self.index = self
+            .champs
+            .iter()
+            .enumerate()
+            .map(|(i, (key, _))| (key.clone(), i))
+            .collect();
+        Some(value)
+    }
+    fn insert(&mut self, key: String, value: JsonValeur) {
+        if let Some(i) = self.index.get(&key).copied() {
+            let old = &mut self.champs[i].1;
+            *old = value;
+        } else {
+            self.push(key, value);
+        }
+    }
+}
+impl IntoIterator for JsonObjet {
+    type Item = (String, JsonValeur);
+    type IntoIter = std::vec::IntoIter<(String, JsonValeur)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.champs.into_iter()
+    }
+}
+impl<'a> IntoIterator for &'a JsonObjet {
+    type Item = &'a (String, JsonValeur);
+    type IntoIter = std::slice::Iter<'a, (String, JsonValeur)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.champs.iter()
+    }
+}
+
+impl JsonValeur {
+    fn as_object(&self) -> Option<&JsonObjet> {
+        if let Self::Object(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    fn as_object_mut(&mut self) -> Option<&mut JsonObjet> {
+        if let Self::Object(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    fn as_array(&self) -> Option<&Vec<Self>> {
+        if let Self::Array(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    fn as_bool(&self) -> Option<bool> {
+        if let Self::Bool(v) = self {
+            Some(*v)
+        } else {
+            None
+        }
+    }
+    fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+    fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+    fn rendu(&self) -> String {
+        match self {
+            Self::Object(fields) => format!(
+                "{{{}}}",
+                fields
+                    .iter()
+                    .map(|(k, v)| format!("{}:{}", json_string(k), v.rendu()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Self::Array(values) => format!(
+                "[{}]",
+                values.iter().map(Self::rendu).collect::<Vec<_>>().join(",")
+            ),
+            Self::String(s) => json_string(s),
+            Self::Number(n) => n.clone(),
+            Self::Bool(b) => b.to_string(),
+            Self::Null => "null".to_owned(),
+        }
+    }
+}
+impl std::fmt::Display for JsonValeur {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.rendu())
+    }
+}
+
+#[derive(Debug)]
+enum ParseJsonError {
+    Malforme(usize, String),
+    Doublon(String, Vec<String>),
+    Profondeur,
+}
+
+struct AnalyseurJson<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    limite: usize,
+}
+
+impl<'a> AnalyseurJson<'a> {
+    fn parse(bytes: &'a [u8], limite: usize) -> Result<JsonValeur, ParseJsonError> {
+        let mut p = Self {
+            bytes,
+            pos: 0,
+            limite,
+        };
+        p.ws();
+        let value = p.valeur(0, &mut Vec::new())?;
+        p.ws();
+        if p.pos != bytes.len() {
+            return Err(ParseJsonError::Malforme(
+                p.pos,
+                "données après la valeur JSON".to_owned(),
+            ));
+        }
+        Ok(value)
+    }
+    fn ws(&mut self) {
+        while self
+            .bytes
+            .get(self.pos)
+            .is_some_and(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
+        {
+            self.pos += 1;
+        }
+    }
+    fn valeur(
+        &mut self,
+        parent_depth: usize,
+        parents: &mut Vec<String>,
+    ) -> Result<JsonValeur, ParseJsonError> {
+        self.ws();
+        let b = *self
+            .bytes
+            .get(self.pos)
+            .ok_or_else(|| ParseJsonError::Malforme(self.pos, "valeur attendue".to_owned()))?;
+        match b {
+            b'{' | b'[' => {
+                let depth = parent_depth + 1;
+                if depth > self.limite {
+                    return Err(ParseJsonError::Profondeur);
+                }
+                self.pos += 1;
+                if b == b'{' {
+                    self.ws();
+                    let mut members = JsonObjet::default();
+                    let mut names = HashSet::new();
+                    if self.consume(b'}') {
+                        return Ok(JsonValeur::Object(members));
+                    }
+                    loop {
+                        self.ws();
+                        let key_pos = self.pos;
+                        let key = self.chaine()?;
+                        if !names.insert(key.clone()) {
+                            return Err(ParseJsonError::Doublon(key, parents.clone()));
+                        }
+                        self.ws();
+                        self.attendre_octet(b':', "':' attendu après le nom")?;
+                        parents.push(key.clone());
+                        let value = self.valeur(depth, parents)?;
+                        parents.pop();
+                        members.push(key, value);
+                        self.ws();
+                        if self.consume(b'}') {
+                            break;
+                        }
+                        self.attendre_octet(b',', "',' ou '}' attendu")?;
+                        if self.bytes.get(self.pos) == Some(&b'}') {
+                            return Err(ParseJsonError::Malforme(
+                                self.pos,
+                                "virgule finale interdite".to_owned(),
+                            ));
+                        }
+                        let _ = key_pos;
+                    }
+                    Ok(JsonValeur::Object(members))
+                } else {
+                    self.ws();
+                    let mut values = Vec::new();
+                    if self.consume(b']') {
+                        return Ok(JsonValeur::Array(values));
+                    }
+                    loop {
+                        values.push(self.valeur(depth, parents)?);
+                        self.ws();
+                        if self.consume(b']') {
+                            break;
+                        }
+                        self.attendre_octet(b',', "',' ou ']' attendu")?;
+                        if self.bytes.get(self.pos) == Some(&b']') {
+                            return Err(ParseJsonError::Malforme(
+                                self.pos,
+                                "virgule finale interdite".to_owned(),
+                            ));
+                        }
+                    }
+                    Ok(JsonValeur::Array(values))
+                }
+            }
+            b'"' => self.chaine().map(JsonValeur::String),
+            b't' => self.litteral(b"true", JsonValeur::Bool(true)),
+            b'f' => self.litteral(b"false", JsonValeur::Bool(false)),
+            b'n' => self.litteral(b"null", JsonValeur::Null),
+            b'-' | b'0'..=b'9' => self.nombre(),
+            _ => Err(ParseJsonError::Malforme(
+                self.pos,
+                "valeur JSON invalide".to_owned(),
+            )),
+        }
+    }
+    fn consume(&mut self, b: u8) -> bool {
+        if self.bytes.get(self.pos) == Some(&b) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn attendre_octet(&mut self, b: u8, why: &str) -> Result<(), ParseJsonError> {
+        if self.consume(b) {
+            Ok(())
+        } else {
+            Err(ParseJsonError::Malforme(self.pos, why.to_owned()))
+        }
+    }
+    fn litteral(
+        &mut self,
+        expected: &[u8],
+        value: JsonValeur,
+    ) -> Result<JsonValeur, ParseJsonError> {
+        if self.bytes.get(self.pos..self.pos + expected.len()) == Some(expected) {
+            self.pos += expected.len();
+            Ok(value)
+        } else {
+            Err(ParseJsonError::Malforme(
+                self.pos,
+                "littéral JSON invalide".to_owned(),
+            ))
+        }
+    }
+    fn chaine(&mut self) -> Result<String, ParseJsonError> {
+        self.attendre_octet(b'"', "chaîne attendue")?;
+        let mut out = String::new();
+        let mut segment = self.pos;
+        loop {
+            let b = *self.bytes.get(self.pos).ok_or_else(|| {
+                ParseJsonError::Malforme(self.pos, "chaîne non terminée".to_owned())
+            })?;
+            match b {
+                b'"' => {
+                    let s = std::str::from_utf8(&self.bytes[segment..self.pos]).map_err(|e| {
+                        ParseJsonError::Malforme(
+                            segment + e.valid_up_to(),
+                            "UTF-8 invalide".to_owned(),
+                        )
+                    })?;
+                    out.push_str(s);
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                b'\\' => {
+                    let s = std::str::from_utf8(&self.bytes[segment..self.pos]).map_err(|e| {
+                        ParseJsonError::Malforme(
+                            segment + e.valid_up_to(),
+                            "UTF-8 invalide".to_owned(),
+                        )
+                    })?;
+                    out.push_str(s);
+                    self.pos += 1;
+                    let esc = *self.bytes.get(self.pos).ok_or_else(|| {
+                        ParseJsonError::Malforme(self.pos, "échappement incomplet".to_owned())
+                    })?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let first = self.hex4()?;
+                            let scalar = if (0xD800..=0xDBFF).contains(&first) {
+                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                    return Err(ParseJsonError::Malforme(
+                                        self.pos,
+                                        "paire de substitution incomplète".to_owned(),
+                                    ));
+                                }
+                                self.pos += 2;
+                                let second = self.hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&second) {
+                                    return Err(ParseJsonError::Malforme(
+                                        self.pos - 4,
+                                        "paire de substitution invalide".to_owned(),
+                                    ));
+                                }
+                                0x10000
+                                    + (((first - 0xD800) as u32) << 10)
+                                    + (second - 0xDC00) as u32
+                            } else if (0xDC00..=0xDFFF).contains(&first) {
+                                return Err(ParseJsonError::Malforme(
+                                    self.pos - 4,
+                                    "substitut isolé".to_owned(),
+                                ));
+                            } else {
+                                first as u32
+                            };
+                            out.push(char::from_u32(scalar).ok_or_else(|| {
+                                ParseJsonError::Malforme(
+                                    self.pos,
+                                    "point de code invalide".to_owned(),
+                                )
+                            })?);
+                        }
+                        _ => {
+                            return Err(ParseJsonError::Malforme(
+                                self.pos - 1,
+                                "échappement JSON invalide".to_owned(),
+                            ));
+                        }
+                    }
+                    segment = self.pos;
+                }
+                0..=0x1f => {
+                    return Err(ParseJsonError::Malforme(
+                        self.pos,
+                        "caractère de contrôle non échappé".to_owned(),
+                    ));
+                }
+                _ => self.pos += 1,
+            }
+        }
+    }
+    fn hex4(&mut self) -> Result<u16, ParseJsonError> {
+        let start = self.pos;
+        let mut n = 0u16;
+        for _ in 0..4 {
+            let b = *self.bytes.get(self.pos).ok_or_else(|| {
+                ParseJsonError::Malforme(self.pos, "échappement unicode incomplet".to_owned())
+            })?;
+            self.pos += 1;
+            let d = match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                b'A'..=b'F' => b - b'A' + 10,
+                _ => {
+                    return Err(ParseJsonError::Malforme(
+                        self.pos - 1,
+                        "chiffre hexadécimal attendu".to_owned(),
+                    ));
+                }
+            };
+            n = (n << 4) | d as u16;
+        }
+        let _ = start;
+        Ok(n)
+    }
+    fn nombre(&mut self) -> Result<JsonValeur, ParseJsonError> {
+        let start = self.pos;
+        self.consume(b'-');
+        match self.bytes.get(self.pos) {
+            Some(b'0') => {
+                self.pos += 1;
+                if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                    return Err(ParseJsonError::Malforme(
+                        self.pos,
+                        "zéro initial interdit".to_owned(),
+                    ));
+                }
+            }
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                    self.pos += 1;
+                }
+            }
+            _ => {
+                return Err(ParseJsonError::Malforme(
+                    self.pos,
+                    "chiffre attendu".to_owned(),
+                ));
+            }
+        }
+        if self.consume(b'.') {
+            let before = self.pos;
+            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                self.pos += 1;
+            }
+            if before == self.pos {
+                return Err(ParseJsonError::Malforme(
+                    self.pos,
+                    "chiffre attendu après le point".to_owned(),
+                ));
+            }
+        }
+        if self
+            .bytes
+            .get(self.pos)
+            .is_some_and(|b| matches!(b, b'e' | b'E'))
+        {
+            self.pos += 1;
+            if self
+                .bytes
+                .get(self.pos)
+                .is_some_and(|b| matches!(b, b'+' | b'-'))
+            {
+                self.pos += 1;
+            }
+            let before = self.pos;
+            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                self.pos += 1;
+            }
+            if before == self.pos {
+                return Err(ParseJsonError::Malforme(
+                    self.pos,
+                    "exposant incomplet".to_owned(),
+                ));
+            }
+        }
+        Ok(JsonValeur::Number(
+            String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned(),
+        ))
+    }
+}
+
 /// Options de décodage JSON.
 ///
 /// ```
@@ -106,7 +602,7 @@ use crate::validation::Portee;
 /// let o = OptionsDecodageJson::default();
 /// assert_eq!(
 ///     (o.portee, o.inconnus, o.metadonnee_defaut, o.profondeur_max, o.taille_max),
-///     (Portee::Config, Inconnus::Rejeter, false, 128, 16 * 1024 * 1024),
+///     (Portee::Config, Inconnus::Rejeter, false, 256, 16 * 1024 * 1024),
 /// );
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -121,27 +617,26 @@ pub struct OptionsDecodageJson {
     /// Si `false`, cette métadonnée est traitée comme une métadonnée inconnue.
     pub metadonnee_defaut: bool,
     /// Imbrication maximale des objets et tableaux JSON (chacun compte pour un niveau) ; au-delà :
-    /// `ProfondeurExcessive`. Le défaut 256 suppose la lecture en flux de WP410 (la limite de
-    /// récursion de `serde_json` est 128) ; point ouvert à valider.
+    /// `ProfondeurExcessive`. Le défaut est 256.
     pub profondeur_max: usize,
     /// Taille maximale du texte en octets ; au-delà : `TailleExcessive`.
     pub taille_max: usize,
 }
 
 impl Default for OptionsDecodageJson {
-    /// `Config`, `Rejeter`, `metadonnee_defaut: false`, `profondeur_max: 128`, `taille_max: 16 Mio`.
+    /// `Config`, `Rejeter`, `metadonnee_defaut: false`, `profondeur_max: 256`, `taille_max: 16 Mio`.
     ///
     /// ```
     /// use nos_data::codec_json::OptionsDecodageJson;
     ///
-    /// assert_eq!(OptionsDecodageJson::default().profondeur_max, 128);
+    /// assert_eq!(OptionsDecodageJson::default().profondeur_max, 256);
     /// ```
     fn default() -> OptionsDecodageJson {
         OptionsDecodageJson {
             portee: Portee::Config,
             inconnus: Inconnus::Rejeter,
             metadonnee_defaut: false,
-            profondeur_max: 128,
+            profondeur_max: 256,
             taille_max: 16 * 1024 * 1024,
         }
     }
@@ -383,29 +878,7 @@ pub fn decoder_json_detaille(
     options: &OptionsDecodageJson,
 ) -> Result<(ArbreDonnees, Vec<ElementIgnore>), ErreurDonnees> {
     let texte = preparer_json(octets, options)?;
-    let limite = limite_profondeur(options);
-    let (niveau, doublon) = scanner_json(texte.as_bytes(), limite);
-    if niveau > limite {
-        return Err(ErreurDonnees::ProfondeurExcessive { limite });
-    }
-    if let Some((nom, parents)) = doublon {
-        return Err(ErreurDonnees::MembreJsonEnDouble {
-            chemin: chemin_parents(&parents),
-            nom,
-        });
-    }
-    let mut racine: serde_json::Value = serde_json::from_str(texte).map_err(|e| {
-        if e.to_string().contains("number out of range") {
-            ErreurDonnees::ValeurInvalide {
-                chemin: CheminDonnees::racine(),
-                valeur: String::new(),
-                raison: "nombre JSON hors plage".to_owned(),
-                etiquette_app: None,
-            }
-        } else {
-            json_error_position(e.line(), e.column(), e.to_string())
-        }
-    })?;
+    let mut racine = analyser_json(texte, options)?;
     let Some(obj) = racine.as_object() else {
         return Err(json_err(
             texte.as_bytes(),
@@ -426,12 +899,12 @@ pub fn decoder_json_detaille(
         && obj.len() == 1
         && obj
             .get("ietf-restconf:data")
-            .is_some_and(serde_json::Value::is_object);
+            .is_some_and(JsonValeur::is_object);
     let mut document = if enveloppee {
         racine
             .as_object_mut()
             .and_then(|m| m.remove("ietf-restconf:data"))
-            .unwrap_or(serde_json::Value::Null)
+            .unwrap_or(JsonValeur::Null)
     } else {
         racine
     };
@@ -455,6 +928,20 @@ pub fn decoder_json_detaille(
     let racines = schema.racines();
     for (cle, valeur) in donnees {
         if cle.starts_with('@') {
+            if options.inconnus == Inconnus::Ignorer {
+                let (nom, est_attribut) = if let Some(escaped) = cle.strip_prefix("@@") {
+                    (format!("@{escaped}"), false)
+                } else {
+                    (cle.strip_prefix('@').unwrap_or(cle).to_owned(), true)
+                };
+                ignores.push(ElementIgnore {
+                    parent: CheminDonnees::racine(),
+                    espace: String::new(),
+                    nom,
+                    est_attribut,
+                });
+                continue;
+            }
             return Err(ErreurDonnees::AttributInconnu {
                 chemin: CheminDonnees::racine(),
                 attribut: cle.clone(),
@@ -513,9 +1000,9 @@ pub fn decoder_json_detaille(
 
 fn envelopper_contexte(
     ctx: &Arc<ContexteYang>,
-    doc: serde_json::Value,
+    doc: JsonValeur,
     contexte: &ContexteDecodageJson,
-) -> Result<serde_json::Value, ErreurDonnees> {
+) -> Result<JsonValeur, ErreurDonnees> {
     let (path, resource) = match contexte {
         ContexteDecodageJson::Ressource(p) => (p, true),
         ContexteDecodageJson::Enfant(p) => (p, false),
@@ -592,7 +1079,7 @@ fn envelopper_contexte(
         if resource && let Predicat::Cles(expected) = &steps[steps.len() - 1].predicat {
             let item = items
                 .first()
-                .and_then(serde_json::Value::as_object)
+                .and_then(JsonValeur::as_object)
                 .ok_or_else(|| genre(path, "entrée de liste objet attendue"))?;
             for (k, v) in expected {
                 let schema_key = ctx
@@ -637,7 +1124,7 @@ fn envelopper_contexte(
             });
         }
     }
-    let mut wrapped = serde_json::Value::Object([(received, value)].into_iter().collect());
+    let mut wrapped = JsonValeur::Object(JsonObjet::from_entries(vec![(received, value)]));
     let wrap_count = if resource {
         steps.len().saturating_sub(1)
     } else {
@@ -668,13 +1155,15 @@ fn envelopper_contexte(
                     })?;
                 let typed = Valeur::depuis_lexical(key, v)?;
                 let json = scalar_json(&typed);
-                let json = serde_json::from_str(&json)
-                    .map_err(|e| json_error_position(e.line(), e.column(), e.to_string()))?;
+                let json = AnalyseurJson::parse(json.as_bytes(), 256)
+                    .map_err(|e| parse_json_error(e, json.as_bytes()))?;
                 ent.insert(k.clone(), json);
             }
-            value = serde_json::Value::Array(vec![serde_json::Value::Object(ent)]);
+            value = JsonValeur::Array(vec![JsonValeur::Object(JsonObjet::from_entries(
+                ent.into_iter().collect(),
+            ))]);
         }
-        wrapped = serde_json::Value::Object([(name, value)].into_iter().collect());
+        wrapped = JsonValeur::Object(JsonObjet::from_entries(vec![(name, value)]));
     }
     Ok(wrapped)
 }
@@ -889,19 +1378,7 @@ pub fn decoder_operation_json(
         }
     };
     let text = preparer_json(octets, options)?;
-    let limite = limite_profondeur(options);
-    let (d, dupe) = scanner_json(text.as_bytes(), limite);
-    if d > limite {
-        return Err(ErreurDonnees::ProfondeurExcessive { limite });
-    }
-    if let Some((nom, parents)) = dupe {
-        return Err(ErreurDonnees::MembreJsonEnDouble {
-            chemin: chemin_parents(&parents),
-            nom,
-        });
-    }
-    let value: serde_json::Value = serde_json::from_str(text)
-        .map_err(|e| json_error_position(e.line(), e.column(), e.to_string()))?;
+    let value = analyser_json(text, options)?;
     let obj = value
         .as_object()
         .ok_or_else(|| genre(&CheminDonnees::racine(), "objet JSON attendu"))?;
@@ -947,23 +1424,34 @@ pub fn decoder_operation_json(
         .ok_or_else(|| genre(operation, "objet input/output attendu"))?;
     let mut noeuds = Vec::new();
     let mut consommes = HashSet::new();
-    for child in schema_body.enfants_donnees() {
-        let qualified = format!("{}:{}", child.module(), child.nom());
-        if let Some((key, value)) = body_obj
-            .iter()
-            .find(|(k, _)| *k == child.nom() || **k == qualified)
-        {
-            consommes.insert(key.clone());
-            noeuds.extend(decode_operation_nodes(child, value, operation)?);
+    for (key, value) in body_obj {
+        if key.starts_with('@') {
+            if options.inconnus == Inconnus::Ignorer {
+                continue;
+            }
+            return Err(ErreurDonnees::AttributInconnu {
+                chemin: operation.clone(),
+                attribut: key.clone(),
+            });
         }
-    }
-    if let Some(key) = body_obj.keys().find(|k| !consommes.contains(*k)) {
-        let (m, n) = key
+        let (module, local) = key
             .split_once(':')
             .map_or((None, key.as_str()), |(m, n)| (Some(m), n));
-        return Err(ErreurDonnees::CheminInconnu {
-            chemin: operation.joindre(Etape::simple(m.or(Some(schema_body.module())), n)),
-        });
+        let Some(child) = schema_body.enfant(module, local) else {
+            if options.inconnus == Inconnus::Ignorer {
+                continue;
+            }
+            return Err(ErreurDonnees::CheminInconnu {
+                chemin: operation
+                    .joindre(Etape::simple(module.or(Some(schema_body.module())), local)),
+            });
+        };
+        if !consommes.insert(child.id()) {
+            return Err(ErreurDonnees::ElementDuplique {
+                chemin: operation.joindre(Etape::simple(Some(child.module()), child.nom())),
+            });
+        }
+        noeuds.extend(decode_operation_nodes(child, value, operation, options)?);
     }
     Ok(ArbreOperation {
         schema: schema.clone(),
@@ -1017,8 +1505,9 @@ pub fn encoder_operation_json(
 
 fn decode_operation_nodes(
     n: NoeudSchema<'_>,
-    v: &serde_json::Value,
+    v: &JsonValeur,
     path: &CheminDonnees,
+    options: &OptionsDecodageJson,
 ) -> Result<Vec<NoeudOperation>, ErreurDonnees> {
     let ch = path.joindre(Etape::simple(Some(n.module()), n.nom()));
     match n.genre() {
@@ -1058,6 +1547,15 @@ fn decode_operation_nodes(
                 }
                 let mut children = Vec::new();
                 for (k, x) in obj {
+                    if k.starts_with('@') {
+                        if options.inconnus == Inconnus::Ignorer {
+                            continue;
+                        }
+                        return Err(ErreurDonnees::AttributInconnu {
+                            chemin: ch.clone(),
+                            attribut: k.clone(),
+                        });
+                    }
                     if n.cles().iter().any(|key| {
                         k == key.nom() || k == &format!("{}:{}", key.module(), key.nom())
                     }) {
@@ -1066,12 +1564,15 @@ fn decode_operation_nodes(
                     let (m, name) = k
                         .split_once(':')
                         .map_or((None, k.as_str()), |(m, n)| (Some(m), n));
-                    let child = n
-                        .enfant(m, name)
-                        .ok_or_else(|| ErreurDonnees::CheminInconnu {
+                    let Some(child) = n.enfant(m, name) else {
+                        if options.inconnus == Inconnus::Ignorer {
+                            continue;
+                        }
+                        return Err(ErreurDonnees::CheminInconnu {
                             chemin: ch.joindre(Etape::simple(m.or(Some(n.module())), name)),
-                        })?;
-                    children.extend(decode_operation_nodes(child, x, &ch)?);
+                        });
+                    };
+                    children.extend(decode_operation_nodes(child, x, &ch, options)?);
                 }
                 out.push(NoeudOperation::Liste {
                     noeud: n.id(),
@@ -1085,15 +1586,27 @@ fn decode_operation_nodes(
             let obj = v.as_object().ok_or_else(|| genre(&ch, "objet attendu"))?;
             let mut enfants = Vec::new();
             for (k, x) in obj {
+                if k.starts_with('@') {
+                    if options.inconnus == Inconnus::Ignorer {
+                        continue;
+                    }
+                    return Err(ErreurDonnees::AttributInconnu {
+                        chemin: ch.clone(),
+                        attribut: k.clone(),
+                    });
+                }
                 let (m, name) = k
                     .split_once(':')
                     .map_or((None, k.as_str()), |(m, n)| (Some(m), n));
-                let c = n
-                    .enfant(m, name)
-                    .ok_or_else(|| ErreurDonnees::CheminInconnu {
+                let Some(c) = n.enfant(m, name) else {
+                    if options.inconnus == Inconnus::Ignorer {
+                        continue;
+                    }
+                    return Err(ErreurDonnees::CheminInconnu {
                         chemin: ch.joindre(Etape::simple(m, name)),
-                    })?;
-                enfants.extend(decode_operation_nodes(c, x, &ch)?)
+                    });
+                };
+                enfants.extend(decode_operation_nodes(c, x, &ch, options)?)
             }
             Ok(vec![NoeudOperation::Conteneur {
                 noeud: n.id(),
@@ -1108,6 +1621,7 @@ fn operation_node_json(
     n: &NoeudOperation,
     o: &OptionsEncodageJson,
     parent_module: &str,
+    depth: usize,
 ) -> Result<(String, String), ErreurDonnees> {
     let id = match n {
         NoeudOperation::Feuille { noeud, .. }
@@ -1132,10 +1646,10 @@ fn operation_node_json(
         NoeudOperation::Conteneur { enfants, .. } => {
             let mut fields = Vec::new();
             for c in enfants {
-                fields.push(operation_node_json(ctx, c, o, s.module())?)
+                fields.push(operation_node_json(ctx, c, o, s.module(), depth + 1)?)
             }
             let mut out = String::new();
-            render_obj(&fields, &mut out, o.indentation, 2);
+            render_obj(&fields, &mut out, o.indentation, depth + 1);
             out
         }
         NoeudOperation::Liste { cles, enfants, .. } => {
@@ -1149,10 +1663,10 @@ fn operation_node_json(
                 fields.push((key.nom().to_owned(), scalar_json(val)));
             }
             for child in enfants {
-                fields.push(operation_node_json(ctx, child, o, s.module())?);
+                fields.push(operation_node_json(ctx, child, o, s.module(), depth + 2)?);
             }
             let mut out = String::new();
-            render_obj(&fields, &mut out, o.indentation, 3);
+            render_obj(&fields, &mut out, o.indentation, depth + 2);
             out
         }
     };
@@ -1172,7 +1686,7 @@ fn operation_nodes_json(
         while j < nodes.len() && operation_node_id(&nodes[j]) == id {
             j += 1
         }
-        let (name, value) = operation_node_json(ctx, &nodes[i], o, parent_module)?;
+        let (name, value) = operation_node_json(ctx, &nodes[i], o, parent_module, 1)?;
         let schema = ctx
             .noeud_par_id(id)
             .ok_or_else(|| ErreurDonnees::CheminInconnu {
@@ -1182,14 +1696,14 @@ fn operation_nodes_json(
             NoeudOperation::Liste { .. } => {
                 let vals = nodes[i..j]
                     .iter()
-                    .map(|x| operation_node_json(ctx, x, o, parent_module).map(|(_, v)| v))
+                    .map(|x| operation_node_json(ctx, x, o, parent_module, 1).map(|(_, v)| v))
                     .collect::<Result<Vec<_>, _>>()?;
                 format!("[{}]", vals.join(","))
             }
             NoeudOperation::FeuilleListe { .. } => {
                 let vals = nodes[i..j]
                     .iter()
-                    .map(|x| operation_node_json(ctx, x, o, parent_module).map(|(_, v)| v))
+                    .map(|x| operation_node_json(ctx, x, o, parent_module, 1).map(|(_, v)| v))
                     .collect::<Result<Vec<_>, _>>()?;
                 format!("[{}]", vals.join(","))
             }
@@ -1210,14 +1724,6 @@ fn operation_node_id(n: &NoeudOperation) -> IdNoeudSchema {
     }
 }
 
-fn json_error_position(ligne: usize, colonne: usize, raison: String) -> ErreurDonnees {
-    ErreurDonnees::JsonMalForme {
-        ligne: ligne as u32,
-        colonne: colonne as u32,
-        raison,
-    }
-}
-
 fn preparer_json<'a>(
     octets: &'a [u8],
     options: &OptionsDecodageJson,
@@ -1232,8 +1738,28 @@ fn preparer_json<'a>(
     Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
-fn limite_profondeur(options: &OptionsDecodageJson) -> usize {
-    options.profondeur_max.min(128)
+fn analyser_json(text: &str, options: &OptionsDecodageJson) -> Result<JsonValeur, ErreurDonnees> {
+    let limite = options.profondeur_max;
+    match AnalyseurJson::parse(text.as_bytes(), limite) {
+        Ok(value) => Ok(value),
+        Err(ParseJsonError::Profondeur) => Err(ErreurDonnees::ProfondeurExcessive { limite }),
+        Err(error) => Err(parse_json_error(error, text.as_bytes())),
+    }
+}
+
+fn parse_json_error(error: ParseJsonError, bytes: &[u8]) -> ErreurDonnees {
+    match error {
+        ParseJsonError::Profondeur => ErreurDonnees::ProfondeurExcessive { limite: 256 },
+        ParseJsonError::Doublon(nom, parents) => ErreurDonnees::MembreJsonEnDouble {
+            chemin: chemin_parents(&parents),
+            nom,
+        },
+        ParseJsonError::Malforme(pos, raison) => json_err(bytes, pos, raison),
+    }
+}
+
+fn est_entier_json(nombre: &str) -> bool {
+    !nombre.contains(['.', 'e', 'E'])
 }
 
 fn json_err(b: &[u8], pos: usize, raison: String) -> ErreurDonnees {
@@ -1251,15 +1777,6 @@ fn json_err(b: &[u8], pos: usize, raison: String) -> ErreurDonnees {
     }
 }
 
-// Le petit scanner conserve les doublons avant que serde_json ne construise ses Map.
-fn scanner_json(b: &[u8], limite: usize) -> (usize, Option<(String, Vec<String>)>) {
-    let mut i = 0;
-    let mut max = 0;
-    let mut dup = None;
-    let mut parents = Vec::new();
-    scan_val(b, &mut i, 0, &mut max, &mut dup, limite, &mut parents);
-    (max, dup)
-}
 fn chemin_parents(parents: &[String]) -> CheminDonnees {
     let mut chemin = CheminDonnees::racine();
     for key in parents {
@@ -1274,128 +1791,10 @@ fn chemin_parents(parents: &[String]) -> CheminDonnees {
     }
     chemin
 }
-fn scan_ws(b: &[u8], i: &mut usize) {
-    while b.get(*i).is_some_and(u8::is_ascii_whitespace) {
-        *i += 1;
-    }
-}
-fn scan_str(b: &[u8], i: &mut usize) -> Option<String> {
-    let start = *i;
-    if b.get(*i) != Some(&b'"') {
-        return None;
-    }
-    *i += 1;
-    while let Some(c) = b.get(*i) {
-        *i += 1;
-        if *c == b'\\' {
-            *i = (*i + 1).min(b.len());
-        } else if *c == b'"' {
-            return serde_json::from_slice(&b[start..*i]).ok();
-        }
-    }
-    None
-}
-fn scan_val(
-    b: &[u8],
-    i: &mut usize,
-    d: usize,
-    m: &mut usize,
-    dup: &mut Option<(String, Vec<String>)>,
-    limite: usize,
-    parents: &mut Vec<String>,
-) {
-    if *m > limite {
-        return;
-    }
-    scan_ws(b, i);
-    match b.get(*i).copied() {
-        Some(b'{') => {
-            *i += 1;
-            let dep = d + 1;
-            *m = (*m).max(dep);
-            if dep > limite {
-                return;
-            }
-            let mut keys = HashSet::new();
-            scan_ws(b, i);
-            while b.get(*i) == Some(&b'"') {
-                let key = scan_str(b, i);
-                if let Some(k) = key.as_ref()
-                    && !keys.insert(k.clone())
-                    && dup.is_none()
-                {
-                    *dup = Some((k.clone(), parents.clone()))
-                }
-                scan_ws(b, i);
-                if b.get(*i) == Some(&b':') {
-                    *i += 1
-                }
-                let pushed = key.is_some();
-                if let Some(k) = key {
-                    parents.push(k);
-                }
-                scan_val(b, i, dep, m, dup, limite, parents);
-                if pushed {
-                    parents.pop();
-                }
-                if *m > limite {
-                    return;
-                }
-                scan_ws(b, i);
-                if b.get(*i) == Some(&b',') {
-                    *i += 1;
-                    scan_ws(b, i)
-                } else {
-                    break;
-                }
-            }
-            if b.get(*i) == Some(&b'}') {
-                *i += 1
-            }
-        }
-        Some(b'[') => {
-            *i += 1;
-            let dep = d + 1;
-            *m = (*m).max(dep);
-            if dep > limite {
-                return;
-            }
-            scan_ws(b, i);
-            while *i < b.len() && b[*i] != b']' {
-                scan_val(b, i, dep, m, dup, limite, parents);
-                if *m > limite {
-                    return;
-                }
-                scan_ws(b, i);
-                if b.get(*i) == Some(&b',') {
-                    *i += 1
-                } else {
-                    break;
-                }
-            }
-            if b.get(*i) == Some(&b']') {
-                *i += 1
-            }
-        }
-        Some(b'"') => {
-            let _ = scan_str(b, i);
-        }
-        Some(_) => {
-            while *i < b.len()
-                && !matches!(b[*i], b',' | b']' | b'}')
-                && !b[*i].is_ascii_whitespace()
-            {
-                *i += 1
-            }
-        }
-        None => {}
-    }
-}
-
 fn decode_noeud(
     a: &mut ArbreDonnees,
     n: NoeudSchema<'_>,
-    v: &serde_json::Value,
+    v: &JsonValeur,
     parent: &CheminDonnees,
     o: &OptionsDecodageJson,
     ign: &mut Vec<ElementIgnore>,
@@ -1413,10 +1812,19 @@ fn decode_noeud(
             if obj.is_empty() && matches!(n.genre(), GenreNoeud::Conteneur { presence: true }) {
                 a.creer(&ch)?;
             }
-            let mut marques: HashMap<String, serde_json::Value> = HashMap::new();
+            let mut marques: HashMap<String, JsonValeur> = HashMap::new();
             for (k, x) in obj {
                 if k.starts_with('@') {
                     if k.starts_with("@@") {
+                        if o.inconnus == Inconnus::Ignorer {
+                            ign.push(ElementIgnore {
+                                parent: ch.clone(),
+                                espace: n.module().to_owned(),
+                                nom: k.strip_prefix('@').unwrap_or(k).to_owned(),
+                                est_attribut: false,
+                            });
+                            continue;
+                        }
                         return Err(ErreurDonnees::AttributInconnu {
                             chemin: ch.clone(),
                             attribut: k.clone(),
@@ -1427,6 +1835,15 @@ fn decode_noeud(
                         .split_once(':')
                         .map_or((None, attribut), |(module, nom)| (Some(module), nom));
                     if nom.is_empty() {
+                        if o.inconnus == Inconnus::Ignorer {
+                            ign.push(ElementIgnore {
+                                parent: ch.clone(),
+                                espace: n.module().to_owned(),
+                                nom: String::new(),
+                                est_attribut: true,
+                            });
+                            continue;
+                        }
                         return Err(ErreurDonnees::AttributInconnu {
                             chemin: ch.clone(),
                             attribut: k.clone(),
@@ -1467,7 +1884,7 @@ fn decode_noeud(
                                 let flag = metadata_flag_value(flag, &chemin_sibling)?;
                                 marques.insert(
                                     format!("{}:{}", sibling.module(), sibling.nom()),
-                                    serde_json::Value::Bool(flag),
+                                    JsonValeur::Bool(flag),
                                 );
                             }
                         }
@@ -1531,47 +1948,53 @@ fn decode_noeud(
                     return Err(ErreurDonnees::ElementDuplique { chemin: normalized });
                 }
                 decode_noeud(a, child, x, &ch, o, ign, vus)?;
-                if let Some(mark) = marques.get(&format!("{}:{}", child.module(), child.nom())) {
-                    if child.genre() == GenreNoeud::Feuille && mark.as_bool() == Some(true) {
-                        let p = ch.joindre(Etape::simple(Some(child.module()), child.nom()));
-                        if let Some(value) = a.obtenir(&p).and_then(|v| v.valeur()).cloned() {
-                            verifier_valeur_defaut(child, &value, &p)?;
-                            a.supprimer(&p)?;
-                            a.definir_defaut(&p, value)?;
-                        }
-                    } else if child.genre() == GenreNoeud::ListeFeuilles {
-                        let values = x.as_array().ok_or_else(|| genre(&ch, "tableau attendu"))?;
-                        let tags = mark.as_array().ok_or_else(|| {
-                            genre(&ch, "tableau parallèle de métadonnées attendu")
-                        })?;
-                        if values.len() != tags.len() {
-                            return Err(genre(
-                                &ch,
-                                "longueurs des tableaux de métadonnées et de valeurs différentes",
-                            ));
-                        }
-                        for (value, tag) in values.iter().zip(tags) {
-                            if tag.as_object().is_some() && metadata_flag(tag, &ch, name)? {
-                                let val = scalar(child, value, &ch)?;
-                                let p = ch.joindre(Etape::nouvelle(
-                                    Some(child.module()),
-                                    child.nom(),
-                                    Predicat::Valeur(val.canonique()),
-                                ));
-                                verifier_valeur_defaut(child, &val, &p)?;
-                                a.supprimer(&p)?;
-                                a.definir_defaut(&p, val)?;
-                            }
-                        }
-                    }
-                }
             }
-            for name in marques.keys() {
+            for (name, mark) in &marques {
                 let (_, local) = name.split_once(':').unwrap_or((n.module(), name.as_str()));
-                if !obj.contains_key(local) && !obj.contains_key(name) {
+                let Some(value) = obj.get(local).or_else(|| obj.get(name)) else {
                     return Err(ErreurDonnees::CheminInconnu {
                         chemin: ch.joindre(Etape::simple(Some(n.module()), local)),
                     });
+                };
+                let Some((module, local)) = name.split_once(':') else {
+                    continue;
+                };
+                let Some(child) = n.enfant(Some(module), local) else {
+                    continue;
+                };
+                if child.genre() == GenreNoeud::Feuille && mark.as_bool() == Some(true) {
+                    let path = ch.joindre(Etape::simple(Some(child.module()), child.nom()));
+                    if let Some(value) = a.obtenir(&path).and_then(|v| v.valeur()).cloned() {
+                        verifier_valeur_defaut(child, &value, &path)?;
+                        a.supprimer(&path)?;
+                        a.definir_defaut(&path, value)?;
+                    }
+                } else if child.genre() == GenreNoeud::ListeFeuilles {
+                    let values = value
+                        .as_array()
+                        .ok_or_else(|| genre(&ch, "tableau attendu"))?;
+                    let tags = mark
+                        .as_array()
+                        .ok_or_else(|| genre(&ch, "tableau parallèle de métadonnées attendu"))?;
+                    if values.len() != tags.len() {
+                        return Err(genre(
+                            &ch,
+                            "longueurs des tableaux de métadonnées et de valeurs différentes",
+                        ));
+                    }
+                    for (value, tag) in values.iter().zip(tags) {
+                        if tag.as_object().is_some() && metadata_flag(tag, &ch, local)? {
+                            let val = scalar(child, value, &ch)?;
+                            let path = ch.joindre(Etape::nouvelle(
+                                Some(child.module()),
+                                child.nom(),
+                                Predicat::Valeur(val.canonique()),
+                            ));
+                            verifier_valeur_defaut(child, &val, &path)?;
+                            a.supprimer(&path)?;
+                            a.definir_defaut(&path, val)?;
+                        }
+                    }
                 }
             }
         }
@@ -1620,10 +2043,7 @@ fn decode_noeud(
                 let mut entry_marks = HashSet::new();
                 for (k, meta) in obj.iter().filter(|(k, _)| k.starts_with('@')) {
                     if k.starts_with("@@") {
-                        return Err(ErreurDonnees::AttributInconnu {
-                            chemin: entry.clone(),
-                            attribut: k.clone(),
-                        });
+                        continue;
                     }
                     let attribut = k.strip_prefix('@').unwrap_or(k);
                     let (module_attribut, name) = attribut
@@ -1636,12 +2056,6 @@ fn decode_noeud(
                                 attribut: k.clone(),
                             });
                         }
-                        ign.push(ElementIgnore {
-                            parent: entry.clone(),
-                            espace: n.module().to_owned(),
-                            nom: name.to_owned(),
-                            est_attribut: true,
-                        });
                         continue;
                     }
                     let child = n.enfant(module_attribut, name).ok_or_else(|| {
@@ -1652,11 +2066,12 @@ fn decode_noeud(
                     if child.genre() != GenreNoeud::Feuille || !meta.is_object() {
                         return Err(genre(&entry, "métadonnée de feuille invalide"));
                     }
+                    let mut ignored_metadata = Vec::new();
                     verifier_meta_extra(
                         meta,
                         &entry.joindre(Etape::simple(Some(child.module()), child.nom())),
                         o,
-                        ign,
+                        &mut ignored_metadata,
                     )?;
                     if let Some(flag) = meta
                         .as_object()
@@ -1668,6 +2083,46 @@ fn decode_noeud(
                 }
                 for (k, x) in obj {
                     if k.starts_with('@') {
+                        if k.starts_with("@@") {
+                            if o.inconnus == Inconnus::Ignorer {
+                                ign.push(ElementIgnore {
+                                    parent: entry.clone(),
+                                    espace: n.module().to_owned(),
+                                    nom: k.strip_prefix('@').unwrap_or(k).to_owned(),
+                                    est_attribut: false,
+                                });
+                                continue;
+                            }
+                            return Err(ErreurDonnees::AttributInconnu {
+                                chemin: entry.clone(),
+                                attribut: k.clone(),
+                            });
+                        }
+                        let attribut = k.strip_prefix('@').unwrap_or(k);
+                        let (module_attribut, local) = attribut
+                            .split_once(':')
+                            .map_or((None, attribut), |(module, local)| (Some(module), local));
+                        if !o.metadonnee_defaut {
+                            if o.inconnus == Inconnus::Rejeter {
+                                return Err(ErreurDonnees::AttributInconnu {
+                                    chemin: entry.clone(),
+                                    attribut: k.clone(),
+                                });
+                            }
+                            ign.push(ElementIgnore {
+                                parent: entry.clone(),
+                                espace: n.module().to_owned(),
+                                nom: local.to_owned(),
+                                est_attribut: true,
+                            });
+                        } else if let Some(child) = n.enfant(module_attribut, local) {
+                            verifier_meta_extra(
+                                x,
+                                &entry.joindre(Etape::simple(Some(child.module()), child.nom())),
+                                o,
+                                ign,
+                            )?;
+                        }
                         continue;
                     }
                     if n.cles()
@@ -1742,7 +2197,7 @@ fn genre(c: &CheminDonnees, r: &str) -> ErreurDonnees {
     }
 }
 fn metadata_flag(
-    v: &serde_json::Value,
+    v: &JsonValeur,
     path: &CheminDonnees,
     attribute: &str,
 ) -> Result<bool, ErreurDonnees> {
@@ -1757,10 +2212,7 @@ fn metadata_flag(
     };
     metadata_flag_value(flag, path)
 }
-fn metadata_flag_value(
-    flag: &serde_json::Value,
-    path: &CheminDonnees,
-) -> Result<bool, ErreurDonnees> {
+fn metadata_flag_value(flag: &JsonValeur, path: &CheminDonnees) -> Result<bool, ErreurDonnees> {
     flag.as_bool().ok_or_else(|| ErreurDonnees::ValeurInvalide {
         chemin: path.clone(),
         valeur: flag.to_string(),
@@ -1789,7 +2241,7 @@ fn verifier_valeur_defaut(
     }
 }
 fn verifier_meta_extra(
-    v: &serde_json::Value,
+    v: &JsonValeur,
     path: &CheminDonnees,
     o: &OptionsDecodageJson,
     ign: &mut Vec<ElementIgnore>,
@@ -1818,11 +2270,7 @@ fn verifier_meta_extra(
     }
     Ok(())
 }
-fn scalar(
-    n: NoeudSchema<'_>,
-    v: &serde_json::Value,
-    c: &CheminDonnees,
-) -> Result<Valeur, ErreurDonnees> {
+fn scalar(n: NoeudSchema<'_>, v: &JsonValeur, c: &CheminDonnees) -> Result<Valeur, ErreurDonnees> {
     let type_feuille = n.type_feuille();
     if type_feuille
         .as_ref()
@@ -1832,13 +2280,13 @@ fn scalar(
             .as_ref()
             .map(|t| t.membres_union())
             .unwrap_or_default();
-        if let serde_json::Value::String(text) = v
+        if let JsonValeur::String(text) = v
             && members.iter().any(|t| t.genre() == GenreType::Chaine)
         {
             // RFC 7951 §6.10: preserve JSON string type when a string member accepts it.
             return Ok(Valeur::Chaine(text.clone()));
         }
-        if let serde_json::Value::Number(number) = v {
+        if let JsonValeur::Number(number) = v {
             let text = number.to_string();
             for member in members {
                 let parsed = match member.genre() {
@@ -1868,7 +2316,7 @@ fn scalar(
     let txt = match (ty, v) {
         (
             Some(GenreType::Int64 | GenreType::Uint64 | GenreType::Decimal64 { .. }),
-            serde_json::Value::String(s),
+            JsonValeur::String(s),
         ) => s.clone(),
         (
             Some(
@@ -1879,13 +2327,11 @@ fn scalar(
                 | GenreType::Identityref
                 | GenreType::InstanceIdentifier,
             ),
-            serde_json::Value::String(s),
+            JsonValeur::String(s),
         ) => s.clone(),
-        (Some(GenreType::Leafref), serde_json::Value::String(s)) => s.clone(),
-        (Some(GenreType::Leafref), serde_json::Value::Number(x)) if x.is_i64() || x.is_u64() => {
-            x.to_string()
-        }
-        (Some(GenreType::Booleen), serde_json::Value::Bool(b)) => b.to_string(),
+        (Some(GenreType::Leafref), JsonValeur::String(s)) => s.clone(),
+        (Some(GenreType::Leafref), JsonValeur::Number(x)) if est_entier_json(x) => x.to_string(),
+        (Some(GenreType::Booleen), JsonValeur::Bool(b)) => b.to_string(),
         (
             Some(
                 GenreType::Int8
@@ -1895,16 +2341,14 @@ fn scalar(
                 | GenreType::Uint16
                 | GenreType::Uint32,
             ),
-            serde_json::Value::Number(x),
-        ) if x.is_i64() || x.is_u64() => x.to_string(),
-        (Some(GenreType::Vide), serde_json::Value::Array(a)) if a.len() == 1 && a[0].is_null() => {
+            JsonValeur::Number(x),
+        ) if est_entier_json(x) => x.to_string(),
+        (Some(GenreType::Vide), JsonValeur::Array(a)) if a.len() == 1 && a[0].is_null() => {
             String::new()
         }
-        (Some(GenreType::Union), serde_json::Value::String(s)) => s.clone(),
-        (Some(GenreType::Union), serde_json::Value::Bool(b)) => b.to_string(),
-        (Some(GenreType::Union), serde_json::Value::Number(x)) if x.is_i64() || x.is_u64() => {
-            x.to_string()
-        }
+        (Some(GenreType::Union), JsonValeur::String(s)) => s.clone(),
+        (Some(GenreType::Union), JsonValeur::Bool(b)) => b.to_string(),
+        (Some(GenreType::Union), JsonValeur::Number(x)) if est_entier_json(x) => x.to_string(),
         _ => {
             return Err(ErreurDonnees::ValeurInvalide {
                 chemin: c.clone(),
@@ -1930,7 +2374,7 @@ fn scalar(
     })?;
     if ty == Some(GenreType::Union) {
         let matches_json = match v {
-            serde_json::Value::String(_) => matches!(
+            JsonValeur::String(_) => matches!(
                 &parsed,
                 Valeur::Chaine(_)
                     | Valeur::Enumeration(_)
@@ -1942,7 +2386,7 @@ fn scalar(
                     | Valeur::Uint64(_)
                     | Valeur::Decimal64 { .. }
             ),
-            serde_json::Value::Number(_) => matches!(
+            JsonValeur::Number(_) => matches!(
                 &parsed,
                 Valeur::Int8(_)
                     | Valeur::Int16(_)
@@ -2193,41 +2637,201 @@ fn render_obj(m: &[(String, String)], out: &mut String, indent: Option<u8>, dept
 #[cfg(test)]
 mod tests {
     use super::{
-        OptionsDecodageJson, json_error_position, json_string, limite_profondeur, scanner_json,
+        AnalyseurJson, ContexteDecodageJson, JsonValeur, OptionsDecodageJson, SensOperation,
+        analyser_json, decoder_json_detaille, decoder_operation_json, encoder_operation_json,
+        json_err, json_string,
     };
+    use crate::chemin::CheminDonnees;
+    use crate::codec_xml::Inconnus;
     use crate::erreurs::ErreurDonnees;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+    use std::sync::Arc;
+
+    fn schema_ordre() -> Arc<nos_yang::contexte::ContexteYang> {
+        let yang = r#"module ordre { yang-version 1.1; namespace "urn:ordre"; prefix o;
+            container root { leaf ok { type uint8; } }
+            rpc op { input {
+                leaf second { type string; } leaf first { type string; }
+                container deep { container inner { leaf value { type string; } } }
+            } }
+        }"#;
+        let constructeur = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(yang, FormatSource::Yang)
+            .unwrap_or_else(|e| panic!("modèle de test invalide: {e}"));
+        Arc::new(
+            constructeur
+                .compiler()
+                .unwrap_or_else(|e| panic!("compilation de test invalide: {e}")),
+        )
+    }
 
     #[test]
-    fn limite_recursive_et_positions_sont_exactes() {
-        // exigence: RFC 7951 §5 — profondeur bornée par serde_json (128).
-        let opt = OptionsDecodageJson {
-            profondeur_max: usize::MAX,
-            ..OptionsDecodageJson::default()
-        };
-        assert_eq!(limite_profondeur(&opt), 128);
-        let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
-        assert_eq!(
-            scanner_json(deep.as_bytes(), limite_profondeur(&opt)).0,
-            129
-        );
-        // exigence: les positions serde_json sont rapportées sans conversion en offset.
+    fn profondeur_255_256_257_et_limite_choisie() {
+        // exigence: BRIEF-TEST-7 — limite par défaut 256, sans récursion non bornée.
+        let defaut = OptionsDecodageJson::default();
+        for niveau in [255, 256] {
+            let texte = format!("{}0{}", "[".repeat(niveau), "]".repeat(niveau));
+            assert!(analyser_json(&texte, &defaut).is_ok(), "niveau {niveau}");
+        }
+        let texte = format!("{}0{}", "[".repeat(257), "]".repeat(257));
         assert!(matches!(
-            json_error_position(5, 8, "syntaxe".to_owned()),
-            ErreurDonnees::JsonMalForme {
-                ligne: 5,
-                colonne: 8,
-                ..
-            }
+            analyser_json(&texte, &defaut),
+            Err(ErreurDonnees::ProfondeurExcessive { limite: 256 })
+        ));
+        let limite_10 = OptionsDecodageJson {
+            profondeur_max: 10,
+            ..defaut
+        };
+        let texte = format!("{}0{}", "[".repeat(10), "]".repeat(10));
+        assert!(analyser_json(&texte, &limite_10).is_ok());
+        let texte = format!("{}0{}", "[".repeat(11), "]".repeat(11));
+        assert!(matches!(
+            analyser_json(&texte, &limite_10),
+            Err(ErreurDonnees::ProfondeurExcessive { limite: 10 })
         ));
     }
 
     #[test]
-    fn scanner_json_garde_doublons_et_limite() {
-        let (depth, duplicate) = scanner_json(br#"{"m:r":{"x":1,"x":2}}"#, 16);
-        assert_eq!(depth, 2);
-        assert_eq!(duplicate, Some(("x".to_owned(), vec!["m:r".to_owned()])));
-        let deep = format!("{}{}", "[".repeat(20), "]".repeat(20));
-        assert_eq!(scanner_json(deep.as_bytes(), 4).0, 5);
+    fn chaines_utf8_substitutions_et_doublons() {
+        // exigence: RFC 8259 §7 — caractères UTF-8 et paires de substitution.
+        let value = AnalyseurJson::parse("[\"😀\", \"\\ud83d\\ude00\"]".as_bytes(), 256)
+            .unwrap_or(JsonValeur::Null);
+        assert_eq!(
+            value,
+            JsonValeur::Array(vec![
+                JsonValeur::String("😀".to_owned()),
+                JsonValeur::String("😀".to_owned())
+            ])
+        );
+        assert!(AnalyseurJson::parse(br#""\ud800""#, 256).is_err());
+        assert!(AnalyseurJson::parse(br#""\udc00""#, 256).is_err());
+        assert!(matches!(
+            AnalyseurJson::parse(br#"{"a":1,"a":2}"#, 256),
+            Err(super::ParseJsonError::Doublon(_, _))
+        ));
+    }
+
+    #[test]
+    fn analyseur_conserve_ordre_objets_et_nombres_lexicaux() {
+        // exigence: WP410 — l'ordre du document doit parvenir aux éléments ignorés et opérations.
+        let value = AnalyseurJson::parse(br#"{"z":18446744073709551615,"a":1.2300}"#, 256)
+            .unwrap_or(JsonValeur::Null);
+        let object = value.as_object().expect("objet produit par l'analyseur");
+        assert_eq!(
+            object
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["z", "a"]
+        );
+        assert_eq!(
+            object.get("z").map(ToString::to_string).as_deref(),
+            Some("18446744073709551615")
+        );
+        assert_eq!(
+            object.get("a").map(ToString::to_string).as_deref(),
+            Some("1.2300")
+        );
+        assert_eq!(
+            value.to_string(),
+            r#"{"z":18446744073709551615,"a":1.2300}"#
+        );
+    }
+
+    #[test]
+    fn analyseur_refuse_syntaxes_json_invalides() {
+        // exigence: RFC 8259 — grammaires de nombre, chaînes et échappements strictes.
+        for invalid in [
+            &b"01"[..],
+            b"-",
+            b"1.",
+            b"1e+",
+            br#""\u12xz""#,
+            br#""\uD800""#,
+            br#""\uD800\u0041""#,
+            b"\"a\x01b\"",
+            b"\"a\\",
+        ] {
+            assert!(AnalyseurJson::parse(invalid, 256).is_err());
+        }
+    }
+
+    #[test]
+    fn ordres_ignores_et_enfants_operation_suivent_le_document() {
+        // exigence: WP410 — ordre exact du document conservé dans les sorties détaillées.
+        let schema = schema_ordre();
+        let options = OptionsDecodageJson {
+            inconnus: Inconnus::Ignorer,
+            ..OptionsDecodageJson::default()
+        };
+        let (_, ignored) = decoder_json_detaille(
+            &schema,
+            br#"{"ordre:root":{"inconnu-z":1,"@":{},"@@echappe":2,"inconnu-a":2,"ok":1}}"#,
+            &ContexteDecodageJson::Donnees,
+            &options,
+        )
+        .unwrap_or_else(|e| panic!("document d'ordre invalide: {e}"));
+        assert_eq!(
+            ignored.iter().map(|x| x.nom.as_str()).collect::<Vec<_>>(),
+            vec!["inconnu-z", "", "@echappe", "inconnu-a"]
+        );
+
+        let path = CheminDonnees::analyser("/ordre:op")
+            .unwrap_or_else(|e| panic!("chemin d'opération invalide: {e}"));
+        let operation = decoder_operation_json(
+            &schema,
+            br#"{"ordre:input":{"inconnu":"x","first":"a","deep":{"inner":{"value":"d"}},"second":"b"}}"#,
+            &ContexteDecodageJson::EntreeOperation(path),
+            &options,
+        )
+        .unwrap_or_else(|e| panic!("entrée d'opération invalide: {e}"));
+        let noms = operation
+            .noeuds
+            .iter()
+            .map(|n| {
+                schema
+                    .noeud_par_id(super::operation_node_id(n))
+                    .map(|s| s.nom().to_owned())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(operation.sens, SensOperation::Entree);
+        assert_eq!(noms, vec!["first", "deep", "second"]);
+        let encoded = encoder_operation_json(
+            &operation,
+            &super::OptionsEncodageJson {
+                indentation: Some(2),
+                ..super::OptionsEncodageJson::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("encodage d'opération invalide: {e}"));
+        assert_eq!(
+            encoded,
+            "{\n  \"ordre:input\": {\n    \"first\": \"a\",\n    \"deep\": {\n      \"inner\": {\n        \"value\": \"d\"\n      }\n    },\n    \"second\": \"b\"\n  }\n}"
+        );
+    }
+
+    #[test]
+    fn profondeur_hostile_est_refusee_avant_de_remplir_la_pile() {
+        // exigence: BRIEF-TEST-7 — un million de tableaux ouvrants n'entraîne pas de débordement.
+        let texte = "[".repeat(1_000_000);
+        assert!(matches!(
+            AnalyseurJson::parse(texte.as_bytes(), 256),
+            Err(super::ParseJsonError::Profondeur)
+        ));
+    }
+
+    #[test]
+    fn positions_json_malformees_sont_ligne_colonne_exactes() {
+        let error = json_err(b"{\"a\":1,\n\"b\":}", 12, "syntaxe".to_owned());
+        assert!(matches!(
+            error,
+            ErreurDonnees::JsonMalForme {
+                ligne: 2,
+                colonne: 5,
+                ..
+            }
+        ));
     }
 
     #[test]
