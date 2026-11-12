@@ -2267,22 +2267,43 @@ pub async fn retour_a_la_copie<C: Connecteur>(
     retour_a_la_copie_avec_cible(connecteur, parametres, &cible).await
 }
 
-async fn retour_a_la_copie_avec_cible<C: Connecteur>(
+async fn appel_avec_delai<T>(
+    delai: std::time::Duration,
+    operation: &str,
+    futur: impl std::future::Future<Output = Result<T, ErreurConnexion>>,
+) -> Result<T, ErreurConnexion> {
+    match tokio::time::timeout(delai, futur).await {
+        Ok(resultat) => resultat,
+        Err(_) => Err(ErreurConnexion::DelaiDepasse {
+            operation: operation.to_owned(),
+            duree: delai,
+        }),
+    }
+}
+
+async fn ouvrir_et_verrouiller_reprise<C: Connecteur>(
     connecteur: &C,
     parametres: &ParametresReprise<'_>,
     cible: &nos_connect::netconf_transport::CibleSsh,
-) -> Result<IssueEquipement, ErreurTxn> {
-    use crate::transaction::{ModeProtection, SequenceEquipement};
-    let mut session =
-        connecteur
-            .ouvrir(cible, None)
-            .await
-            .map_err(|e| ErreurTxn::EchecEquipement {
+) -> Result<(C::Session, Vec<nos_data::arbre::IdDatastore>), ErreurTxn> {
+    use crate::transaction::ModeProtection;
+    let mut session = match appel_avec_delai(
+        parametres.delai,
+        "connexion",
+        connecteur.ouvrir(cible, None),
+    )
+    .await
+    {
+        Ok(session) => session,
+        Err(source) => {
+            return Err(ErreurTxn::EchecEquipement {
                 equipement: parametres.equipement.id.clone(),
                 etape: "connexion".into(),
                 effet: EffetSurEquipement::Inchange,
-                source: Box::new(extraire_cause_connexion(e)),
-            })?;
+                source: Box::new(extraire_cause_connexion(source)),
+            });
+        }
+    };
     let datastores = if matches!(parametres.mode, ModeProtection::RunningSeul) {
         vec![nos_data::arbre::IdDatastore::Running]
     } else {
@@ -2292,31 +2313,47 @@ async fn retour_a_la_copie_avec_cible<C: Connecteur>(
         ]
     };
     let mut verrouilles = Vec::new();
-    for ds in &datastores {
-        if let Err(e) = session.verrouiller(*ds).await {
-            for d in verrouilles.iter().rev() {
-                let _ = session.deverrouiller(*d).await;
+    for datastore in &datastores {
+        if let Err(source) =
+            appel_avec_delai(parametres.delai, "lock", session.verrouiller(*datastore)).await
+        {
+            for verrouille in verrouilles.iter().rev() {
+                let _ = appel_avec_delai(
+                    parametres.delai,
+                    "unlock",
+                    session.deverrouiller(*verrouille),
+                )
+                .await;
             }
-            let _ = session.fermer().await;
+            let _ = appel_avec_delai(parametres.delai, "close-session", session.fermer()).await;
             return Err(ErreurTxn::EchecEquipement {
                 equipement: parametres.equipement.id.clone(),
                 etape: "verrou".into(),
                 effet: EffetSurEquipement::Inchange,
-                source: Box::new(e),
+                source: Box::new(source),
             });
         }
-        verrouilles.push(*ds);
+        verrouilles.push(*datastore);
     }
-    let annulee = if parametres.mode.garde_apres_session() {
-        session.annuler_commit(Some(parametres.jeton)).await.is_ok()
-    } else {
-        false
-    };
-    if !matches!(parametres.mode, ModeProtection::RunningSeul) {
-        let _ = session.abandonner().await;
+    Ok((session, verrouilles))
+}
+
+async fn deverrouiller_et_fermer_reprise<S: SessionEquipement>(
+    mut session: S,
+    verrouilles: &[nos_data::arbre::IdDatastore],
+    delai: std::time::Duration,
+) {
+    for datastore in verrouilles.iter().rev() {
+        let _ = appel_avec_delai(delai, "unlock", session.deverrouiller(*datastore)).await;
     }
-    let mut plan = Plan {
-        id: crate::suivi::IdTransaction::nouveau(),
+    let _ = tokio::time::timeout(delai, session.fermer()).await;
+}
+
+fn plan_et_sequence_reprise(
+    parametres: &ParametresReprise<'_>,
+) -> (Plan, crate::transaction::SequenceEquipement) {
+    let plan = Plan {
+        id: IdTransaction::nouveau(),
         equipement: parametres.equipement.id.clone(),
         version_base: parametres.copie.version,
         cible: parametres.reglages.cible,
@@ -2330,15 +2367,39 @@ async fn retour_a_la_copie_avec_cible<C: Connecteur>(
         empreinte_schema: parametres.copie.empreinte_schema,
         mode_defauts: parametres.reglages.mode_defauts,
     };
-    // The plan is only a carrier for the shared re-read/restore routine.
-    plan.etapes.clear();
-    let sequence = SequenceEquipement {
+    let sequence = crate::transaction::SequenceEquipement {
         equipement: parametres.equipement.id.clone(),
         mode: parametres.mode,
         preparation: Vec::new(),
         decision: Vec::new(),
         fin: Vec::new(),
     };
+    (plan, sequence)
+}
+
+async fn retour_a_la_copie_avec_cible<C: Connecteur>(
+    connecteur: &C,
+    parametres: &ParametresReprise<'_>,
+    cible: &nos_connect::netconf_transport::CibleSsh,
+) -> Result<IssueEquipement, ErreurTxn> {
+    use crate::transaction::ModeProtection;
+    let (mut session, verrouilles) =
+        ouvrir_et_verrouiller_reprise(connecteur, parametres, cible).await?;
+    let annulee = if parametres.mode.garde_apres_session() {
+        appel_avec_delai(
+            parametres.delai,
+            "cancel-commit",
+            session.annuler_commit(Some(parametres.jeton)),
+        )
+        .await
+        .is_ok()
+    } else {
+        false
+    };
+    if !matches!(parametres.mode, ModeProtection::RunningSeul) {
+        let _ = appel_avec_delai(parametres.delai, "discard-changes", session.abandonner()).await;
+    }
+    let (plan, sequence) = plan_et_sequence_reprise(parametres);
     let copie = parametres.copie;
     let params = ParametresEquipement {
         equipement: parametres.equipement,
@@ -2352,19 +2413,41 @@ async fn retour_a_la_copie_avec_cible<C: Connecteur>(
         delai_preparation: parametres.delai,
         controle_synchro: None,
     };
-    let relue = match relire_equipement(&mut session, &params).await {
-        Ok(a) => a,
-        Err(e) => {
-            let _ = session.fermer().await;
+    let relue = match tokio::time::timeout(
+        parametres.delai,
+        relire_equipement(&mut session, &params),
+    )
+    .await
+    {
+        Ok(Ok(arbre)) => arbre,
+        Ok(Err(e)) => {
+            deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
             return Err(e);
         }
+        Err(_) => {
+            deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+            return Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.equipement.id.clone(),
+                etape: "relecture".into(),
+                effet: EffetSurEquipement::Incertain,
+                source: Box::new(ErreurConnexion::DelaiDepasse {
+                    operation: "get-config".into(),
+                    duree: parametres.delai,
+                }),
+            });
+        }
     };
-    let diff = nos_devices::ecarts::comparer(
+    let diff = match nos_devices::ecarts::comparer(
         &parametres.copie.arbre,
         &relue,
         parametres.reglages.mode_defauts,
-    )
-    .map_err(ErreurTxn::Donnees)?;
+    ) {
+        Ok(diff) => diff,
+        Err(e) => {
+            deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+            return Err(ErreurTxn::Donnees(e));
+        }
+    };
     let issue = if diff.est_vide() {
         if annulee {
             IssueEquipement::Annulee
@@ -2376,23 +2459,34 @@ async fn retour_a_la_copie_avec_cible<C: Connecteur>(
             empreinte_configuration_locale(&relue, parametres.reglages.mode_defauts) == h
         });
         if !est_cible && !parametres.ecraser {
-            for ds in verrouilles.iter().rev() {
-                let _ = session.deverrouiller(*ds).await;
-            }
-            let _ = session.fermer().await;
+            deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
             return Err(ErreurTxn::ChangementManuelDetecte {
                 equipement: parametres.equipement.id.clone(),
                 difference: diff,
             });
         }
-        restaurer_copie(&mut session, &params).await?;
-        let _ = est_cible;
+        match tokio::time::timeout(parametres.delai, restaurer_copie(&mut session, &params)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+                return Err(e);
+            }
+            Err(_) => {
+                deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+                return Err(ErreurTxn::EchecEquipement {
+                    equipement: parametres.equipement.id.clone(),
+                    etape: "restauration".into(),
+                    effet: EffetSurEquipement::Incertain,
+                    source: Box::new(ErreurConnexion::DelaiDepasse {
+                        operation: "restauration".into(),
+                        duree: parametres.delai,
+                    }),
+                });
+            }
+        }
         IssueEquipement::Restauree
     };
-    for ds in verrouilles.iter().rev() {
-        let _ = session.deverrouiller(*ds).await;
-    }
-    let _ = session.fermer().await;
+    deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
     Ok(issue)
 }
 
@@ -2426,44 +2520,77 @@ async fn confirmer_par_jeton_avec_cible<C: Connecteur>(
     parametres: &ParametresReprise<'_>,
     cible: &nos_connect::netconf_transport::CibleSsh,
 ) -> Result<ArbreDonnees, ErreurTxn> {
-    let mut s = connecteur
-        .ouvrir(cible, None)
-        .await
-        .map_err(|e| ErreurTxn::EchecEquipement {
-            equipement: parametres.equipement.id.clone(),
-            etape: "connexion".into(),
-            effet: EffetSurEquipement::Inchange,
-            source: Box::new(extraire_cause_connexion(e)),
-        })?;
-    s.confirmer_commit(Some(parametres.jeton))
-        .await
-        .map_err(|e| ErreurTxn::EchecEquipement {
+    let (mut session, verrouilles) =
+        ouvrir_et_verrouiller_reprise(connecteur, parametres, cible).await?;
+    let (plan, sequence) = plan_et_sequence_reprise(parametres);
+    let params = ParametresEquipement {
+        equipement: parametres.equipement,
+        cible,
+        plan: &plan,
+        sequence: &sequence,
+        copie: parametres.copie,
+        schema: parametres.schema,
+        reglages: parametres.reglages,
+        jeton: parametres.jeton,
+        delai_preparation: parametres.delai,
+        controle_synchro: None,
+    };
+    let confirmation = appel_avec_delai(
+        parametres.delai,
+        "commit",
+        session.confirmer_commit(Some(parametres.jeton)),
+    )
+    .await;
+    let rien_en_attente = confirmation
+        .as_ref()
+        .is_err_and(rpc_aucune_operation_en_attente_application);
+    let arbre = if confirmation.is_ok() || rien_en_attente {
+        match tokio::time::timeout(parametres.delai, relire_equipement(&mut session, &params)).await
+        {
+            Ok(Ok(arbre)) => {
+                if rien_en_attente
+                    && !parametres.cible_hachage.is_some_and(|empreinte| {
+                        empreinte_configuration_locale(&arbre, parametres.reglages.mode_defauts)
+                            == empreinte
+                    })
+                {
+                    Err(ErreurTxn::ApplicationNonVerifiee {
+                        equipement: parametres.equipement.id.clone(),
+                        source: Box::new(ErreurEquipement::InventaireInvalide {
+                            raison:
+                                "confirmation déjà effectuée mais la cible relue ne correspond pas"
+                                    .into(),
+                        }),
+                    })
+                } else {
+                    Ok(arbre)
+                }
+            }
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(ErreurTxn::EchecEquipement {
+                equipement: parametres.equipement.id.clone(),
+                etape: "relecture".into(),
+                effet: EffetSurEquipement::Modifie,
+                source: Box::new(ErreurConnexion::DelaiDepasse {
+                    operation: "get-config".into(),
+                    duree: parametres.delai,
+                }),
+            }),
+        }
+    } else {
+        let source = match confirmation {
+            Err(erreur) => erreur,
+            Ok(()) => ErreurConnexion::SessionFermee,
+        };
+        Err(ErreurTxn::EchecEquipement {
             equipement: parametres.equipement.id.clone(),
             etape: "commit".into(),
             effet: EffetSurEquipement::Incertain,
-            source: Box::new(e),
-        })?;
-    let octets = s
-        .lire_config(nos_data::arbre::IdDatastore::Running, None)
-        .await
-        .map_err(|e| ErreurTxn::EchecEquipement {
-            equipement: parametres.equipement.id.clone(),
-            etape: "relecture".into(),
-            effet: EffetSurEquipement::Modifie,
-            source: Box::new(e),
-        })?;
-    let arbre = if octets.is_empty() {
-        ArbreDonnees::nouveau(Arc::clone(parametres.schema))
-    } else {
-        nos_data::codec_xml::decoder_xml(
-            parametres.schema,
-            &octets,
-            &nos_data::codec_xml::OptionsDecodage::default(),
-        )
-        .map_err(ErreurTxn::Donnees)?
+            source: Box::new(source),
+        })
     };
-    let _ = s.fermer().await;
-    Ok(arbre)
+    deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+    arbre
 }
 
 /// **Prolongation** par un nouveau processus : connexion, `lock`, nouveau commit confirmé avec
@@ -2494,28 +2621,41 @@ async fn prolonger_par_jeton_avec_cible<C: Connecteur>(
     delai: std::time::Duration,
     cible: &nos_connect::netconf_transport::CibleSsh,
 ) -> Result<(), ErreurTxn> {
-    let mut s = connecteur
-        .ouvrir(cible, None)
-        .await
-        .map_err(|e| ErreurTxn::EchecEquipement {
-            equipement: parametres.equipement.id.clone(),
-            etape: "connexion".into(),
-            effet: EffetSurEquipement::Inchange,
-            source: Box::new(extraire_cause_connexion(e)),
-        })?;
-    s.commit_confirme_prolonge(delai, parametres.jeton, None)
-        .await
-        .map_err(|e| ErreurTxn::EchecEquipement {
-            equipement: parametres.equipement.id.clone(),
-            etape: "commit".into(),
-            effet: EffetSurEquipement::Incertain,
-            source: Box::new(e),
-        })?;
-    let _ = s.fermer().await;
-    Ok(())
+    let (mut session, verrouilles) =
+        ouvrir_et_verrouiller_reprise(connecteur, parametres, cible).await?;
+    let resultat = appel_avec_delai(
+        parametres.delai,
+        "commit",
+        session.commit_confirme_prolonge(delai, parametres.jeton, None),
+    )
+    .await
+    .map_err(|e| ErreurTxn::EchecEquipement {
+        equipement: parametres.equipement.id.clone(),
+        etape: "commit".into(),
+        effet: EffetSurEquipement::Incertain,
+        source: Box::new(e),
+    });
+    deverrouiller_et_fermer_reprise(session, &verrouilles, parametres.delai).await;
+    resultat
 }
 
-fn empreinte_configuration_locale(
+fn rpc_aucune_operation_en_attente_application(erreur: &ErreurConnexion) -> bool {
+    let ErreurConnexion::Rpc { erreurs, .. } = erreur.cause() else {
+        return false;
+    };
+    erreurs.iter().any(|rpc| {
+        rpc.message.as_deref().is_some_and(|message| {
+            let message = message.to_ascii_lowercase();
+            message.contains("aucune opération en attente")
+                || message.contains("aucun commit confirmé n'est en attente")
+                || message.contains("persist-id fourni sans confirmation en attente")
+                || message.contains("no confirmed commit pending")
+                || message.contains("no confirmed commit in progress")
+        })
+    })
+}
+
+pub(crate) fn empreinte_configuration_locale(
     arbre: &ArbreDonnees,
     mode: nos_data::defauts::ModeDefauts,
 ) -> EmpreintePlan {
@@ -2543,6 +2683,23 @@ mod tests {
     use nos_data::arbre::IdDatastore::{Candidate, Running};
     use nos_devices::inventaire::SourceIdentifiants;
     use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn empreinte_cible_est_commune_et_stable() {
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let empreinte =
+            empreinte_configuration_locale(&arbre, nos_data::defauts::ModeDefauts::Explicite);
+        let id = IdTransaction::depuis_valeur(218);
+        let equipement = IdEquipement::nouveau("r1").unwrap();
+        let plan = EmpreintePlan::depuis_octets([4; 32]);
+        let marqueur = crate::transaction::message_debut_cible(id, &equipement, &plan, &empreinte);
+        assert_eq!(
+            crate::transaction::cible_du_message(&marqueur),
+            Some(empreinte)
+        );
+    }
 
     use nos_connect::netconf_client::ConnecteurNetconf;
     use nos_connect::profil::ProfilEquipement;
@@ -2796,6 +2953,46 @@ mod tests {
             version: NumeroCommit(1),
             empreinte_schema: schema.empreinte(),
         }
+    }
+
+    // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-VERROU-05
+    #[tokio::test]
+    async fn reprise_verrouille_les_datastores_selon_le_mode() {
+        use crate::transaction::ModeProtection;
+        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
+        let equipement = gabarit_equipement();
+        let cible = stub_cible();
+        let copie = copie_vide(&schema);
+        let reglages = reglages_test();
+        let connecteur = ConnecteurStub::avec_session(SessionStub::default());
+        let params = ParametresReprise {
+            equipement: &equipement,
+            cible: &cible,
+            copie: &copie,
+            schema: &schema,
+            reglages: &reglages,
+            jeton: "nos-test",
+            mode: ModeProtection::CandidateConfirme { avec_persist: true },
+            cible_hachage: None,
+            ecraser: false,
+            delai: Duration::from_secs(1),
+        };
+        let (session, verrouilles) = ouvrir_et_verrouiller_reprise(&connecteur, &params, &cible)
+            .await
+            .unwrap();
+        assert_eq!(verrouilles, vec![Candidate, Running]);
+        deverrouiller_et_fermer_reprise(session, &verrouilles, Duration::from_secs(1)).await;
+
+        let running_seul = ParametresReprise {
+            mode: ModeProtection::RunningSeul,
+            ..params
+        };
+        let (session, verrouilles) =
+            ouvrir_et_verrouiller_reprise(&connecteur, &running_seul, &cible)
+                .await
+                .unwrap();
+        assert_eq!(verrouilles, vec![Running]);
+        deverrouiller_et_fermer_reprise(session, &verrouilles, Duration::from_secs(1)).await;
     }
 
     // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-ATOMIQUE-05
