@@ -1,6 +1,6 @@
 version: 1
 nom: parallele_trop_de_branches
-description: 17 branches : refusé
+description: "17 branches : refusé"
 exigences: [BRIEF-TEST-7, BRIEF-TEST-6]
 cibles:
   nos:
