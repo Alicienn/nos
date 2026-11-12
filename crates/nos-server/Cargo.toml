@@ -29,6 +29,8 @@ opentelemetry-otlp.workspace = true
 tracing-opentelemetry.workspace = true
 prometheus.workspace = true
 openraft.workspace = true
+yaml_serde.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
