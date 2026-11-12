@@ -58,6 +58,19 @@ fn benches(c: &mut Criterion) {
         portee: Portee::Tout,
         ..OptionsDecodage::default()
     };
+    let limite_json = 16 * 1024 * 1024;
+    let mut hostile_json = Vec::with_capacity(limite_json);
+    hostile_json.push(b'[');
+    while hostile_json.len() < limite_json {
+        hostile_json.push(b'0');
+        if hostile_json.len() < limite_json {
+            hostile_json.push(b',');
+        }
+    }
+    let dec_hostile = OptionsDecodageJson {
+        taille_max: limite_json,
+        ..OptionsDecodageJson::default()
+    };
     let round_json = decoder_json(
         &schema,
         json.as_bytes(),
@@ -98,6 +111,19 @@ fn benches(c: &mut Criterion) {
         b.iter(|| black_box(decoder_xml(&schema, black_box(xml.as_bytes()), &dec_xml)))
     });
     group.finish();
+
+    let mut hostile_group = c.benchmark_group("codec_json_entree_16mio");
+    hostile_group.bench_function("tableau_borne_a_un_million_de_valeurs", |b| {
+        b.iter(|| {
+            black_box(decoder_json(
+                &schema,
+                black_box(&hostile_json),
+                &ContexteDecodageJson::Donnees,
+                &dec_hostile,
+            ))
+        })
+    });
+    hostile_group.finish();
 }
 
 criterion_group!(codec, benches);
