@@ -3,15 +3,17 @@
 //!
 //! Aucune fonction d'ici ne recalcule un plan : elles **mettent en forme** un `PlanService` (et, pour
 //! `Natif`, le `PlanTransaction` de `nos-txn`). Formats exacts : proposition §6.
+//!
+//! Les valeurs sont rendues telles quelles ; le masquage des types sensibles est du ressort de J6.
 
 use std::fmt;
 use std::str::FromStr;
 
 use nos_data::arbre::{Position, VueNoeud};
 use nos_data::chemin::Predicat;
-use nos_data::codec_xml::{Enveloppe, OptionsEncodage, encoder_edition_xml};
+use nos_data::codec_xml::{OptionsEncodage, encoder_edition_xml};
 use nos_data::diff::GenreChangement;
-use nos_data::fusion::{Edition, GenreOperation, Suppression};
+use nos_data::fusion::{Edition, GenreOperation, Insertion, Suppression};
 use nos_txn::transaction::{PlanEquipement, PlanTransaction};
 
 use crate::cycle::PlanService;
@@ -32,7 +34,8 @@ pub enum FormatPrevisualisation {
     /// Les octets exacts de `Plan::charge` de chaque équipement (opérations dans la langue de
     /// l'équipement, `NSO-TXN-DRYRUN-03`).
     Natif,
-    /// Arbre XML des éditions nettes par équipement.
+    /// Arbre XML des éditions nettes par équipement, encodé avec `Suppression::Delete` (et non les
+    /// réglages propres à l'équipement).
     Xml,
     /// Lignes `-` / `+` par équipement, comme `Plan::resume`.
     Diff,
@@ -124,9 +127,10 @@ pub struct OptionsPrevisualisation {
 ///
 /// # Erreurs
 ///
-/// `FormatIndisponible { format: Natif }` si `plan_transaction` est `None` et que le plan de service
-/// n'est pas vide, ou si une charge n'est pas de l'UTF-8 ; `Donnees` si l'édition d'un équipement ne
-/// s'encode pas (`Xml`). Les autres formats n'échouent pas.
+/// `FormatIndisponible { format: Natif }` si `plan_transaction` est absent ou si une charge native
+/// n'est pas en UTF-8. Une différence d'équipements entre les plans rend `Donnees` avec la cause
+/// d'incohérence dans son message ; `Donnees` signale aussi une édition XML invalide. Le format
+/// `Diff` compare les valeurs brutes, sans normalisation des valeurs par défaut.
 ///
 /// ```no_run
 /// use nos_services::previsualisation::*;
@@ -148,6 +152,10 @@ pub fn previsualiser(
         .flat_map(|transaction| transaction.equipements.iter())
         .map(|equipement| (equipement.sequence.equipement.to_string(), equipement))
         .collect();
+    let metadonnees = options
+        .avec_meta_donnees
+        .then(|| construire_metadonnees(plan))
+        .transpose()?;
     let mut sortie = String::new();
     if equipements.is_empty() {
         sortie.push_str(match format {
@@ -160,11 +168,26 @@ pub fn previsualiser(
                 if plan_transaction.is_none() {
                     return Err(ErreurService::FormatIndisponible { format });
                 }
+                if plans_transaction
+                    .keys()
+                    .any(|nom| !equipements.contains(nom))
+                {
+                    return Err(ErreurService::Donnees(Box::new(nos_data::erreurs::ErreurDonnees::GenreIncompatible {
+                        chemin: nos_data::chemin::CheminDonnees::racine(),
+                        raison: "incohérence de plan : PlanTransaction contient un équipement absent du plan de service".to_owned(),
+                    })));
+                }
                 for nom in &equipements {
-                    let equipement = plans_transaction
-                        .get(nom)
-                        .copied()
-                        .ok_or(ErreurService::FormatIndisponible { format })?;
+                    let Some(equipement) = plans_transaction.get(nom).copied() else {
+                        return Err(ErreurService::Donnees(Box::new(
+                            nos_data::erreurs::ErreurDonnees::GenreIncompatible {
+                                chemin: nos_data::chemin::CheminDonnees::racine(),
+                                raison: format!(
+                                    "incohérence de plan : l'équipement {nom} manque dans PlanTransaction"
+                                ),
+                            },
+                        )));
+                    };
                     if equipement.plan.est_vide() {
                         continue;
                     }
@@ -177,17 +200,17 @@ pub fn previsualiser(
                 let mut sections = Vec::new();
                 for nom in &equipements {
                     let mut section = format!("équipement : {nom}\n");
-                    if plan_transaction.is_some() {
-                        let equipement = plans_transaction
-                            .get(nom)
-                            .copied()
-                            .ok_or(ErreurService::FormatIndisponible { format })?;
+                    if let Some(equipement) = plans_transaction.get(nom).copied() {
                         section.push_str(&equipement.plan.resume());
                     } else if let Some(difference) = plan.differences().get(nom) {
-                        rendre_difference(difference, &mut section);
+                        rendre_difference(difference, &mut section)?;
                     }
-                    if options.avec_meta_donnees {
-                        rendre_metadonnees(plan, nom, &mut section);
+                    if options.avec_meta_donnees
+                        && let Some(table) = &metadonnees
+                    {
+                        for ((_, _), ligne) in table.iter().filter(|((e, _), _)| e == nom) {
+                            section.push_str(ligne);
+                        }
                     }
                     sections.push(section);
                 }
@@ -202,7 +225,7 @@ pub fn previsualiser(
                     let edition = difference.en_edition(Suppression::Delete);
                     let options = OptionsEncodage {
                         indentation: Some(2),
-                        enveloppe: Some(Enveloppe::Config),
+                        enveloppe: None,
                         marquer_defauts: false,
                     };
                     let xml = encoder_edition_xml(&edition, &options)
@@ -244,10 +267,22 @@ fn echapper_attribut(texte: &str) -> String {
         .replace('<', "&lt;")
         .replace('"', "&quot;")
         .replace('>', "&gt;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;")
+        .replace('\t', "&#9;")
 }
 
-fn rendre_difference(difference: &nos_data::diff::Difference, sortie: &mut String) {
-    for changement in difference.changements() {
+fn echapper_commentaire(texte: &str) -> String {
+    texte.replace("--", "- -").replace(['\n', '\r'], " ")
+}
+
+fn rendre_difference(
+    difference: &nos_data::diff::Difference,
+    sortie: &mut String,
+) -> Result<(), ErreurService> {
+    let mut changements = difference.changements().iter().collect::<Vec<_>>();
+    changements.sort_by(|a, b| a.chemin.cmp(&b.chemin));
+    for changement in changements {
         match &changement.genre {
             GenreChangement::ValeurModifiee { avant, apres } => {
                 sortie.push_str(&format!(
@@ -265,11 +300,12 @@ fn rendre_difference(difference: &nos_data::diff::Difference, sortie: &mut Strin
             GenreChangement::Deplace { avant, apres } => sortie.push_str(&format!(
                 "> {} : {} -> {}\n",
                 changement.chemin,
-                position_texte(avant, &changement.chemin),
-                position_texte(apres, &changement.chemin)
+                position_texte(avant, &changement.chemin)?,
+                position_texte(apres, &changement.chemin)?
             )),
         }
     }
+    Ok(())
 }
 
 fn rendre_sous_arbre(vue: VueNoeud<'_>, signe: char, sortie: &mut String) {
@@ -293,22 +329,29 @@ fn rendre_sous_arbre(vue: VueNoeud<'_>, signe: char, sortie: &mut String) {
     }
 }
 
-fn position_texte(position: &Position, chemin: &nos_data::chemin::CheminDonnees) -> String {
+fn position_texte(
+    position: &Position,
+    chemin: &nos_data::chemin::CheminDonnees,
+) -> Result<String, ErreurService> {
     match position {
-        Position::Premier => "premier".to_owned(),
-        Position::Dernier => "dernier".to_owned(),
+        Position::Premier => Ok("premier".to_owned()),
+        Position::Dernier => Ok("dernier".to_owned()),
         Position::Avant(predicat) | Position::Apres(predicat) => {
-            let Some(parent) = chemin.parent() else {
-                return "dernier".to_owned();
+            let erreur = || {
+                ErreurService::Donnees(Box::new(
+                    nos_data::erreurs::ErreurDonnees::GenreIncompatible {
+                        chemin: chemin.clone(),
+                        raison: "chemin incomplet pour rendre une position d'insertion".to_owned(),
+                    },
+                ))
             };
-            let nom = chemin
-                .derniere_etape()
-                .map(|e| e.nom.as_str())
-                .unwrap_or_default();
-            let module = chemin.derniere_etape().and_then(|e| e.module.as_deref());
+            let parent = chemin.parent().ok_or_else(erreur)?;
+            let derniere = chemin.derniere_etape().ok_or_else(erreur)?;
+            let nom = derniere.nom.as_str();
+            let module = derniere.module.as_deref();
             let etape = nos_data::chemin::Etape::nouvelle(module, nom, predicat.clone());
             let voisin = parent.joindre(etape);
-            format!(
+            Ok(format!(
                 "{} {}",
                 if matches!(position, Position::Avant(_)) {
                     "avant"
@@ -316,39 +359,72 @@ fn position_texte(position: &Position, chemin: &nos_data::chemin::CheminDonnees)
                     "apres"
                 },
                 voisin
-            )
+            ))
         }
     }
 }
 
-fn rendre_metadonnees(plan: &PlanService, equipement: &str, sortie: &mut String) {
-    let instances: std::collections::BTreeSet<_> =
-        plan.operations().iter().map(|o| o.instance()).collect();
-    let mut chemins = std::collections::BTreeSet::new();
-    for instance in instances {
-        if let Ok(modifications) = plan.memoire_apres().modifications(instance) {
-            for modification in modifications
-                .into_iter()
-                .filter(|m| m.equipement == equipement)
+fn construire_metadonnees(
+    plan: &PlanService,
+) -> Result<
+    std::collections::BTreeMap<(String, nos_data::chemin::CheminDonnees), String>,
+    ErreurService,
+> {
+    let instances = plan.instances_modifiees();
+    let mut table = std::collections::BTreeMap::new();
+    for (equipement, difference) in plan.differences() {
+        let mut chemins = std::collections::BTreeSet::new();
+        for changement in difference.changements() {
+            let mut parent = Some(changement.chemin.clone());
+            while let Some(chemin) = parent {
+                parent = chemin.parent();
+                chemins.insert(chemin);
+            }
+            if let Some(contenu) = match &changement.genre {
+                GenreChangement::Cree { contenu, .. } => Some(contenu),
+                GenreChangement::Supprime { ancien, .. } => Some(ancien),
+                _ => None,
+            } {
+                let mut pile = vec![contenu.vue()];
+                while let Some(noeud) = pile.pop() {
+                    chemins.insert(noeud.chemin().clone());
+                    pile.extend(noeud.enfants());
+                }
+            }
+        }
+        let mut index = std::collections::BTreeMap::new();
+        for chemin in chemins {
+            let ecrivains = plan
+                .memoire_apres()
+                .instances_ecrivaines(equipement, &chemin);
+            if ecrivains.iter().any(|i| instances.contains(i)) {
+                index.insert(chemin, ecrivains);
+            }
+        }
+        for (chemin, ecrivains) in index {
+            let mut journal = Vec::new();
+            for instance in &ecrivains {
+                journal.extend(
+                    plan.memoire_apres()
+                        .journal_valeurs_ecrites(instance, equipement, &chemin)?,
+                );
+            }
+            let ids = ecrivains
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if (!journal.is_empty() || !ecrivains.is_empty())
+                && let Some(compteur) = plan.memoire_apres().compteur(equipement, &chemin)
             {
-                chemins.insert(modification.chemin);
+                table.insert(
+                    (equipement.clone(), chemin.clone()),
+                    format!("# {chemin} compteur {compteur} pointeurs {ids}\n"),
+                );
             }
         }
     }
-    for chemin in chemins {
-        let pointeurs = plan.memoire_apres().pointeurs_arriere(equipement, &chemin);
-        if pointeurs.is_empty() {
-            continue;
-        }
-        let ids = pointeurs
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        if let Some(compteur) = plan.memoire_apres().compteur(equipement, &chemin) {
-            sortie.push_str(&format!("# {chemin} compteur {compteur} pointeurs {ids}\n"));
-        }
-    }
+    Ok(table)
 }
 
 /// Met en forme les modifications d'une instance (`get-modifications`, vue directe ou inverse selon la
@@ -406,18 +482,34 @@ pub fn rendre_modifications(
                             GenreOperation::Effacement
                         }
                     };
+                    let insertion = modification.position.as_ref().map(|p| Insertion {
+                        position: match p {
+                            crate::template::evaluation::PositionInsertion::Premier => {
+                                Position::Premier
+                            }
+                            crate::template::evaluation::PositionInsertion::Dernier => {
+                                Position::Dernier
+                            }
+                            crate::template::evaluation::PositionInsertion::Avant(e) => {
+                                Position::Avant(e.predicat.clone())
+                            }
+                            crate::template::evaluation::PositionInsertion::Apres(e) => {
+                                Position::Apres(e.predicat.clone())
+                            }
+                        },
+                    });
                     edition
                         .ajouter(
                             &modification.chemin,
                             Some(operation),
                             modification.valeur.clone(),
-                            None,
+                            insertion,
                         )
                         .map_err(|e| ErreurService::Donnees(Box::new(e)))?;
                 }
                 let charge = encoder_edition_xml(&edition, &OptionsEncodage::default())
                     .map_err(|e| ErreurService::Donnees(Box::new(e)))?;
-                sortie.push_str(&format!("<!-- equipement {equipement} -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target>{charge}</edit-config>\n"));
+                sortie.push_str(&format!("<!-- equipement {} -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config>{}</config></edit-config>\n", echapper_commentaire(&equipement), charge));
             }
             Ok(sortie)
         }
@@ -433,19 +525,29 @@ fn rendre_modifications_cli(
     }
     let mut sortie = String::from("devices {\n");
     for (equipement, modifications) in groupes {
-        sortie.push_str(&format!("    device {equipement} {{\n        config {{\n"));
-        for modification in modifications {
-            let mut niveau = 3usize;
-            for (index, etape) in modification.chemin.etapes().iter().enumerate() {
-                let indentation = "    ".repeat(niveau);
+        sortie.push_str(&format!(
+            "    device {} {{\n        config {{\n",
+            echapper_commentaire(equipement)
+        ));
+        let mut ouverts: Vec<nos_data::chemin::Etape> = Vec::new();
+        let mut trie = modifications.clone();
+        trie.sort_by(|a, b| a.chemin.cmp(&b.chemin));
+        for modification in trie {
+            let etapes = modification.chemin.etapes();
+            let commun = ouverts
+                .iter()
+                .zip(etapes)
+                .take_while(|(a, b)| *a == *b)
+                .count();
+            while ouverts.len() > commun {
+                ouverts.pop();
+                sortie.push_str(&format!("{} }}\n", "    ".repeat(3 + ouverts.len())));
+            }
+            for (index, etape) in etapes.iter().enumerate().skip(commun) {
                 let nom_noeud = match &etape.module {
                     Some(module)
                         if index == 0
-                            || modification
-                                .chemin
-                                .etapes()
-                                .get(index.wrapping_sub(1))
-                                .and_then(|p| p.module.as_ref())
+                            || etapes.get(index - 1).and_then(|p| p.module.as_ref())
                                 != Some(module) =>
                     {
                         format!("{module}:{}", etape.nom)
@@ -458,44 +560,47 @@ fn rendre_modifications_cli(
                         "{} {}",
                         nom_noeud,
                         cles.iter()
-                            .map(|(_, valeur)| valeur_cli(valeur))
+                            .map(|(_, v)| valeur_cli(v))
                             .collect::<Vec<_>>()
                             .join(" ")
                     ),
-                    Predicat::Valeur(valeur) => format!("{} {}", nom_noeud, valeur_cli(valeur)),
+                    Predicat::Valeur(v) => format!("{} {}", nom_noeud, valeur_cli(v)),
                 };
-                let final_noeud = index + 1 == modification.chemin.etapes().len();
-                let prefixe = if final_noeud
-                    && modification.operation == crate::template::OperationTemplate::Suppression
-                {
-                    "- "
+                let indent = "    ".repeat(3 + ouverts.len());
+                if index + 1 < etapes.len() {
+                    sortie.push_str(&format!("{indent}{nom} {{\n"));
+                    ouverts.push(etape.clone());
                 } else {
-                    ""
-                };
-                if final_noeud {
-                    if let Predicat::Valeur(valeur) = &etape.predicat {
-                        sortie.push_str(&format!(
-                            "{indentation}{prefixe}{nom_noeud} {};\n",
-                            valeur_cli(valeur)
-                        ));
-                    } else if let Some(valeur) = &modification.valeur {
-                        sortie.push_str(&format!(
-                            "{indentation}{prefixe}{nom} {};\n",
-                            valeur.canonique()
-                        ));
+                    let signe = if modification.operation
+                        == crate::template::OperationTemplate::Suppression
+                    {
+                        "- "
                     } else {
-                        sortie.push_str(&format!("{indentation}{prefixe}{nom};\n"));
-                    }
-                } else {
-                    sortie.push_str(&format!("{indentation}{nom} {{\n"));
-                    niveau += 1;
+                        ""
+                    };
+                    let valeur = match &etape.predicat {
+                        Predicat::Valeur(v) => Some(valeur_cli(v)),
+                        _ => modification
+                            .valeur
+                            .as_ref()
+                            .map(|v| valeur_cli(&v.canonique())),
+                    };
+                    let pos = modification
+                        .position
+                        .as_ref()
+                        .map(position_insertion_texte)
+                        .map(|p| format!(" /* position: {p} */"))
+                        .unwrap_or_default();
+                    sortie.push_str(&format!(
+                        "{indent}{signe}{nom}{};{pos}\n",
+                        valeur.map(|v| format!(" {v}")).unwrap_or_default()
+                    ));
                 }
             }
-            let profondeurs = modification.chemin.profondeur().saturating_sub(1);
-            for _ in 0..profondeurs {
-                niveau = niveau.saturating_sub(1);
-                sortie.push_str(&format!("{} }}\n", "    ".repeat(niveau)));
-            }
+        }
+        while !ouverts.is_empty() {
+            ouverts.pop();
+            sortie.push_str(&format!("{} }}\n", "    ".repeat(3 + ouverts.len())));
         }
         sortie.push_str("        }\n    }\n");
     }
@@ -504,10 +609,37 @@ fn rendre_modifications_cli(
 }
 
 fn valeur_cli(valeur: &str) -> String {
-    if valeur.chars().any(char::is_whitespace) {
-        format!("\"{}\"", valeur.replace('"', "\\\""))
+    if valeur
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '\\' | '"' | ';' | '{' | '}'))
+    {
+        let escaped = valeur
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace(';', "\\;")
+            .replace('{', "\\{")
+            .replace('}', "\\}")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t");
+        format!("\"{escaped}\"")
     } else {
         valeur.to_owned()
+    }
+}
+
+fn position_insertion_texte(position: &crate::template::evaluation::PositionInsertion) -> String {
+    match position {
+        crate::template::evaluation::PositionInsertion::Premier => "premier".to_owned(),
+        crate::template::evaluation::PositionInsertion::Dernier => "dernier".to_owned(),
+        crate::template::evaluation::PositionInsertion::Avant(e) => format!(
+            "avant {}",
+            nos_data::chemin::CheminDonnees::racine().joindre(e.clone())
+        ),
+        crate::template::evaluation::PositionInsertion::Apres(e) => format!(
+            "apres {}",
+            nos_data::chemin::CheminDonnees::racine().joindre(e.clone())
+        ),
     }
 }
 
@@ -545,6 +677,13 @@ mod tests {
             .ajouter_module_texte("module ex { yang-version 1.1; namespace \"urn:ex\"; prefix ex; container conf { leaf mtu { type uint16; } } }", FormatSource::Yang)
             .and_then(ConstructeurContexte::compiler)
             .unwrap_or_else(|e| panic!("schéma invalide : {e}")))
+    }
+
+    fn schema_liste() -> Arc<ContexteYang> {
+        Arc::new(ConstructeurContexte::nouveau()
+            .ajouter_module_texte("module ex { yang-version 1.1; namespace \"urn:ex\"; prefix ex; container conf { list item { key name; ordered-by user; leaf name { type string; } leaf value { type string; } } } }", FormatSource::Yang)
+            .and_then(ConstructeurContexte::compiler)
+            .unwrap_or_else(|e| panic!("schéma de liste invalide : {e}")))
     }
 
     fn arbre(schema: &Arc<ContexteYang>, mtu: &str) -> ArbreDonnees {
@@ -675,8 +814,128 @@ mod tests {
         assert!(cli.contains("mtu 9000;"));
         let xml = rendre_modifications(&[modification], FormatModifications::Xml, &fournisseur)
             .unwrap_or_else(|e| panic!("xml modifications : {e}"));
-        assert!(xml.contains("<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">"));
-        assert!(xml.contains("<mtu") && xml.contains("9000</"), "{xml}");
+        assert!(xml.contains("<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\" xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><mtu nc:operation=\"merge\">9000</mtu></conf></config></edit-config>"), "{xml}");
+        assert!(!xml.contains("<config><config>"), "{xml}");
+    }
+
+    #[test]
+    fn cli_fusionne_les_prefixes_et_echappe_les_valeurs() {
+        let fournisseur = UnSchema(schema());
+        let chemin_a =
+            CheminDonnees::analyser("/ex:conf/mtu").unwrap_or_else(|e| panic!("chemin: {e}"));
+        let chemin_b =
+            CheminDonnees::analyser("/ex:conf/mtu").unwrap_or_else(|e| panic!("chemin: {e}"));
+        let mods = ["a\\\";{\n", "b\\\";{\n"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, valeur)| ModificationInstance {
+                equipement: "r1".to_owned(),
+                chemin: if i == 0 {
+                    chemin_a.clone()
+                } else {
+                    chemin_b.clone()
+                },
+                operation: OperationTemplate::Fusion,
+                valeur: Some(Valeur::Chaine(valeur.to_owned())),
+                valeur_origine: None,
+                position: None,
+            })
+            .collect::<Vec<_>>();
+        let cli = rendre_modifications(&mods, FormatModifications::Cli, &fournisseur)
+            .unwrap_or_else(|e| panic!("cli: {e}"));
+        assert_eq!(cli.matches("ex:conf {").count(), 1, "{cli}");
+        assert!(cli.contains("\\\\\\\"\\;\\{\\n"), "{cli}");
+        assert!(
+            cli.contains("        }\n"),
+            "accolades fermantes alignées : {cli}"
+        );
+    }
+
+    #[test]
+    fn diff_rend_un_deplacement_avec_sa_position() {
+        let schema = schema_liste();
+        let avant = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>a</name><value>1</value></item><item><name>b</name><value>2</value></item></conf>", &OptionsDecodage::default()).unwrap_or_else(|e| panic!("avant: {e}"));
+        let apres = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>b</name><value>2</value></item><item><name>a</name><value>1</value></item></conf>", &OptionsDecodage::default()).unwrap_or_else(|e| panic!("après: {e}"));
+        let difference = diff(&avant, &apres).unwrap_or_else(|e| panic!("diff: {e}"));
+        let mut texte = String::new();
+        rendre_difference(&difference, &mut texte).unwrap_or_else(|e| panic!("rendu: {e}"));
+        assert!(
+            texte.contains("> /ex:conf/item[name='b'] : dernier -> avant /ex:conf/item[name='a']"),
+            "{texte}"
+        );
+    }
+
+    #[test]
+    fn xml_echappe_commentaire_et_attributs_hostiles() {
+        assert_eq!(echapper_commentaire("a--b\nc\r"), "a- -b c ");
+        assert_eq!(echapper_attribut("a\nb\rc\td"), "a&#10;b&#13;c&#9;d");
+    }
+
+    #[test]
+    fn xml_modifications_encode_les_quatre_positions_d_insertion() {
+        use crate::template::evaluation::PositionInsertion;
+        let schema = UnSchema(schema_liste());
+        let chemin = CheminDonnees::analyser("/ex:conf/item[name='n2']")
+            .unwrap_or_else(|e| panic!("chemin: {e}"));
+        let avant = CheminDonnees::analyser("/ex:conf/item[name='n1']")
+            .unwrap_or_else(|e| panic!("chemin: {e}"));
+        let apres = CheminDonnees::analyser("/ex:conf/item[name='n3']")
+            .unwrap_or_else(|e| panic!("chemin: {e}"));
+        let positions = [
+            PositionInsertion::Premier,
+            PositionInsertion::Dernier,
+            PositionInsertion::Avant(
+                avant
+                    .derniere_etape()
+                    .unwrap_or_else(|| panic!("étape absente"))
+                    .clone(),
+            ),
+            PositionInsertion::Apres(
+                apres
+                    .derniere_etape()
+                    .unwrap_or_else(|| panic!("étape absente"))
+                    .clone(),
+            ),
+        ];
+        assert!(
+            position_insertion_texte(&PositionInsertion::Avant(
+                avant
+                    .derniere_etape()
+                    .unwrap_or_else(|| panic!("étape absente"))
+                    .clone()
+            ))
+            .contains("/item[name='n1']")
+        );
+        assert_eq!(
+            position_insertion_texte(&PositionInsertion::Premier),
+            "premier"
+        );
+        assert_eq!(
+            position_insertion_texte(&PositionInsertion::Dernier),
+            "dernier"
+        );
+        assert!(
+            position_insertion_texte(&PositionInsertion::Apres(
+                apres
+                    .derniere_etape()
+                    .unwrap_or_else(|| panic!("étape absente"))
+                    .clone()
+            ))
+            .contains("/item[name='n3']")
+        );
+        for position in positions {
+            let modification = ModificationInstance {
+                equipement: "r1".to_owned(),
+                chemin: chemin.clone(),
+                operation: OperationTemplate::Creation,
+                valeur: None,
+                valeur_origine: None,
+                position: Some(position),
+            };
+            let xml = rendre_modifications(&[modification], FormatModifications::Xml, &schema)
+                .unwrap_or_else(|e| panic!("encodage d'insertion: {e}"));
+            assert!(xml.contains("yang:insert="), "{xml}");
+        }
     }
 
     #[test]

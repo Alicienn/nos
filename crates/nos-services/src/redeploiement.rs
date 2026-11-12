@@ -5,11 +5,15 @@
 //! - [`verifier_synchro`] : `deep-check-sync` — compare ce que l'instance a écrit (sa mémoire) à la
 //!   config **relue** des équipements.
 
+//!
+//! Les valeurs sont rendues telles quelles ; le masquage des types sensibles est du ressort de J6.
+
 use crate::cycle::{CycleServices, EntreeCycle, OperationService, PlanService};
 use crate::erreurs::ErreurService;
 use crate::memoire::{EtatEquipements, IdInstance, ModificationInstance};
 
 use nos_data::chemin::CheminDonnees;
+use nos_yang::contexte::ContexteYang;
 
 /// Un écart entre ce que l'instance a écrit et ce qui est sur l'équipement.
 ///
@@ -25,7 +29,7 @@ use nos_data::chemin::CheminDonnees;
 /// assert_eq!(e.equipement, "r1");
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EcartService {
     /// Équipement.
     pub equipement: String,
@@ -35,6 +39,17 @@ pub struct EcartService {
     pub attendu: Option<String>,
     /// Ce que l'équipement a.
     pub trouve: Option<String>,
+}
+
+impl std::fmt::Debug for EcartService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EcartService")
+            .field("equipement", &self.equipement)
+            .field("chemin", &self.chemin)
+            .field("attendu", &self.attendu.is_some())
+            .field("trouve", &self.trouve.is_some())
+            .finish()
+    }
 }
 
 /// Résultat de `verifier_synchro`.
@@ -84,26 +99,16 @@ pub fn redeployer(
         });
     }
     let chemin = instance.chemin()?;
-    let Some(etape) = chemin.etapes().first() else {
+    let Some(_) = chemin.etapes().last() else {
         return Err(ErreurService::PointServiceInconnu {
             point: instance.texte().to_owned(),
         });
     };
-    let point = etape
-        .module
-        .as_deref()
-        .and_then(|module| {
-            entree
-                .donnees
-                .schema()
-                .noeud(&format!("/{module}:{}", etape.nom))
-                .ok()
-        })
-        .and_then(|noeud| noeud.point_de_service())
-        .filter(|point| !point.is_empty())
-        .ok_or_else(|| ErreurService::PointServiceInconnu {
+    let point = resoudre_point_service(entree.donnees.schema(), &chemin).ok_or_else(|| {
+        ErreurService::PointServiceInconnu {
             point: instance.texte().to_owned(),
-        })?;
+        }
+    })?;
     let operations = [OperationService::Modifier {
         instance: instance.clone(),
         point,
@@ -117,8 +122,28 @@ pub fn redeployer(
     cycle.calculer(&nouvelle_entree)
 }
 
+fn resoudre_point_service(schema: &ContexteYang, chemin: &CheminDonnees) -> Option<String> {
+    let chemin_schema = CheminDonnees::depuis_etapes(
+        chemin
+            .etapes()
+            .iter()
+            .map(|etape| {
+                let mut sans_predicat = etape.clone();
+                sans_predicat.predicat = nos_data::chemin::Predicat::Aucun;
+                sans_predicat
+            })
+            .collect(),
+    );
+    schema
+        .noeud(&chemin_schema.to_string())
+        .ok()?
+        .point_de_service()
+        .filter(|p| !p.is_empty())
+}
+
 /// `deep-check-sync` : compare ce que l'instance a écrit (`MemoireService::modifications`, vue
-/// « comme si seule ») à `reelles`, les configs **relues** des équipements. Un équipement absent de
+/// « comme si seule ») à `reelles`, les configs **relues** des équipements. La comparaison est brute,
+/// sans normalisation des valeurs par défaut. Un équipement absent de
 /// `reelles` est vu vide (un écart par nœud, `trouve: None`). Ne change rien. Pour un contrôle local
 /// (sans relecture), passer `entree.configs` comme `reelles`.
 ///
@@ -168,7 +193,6 @@ fn comparer_modifications(
             vue.valeur()
                 .map_or_else(String::new, |valeur| valeur.canonique())
         });
-        let trouve = if vue.is_some() { trouve } else { None };
         if attendu != trouve {
             ecarts.push(EcartService {
                 equipement: modification.equipement.clone(),
@@ -266,7 +290,43 @@ mod tests {
     }
 
     #[test]
-    fn mesure_verifier_synchro_sur_vingt_mille_lignes() {
+    fn debug_ecart_masque_les_valeurs() {
+        let ecart = EcartService {
+            equipement: "r1".to_owned(),
+            chemin: CheminDonnees::analyser("/unit:config/unit:value")
+                .unwrap_or_else(|e| panic!("chemin invalide: {e}")),
+            attendu: Some("secret-expected".to_owned()),
+            trouve: Some("secret-found".to_owned()),
+        };
+        let rendu = format!("{ecart:?}");
+        assert!(!rendu.contains("secret-expected"));
+        assert!(!rendu.contains("secret-found"));
+        assert!(rendu.contains("attendu: true") && rendu.contains("trouve: true"));
+    }
+
+    #[test]
+    fn point_de_service_est_resolu_sur_le_chemin_complet_sous_conteneur() {
+        let schema = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module tailf-ncs { yang-version 1.1; namespace \"urn:ncs\"; prefix ncs; extension servicepoint { argument name; } }",
+                nos_yang::contexte::FormatSource::Yang,
+            )
+            .and_then(|c| c.ajouter_module_texte(
+                "module svc { yang-version 1.1; namespace \"urn:svc\"; prefix s; import tailf-ncs { prefix ncs; } container services { list vpn { key name; ncs:servicepoint \"vpn-p1\"; leaf name { type string; } } } }",
+                nos_yang::contexte::FormatSource::Yang,
+            ))
+            .and_then(ConstructeurContexte::compiler)
+            .unwrap_or_else(|e| panic!("schéma de service invalide : {e}"));
+        let chemin = CheminDonnees::analyser("/svc:services/vpn[name='v1']")
+            .unwrap_or_else(|e| panic!("chemin d'instance invalide : {e}"));
+        assert_eq!(
+            resoudre_point_service(&schema, &chemin).as_deref(),
+            Some("vpn-p1")
+        );
+    }
+
+    #[test]
+    fn mesure_verifier_synchro_avec_une_instance_de_vingt_mille_feuilles() {
         use crate::template::evaluation::{EffetEquipement, Effets};
         use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
         use nos_data::valeur::Valeur;
@@ -281,33 +341,32 @@ mod tests {
                 .and_then(ConstructeurContexte::compiler)
                 .unwrap_or_else(|e| panic!("schéma de mesure invalide : {e}")),
         );
-        let mut xml = String::from("<config xmlns=\"urn:perf\">");
-        for i in 0..20_000 {
-            xml.push_str(&format!(
-                "<item><name>n{i}</name><value>stable</value></item>"
-            ));
-        }
-        xml.push_str("<item><name>target</name><value>old</value></item></config>");
+        let xml = "<config xmlns=\"urn:perf\"/>";
         let config = decoder_xml(&schema_config, xml.as_bytes(), &OptionsDecodage::default())
             .unwrap_or_else(|e| panic!("config de mesure invalide : {e}"));
         let mut configs = EtatEquipements::new();
         configs.insert("r1".to_owned(), config);
-        let chemin = CheminDonnees::analyser("/perf:config/item[name='target']/value")
-            .unwrap_or_else(|e| panic!("chemin de mesure invalide : {e}"));
-        let effet = EffetEquipement {
-            equipement: "r1".to_owned(),
-            chemin,
-            operation: OperationTemplate::Fusion,
-            valeur: Some(Valeur::Chaine("new".to_owned())),
-            insertion: None,
-        };
+        let effets = (0..20_000)
+            .map(|i| {
+                let chemin =
+                    CheminDonnees::analyser(&format!("/perf:config/item[name='n{i}']/value"))
+                        .unwrap_or_else(|e| panic!("chemin de mesure invalide : {e}"));
+                EffetEquipement {
+                    equipement: "r1".to_owned(),
+                    chemin,
+                    operation: OperationTemplate::Creation,
+                    valeur: Some(Valeur::Chaine(format!("payload-{i}"))),
+                    insertion: None,
+                }
+            })
+            .collect::<Vec<_>>();
         let mut memoire = MemoireService::nouvelle();
         let instance = IdInstance::depuis_chemin(
             &CheminDonnees::analyser("/svc:item[name='perf']")
                 .unwrap_or_else(|e| panic!("instance de mesure invalide : {e}")),
         );
         memoire
-            .enregistrer(&instance, &mut configs, &Effets::nouveau(vec![effet]))
+            .enregistrer(&instance, &mut configs, &Effets::nouveau(effets))
             .unwrap_or_else(|e| panic!("mémoire de mesure invalide : {e}"));
         let donnees = ArbreDonnees::nouveau(Arc::new(
             ConstructeurContexte::nouveau()
@@ -324,11 +383,16 @@ mod tests {
             Arc::new(RegistreServicePoint::nouveau()),
             Arc::new(AucunSchema),
         );
-        let debut = Instant::now();
-        let synchro = verifier_synchro(&cycle, &entree, &configs, &instance)
-            .unwrap_or_else(|e| panic!("vérification de mesure : {e}"));
-        let duree = debut.elapsed();
-        eprintln!("verifier_synchro 20 001 entrées : {} ns", duree.as_nanos());
-        assert_eq!(synchro, EtatSynchroService::Synchronise);
+        for essai in 1..=2 {
+            let debut = Instant::now();
+            let synchro = verifier_synchro(&cycle, &entree, &configs, &instance)
+                .unwrap_or_else(|e| panic!("vérification de mesure : {e}"));
+            let duree = debut.elapsed();
+            eprintln!(
+                "verifier_synchro 20 000 feuilles, essai {essai} : {} ns",
+                duree.as_nanos()
+            );
+            assert_eq!(synchro, EtatSynchroService::Synchronise);
+        }
     }
 }
