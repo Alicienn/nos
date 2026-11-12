@@ -2843,6 +2843,29 @@ mod tests {
     use nos_store::moteur::NouveauCommit;
     use nos_yang::contexte::{ConstructeurContexte, FormatSource};
 
+    // exigence: NSO-TXN-CONFIRME-05
+    #[test]
+    fn reglages_acceptent_les_minima_et_refusent_le_verrou_au_dela_du_maximum() {
+        let minimums = ReglagesTransaction {
+            delai_preparation: Duration::from_millis(1),
+            delai_decision: Duration::from_millis(3),
+            delai_verrou: Some(Duration::from_millis(1)),
+            parallelisme: 1,
+            delai_confirmation: Duration::from_secs(1),
+            delai_etape_decision: Duration::from_millis(1),
+        };
+        assert!(minimums.verifier().is_ok());
+
+        let verrou_trop_long = ReglagesTransaction {
+            delai_verrou: Some(Duration::from_secs(24 * 60 * 60 + 1)),
+            ..ReglagesTransaction::default()
+        };
+        assert!(matches!(
+            verrou_trop_long.verifier(),
+            Err(ErreurTxn::ReglagesInvalides { champ, .. }) if champ == "delai_verrou"
+        ));
+    }
+
     // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-ATOMIQUE-01
     #[test]
     fn rattrapage_confirmation_reconnait_uniquement_le_rpc_aucune_attente() {

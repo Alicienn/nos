@@ -923,6 +923,8 @@ async fn suivi_span_transaction() {
     );
 }
 
+// exigence: NSO-TXN-ATOMIQUE-14
+// exigence: NSO-TXN-PROGRESSION-01
 // exigence: BRIEF-SIG-4
 #[tokio::test]
 async fn suivi_etapes_dans_l_ordre() {
