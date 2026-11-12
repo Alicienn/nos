@@ -1,0 +1,14 @@
+submodule ex-ext-sub-ko {
+  yang-version 1.1;
+  belongs-to ex-ext-parent-ko {
+    prefix p;
+  }
+
+  // Le préfixe "def" n'est importé que par le module parent : il est inconnu ici.
+  container zone-sub {
+    def:marque "prefixe-du-parent";
+    leaf g {
+      type string;
+    }
+  }
+}
