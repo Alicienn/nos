@@ -585,7 +585,8 @@ fn traduction_chemin_autres_internes() {
         "/ncs:devices",
         "/ncs:devices/ncs:device[name='r1']",
         "/ncs:devices/ncs:device/ncs:address",
-        "/devices/device[name='r1']/config/x",
+        // même forme, mais un autre module que ncs (le premier pas d'un chemin a toujours un module)
+        "/ex:devices/device[name='r1']/config/x",
     ] {
         let c = ch(texte);
         assert_eq!(
