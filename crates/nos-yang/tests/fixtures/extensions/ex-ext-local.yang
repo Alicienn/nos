@@ -1,0 +1,19 @@
+module ex-ext-local {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-local";
+  prefix loc;
+
+  description "Extension définie et utilisée dans le même module (contenu inventé).";
+
+  extension marque-locale {
+    argument texte;
+  }
+
+  container zone {
+    loc:marque-locale "valeur-locale";
+    leaf f {
+      type string;
+      loc:marque-locale "feuille";
+    }
+  }
+}
