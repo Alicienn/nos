@@ -37,6 +37,10 @@ use crate::contexte::{
     TexteModule, VersionYang, identifiant_valide,
 };
 use crate::erreurs::ErreurYang;
+use crate::extensions::{
+    ArbreBrut, CadreCompile, DefinitionExtension, ExtensionCompilee, GenreBrut, InstructionBrute,
+    ModuleBrut, NoeudBrut, SourceTextes, controler,
+};
 use crate::schema::{
     Borne, ContrainteXPath, DonneesNoeud, DonneesType, DonneesWhen, GenreNoeud, GenreType, Motif,
     Plage, Schema,
@@ -1007,8 +1011,19 @@ pub(crate) fn compiler(b: &ConstructeurContexte) -> Result<Compile, ErreurYang> 
     // Le rappel est retiré avant toute autre chose : le magasin ne doit jamais survivre à son
     // pointeur dans libyang.
     appel_set_rappel(ctx, None, ptr::null_mut());
-    chargement?;
+    if let Err(e) = chargement {
+        // `ExtensionInvalide` passe avant `Compilation` (contrat WP301, §2.4).
+        if matches!(e, ErreurYang::Compilation { .. })
+            && let Some(invalide) = controle_extensions(b)
+        {
+            return Err(invalide);
+        }
+        return Err(e);
+    }
     figer(ctx)?;
+    if let Some(invalide) = controle_extensions(b) {
+        return Err(invalide);
+    }
     let (modules, schema) = extraire(&liaison)?;
     Ok(Compile {
         modules,
@@ -1162,8 +1177,18 @@ fn extraire(liaison: &Liaison) -> Result<(Vec<InfoModule>, Schema), ErreurYang> 
         .collect();
     couples.sort_by(|a, b| (&a.0.nom, &a.0.revision).cmp(&(&b.0.nom, &b.0.revision)));
     let listes: HashSet<&str> = couples.iter().map(|(i, _)| i.nom.as_str()).collect();
-    let mut extracteur = Extracteur::nouveau(ctx);
+    let mut extracteur = Extracteur::nouveau(ctx, copier_arbre(ctx));
     let identites = extracteur.identites(&listes);
+    let mut definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>> =
+        BTreeMap::new();
+    for (info, p) in &couples {
+        if let Some(module) = reference(*p) {
+            definitions.insert(
+                (info.nom.clone(), info.revision.clone()),
+                extracteur.arbre.definitions(module.parsed as usize),
+            );
+        }
+    }
     let mut tops: Vec<u32> = Vec::new();
     for (info, p) in &couples {
         if !info.implemente {
@@ -1194,7 +1219,455 @@ fn extraire(liaison: &Liaison) -> Result<(Vec<InfoModule>, Schema), ErreurYang> 
     extracteur.resoudre_references();
     let Extracteur { noeuds, types, .. } = extracteur;
     let modules = couples.into_iter().map(|(i, _)| i).collect();
-    Ok((modules, Schema::finaliser(noeuds, types, &tops, identites)))
+    let mut schema = Schema::finaliser(noeuds, types, &tops, identites);
+    schema.poser_definitions(definitions);
+    Ok((modules, schema))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Extensions YANG : copie de l'arbre parsé, textes imprimés, contrôle de forme (WP310)
+// ---------------------------------------------------------------------------------------------
+//
+// Tout ce qui suit lit l'arbre parsé de libyang **pendant `compiler()`** (invariants I-ctx,
+// I-fige, I-copie) et le copie dans des structures Rust ([`ArbreBrut`]). Les clés `usize`
+// (adresses de structures libyang) ne servent que d'identité pendant `compiler()` : elles ne sont
+// jamais déréférencées, et rien n'en survit. Le seul `unsafe` ajouté est l'impression des modules
+// parsés en texte YANG (quatre appels C, plus bas) ; la lecture des champs passe par les
+// enveloppes `reference`, `tranche` et `chaine_opt` déjà justifiées.
+
+/// Copie d'un énoncé de l'arbre parsé : sa famille de listes d'enfants.
+struct ListesNoeud {
+    /// Groupements déclarés sous l'énoncé.
+    groupings: *const ffi::lysp_node,
+    /// Enfants directs (données, actions, notifications, augments), chaque liste chaînée par `next`.
+    listes: Vec<*const ffi::lysp_node>,
+    /// Énoncés isolés (entrée et sortie d'une action).
+    isoles: Vec<*const ffi::lysp_node>,
+}
+
+/// Les énoncés d'une liste chaînée par `next` (premier nul : liste vide).
+fn chainer_parse(premier: *const ffi::lysp_node) -> Vec<*const ffi::lysp_node> {
+    let mut v = Vec::new();
+    let mut courant = premier;
+    while let Some(n) = reference(courant) {
+        v.push(courant);
+        courant = n.next.cast_const();
+        if v.len() > 1_000_000 {
+            break;
+        }
+    }
+    v
+}
+
+/// Ce qu'un module (ou sous-module) parsé donne à copier.
+struct VueModule {
+    imports: *const ffi::lysp_import,
+    includes: *const ffi::lysp_include,
+    extensions: *const ffi::lysp_ext,
+    groupings: *const ffi::lysp_node,
+    listes: [*const ffi::lysp_node; 4],
+    nom: String,
+    prefixe: String,
+}
+
+impl VueModule {
+    fn depuis_module(p: &ffi::lysp_module, nom: String, prefixe: String) -> VueModule {
+        VueModule {
+            imports: p.imports.cast_const(),
+            includes: p.includes.cast_const(),
+            extensions: p.extensions.cast_const(),
+            groupings: p.groupings.cast::<ffi::lysp_node>().cast_const(),
+            listes: [
+                p.data.cast_const(),
+                p.augments.cast::<ffi::lysp_node>().cast_const(),
+                p.rpcs.cast::<ffi::lysp_node>().cast_const(),
+                p.notifs.cast::<ffi::lysp_node>().cast_const(),
+            ],
+            nom,
+            prefixe,
+        }
+    }
+
+    fn depuis_sous_module(p: &ffi::lysp_submodule) -> VueModule {
+        VueModule {
+            imports: p.imports.cast_const(),
+            includes: p.includes.cast_const(),
+            extensions: p.extensions.cast_const(),
+            groupings: p.groupings.cast::<ffi::lysp_node>().cast_const(),
+            listes: [
+                p.data.cast_const(),
+                p.augments.cast::<ffi::lysp_node>().cast_const(),
+                p.rpcs.cast::<ffi::lysp_node>().cast_const(),
+                p.notifs.cast::<ffi::lysp_node>().cast_const(),
+            ],
+            nom: chaine(p.name),
+            prefixe: chaine(p.prefix),
+        }
+    }
+}
+
+/// Profondeur maximale des sous-instructions d'une instance d'extension copiées.
+const PROFONDEUR_STMT: usize = 64;
+
+/// Copie de l'arbre parsé de tous les modules du contexte.
+struct Copieur {
+    arbre: ArbreBrut,
+    profondeur: usize,
+    visites: HashSet<usize>,
+}
+
+impl Copieur {
+    /// Sous-instructions génériques d'une instance d'extension.
+    fn copier_stmts(
+        premier: *const ffi::lysp_stmt,
+        module: usize,
+        profondeur: usize,
+    ) -> Vec<InstructionBrute> {
+        let mut v = Vec::new();
+        let mut courant = premier;
+        while let Some(s) = reference(courant) {
+            if profondeur < PROFONDEUR_STMT {
+                v.push(InstructionBrute {
+                    mot: chaine(s.stmt),
+                    argument: chaine_opt(s.arg),
+                    module,
+                    enfants: Copieur::copier_stmts(s.child.cast_const(), module, profondeur + 1),
+                });
+            }
+            courant = s.next.cast_const();
+        }
+        v
+    }
+
+    /// Instances d'extension d'un tableau `lysp_ext_instance`, écrites dans le module `module`.
+    /// Les sous-instructions d'une instance sont les instances imbriquées (libyang les range à
+    /// part, dans `exts`) puis les instructions génériques (`child`) ; l'ordre entre ces deux
+    /// familles n'est pas conservé, seul l'ordre à l'intérieur de chacune l'est.
+    fn copier_exts(
+        tab: *const ffi::lysp_ext_instance,
+        module: usize,
+        profondeur: usize,
+    ) -> Vec<InstructionBrute> {
+        if profondeur >= PROFONDEUR_STMT {
+            return Vec::new();
+        }
+        tranche(tab)
+            .iter()
+            .map(|e| {
+                let mut enfants = Copieur::copier_exts(e.exts.cast_const(), module, profondeur + 1);
+                enfants.extend(Copieur::copier_stmts(e.child.cast_const(), module, 0));
+                InstructionBrute {
+                    mot: chaine(e.name),
+                    argument: chaine_opt(e.argument),
+                    module,
+                    enfants,
+                }
+            })
+            .collect()
+    }
+
+    /// Les listes d'enfants de l'énoncé `p` selon son genre.
+    fn listes_de(p: *const ffi::lysp_node, nodetype: u32) -> ListesNoeud {
+        let mut r = ListesNoeud {
+            groupings: ptr::null(),
+            listes: Vec::new(),
+            isoles: Vec::new(),
+        };
+        match nodetype {
+            ffi::LYS_CONTAINER => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_container>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![
+                        c.child.cast_const(),
+                        c.actions.cast::<ffi::lysp_node>().cast_const(),
+                        c.notifs.cast::<ffi::lysp_node>().cast_const(),
+                    ];
+                }
+            }
+            ffi::LYS_LIST => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_list>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![
+                        c.child.cast_const(),
+                        c.actions.cast::<ffi::lysp_node>().cast_const(),
+                        c.notifs.cast::<ffi::lysp_node>().cast_const(),
+                    ];
+                }
+            }
+            ffi::LYS_GROUPING => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_grp>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![
+                        c.child.cast_const(),
+                        c.actions.cast::<ffi::lysp_node>().cast_const(),
+                        c.notifs.cast::<ffi::lysp_node>().cast_const(),
+                    ];
+                }
+            }
+            ffi::LYS_CHOICE => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_choice>()) {
+                    r.listes = vec![c.child.cast_const()];
+                }
+            }
+            ffi::LYS_CASE => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_case>()) {
+                    r.listes = vec![c.child.cast_const()];
+                }
+            }
+            ffi::LYS_AUGMENT => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_augment>()) {
+                    r.listes = vec![
+                        c.child.cast_const(),
+                        c.actions.cast::<ffi::lysp_node>().cast_const(),
+                        c.notifs.cast::<ffi::lysp_node>().cast_const(),
+                    ];
+                }
+            }
+            ffi::LYS_NOTIF => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_notif>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![c.child.cast_const()];
+                }
+            }
+            ffi::LYS_INPUT | ffi::LYS_OUTPUT => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_action_inout>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![c.child.cast_const()];
+                }
+            }
+            ffi::LYS_RPC | ffi::LYS_ACTION => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_action>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.isoles = vec![
+                        ptr::from_ref(&c.input).cast::<ffi::lysp_node>(),
+                        ptr::from_ref(&c.output).cast::<ffi::lysp_node>(),
+                    ];
+                }
+            }
+            ffi::LYS_USES => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_uses>()) {
+                    r.listes = vec![c.augments.cast::<ffi::lysp_node>().cast_const()];
+                }
+            }
+            _ => {}
+        }
+        r
+    }
+
+    /// Copie l'énoncé `p` et tout ce qu'il contient.
+    fn copier_noeud(&mut self, p: *const ffi::lysp_node, parent: Option<usize>, module: usize) {
+        if self.profondeur >= PROFONDEUR_MAX {
+            return;
+        }
+        let Some(base) = reference(p) else { return };
+        let nodetype = u32::from(base.nodetype);
+        let genre = match nodetype {
+            ffi::LYS_GROUPING => GenreBrut::Grouping,
+            ffi::LYS_USES => GenreBrut::Uses,
+            ffi::LYS_AUGMENT => GenreBrut::Augment,
+            _ => GenreBrut::Autre,
+        };
+        let listes = Copieur::listes_de(p, nodetype);
+        let groupings = chainer_parse(listes.groupings);
+        let refines: Vec<(String, Vec<InstructionBrute>)> = if nodetype == ffi::LYS_USES {
+            reference(p.cast::<ffi::lysp_node_uses>()).map_or_else(Vec::new, |u| {
+                tranche(u.refines.cast_const())
+                    .iter()
+                    .map(|r| {
+                        (
+                            chaine(r.nodeid),
+                            Copieur::copier_exts(r.exts.cast_const(), module, 0),
+                        )
+                    })
+                    .collect()
+            })
+        } else {
+            Vec::new()
+        };
+        let cle = p as usize;
+        self.arbre.ajouter_noeud(
+            cle,
+            NoeudBrut {
+                genre,
+                nom: chaine(base.name),
+                parent,
+                module,
+                groupings: groupings.iter().map(|&g| g as usize).collect(),
+                exts: Copieur::copier_exts(base.exts.cast_const(), module, 0),
+                refines,
+            },
+        );
+        self.profondeur += 1;
+        for g in groupings {
+            self.copier_noeud(g, Some(cle), module);
+        }
+        for liste in listes.listes {
+            for n in chainer_parse(liste) {
+                self.copier_noeud(n, Some(cle), module);
+            }
+        }
+        for n in listes.isoles {
+            self.copier_noeud(n, Some(cle), module);
+        }
+        self.profondeur -= 1;
+    }
+
+    /// Copie un module (ou sous-module) et ses sous-modules.
+    fn copier_module(&mut self, cle: usize, principal: usize, vue: &VueModule, ns: &str) {
+        if !self.visites.insert(cle) {
+            return;
+        }
+        let imports: Vec<(String, usize)> = tranche(vue.imports)
+            .iter()
+            .filter_map(|i| {
+                let m = reference(i.module.cast_const())?;
+                Some((chaine(i.prefix), m.parsed as usize))
+            })
+            .collect();
+        let mut inclus: Vec<usize> = Vec::new();
+        let mut sous_modules: Vec<(usize, VueModule)> = Vec::new();
+        for inc in tranche(vue.includes) {
+            if let Some(sm) = reference(inc.submodule.cast_const()) {
+                let k = inc.submodule as usize;
+                inclus.push(k);
+                sous_modules.push((k, VueModule::depuis_sous_module(sm)));
+            }
+        }
+        let groupings = chainer_parse(vue.groupings);
+        self.arbre.ajouter_module(
+            cle,
+            ModuleBrut {
+                nom: vue.nom.clone(),
+                prefixe: vue.prefixe.clone(),
+                espace_de_noms: ns.to_owned(),
+                principal,
+                imports,
+                inclus,
+                extensions: tranche(vue.extensions)
+                    .iter()
+                    .map(|e| (chaine(e.name), chaine_opt(e.argname)))
+                    .collect(),
+                groupings: groupings.iter().map(|&g| g as usize).collect(),
+            },
+        );
+        for g in groupings {
+            self.copier_noeud(g, None, cle);
+        }
+        for liste in vue.listes {
+            for n in chainer_parse(liste) {
+                self.copier_noeud(n, None, cle);
+            }
+        }
+        for (k, sous) in &sous_modules {
+            self.copier_module(*k, principal, sous, ns);
+        }
+    }
+}
+
+/// Copie l'arbre parsé de tous les modules du contexte (modules internes de libyang compris).
+fn copier_arbre(ctx: *const ffi::ly_ctx) -> ArbreBrut {
+    let mut copieur = Copieur {
+        arbre: ArbreBrut::default(),
+        profondeur: 0,
+        visites: HashSet::new(),
+    };
+    for m in tous_les_modules(ctx) {
+        let Some(module) = reference(m) else { continue };
+        let Some(parse) = reference(module.parsed.cast_const()) else {
+            continue;
+        };
+        let cle = module.parsed as usize;
+        let vue = VueModule::depuis_module(parse, chaine(module.name), chaine(module.prefix));
+        copieur.copier_module(cle, cle, &vue, &chaine(module.ns));
+    }
+    copieur.arbre.finir();
+    copieur.arbre
+}
+
+/// Instances d'extension venues d'un `augment`, lues sur le nœud compilé.
+fn augments_compiles(n: &ffi::lysc_node) -> Vec<ExtensionCompilee> {
+    tranche(n.exts.cast_const())
+        .iter()
+        .filter(|e| e.parent_stmt == ffi::ly_stmt::LY_STMT_AUGMENT)
+        .filter_map(|e| {
+            let def = reference(e.def.cast_const())?;
+            let definisseur = reference(def.module.cast_const())?;
+            let ecrivain = reference(e.module.cast_const())?;
+            Some(ExtensionCompilee {
+                module_ecriture: chaine(ecrivain.name),
+                module: chaine(definisseur.name),
+                nom: chaine(def.name),
+                espace_de_noms: chaine(definisseur.ns),
+                argument: chaine_opt(e.argument),
+            })
+        })
+        .collect()
+}
+
+// --- Contrôle de forme --------------------------------------------------------------------------
+
+/// Textes d'après la demande : textes fournis au constructeur, puis fichiers des chemins de recherche.
+struct SourceDisque<'a> {
+    textes: &'a [TexteModule],
+    chemins: &'a [std::path::PathBuf],
+}
+
+impl SourceTextes for SourceDisque<'_> {
+    fn texte(&self, nom: &str, revision: Option<&str>) -> Option<String> {
+        let fourni = self
+            .textes
+            .iter()
+            .filter(|e| {
+                e.nom == nom
+                    && e.format == FormatSource::Yang
+                    && (revision.is_none() || e.revision.as_deref() == revision)
+            })
+            .max_by(|a, b| a.revision.cmp(&b.revision));
+        if let Some(t) = fourni {
+            return Some(t.texte.clone());
+        }
+        let mut meilleur: Option<(Option<String>, std::path::PathBuf)> = None;
+        for dossier in self.chemins {
+            let Ok(liste) = std::fs::read_dir(dossier) else {
+                continue;
+            };
+            for entree in liste.flatten() {
+                let fichier = entree.file_name().to_string_lossy().into_owned();
+                let Some(base) = fichier.strip_suffix(".yang") else {
+                    continue;
+                };
+                let (n, r) = match base.split_once('@') {
+                    Some((n, r)) => (n, Some(r.to_owned())),
+                    None => (base, None),
+                };
+                if n != nom || (r.is_some() && revision.is_some() && r.as_deref() != revision) {
+                    continue;
+                }
+                if meilleur.as_ref().is_none_or(|(rm, _)| r > *rm) {
+                    meilleur = Some((r, entree.path()));
+                }
+            }
+        }
+        meilleur.and_then(|(_, chemin)| std::fs::read_to_string(chemin).ok())
+    }
+}
+
+/// Contrôle de forme des extensions, sur le texte de l'auteur : les textes des modules demandés et
+/// de leurs imports sont relus (textes fournis, puis chemins de recherche). libyang ne donne ni le
+/// sous-module ni l'instance entière dans ses messages, et il laisse passer un argument en trop ;
+/// ce contrôle rend `ExtensionInvalide` après un chargement réussi comme après un échec de
+/// libyang (il passe alors avant `Compilation`). `None` si rien n'est trouvé.
+fn controle_extensions(b: &ConstructeurContexte) -> Option<ErreurYang> {
+    let source = SourceDisque {
+        textes: b.textes(),
+        chemins: b.chemins(),
+    };
+    let racines: Vec<(String, Option<String>)> = b
+        .demandes()
+        .iter()
+        .map(|d| (d.nom.clone(), d.revision.clone()))
+        .collect();
+    controler(&source, &racines, true)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1469,6 +1942,10 @@ struct Enfant {
 
 struct Extracteur {
     ctx: *const ffi::ly_ctx,
+    /// Arbre parsé copié (instances d'extension).
+    arbre: ArbreBrut,
+    /// Chaîne des nœuds compilés, de la racine au nœud en cours.
+    pile: Vec<CadreCompile>,
     noeuds: Vec<DonneesNoeud>,
     types: Vec<DonneesType>,
     types_par_ptr: HashMap<usize, u32>,
@@ -1492,9 +1969,11 @@ struct Extracteur {
 const PROFONDEUR_MAX: usize = 256;
 
 impl Extracteur {
-    fn nouveau(ctx: *const ffi::ly_ctx) -> Extracteur {
+    fn nouveau(ctx: *const ffi::ly_ctx, arbre: ArbreBrut) -> Extracteur {
         Extracteur {
             ctx,
+            arbre,
+            pile: Vec::new(),
             noeuds: Vec::new(),
             types: Vec::new(),
             types_par_ptr: HashMap::new(),
@@ -1700,7 +2179,9 @@ impl Extracteur {
             return None;
         }
         self.profondeur_noeuds += 1;
+        let taille_pile = self.pile.len();
         let r = self.ajouter_interne(p, parent);
+        self.pile.truncate(taille_pile);
         self.profondeur_noeuds -= 1;
         r
     }
@@ -1741,12 +2222,21 @@ impl Extracteur {
             } else {
                 Vec::new()
             },
+            extensions: Vec::new(),
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
         };
         let (whens, ajoutes) = self.lire_whens(p);
         donnees.whens = whens;
+        self.pile.push(CadreCompile {
+            cle: n.priv_ as usize,
+            nom: chaine(n.name),
+            implicite: nodetype == ffi::LYS_CASE && n.priv_.is_null(),
+        });
+        donnees.extensions =
+            self.arbre
+                .extensions_du_noeud(&self.pile, &donnees.module, &augments_compiles(n));
         let mut cles_ptr: Vec<usize> = Vec::new();
         match nodetype {
             ffi::LYS_LIST => {

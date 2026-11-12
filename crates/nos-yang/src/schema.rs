@@ -43,6 +43,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::contexte::{ContexteYang, IdNoeudSchema, Identite};
 use crate::erreurs::ErreurYang;
+use crate::extensions::{DefinitionExtension, UsageExtension};
 
 /// Genre d'un nœud de schéma.
 ///
@@ -1005,6 +1006,8 @@ pub(crate) struct DonneesNoeud {
     pub whens: Vec<DonneesWhen>,
     /// Les clauses `unique` d'une liste.
     pub uniques: Vec<Vec<String>>,
+    /// Les instances d'extension du nœud, dans l'ordre du contrat WP301 (§2.3).
+    pub extensions: Vec<UsageExtension>,
     /// Type (feuilles et listes de feuilles).
     pub type_: Option<u32>,
     /// Cible du `leafref` de premier niveau.
@@ -1059,6 +1062,11 @@ pub(crate) struct Schema {
     index: HashMap<(u32, String), u32>,
     /// Identités : pour chacune, ses identités directement dérivées.
     identites: BTreeMap<Identite, Vec<Identite>>,
+    /// `(module qui définit, nom local)` de l'extension vers les rangs des nœuds qui la portent,
+    /// dans l'ordre croissant (construit une fois, par [`Schema::finaliser`]).
+    index_ext: BTreeMap<(String, String), Vec<u32>>,
+    /// `(module, révision)` vers les `extension` que le module déclare.
+    definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
 }
 
 fn cle_index(module: &str, nom: &str) -> String {
@@ -1107,7 +1115,21 @@ impl Schema {
             racines: Vec::new(),
             index: HashMap::new(),
             identites,
+            index_ext: BTreeMap::new(),
+            definitions: BTreeMap::new(),
         };
+        for (rang, n) in schema.noeuds.iter().enumerate() {
+            for u in &n.extensions {
+                let rangs = schema
+                    .index_ext
+                    .entry((u.module().to_owned(), u.nom().to_owned()))
+                    .or_default();
+                // Un nœud n'apparaît qu'une fois, même s'il porte l'extension deux fois.
+                if rangs.last().copied() != Some(rang as u32) {
+                    rangs.push(rang as u32);
+                }
+            }
+        }
         let mut plats = Vec::new();
         schema.aplatir(tops, &mut plats);
         for &t in &plats {
@@ -1133,6 +1155,32 @@ impl Schema {
             }
         }
         schema
+    }
+
+    /// Pose les `extension` déclarées par chaque module (copiées pendant `compiler()`).
+    pub(crate) fn poser_definitions(
+        &mut self,
+        definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
+    ) {
+        self.definitions = definitions;
+    }
+
+    /// Rangs (croissants) des nœuds qui portent l'extension `nom` du module `module`.
+    pub(crate) fn noeuds_avec_extension(&self, module: &str, nom: &str) -> &[u32] {
+        self.index_ext
+            .get(&(module.to_owned(), nom.to_owned()))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Les `extension` déclarées par le module `(nom, révision)`.
+    pub(crate) fn definitions(
+        &self,
+        module: &str,
+        revision: Option<&str>,
+    ) -> &[DefinitionExtension] {
+        self.definitions
+            .get(&(module.to_owned(), revision.map(str::to_owned)))
+            .map_or(&[], Vec::as_slice)
     }
 
     fn ancetre_donnees(noeuds: &[DonneesNoeud], mut parent: Option<u32>) -> Option<u32> {
@@ -1259,6 +1307,11 @@ impl<'c> NoeudSchema<'c> {
 
     fn d(&self) -> &'c DonneesNoeud {
         &self.schema().noeuds[self.idx as usize]
+    }
+
+    /// Les instances d'extension du nœud (copiées pendant `compiler()`).
+    pub(crate) fn extensions_donnees(&self) -> &'c [UsageExtension] {
+        &self.d().extensions
     }
 
     fn voisin(&self, idx: u32) -> NoeudSchema<'c> {
@@ -2025,6 +2078,7 @@ mod tests {
             musts: Vec::new(),
             whens: Vec::new(),
             uniques: Vec::new(),
+            extensions: Vec::new(),
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
