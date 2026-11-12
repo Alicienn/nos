@@ -3701,34 +3701,19 @@ mod tests {
     }
 
     // exigence: BRIEF-SIG-3
-    #[test]
-    fn application_futur_est_send() {
+    // Vérification faite à la compilation (pas un `#[test]` : rien à affirmer à l'exécution) :
+    // le futur rendu par `appliquer_plan` est `Send` pour tout connecteur. S'il cesse de l'être,
+    // le module de tests ne compile plus. (Nom en `_` : jamais appelée, sans avertissement.)
+    fn _application_futur_est_send<C: Connecteur>(
+        plan: &Plan,
+        connecteur: &C,
+        eq: &Equipement,
+        magasin: &Magasin,
+        options: &OptionsApplication,
+    ) {
         fn exige_send<T: Send>(_: &T) {}
-        #[allow(unreachable_code, unused_variables, dead_code)]
-        fn assert_send<C: Connecteur>(
-            plan: &Plan,
-            connecteur: &C,
-            eq: &Equipement,
-            magasin: &Magasin,
-            options: &OptionsApplication,
-        ) {
-            let fut = appliquer_plan(plan, connecteur, eq, magasin, options);
-            exige_send(&fut);
-        }
-
-        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
-        let plan = gabarit_plan(schema.clone());
-        let equipement = gabarit_equipement();
-        let magasin = Magasin::en_memoire().unwrap();
-        let options = OptionsApplication::nouvelles(
-            "alice",
-            "test Send",
-            Horodatage(1),
-            schema,
-            reglages_test(),
-        );
-        let connecteur = ConnecteurStub::avec_session(SessionStub::default());
-        assert_send(&plan, &connecteur, &equipement, &magasin, &options);
+        let fut = appliquer_plan(plan, connecteur, eq, magasin, options);
+        exige_send(&fut);
     }
 
     // exigence: BRIEF-SIG-1, NSO-TXN-ATOMIQUE-02
