@@ -1071,6 +1071,8 @@ pub(crate) struct Schema {
     pub types: Vec<DonneesType>,
     /// Données de premier niveau (ni `rpc` ni `notification`, choix traversés).
     pub racines: Vec<u32>,
+    /// `rpc` de premier niveau, dans l'ordre des racines.
+    pub rpcs: Vec<u32>,
     /// `(parent, "module\0nom")` vers l'enfant de données.
     index: HashMap<(u32, String), u32>,
     /// Identités : pour chacune, ses identités directement dérivées.
@@ -1129,6 +1131,7 @@ impl Schema {
             noeuds,
             types,
             racines: Vec::new(),
+            rpcs: Vec::new(),
             index: HashMap::new(),
             identites,
             index_ext: BTreeMap::new(),
@@ -1142,6 +1145,11 @@ impl Schema {
             let cle = (SANS_PARENT, cle_index(&n.module, &n.nom));
             schema.index.insert(cle, t);
         }
+        schema.rpcs = plats
+            .iter()
+            .copied()
+            .filter(|&t| matches!(schema.noeuds[t as usize].genre, GenreNoeud::Rpc))
+            .collect();
         schema.racines = plats
             .into_iter()
             .filter(|&t| {
