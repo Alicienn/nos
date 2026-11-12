@@ -678,4 +678,43 @@ mod tests {
         assert!(xml.contains("<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">"));
         assert!(xml.contains("<mtu") && xml.contains("9000</"), "{xml}");
     }
+
+    #[test]
+    // exigence: NSO-SERVICE-GETMODS-01
+    fn format_modifications_supporte_affichage_parse_et_groupe_vide() {
+        assert_eq!(FormatModifications::Cli.to_string(), "cli");
+        assert_eq!(FormatModifications::Xml.to_string(), "xml");
+        assert_eq!(
+            "xml".parse::<FormatModifications>(),
+            Ok(FormatModifications::Xml)
+        );
+        assert_eq!(
+            rendre_modifications(&[], FormatModifications::Cli, &UnSchema(schema()))
+                .ok()
+                .as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    // exigence: NSO-SERVICE-GETMODS-02
+    fn modifications_xml_signale_un_schema_absent() {
+        let modification = ModificationInstance {
+            equipement: "r2".to_owned(),
+            chemin: CheminDonnees::analyser("/ex:conf/mtu")
+                .unwrap_or_else(|e| panic!("chemin invalide : {e}")),
+            operation: OperationTemplate::Creation,
+            valeur: Some(Valeur::Uint16(9000)),
+            valeur_origine: None,
+            position: None,
+        };
+        assert!(matches!(
+            rendre_modifications(
+                &[modification],
+                FormatModifications::Xml,
+                &UnSchema(schema())
+            ),
+            Err(ErreurService::SchemaEquipementAbsent { equipement }) if equipement == "r2"
+        ));
+    }
 }
