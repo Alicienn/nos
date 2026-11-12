@@ -32,10 +32,10 @@ use crate::memoire::{
     AnnexesService, EtatEquipements, FraicheurService, IdInstance, MemoireService, StockageMemoire,
 };
 use crate::servicepoint::{Implementation, RegistreServicePoint};
-use crate::template::evaluation::{ContexteTemplate, FournisseurSchemas};
+use crate::template::evaluation::{ContexteTemplate, FournisseurSchemas, LimitesTemplate};
 
-/// Limite d'opérations fixée par le contrat WP302 §5.2.
-const LIMITE_OPERATIONS_CYCLE: usize = 1_000_000;
+/// Limite maximale d'opérations acceptées par un calcul de cycle de service.
+pub const LIMITE_OPERATIONS: usize = 1_000_000;
 
 /// Une opération demandée sur une instance, avec son point de service.
 ///
@@ -250,6 +250,13 @@ impl PlanService {
     pub fn est_vide(&self) -> bool {
         self.differences.is_empty()
     }
+
+    /// Consomme le plan et rend les configs cibles ainsi que la mémoire après le calcul.
+    ///
+    /// Cette extraction évite de cloner ces structures quand l'appelant doit les reprendre.
+    pub fn into_parties(self) -> (EtatEquipements, MemoireService) {
+        (self.cibles, self.memoire_apres)
+    }
 }
 
 impl std::fmt::Debug for PlanService {
@@ -371,6 +378,7 @@ pub trait ExecuteurTransaction: Send + Sync {
 pub struct CycleServices {
     _registre: Arc<RegistreServicePoint>,
     _schemas: Arc<dyn FournisseurSchemas>,
+    limites: LimitesTemplate,
 }
 
 impl CycleServices {
@@ -382,7 +390,15 @@ impl CycleServices {
         CycleServices {
             _registre: registre,
             _schemas: schemas,
+            limites: LimitesTemplate::default(),
         }
+    }
+
+    /// Remplace les limites appliquées à chaque évaluation de template par ce cycle.
+    /// Les limites par défaut restent celles de [`LimitesTemplate::default`].
+    pub fn avec_limites(mut self, limites: LimitesTemplate) -> Self {
+        self.limites = limites;
+        self
     }
 
     /// Clés des verrous fins `service:<point>/<instance>` à prendre (par
@@ -492,7 +508,7 @@ impl CycleServices {
     /// # Ok(()) }
     /// ```
     pub fn calculer(&self, entree: &EntreeCycle<'_>) -> Result<PlanService, ErreurService> {
-        if entree.operations.len() > LIMITE_OPERATIONS_CYCLE {
+        if entree.operations.len() > LIMITE_OPERATIONS {
             return Err(ErreurService::LimiteDepassee {
                 limite: crate::erreurs::LimiteTemplate::Operations,
             });
@@ -591,7 +607,8 @@ impl CycleServices {
                         chemin.clone(),
                         Arc::clone(&self._schemas),
                     )
-                    .avec_configs(&configs);
+                    .avec_configs(&configs)
+                    .avec_limites(self.limites);
                     let effets = match implementation {
                         Implementation::TemplateSeul(template) => template
                             .appliquer(&contexte)
@@ -991,6 +1008,15 @@ mod tests {
         }
     }
 
+    struct RappelAvecLimites(LimitesTemplate);
+
+    impl RappelService for RappelAvecLimites {
+        fn creer(&self, contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurService> {
+            assert_eq!(contexte.limites(), self.0);
+            RappelMesure.creer(contexte)
+        }
+    }
+
     fn chemin(texte: &str) -> CheminDonnees {
         CheminDonnees::analyser(texte).unwrap_or_else(|erreur| panic!("chemin invalide : {erreur}"))
     }
@@ -1036,11 +1062,19 @@ mod tests {
         .unwrap_or_else(|erreur| panic!("données imbriquées invalides : {erreur}"));
         let instance = id("/service:services/service:vpn[name='v1']");
         let registre = Arc::new(RegistreServicePoint::nouveau());
+        let limites = LimitesTemplate {
+            profondeur: 12,
+            iterations: 34,
+            effets: 56,
+        };
         registre
-            .enregistrer("p", Implementation::Rappel(Arc::new(RappelMesure)))
+            .enregistrer(
+                "p",
+                Implementation::Rappel(Arc::new(RappelAvecLimites(limites))),
+            )
             .unwrap_or_else(|erreur| panic!("enregistrement du rappel : {erreur}"));
         let schemas: Arc<dyn FournisseurSchemas> = Arc::new(SchemasUnEquipement(schema_config()));
-        let cycle = CycleServices::nouveau(registre, schemas);
+        let cycle = CycleServices::nouveau(registre, schemas).avec_limites(limites);
         let operations = [OperationService::Creer {
             instance: instance.clone(),
             point: "p".to_owned(),
@@ -1090,6 +1124,30 @@ mod tests {
         assert!(plan.est_vide());
         assert!(plan.cibles().is_empty());
         assert!(plan.memoire_apres().instances().is_empty());
+    }
+
+    #[test]
+    fn plan_consomme_rend_configs_cibles_et_memoire_apres() {
+        let mut cibles = EtatEquipements::new();
+        cibles.insert("r1".to_owned(), ArbreDonnees::nouveau(schema_config()));
+        let memoire = MemoireService::nouvelle();
+        let plan = PlanService::depuis_parties(
+            Vec::new(),
+            BTreeMap::new(),
+            cibles,
+            memoire,
+            false,
+            Vec::new(),
+            BTreeMap::new(),
+        );
+
+        let (cibles, memoire) = plan.into_parties();
+
+        assert_eq!(
+            cibles.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["r1"]
+        );
+        assert!(memoire.instances().is_empty());
     }
 
     #[test]
@@ -1274,7 +1332,7 @@ mod tests {
             OperationService::Supprimer {
                 instance: id("/unit:service[name='a']"),
             };
-            1_000_001
+            LIMITE_OPERATIONS + 1
         ];
         let entree = EntreeCycle {
             donnees: &donnees,
