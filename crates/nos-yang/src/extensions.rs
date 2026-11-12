@@ -1333,3 +1333,470 @@ pub(crate) fn controler(
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contexte::{ConstructeurContexte, FormatSource};
+
+    /// Textes en mémoire : `(nom, révision, texte)`.
+    struct Memoire(Vec<(String, Option<String>, String)>);
+
+    impl Memoire {
+        fn nouvelle(textes: &[(&str, &str)]) -> Memoire {
+            Memoire(
+                textes
+                    .iter()
+                    .map(|(n, t)| ((*n).to_owned(), None, (*t).to_owned()))
+                    .collect(),
+            )
+        }
+    }
+
+    impl SourceTextes for Memoire {
+        fn texte(&self, nom: &str, revision: Option<&str>) -> Option<String> {
+            self.0
+                .iter()
+                .filter(|(n, r, _)| n == nom && (revision.is_none() || r.as_deref() == revision))
+                .max_by(|a, b| a.1.cmp(&b.1))
+                .map(|(_, _, t)| t.clone())
+        }
+    }
+
+    const DEF: &str = "module d {\n  namespace \"urn:d\";\n  prefix d;\n  extension avec { argument a; }\n  extension sans;\n}\n";
+
+    fn texte_module(nom: &str, corps: &str) -> String {
+        format!(
+            "module {nom} {{\n  namespace \"urn:{nom}\";\n  prefix own;\n  import d {{ prefix p; }}\n{corps}\n}}\n"
+        )
+    }
+
+    fn erreur_de(
+        textes: &[(&str, &str)],
+        racines: &[&str],
+    ) -> Option<(String, String, RaisonExtension, Option<u32>)> {
+        let m = Memoire::nouvelle(textes);
+        let racines: Vec<(String, Option<String>)> =
+            racines.iter().map(|r| ((*r).to_owned(), None)).collect();
+        match controler(&m, &racines, true) {
+            Some(ErreurYang::ExtensionInvalide {
+                module,
+                extension,
+                raison,
+                ligne,
+            }) => Some((module, extension, raison, ligne)),
+            Some(autre) => panic!("autre erreur : {autre:?}"),
+            None => None,
+        }
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn analyser_lit_commentaires_chaines_et_concatenation() {
+        let t = "// commentaire\nmodule m { /* bloc\n sur deux lignes */\n  a \"x\" + 'y' + z;\n  b \"l1\\nl2 \\\"q\\\" \\\\\";\n  c { d; }\n}\n";
+        let m = analyser(t).expect("texte lisible");
+        assert_eq!(m.mot, "module");
+        assert_eq!(m.argument, Some("m".to_owned()));
+        assert_eq!(m.ligne, 2);
+        assert_eq!(m.enfants.len(), 3);
+        assert_eq!(m.enfants[0].argument, Some("xyz".to_owned()));
+        assert_eq!(m.enfants[0].ligne, 4);
+        assert_eq!(m.enfants[1].argument, Some("l1\nl2 \"q\" \\".to_owned()));
+        assert_eq!(m.enfants[2].argument, None);
+        assert_eq!(m.enfants[2].enfants.len(), 1);
+        assert_eq!(m.enfants[2].enfants[0].mot, "d");
+        // Un faux commentaire dans une chaîne ne coupe rien.
+        let u = analyser("module m { a \"http://x\"; }").expect("lisible");
+        assert_eq!(u.enfants[0].argument, Some("http://x".to_owned()));
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn analyser_refuse_les_textes_mal_formes() {
+        let trop_profond = format!("{}{}", "a {".repeat(300), "}".repeat(300));
+        for t in [
+            "module m { a \"non fermée; }",
+            "module m { /* non fermé }",
+            "module m { a; ",
+            "module m { a; } }",
+            "module m { a; } module n { }",
+            "; module m { }",
+            "module m { a + ; }",
+            "module m { a \"x\" + ; }",
+            "module m { a \"x\\",
+            "",
+            trop_profond.as_str(),
+        ] {
+            assert!(analyser(t).is_none(), "devrait être refusé : {t:?}");
+        }
+    }
+
+    // exigence: RFC7950-7.19-MUST-2
+    #[test]
+    fn controle_argument_manquant_inattendu_et_non_definie() {
+        let fautes = [
+            (
+                "container c { p:avec; }",
+                "p:avec",
+                RaisonExtension::ArgumentManquant,
+            ),
+            (
+                "container c { p:sans \"x\"; }",
+                "p:sans",
+                RaisonExtension::ArgumentInattendu,
+            ),
+            (
+                "container c { p:inconnue; }",
+                "p:inconnue",
+                RaisonExtension::NonDefinie,
+            ),
+            (
+                "container c { q:avec \"x\"; }",
+                "q:avec",
+                RaisonExtension::NonDefinie,
+            ),
+            (
+                "own:locale \"x\";",
+                "own:locale",
+                RaisonExtension::NonDefinie,
+            ),
+            (
+                "description \"p:sans x\"; container c { leaf f { type string; p:avec \"1\" { p:sans \"2\"; } } }",
+                "p:sans",
+                RaisonExtension::ArgumentInattendu,
+            ),
+        ];
+        for (corps, ecrite, raison) in fautes {
+            let m = texte_module("m", corps);
+            let (module, extension, r, ligne) =
+                erreur_de(&[("d", DEF), ("m", &m)], &["m"]).expect("une erreur");
+            assert_eq!(module, "m", "{corps}");
+            assert_eq!(extension, ecrite, "{corps}");
+            assert_eq!(r, raison, "{corps}");
+            assert_eq!(ligne, Some(5), "{corps}");
+        }
+        // Aucune faute : extensions bien formées, y compris une extension locale.
+        let ok = texte_module(
+            "m",
+            "extension loc { argument x; }\ncontainer c { p:avec \"1\"; p:sans; own:loc \"2\"; }",
+        );
+        assert!(erreur_de(&[("d", DEF), ("m", &ok)], &["m"]).is_none());
+        // Un module sans extension ni import n'a rien à contrôler.
+        assert!(
+            erreur_de(
+                &[("n", "module n { namespace \"urn:n\"; prefix n; }")],
+                &["n"]
+            )
+            .is_none()
+        );
+    }
+
+    // exigence: RFC7950-6.3.1-MUST-1
+    #[test]
+    fn controle_ignore_ce_qu_il_ne_peut_pas_lire() {
+        // Le module importé n'a pas de texte (module interne de libyang, par exemple) : on ne juge pas.
+        let m = texte_module("m", "container c { p:quelconque \"x\"; }");
+        assert!(erreur_de(&[("m", &m)], &["m"]).is_none());
+        // Racine absente, ou texte qui n'est pas un module : ignorés.
+        assert!(erreur_de(&[], &["absent"]).is_none());
+        assert!(
+            erreur_de(
+                &[("s", "submodule s { belongs-to m { prefix m; } }")],
+                &["s"]
+            )
+            .is_none()
+        );
+        assert!(erreur_de(&[("x", "module x { a ")], &["x"]).is_none());
+    }
+
+    // exigence: RFC7950-6.3.1-MUST-2
+    #[test]
+    fn controle_sous_module_et_ordre_des_modules() {
+        let parent = "module par {\n namespace \"urn:par\";\n prefix par;\n import d { prefix p; }\n include sub;\n container z { p:avec \"1\"; }\n}\n";
+        // Le sous-module n'a pas l'import du parent : `p` y est inconnu.
+        let sub =
+            "submodule sub {\n belongs-to par { prefix par; }\n container y { p:avec \"1\"; }\n}\n";
+        let (module, extension, raison, ligne) =
+            erreur_de(&[("d", DEF), ("par", parent), ("sub", sub)], &["par"]).expect("une erreur");
+        assert_eq!((module.as_str(), extension.as_str()), ("sub", "p:avec"));
+        assert_eq!(raison, RaisonExtension::NonDefinie);
+        assert_eq!(ligne, Some(3));
+        // Le préfixe de `belongs-to` désigne le module parent, qui déclare l'extension.
+        let parent_ok = "module par {\n namespace \"urn:par\";\n prefix par;\n include sub;\n extension e { argument a; }\n}\n";
+        let sub_ok =
+            "submodule sub {\n belongs-to par { prefix par; }\n container y { par:e; }\n}\n";
+        let (module, _, raison, _) =
+            erreur_de(&[("par", parent_ok), ("sub", sub_ok)], &["par"]).expect("une erreur");
+        assert_eq!(module, "sub");
+        assert_eq!(raison, RaisonExtension::ArgumentManquant);
+        // Deux modules fautifs : le premier par nom, quel que soit l'ordre des racines.
+        let b = texte_module("b", "container c { p:sans \"x\"; }");
+        let a = texte_module("a", "container c { p:avec; }");
+        for racines in [["b", "a"], ["a", "b"]] {
+            let (module, _, raison, _) =
+                erreur_de(&[("d", DEF), ("b", &b), ("a", &a)], &racines).expect("une erreur");
+            assert_eq!(module, "a");
+            assert_eq!(raison, RaisonExtension::ArgumentManquant);
+        }
+    }
+
+    /// Un arbre parsé à la main : module `m` (clé 1) qui importe `d` (clé 2, extension `e`).
+    fn arbre_a_la_main() -> ArbreBrut {
+        let mut arbre = ArbreBrut::default();
+        arbre.ajouter_module(
+            2,
+            ModuleBrut {
+                nom: "d".to_owned(),
+                prefixe: "d".to_owned(),
+                espace_de_noms: "urn:d".to_owned(),
+                principal: 2,
+                extensions: vec![
+                    ("e".to_owned(), Some("a".to_owned())),
+                    ("f".to_owned(), None),
+                ],
+                ..ModuleBrut::default()
+            },
+        );
+        arbre.ajouter_module(
+            1,
+            ModuleBrut {
+                nom: "m".to_owned(),
+                prefixe: "m".to_owned(),
+                espace_de_noms: "urn:m".to_owned(),
+                principal: 1,
+                imports: vec![("d".to_owned(), 2)],
+                groupings: vec![10],
+                ..ModuleBrut::default()
+            },
+        );
+        arbre
+    }
+
+    fn ext(mot: &str, argument: Option<&str>, enfants: Vec<InstructionBrute>) -> InstructionBrute {
+        InstructionBrute {
+            mot: mot.to_owned(),
+            argument: argument.map(str::to_owned),
+            module: 1,
+            enfants,
+        }
+    }
+
+    fn noeud(genre: GenreBrut, nom: &str, parent: Option<usize>) -> NoeudBrut {
+        NoeudBrut {
+            genre,
+            nom: nom.to_owned(),
+            parent,
+            module: 1,
+            groupings: Vec::new(),
+            exts: Vec::new(),
+            refines: Vec::new(),
+        }
+    }
+
+    fn cadre(cle: usize, nom: &str) -> CadreCompile {
+        CadreCompile {
+            cle,
+            nom: nom.to_owned(),
+            implicite: false,
+        }
+    }
+
+    // exigence: RFC7950-7.19-MUST-1
+    #[test]
+    fn arbre_resout_les_instances_et_leurs_sous_instructions() {
+        let mut arbre = arbre_a_la_main();
+        let mut c = noeud(GenreBrut::Autre, "", None);
+        // Trois niveaux d'instances imbriquées, une instruction ordinaire, une instance inconnue.
+        c.exts = vec![
+            ext(
+                "d:e",
+                Some("a1"),
+                vec![
+                    ext(
+                        "d:e",
+                        Some("a2"),
+                        vec![ext("d:e", Some("a3"), vec![ext("d:f", None, Vec::new())])],
+                    ),
+                    ext("description", Some("texte"), Vec::new()),
+                    ext("d:absente", None, Vec::new()),
+                ],
+            ),
+            ext("inconnu:e", None, Vec::new()),
+            ext("sansdeuxpoints", None, Vec::new()),
+        ];
+        arbre.ajouter_noeud(5, c);
+        arbre.finir();
+        let u = arbre.extensions_du_noeud(&[cadre(5, "c")], "m", &[]);
+        assert_eq!(u.len(), 1, "{u:?}");
+        assert_eq!(u[0].module(), "d");
+        assert_eq!(u[0].espace_de_noms(), "urn:d");
+        assert_eq!(u[0].argument(), Some("a1"));
+        assert_eq!(
+            u[0].instructions_yang(),
+            [("description".to_owned(), Some("texte".to_owned()))]
+        );
+        let niveau2 = &u[0].sous_instructions()[0];
+        assert_eq!(niveau2.argument(), Some("a2"));
+        let niveau3 = &niveau2.sous_instructions()[0];
+        assert_eq!(niveau3.argument(), Some("a3"));
+        assert_eq!(niveau3.sous_instructions()[0].nom(), "f");
+        assert_eq!(niveau3.sous_instructions()[0].argument(), None);
+        // Un nœud sans énoncé parsé, ou une pile vide, n'a aucune instance.
+        assert!(
+            arbre
+                .extensions_du_noeud(&[cadre(99, "x")], "m", &[])
+                .is_empty()
+        );
+        assert!(arbre.extensions_du_noeud(&[], "m", &[]).is_empty());
+        // Définitions : dans l'ordre du texte ; module inconnu : aucune.
+        let defs = arbre.definitions(2);
+        assert_eq!(defs.len(), 2);
+        assert_eq!((defs[0].nom(), defs[0].argument()), ("e", Some("a")));
+        assert_eq!((defs[1].nom(), defs[1].argument()), ("f", None));
+        assert!(arbre.definitions(777).is_empty());
+    }
+
+    // exigence: RFC7950-7.19-MUST-1
+    #[test]
+    fn arbre_uses_refine_et_augment_dans_l_ordre_du_contrat() {
+        let mut arbre = arbre_a_la_main();
+        // grouping g (10) { container c (11) { leaf x (12) } }
+        let mut g = noeud(GenreBrut::Grouping, "g", None);
+        g.groupings = Vec::new();
+        arbre.ajouter_noeud(10, g);
+        arbre.ajouter_noeud(11, noeud(GenreBrut::Autre, "", Some(10)));
+        arbre.ajouter_noeud(12, noeud(GenreBrut::Autre, "", Some(11)));
+        // container r (20) { uses g { d:e "du-uses"; refine "c/x" { d:e "du-refine"; } } }
+        arbre.ajouter_noeud(20, noeud(GenreBrut::Autre, "", None));
+        let mut u = noeud(GenreBrut::Uses, "g", Some(20));
+        u.exts = vec![ext("d:e", Some("du-uses"), Vec::new())];
+        u.refines = vec![(
+            "m:c/m:x".to_owned(),
+            vec![ext("d:e", Some("du-refine"), Vec::new())],
+        )];
+        arbre.ajouter_noeud(21, u);
+        // augment "/m:r/c" { d:f; } écrit dans le module m.
+        let mut a = noeud(GenreBrut::Augment, "/m:r/m:c", None);
+        a.exts = vec![ext("d:f", None, vec![ext("d:f", None, Vec::new())])];
+        arbre.ajouter_noeud(30, a);
+        arbre.finir();
+        let pile_c = [cadre(20, "r"), cadre(11, "c")];
+        let pile_x = [cadre(20, "r"), cadre(11, "c"), cadre(12, "x")];
+        let augment = ExtensionCompilee {
+            module_ecriture: "m".to_owned(),
+            module: "d".to_owned(),
+            nom: "f".to_owned(),
+            espace_de_noms: "urn:d".to_owned(),
+            argument: None,
+        };
+        let sur_c = arbre.extensions_du_noeud(&pile_c, "m", std::slice::from_ref(&augment));
+        let noms: Vec<_> = sur_c.iter().map(|e| (e.nom(), e.argument())).collect();
+        assert_eq!(noms, [("e", Some("du-uses")), ("f", None)]);
+        // Les sous-instructions de l'`augment` viennent du texte parsé.
+        assert_eq!(sur_c[1].sous_instructions().len(), 1);
+        // Le `refine` ne touche que `x`, le `uses` seulement le nœud de premier niveau.
+        let sur_x = arbre.extensions_du_noeud(&pile_x, "m", &[]);
+        let noms: Vec<_> = sur_x.iter().map(|e| e.argument()).collect();
+        assert_eq!(noms, [Some("du-refine")]);
+        // Un `augment` qu'on ne retrouve pas dans le texte garde ses champs compilés.
+        let autre = ExtensionCompilee {
+            argument: Some("v".to_owned()),
+            ..augment
+        };
+        let seul = arbre.extensions_du_noeud(&[cadre(99, "zz")], "m", &[autre]);
+        assert_eq!(seul.len(), 1);
+        assert_eq!(seul[0].argument(), Some("v"));
+        assert!(seul[0].sous_instructions().is_empty());
+        // Un `case` abrégé (implicite) entre le site et le nœud ne change rien.
+        let implicite = CadreCompile {
+            cle: 0,
+            nom: "cas".to_owned(),
+            implicite: true,
+        };
+        let avec_cas = [cadre(20, "r"), implicite, cadre(11, "c")];
+        let sur_c = arbre.extensions_du_noeud(&avec_cas, "m", &[]);
+        assert_eq!(
+            sur_c.iter().map(|e| e.argument()).collect::<Vec<_>>(),
+            [Some("du-uses")]
+        );
+        // `uses` écrit au premier niveau du module : il ne vaut que pour les nœuds de ce module.
+        let mut racine = noeud(GenreBrut::Uses, "g", None);
+        racine.exts = vec![ext("d:e", Some("racine"), Vec::new())];
+        arbre.ajouter_noeud(40, racine);
+        arbre.finir();
+        let premier_niveau = [cadre(11, "c")];
+        let chez_m = arbre.extensions_du_noeud(&premier_niveau, "m", &[]);
+        assert_eq!(
+            chez_m.iter().map(|e| e.argument()).collect::<Vec<_>>(),
+            [Some("racine")]
+        );
+        assert!(
+            arbre
+                .extensions_du_noeud(&premier_niveau, "autre", &[])
+                .is_empty()
+        );
+    }
+
+    // exigence: RFC7950-6.3.1-MUST-1
+    #[test]
+    fn dernier_pas_ignore_prefixes_et_chemin() {
+        assert_eq!(dernier_pas("/a:b/c:d"), "d");
+        assert_eq!(dernier_pas("d"), "d");
+        assert_eq!(dernier_pas("a/b"), "b");
+        assert_eq!(dernier_pas(""), "");
+    }
+
+    /// Contexte compilé depuis des textes (module `d` des extensions + corps du module `m`).
+    fn contexte(corps: &str) -> crate::contexte::ContexteYang {
+        let m = texte_module("m", corps);
+        ConstructeurContexte::nouveau()
+            .ajouter_module_texte(DEF, FormatSource::Yang)
+            .and_then(|b| b.ajouter_module_texte(&m, FormatSource::Yang))
+            .and_then(ConstructeurContexte::compiler)
+            .expect("modules valides")
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn noeud_sans_extension_et_module_sans_extension() {
+        let c = contexte("container c { leaf f { type string; } }");
+        let n = c.noeud("/m:c").expect("nœud");
+        assert!(n.extensions().is_empty());
+        assert!(n.extension("d", "avec").is_none());
+        assert_eq!(n.point_de_service(), None);
+        assert!(c.points_de_service().is_empty());
+        assert!(c.noeuds_avec_extension("d", "avec").is_empty());
+        // `m` ne déclare aucune extension ; `d` en déclare deux, dans l'ordre du texte.
+        assert!(c.definitions_extensions("m").is_empty());
+        let defs = c.definitions_extensions("d");
+        assert_eq!(
+            defs,
+            [
+                DefinitionExtension::nouvelle("d", "avec", Some("a")),
+                DefinitionExtension::nouvelle("d", "sans", None),
+            ]
+        );
+    }
+
+    // exigence: RFC7950-7.19-MUST-1
+    #[test]
+    fn extension_imbriquee_sur_trois_niveaux_argument_vide_et_utf8() {
+        let c = contexte(
+            "container c {\n  p:avec \"\" {\n    p:avec \"é–ß\" {\n      p:avec \"\" { p:sans; }\n    }\n  }\n  leaf f { type string; }\n}",
+        );
+        let e = c
+            .noeud("/m:c")
+            .expect("nœud")
+            .extension("d", "avec")
+            .expect("extension");
+        assert_eq!(e.argument(), Some(""));
+        let n2 = &e.sous_instructions()[0];
+        assert_eq!(n2.argument(), Some("é–ß"));
+        let n3 = &n2.sous_instructions()[0];
+        assert_eq!(n3.argument(), Some(""));
+        assert_eq!(n3.sous_instructions()[0].nom(), "sans");
+        assert!(n3.sous_instructions()[0].sous_instructions().is_empty());
+        assert_eq!(c.noeuds_avec_extension("d", "avec").len(), 1);
+        assert_eq!(c.noeuds_avec_extension("d", "sans").len(), 0);
+    }
+}

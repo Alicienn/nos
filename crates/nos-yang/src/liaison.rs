@@ -1489,7 +1489,12 @@ impl Copieur {
             cle,
             NoeudBrut {
                 genre,
-                nom: chaine(base.name),
+                // Le nom ne sert que pour résoudre un `uses` ou retrouver un `augment`.
+                nom: if genre == GenreBrut::Autre {
+                    String::new()
+                } else {
+                    chaine(base.name)
+                },
                 parent,
                 module,
                 groupings: groupings.iter().map(|&g| g as usize).collect(),
@@ -1610,6 +1615,31 @@ fn augments_compiles(n: &ffi::lysc_node) -> Vec<ExtensionCompilee> {
 struct SourceDisque<'a> {
     textes: &'a [TexteModule],
     chemins: &'a [std::path::PathBuf],
+    /// Fichiers `.yang` des chemins de recherche : `(nom, révision, chemin)`, listés une seule fois.
+    fichiers: std::cell::OnceCell<Vec<(String, Option<String>, std::path::PathBuf)>>,
+}
+
+impl SourceDisque<'_> {
+    fn lister(&self) -> Vec<(String, Option<String>, std::path::PathBuf)> {
+        let mut v = Vec::new();
+        for dossier in self.chemins {
+            let Ok(liste) = std::fs::read_dir(dossier) else {
+                continue;
+            };
+            for entree in liste.flatten() {
+                let fichier = entree.file_name().to_string_lossy().into_owned();
+                let Some(base) = fichier.strip_suffix(".yang") else {
+                    continue;
+                };
+                let (nom, revision) = match base.split_once('@') {
+                    Some((n, r)) => (n.to_owned(), Some(r.to_owned())),
+                    None => (base.to_owned(), None),
+                };
+                v.push((nom, revision, entree.path()));
+            }
+        }
+        v
+    }
 }
 
 impl SourceTextes for SourceDisque<'_> {
@@ -1626,29 +1656,14 @@ impl SourceTextes for SourceDisque<'_> {
         if let Some(t) = fourni {
             return Some(t.texte.clone());
         }
-        let mut meilleur: Option<(Option<String>, std::path::PathBuf)> = None;
-        for dossier in self.chemins {
-            let Ok(liste) = std::fs::read_dir(dossier) else {
-                continue;
-            };
-            for entree in liste.flatten() {
-                let fichier = entree.file_name().to_string_lossy().into_owned();
-                let Some(base) = fichier.strip_suffix(".yang") else {
-                    continue;
-                };
-                let (n, r) = match base.split_once('@') {
-                    Some((n, r)) => (n, Some(r.to_owned())),
-                    None => (base, None),
-                };
-                if n != nom || (r.is_some() && revision.is_some() && r.as_deref() != revision) {
-                    continue;
-                }
-                if meilleur.as_ref().is_none_or(|(rm, _)| r > *rm) {
-                    meilleur = Some((r, entree.path()));
-                }
-            }
-        }
-        meilleur.and_then(|(_, chemin)| std::fs::read_to_string(chemin).ok())
+        let fichiers = self.fichiers.get_or_init(|| self.lister());
+        let meilleur = fichiers
+            .iter()
+            .filter(|(n, r, _)| {
+                n == nom && (r.is_none() || revision.is_none() || r.as_deref() == revision)
+            })
+            .max_by(|a, b| a.1.cmp(&b.1));
+        meilleur.and_then(|(_, _, chemin)| std::fs::read_to_string(chemin).ok())
     }
 }
 
@@ -1661,6 +1676,7 @@ fn controle_extensions(b: &ConstructeurContexte) -> Option<ErreurYang> {
     let source = SourceDisque {
         textes: b.textes(),
         chemins: b.chemins(),
+        fichiers: std::cell::OnceCell::new(),
     };
     let racines: Vec<(String, Option<String>)> = b
         .demandes()
@@ -3580,5 +3596,111 @@ module udev {
         assert_eq!(x_de("/prin:m"), "tie");
         // Écrit dans le sous-module : son `x` désigne `aut`, pas le `x` du module principal.
         assert_eq!(x_de("/prin:s"), "aut");
+    }
+}
+
+#[cfg(test)]
+mod tests_extensions {
+    use super::*;
+    use crate::contexte::{ConstructeurContexte, FormatSource};
+    use crate::erreurs::RaisonExtension;
+
+    fn dossier(nom: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("nos-yang-wp310-{}-{nom}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn fourni(nom: &str, revision: Option<&str>, texte: &str, format: FormatSource) -> TexteModule {
+        TexteModule {
+            nom: nom.to_owned(),
+            revision: revision.map(str::to_owned),
+            texte: texte.to_owned(),
+            format,
+        }
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn source_disque_textes_fournis_puis_fichiers() {
+        let d = dossier("source");
+        for (fichier, contenu) in [
+            ("m.yang", "sans-revision"),
+            ("m@2020-01-01.yang", "rev-2020"),
+            ("m@2021-06-01.yang", "rev-2021"),
+            ("n@2020-01-01.yang", "n-2020"),
+            ("lisez-moi.txt", "pas un module"),
+        ] {
+            std::fs::write(d.join(fichier), contenu).unwrap();
+        }
+        let textes = [
+            fourni("f", Some("2020-01-01"), "f-2020", FormatSource::Yang),
+            fourni("f", Some("2022-01-01"), "f-2022", FormatSource::Yang),
+            fourni("g", None, "<module/>", FormatSource::Yin),
+        ];
+        let chemins = [d.clone(), d.join("absent")];
+        let s = SourceDisque {
+            textes: &textes,
+            chemins: &chemins,
+            fichiers: std::cell::OnceCell::new(),
+        };
+        // Textes fournis d'abord : la révision demandée, sinon la plus récente.
+        assert_eq!(s.texte("f", None).as_deref(), Some("f-2022"));
+        assert_eq!(s.texte("f", Some("2020-01-01")).as_deref(), Some("f-2020"));
+        assert_eq!(s.texte("f", Some("1999-01-01")), None);
+        // Un texte YIN n'est pas du YANG : ignoré.
+        assert_eq!(s.texte("g", None), None);
+        // Fichiers ensuite : la révision demandée, sinon la plus récente.
+        assert_eq!(s.texte("m", None).as_deref(), Some("rev-2021"));
+        assert_eq!(
+            s.texte("m", Some("2020-01-01")).as_deref(),
+            Some("rev-2020")
+        );
+        // Révision demandée absente : le fichier sans révision dans son nom la remplace.
+        assert_eq!(
+            s.texte("m", Some("1999-01-01")).as_deref(),
+            Some("sans-revision")
+        );
+        assert_eq!(s.texte("n", Some("2020-01-01")).as_deref(), Some("n-2020"));
+        assert_eq!(s.texte("n", Some("1999-01-01")), None);
+        assert_eq!(s.texte("lisez-moi", None), None);
+        assert_eq!(s.texte("absent", None), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    const DEF: &str = "module d { namespace \"urn:d\"; prefix d; extension sans; }";
+
+    fn compiler(corps: &str) -> Result<crate::contexte::ContexteYang, ErreurYang> {
+        let m = format!(
+            "module m {{ namespace \"urn:m\"; prefix m; import d {{ prefix p; }} {corps} }}"
+        );
+        ConstructeurContexte::nouveau()
+            .ajouter_import_texte(DEF, FormatSource::Yang)?
+            .ajouter_module_texte(&m, FormatSource::Yang)?
+            .compiler()
+    }
+
+    // exigence: RFC7950-7.19-MUST-2
+    #[test]
+    fn extension_invalide_passe_avant_compilation() {
+        let compilation = "leaf l { type leafref { path \"/absent\"; } }";
+        // Sans faute d'extension, l'erreur de compilation de libyang est rendue telle quelle.
+        let e = compiler(compilation).expect_err("compilation refusée");
+        assert!(matches!(e, ErreurYang::Compilation { .. }), "{e:?}");
+        // Avec un argument en trop (que libyang accepte), `ExtensionInvalide` passe avant.
+        let e = compiler(&format!("container c {{ p:sans \"x\"; }} {compilation}"))
+            .expect_err("erreur");
+        assert!(
+            matches!(
+                &e,
+                ErreurYang::ExtensionInvalide { module, extension, raison, .. }
+                    if module == "m" && extension == "p:sans"
+                        && *raison == RaisonExtension::ArgumentInattendu
+            ),
+            "{e:?}"
+        );
+        // Une extension bien formée n'ajoute aucune erreur.
+        assert!(compiler("container c { p:sans; }").is_ok());
     }
 }
