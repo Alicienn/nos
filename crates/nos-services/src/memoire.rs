@@ -2312,6 +2312,12 @@ mod tests {
         println!(
             "MESURE WP315 clone+enregistrer: lot population 1000 = {lot_petit:?}; lot population 20000 = {lot_grand:?}; après 1000 = {petite:?}; après 20000 = {grande:?}; ratio = {ratio:.3}"
         );
+        // Mémoire partagée : 20 fois plus d'instances ne doit pas rendre clone + enregistrer
+        // nettement plus lent (mesuré à 0,4-0,5 en release ; borne large pour le mode debug).
+        assert!(
+            ratio < 5.0,
+            "clone + enregistrer croît avec le nombre d'instances : ratio {ratio:.3}"
+        );
     }
 
     fn octets_compteur_hostile(type_compteur: u8) -> Vec<u8> {
