@@ -97,96 +97,14 @@ async fn traiter_liste(contexte: &ContextePortes, requete: &RequeteRestconf) -> 
     }
     let mut operations = serde_json::Map::new();
     let schema = contexte.coeur.schema_serveur();
-    // Les RPC de premier niveau ne sont pas accessibles par `racines()`. Le parcours des sources
-    // est provisoirement conservé comme solution de repli du contrat M1, puis validé contre le
-    // schéma compilé avant toute annonce.
-    for module in schema.modules_ref().iter().filter(|m| m.implemente) {
-        let Ok(Ok(source)) = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            contexte
-                .coeur
-                .source_module(&module.nom, module.revision.as_deref()),
-        )
-        .await
-        else {
-            continue;
-        };
-        for rpc in rpc_de_premier_niveau(&source) {
-            if schema
-                .noeud(&format!("/{}:{rpc}", module.nom))
-                .is_ok_and(|n| n.genre() == GenreNoeud::Rpc)
-            {
-                operations.insert(format!("{}:{rpc}", module.nom), serde_json::json!({}));
-            }
-        }
+    for rpc in schema.rpcs() {
+        operations.insert(
+            format!("{}:{}", rpc.module(), rpc.nom()),
+            serde_json::json!({}),
+        );
     }
     let body = serde_json::json!({"ietf-restconf:operations": operations});
     reponse_json(200, body, requete.methode == MethodeHttp::Head)
-}
-
-fn rpc_de_premier_niveau(source: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut chars = source.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '/' && chars.peek() == Some(&'/') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == '\n' {
-                    break;
-                }
-            }
-        } else if c == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            let mut prev = '\0';
-            for c in chars.by_ref() {
-                if prev == '*' && c == '/' {
-                    break;
-                }
-                prev = c;
-            }
-        } else if c == '"' || c == '\'' {
-            let quote = c;
-            let mut escaped = false;
-            for ch in chars.by_ref() {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == quote {
-                    break;
-                }
-            }
-            tokens.push(String::new());
-        } else if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':' {
-            let mut value = String::from(c);
-            while chars
-                .peek()
-                .is_some_and(|n| n.is_ascii_alphanumeric() || *n == '_' || *n == '-' || *n == ':')
-            {
-                if let Some(n) = chars.next() {
-                    value.push(n);
-                }
-            }
-            tokens.push(value);
-        } else if "{};".contains(c) {
-            tokens.push(c.to_string());
-        }
-    }
-    let mut depth = 0usize;
-    let mut result = Vec::new();
-    let mut i = 0;
-    while i + 1 < tokens.len() {
-        if depth == 1 && tokens[i] == "rpc" && tokens[i + 1] != "{" {
-            result.push(tokens[i + 1].clone());
-        }
-        match tokens[i].as_str() {
-            "{" => depth += 1,
-            "}" => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        i += 1;
-    }
-    result
 }
 
 async fn executer(
@@ -565,14 +483,22 @@ fn reponse_json(statut: u16, valeur: serde_json::Value, head: bool) -> ReponseRe
 
 #[cfg(test)]
 mod tests {
-    use super::{content_type_json, rpc_de_premier_niveau, xml_escape, xml_members};
+    use super::{content_type_json, xml_escape, xml_members};
     use serde_json::json;
 
     // exigence: RFC8040-3.3.2-MUST-1
     #[test]
-    fn extrait_une_rpc_supplementaire_du_module_yang() {
-        let source = r#"module ex-extra { rpc autre-rpc { input { leaf x { type string; } } } container c { action locale { } } }"#;
-        assert_eq!(rpc_de_premier_niveau(source), ["autre-rpc"]);
+    fn schema_serveur_enumere_les_rpc_de_premier_niveau() {
+        let source = r#"module ex-extra { yang-version 1.1; namespace "urn:ex:extra"; prefix e; rpc autre-rpc { input { leaf x { type string; } } } container c { action locale { } } }"#;
+        let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(source, nos_yang::contexte::FormatSource::Yang)
+            .expect("module de test valide")
+            .compiler()
+            .expect("schéma de test valide");
+        let rpcs = schema.rpcs();
+        assert_eq!(rpcs.len(), 1);
+        assert_eq!(rpcs[0].module(), "ex-extra");
+        assert_eq!(rpcs[0].nom(), "autre-rpc");
     }
 
     // exigence: RFC8040-7.1-MUST-1
