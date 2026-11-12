@@ -20,7 +20,7 @@
 //! ```
 //!
 //! `<ms>` : millisecondes Unix UTC. `<jeton>` : `[A-Za-z0-9._-]{1,64}`. Équipements triés, séparés par
-//! une virgule sans espace. Message vide : le marqueur seul. [`analyser_message`](crate::suivi::analyser_message)
+//! une virgule sans espace. Message vide : le marqueur seul. [`crate::suivi::analyser_message`]
 //! de J1 **ne reconnaît pas** cette ligne (J1 inchangé) : le début de chaque équipement reste donc
 //! « ouvert » pour J1 (donc `appliquer_plan` refuse). L'auteur est celui du commit.
 //!
@@ -1119,6 +1119,54 @@ mod tests {
     use nos_connect::netconf_client::{Connecteur, SessionEquipement};
     use nos_connect::netconf_transport::{Authentification, CibleSsh, Secret, VerificationHote};
     use nos_testkit::sim_netconf::{Authentification as AuthSim, ConfigSimulateur, Simulateur};
+    use std::sync::Arc;
+
+    struct FournisseurInutilise;
+
+    impl crate::transaction::FournisseurEquipement for FournisseurInutilise {
+        fn schema(
+            &self,
+            _equipement: &nos_devices::inventaire::Equipement,
+        ) -> Result<Arc<nos_yang::contexte::ContexteYang>, ErreurTxn> {
+            Err(ErreurTxn::ReglagesInvalides {
+                champ: "schema-test".to_owned(),
+                raison: "non utilisé".to_owned(),
+            })
+        }
+
+        fn reglages(
+            &self,
+            _equipement: &nos_devices::inventaire::Equipement,
+        ) -> Result<nos_connect::profil::ReglagesEffectifs, ErreurTxn> {
+            Err(ErreurTxn::ReglagesInvalides {
+                champ: "réglages-test".to_owned(),
+                raison: "non utilisé".to_owned(),
+            })
+        }
+    }
+
+    // exigence: NSO-TXN-CONFIRME-05
+    #[tokio::test]
+    async fn prolonger_accepte_le_delai_minimal_d_une_seconde() {
+        let magasin = Magasin::en_memoire().expect("magasin mémoire");
+        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::nouveau();
+        let verrous = crate::verrous::GestionnaireVerrous::nouveau();
+        let fournisseur = FournisseurInutilise;
+        let horloge = crate::transaction::HorlogeSysteme;
+        let contexte =
+            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
+
+        assert!(matches!(
+            prolonger(
+                &contexte,
+                None,
+                Duration::from_secs(1),
+                &OptionsConfirmation::nouvelles("alice")
+            )
+            .await,
+            Err(ErreurTxn::ConfirmationInconnue { transaction: None })
+        ));
+    }
 
     // exigence: RFC6241-8.4.1-MUST-3
     #[test]

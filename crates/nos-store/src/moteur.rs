@@ -76,10 +76,12 @@ fn est_disque_plein_storage(e: &redb::StorageError) -> bool {
 /// ```no_run
 /// use nos_store::moteur::IdEquipement;
 ///
-/// let id = IdEquipement::nouveau("pe1.sr-os_01").unwrap();
+/// # fn main() -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let id = IdEquipement::nouveau("pe1.sr-os_01")?;
 /// assert_eq!(id.to_string(), "pe1.sr-os_01");
 /// assert!(IdEquipement::nouveau("").is_err());
 /// assert!(IdEquipement::nouveau("a b").is_err());
+/// # Ok(()) }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IdEquipement(String);
@@ -124,8 +126,10 @@ impl IdEquipement {
     ///
     /// ```no_run
     /// use nos_store::moteur::IdEquipement;
-    /// let id = IdEquipement::nouveau("pe1").unwrap();
+    /// # fn main() -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let id = IdEquipement::nouveau("pe1")?;
     /// assert_eq!(id.as_str(), "pe1");
+    /// # Ok(()) }
     /// ```
     pub fn as_str(&self) -> &str {
         &self.0
@@ -1962,7 +1966,7 @@ impl Instantane<'_> {
     ///
     /// ```no_run
     /// # use nos_store::moteur::{IdEquipement, Instantane};
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let fiche = vue.lire_fiche(&IdEquipement::nouveau("pe1")?)?;
     /// # let _ = fiche;
     /// # Ok(()) }
@@ -1990,7 +1994,7 @@ impl Instantane<'_> {
     ///
     /// ```no_run
     /// # use nos_store::moteur::Instantane;
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let fiches = vue.fiches()?;
     /// # let _ = fiches;
     /// # Ok(()) }
@@ -2076,7 +2080,7 @@ impl Instantane<'_> {
     ///
     /// ```no_run
     /// # use nos_store::moteur::Instantane;
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let dernier = vue.dernier_commit()?;
     /// # let _ = dernier;
     /// # Ok(()) }

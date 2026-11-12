@@ -709,12 +709,14 @@ fn prop_annexe_tout_ou_rien_avec_la_config() {
             let issue = txn.appliquer(&ctx, &plan, &options).await;
             let mut attendu = BTreeMap::new();
             let vu = releve(banc);
+            // un refus ne compte que s'il désigne un équipement de la transaction (1..=n)
+            let refus_effectif = refus != 0 && refus <= n;
             match issue {
                 Ok(_) => {
                     appliquer_modele(&mut attendu, &demandes);
-                    (vu == attendu && refus == 0, "réussite", vu.len())
+                    (vu == attendu && !refus_effectif, "réussite", vu.len())
                 }
-                Err(_) => (vu.is_empty() && refus != 0, "échec", vu.len()),
+                Err(_) => (vu.is_empty() && refus_effectif, "échec", vu.len()),
             }
         });
         prop_assert!(
