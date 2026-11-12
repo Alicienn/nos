@@ -25,7 +25,7 @@ mesures:
     repetitions: 20
   - id: S6_espace_disque
     type: taille_stockage
-    parametres: { grosses_versions: 1000, petites_versions: 10000, octets: 64, valeurs: pseudo_aleatoires_splitmix64, graines: [218, 219] }
+    parametres: { grosses_versions: 1000, petites_versions: 10000, octets: 64, valeurs: pseudo_aleatoires_splitmix64, graines: [218, 219], construction: une_fois_hors_chronometrage, critere: lectures_taille_disque }
     repetitions: 10
   - id: S7_memoire_maximale
     type: memoire_maximale
