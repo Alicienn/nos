@@ -4,12 +4,18 @@ use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
 use prometheus::{
-    Encoder, Gauge, Histogram, HistogramOpts, IntCounterVec, Opts, Registry, TextEncoder,
+    Encoder, Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts,
+    Registry, TextEncoder,
 };
 use std::net::SocketAddr;
 use std::path::Path;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
+
+/// Émet un span pour une opération de service, sans enregistrer de données de configuration.
+pub fn span_service(operation: &str, transaction_id: &str, point: &str) -> tracing::Span {
+    tracing::info_span!("service", operation, transaction_id, point)
+}
 
 /// Installe l'abonné global en utilisant `NOS_LOG` (défaut `info`).
 ///
@@ -100,6 +106,33 @@ fn registre_metriques() -> Result<Registry> {
     )?;
     compteur.with_label_values(&["succes"]);
     registre.register(Box::new(compteur))?;
+    let services_actives = GaugeVec::new(
+        Opts::new(
+            "nos_services_instances_actives",
+            "Nombre d'instances de service actives",
+        ),
+        &["point"],
+    )?;
+    services_actives.with_label_values(&[""]);
+    registre.register(Box::new(services_actives))?;
+    let evaluation = HistogramVec::new(
+        HistogramOpts::new(
+            "nos_services_evaluation_template_secondes",
+            "Durée d'évaluation des templates de service",
+        ),
+        &["point"],
+    )?;
+    evaluation.with_label_values(&[""]);
+    registre.register(Box::new(evaluation))?;
+    let services_touches = IntCounterVec::new(
+        Opts::new(
+            "nos_services_equipements_touches_total",
+            "Nombre d'équipements touchés par les services",
+        ),
+        &["point"],
+    )?;
+    services_touches.with_label_values(&[""]);
+    registre.register(Box::new(services_touches))?;
     for (nom, aide) in [
         ("nos_transaction_duree_secondes", "Durée des transactions"),
         (
@@ -240,6 +273,20 @@ mod tests {
         assert!(texte.contains("# TYPE nos_transactions_total counter"));
         assert!(texte.contains("nos_transaction_duree_secondes"));
         assert!(texte.contains("nos_attente_verrou_secondes"));
+        assert!(texte.contains("nos_services_instances_actives"));
+        assert!(texte.contains("nos_services_evaluation_template_secondes"));
+        assert!(texte.contains("nos_services_equipements_touches_total"));
+        assert!(texte.contains("point=\"\""));
         assert!(!texte.contains("equipement="));
+    }
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn span_service_ne_prend_que_operation_transaction_et_point() {
+        let span = span_service("creer", "tx-1", "vpn");
+        assert_eq!(
+            span.metadata().map(|metadata| metadata.name()),
+            Some("service")
+        );
     }
 }

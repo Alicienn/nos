@@ -25,6 +25,10 @@ pub struct Configuration {
     pub metriques: Option<SocketAddr>,
     /// Destination Prometheus textfile.
     pub metriques_fichier: Option<PathBuf>,
+    /// Dossier de paquets NSO chargé au démarrage.
+    pub paquets: Option<PathBuf>,
+    /// Fichier du substitut déclaratif chargé au démarrage.
+    pub substitut: Option<PathBuf>,
 }
 
 /// Réglages J2 résolus avec la priorité option, variable d'environnement, défaut.
@@ -64,6 +68,10 @@ impl Default for Configuration {
             otlp: None,
             metriques: None,
             metriques_fichier: None,
+            paquets: None,
+            substitut: PathBuf::from("exemples/l3vpn-j3/substitut.yaml")
+                .is_file()
+                .then(|| PathBuf::from("exemples/l3vpn-j3/substitut.yaml")),
         }
     }
 }
@@ -94,6 +102,8 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     let mut commande = Vec::new();
     let mut metriques_cli = None;
     let mut otlp_cli = None;
+    let mut paquets_cli = None;
+    let mut substitut_cli = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -105,6 +115,8 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
             | "--delai-verrou"
             | "--parallelisme"
             | "--metriques-fichier"
+            | "--paquets"
+            | "--substitut"
             | "--config"
             | "--donnees"
             | "--cache-schemas"
@@ -131,6 +143,14 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
                     }
                     verifier_url_otlp(valeur)?;
                     otlp_cli = Some(valeur.clone());
+                } else if option == "--paquets" {
+                    if paquets_cli.replace(PathBuf::from(valeur)).is_some() {
+                        anyhow::bail!("l'option --paquets est donnée deux fois");
+                    }
+                } else if option == "--substitut" {
+                    if substitut_cli.replace(PathBuf::from(valeur)).is_some() {
+                        anyhow::bail!("l'option --substitut est donnée deux fois");
+                    }
                 } else if matches!(
                     option,
                     "--config" | "--donnees" | "--cache-schemas" | "--profils"
@@ -160,6 +180,13 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     if let Some(endpoint) = otlp_cli {
         configuration.otlp = Some(endpoint);
     }
+    configuration.paquets = paquets_cli.or_else(|| env::var_os("NOS_PAQUETS").map(PathBuf::from));
+    configuration.substitut = substitut_cli.or_else(|| {
+        env::var_os("NOS_SUBSTITUT").map(PathBuf::from).or_else(|| {
+            let chemin = PathBuf::from("exemples/l3vpn-j3/substitut.yaml");
+            chemin.is_file().then_some(chemin)
+        })
+    });
     Ok((configuration, reste.to_vec()))
 }
 
@@ -235,6 +262,10 @@ where
         otlp,
         metriques,
         metriques_fichier,
+        paquets: None,
+        substitut: PathBuf::from("exemples/l3vpn-j3/substitut.yaml")
+            .is_file()
+            .then(|| PathBuf::from("exemples/l3vpn-j3/substitut.yaml")),
     })
 }
 

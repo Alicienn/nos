@@ -2,7 +2,9 @@
 
 use std::process::ExitCode;
 
-use nos_north::commandes::{aide_j2, executer_j2};
+use nos_north::commandes::{
+    aide_j2, aide_services, est_commande_service, executer_j2, executer_services,
+};
 use nos_server::{assemblage::Serveur, config, observabilite};
 
 #[tokio::main]
@@ -24,7 +26,7 @@ async fn lancer() -> anyhow::Result<u8> {
         Some("--help" | "-h" | "aide")
     ) && arguments.len() == 1
     {
-        println!("{}", aide_j2());
+        println!("{}{}", aide_j2(), aide_j3());
         return Ok(0);
     }
     let (configuration, commande) = config::charger_j2(&arguments)?;
@@ -38,7 +40,7 @@ async fn lancer() -> anyhow::Result<u8> {
         Some("--help" | "-h" | "aide")
     ) && commande.len() == 1
     {
-        println!("{}", aide_j2());
+        println!("{}{}", aide_j2(), aide_j3());
         return Ok(0);
     }
     let serveur = Serveur::ouvrir(&configuration)?;
@@ -50,7 +52,7 @@ async fn lancer() -> anyhow::Result<u8> {
     let mut sortie = std::io::stdout().lock();
     let mut erreurs = std::io::stderr().lock();
     let code = tokio::select! {
-        code = executer_j2(&commande, &serveur, &mut sortie, &mut erreurs) => code.valeur(),
+        code = executer_commande(&commande, &serveur, &mut sortie, &mut erreurs) => code,
         signal = attendre_termination() => {
             signal?;
             eprintln!("arrêt demandé ; si l'effet de la transaction est incertain, lancer `transaction reprendre`");
@@ -61,6 +63,39 @@ async fn lancer() -> anyhow::Result<u8> {
         observabilite::ecrire_metriques(chemin)?;
     }
     Ok(code)
+}
+
+async fn executer_commande(
+    commande: &[String],
+    serveur: &Serveur,
+    sortie: &mut impl std::io::Write,
+    erreurs: &mut impl std::io::Write,
+) -> u8 {
+    if est_commande_service(commande) {
+        let operation = commande.get(1).map(String::as_str).unwrap_or("aide");
+        let point = commande.get(2).map(String::as_str).unwrap_or("-");
+        let identifiant = nos_txn::suivi::IdTransaction::nouveau().to_string();
+        let span = observabilite::span_service(operation, &identifiant, point);
+        use tracing::Instrument;
+        async {
+            executer_services(commande, serveur, sortie, erreurs)
+                .await
+                .valeur()
+        }
+        .instrument(span)
+        .await
+    } else {
+        executer_j2(commande, serveur, sortie, erreurs)
+            .await
+            .valeur()
+    }
+}
+
+fn aide_j3() -> String {
+    format!(
+        "\nOptions J3 :\n  --paquets <dossier>   Charger les paquets de services au démarrage\n  --substitut <fichier> Charger le substitut déclaratif de services\n\n{}",
+        aide_services()
+    )
 }
 
 async fn attendre_termination() -> anyhow::Result<()> {

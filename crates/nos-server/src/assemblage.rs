@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result};
+use nos_compat::chargeur::charger_dossier_tolerant;
+use nos_compat::modeles_ncs::SourceModelesNcs;
 use nos_connect::netconf_client::{Connecteur, ConnecteurNetconf, SessionEquipement};
 use nos_connect::profil::{ProfilEquipement, RegistreProfils, SourceModeles};
 use nos_connect::schemas::CacheSchemas;
@@ -17,9 +19,12 @@ use nos_devices::identifiants::CleMaitresse;
 use nos_devices::inventaire::{Equipement, Inventaire};
 use nos_devices::synchro::RapportSynchro;
 use nos_north::commandes::{
-    FiltreHistorique, LigneChemin, Moteur, MoteurTransactions, NatureChangement,
+    EtatPaquet, FiltreHistorique, LigneChemin, ListeServices, Moteur, MoteurServices,
+    MoteurTransactions, NatureChangement,
 };
 use nos_north::erreurs::ErreurNord;
+use nos_services::servicepoint::RegistreServicePoint;
+use nos_services::template::Template;
 use nos_store::format::FournisseurSchemas;
 use nos_store::historique::FiltreTemps;
 use nos_store::historique::{DetailCommit, FiltreJournal, ResumeCommit};
@@ -36,6 +41,7 @@ use nos_txn::transaction::{
 use nos_txn::verrous::GestionnaireVerrous;
 use nos_yang::bibliotheque::{Conformite, EntreeModule, JeuDeModules};
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, EmpreinteSchema};
+use serde::Deserialize;
 
 use crate::config::Configuration;
 
@@ -57,6 +63,8 @@ pub struct Serveur {
     reglages: ReglagesTransaction,
     transactions: Mutex<HashMap<nos_txn::suivi::IdTransaction, Transaction>>,
     retour_prepare: Mutex<Option<PreparationRetour>>,
+    registre_services: Arc<RegistreServicePoint>,
+    paquets: Vec<EtatPaquet>,
 }
 
 impl Serveur {
@@ -106,6 +114,8 @@ impl Serveur {
             })?;
         let cache = CacheSchemas::nouveau(configuration.cache_schemas.clone())
             .context("initialisation du cache des modèles")?;
+        let registre_services = Arc::new(RegistreServicePoint::nouveau());
+        let paquets = charger_services(configuration, &registre_services);
         Ok(Self {
             donnees: configuration.donnees.clone(),
             magasin,
@@ -123,6 +133,8 @@ impl Serveur {
             },
             transactions: Mutex::new(HashMap::new()),
             retour_prepare: Mutex::new(None),
+            registre_services,
+            paquets,
         })
     }
 
@@ -610,6 +622,250 @@ impl Serveur {
             }
         }
         None
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Substitut {
+    version: u32,
+    point_de_service: String,
+    regles: Vec<RegleSubstitut>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegleSubstitut {
+    profil: String,
+    template: String,
+    equipements: String,
+    #[serde(default)]
+    variables: HashMap<String, String>,
+}
+
+fn charger_services(
+    configuration: &Configuration,
+    registre: &Arc<RegistreServicePoint>,
+) -> Vec<EtatPaquet> {
+    let mut etats = Vec::new();
+    if let Some(dossier) = configuration.paquets.as_deref() {
+        match charger_dossier_tolerant(dossier) {
+            Ok(resultat) => {
+                let source_ncs = SourceModelesNcs::depuis_environnement();
+                let mut modeles_valides = HashMap::new();
+                for paquet in resultat.paquets {
+                    let nom = paquet.nom().to_owned();
+                    let mut constructeur = ConstructeurContexte::nouveau();
+                    if let Ok(Some(source)) = &source_ncs {
+                        match source.clone().ajouter_au_constructeur(constructeur) {
+                            Ok(avec_ncs) => constructeur = avec_ncs,
+                            Err(erreur) => {
+                                signaler_paquet(&nom, &erreur.to_string());
+                                etats.push(EtatPaquet {
+                                    nom,
+                                    erreur: Some(erreur.to_string()),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    if let Err(erreur) = &source_ncs {
+                        signaler_paquet(&nom, &erreur.to_string());
+                        etats.push(EtatPaquet {
+                            nom,
+                            erreur: Some(erreur.to_string()),
+                        });
+                        continue;
+                    }
+                    let mut echec = None;
+                    for fichier in paquet.modeles_yang() {
+                        let courant =
+                            std::mem::replace(&mut constructeur, ConstructeurContexte::nouveau());
+                        match courant.ajouter_fichier(fichier) {
+                            Ok(suivant) => constructeur = suivant,
+                            Err(erreur) => {
+                                echec = Some(erreur.to_string());
+                                break;
+                            }
+                        }
+                    }
+                    if echec.is_none() && !paquet.modeles_yang().is_empty() {
+                        match constructeur.compiler() {
+                            Ok(schema) => {
+                                modeles_valides.insert(nom.clone(), Arc::new(schema));
+                            }
+                            Err(erreur) => echec = Some(erreur.to_string()),
+                        }
+                    }
+                    let mut templates = Vec::new();
+                    if echec.is_none() {
+                        for entree in paquet.templates() {
+                            let contenu = match std::fs::read_to_string(entree.fichier()) {
+                                Ok(contenu) => contenu,
+                                Err(erreur) => {
+                                    echec = Some(format!(
+                                        "lecture de {} impossible : {erreur}",
+                                        entree.fichier().display()
+                                    ));
+                                    break;
+                                }
+                            };
+                            match Template::analyser(entree.nom(), &contenu) {
+                                Ok(template) => templates.push(template),
+                                Err(erreur) => {
+                                    echec = Some(erreur.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(raison) = echec {
+                        signaler_paquet(&nom, &raison);
+                        etats.push(EtatPaquet {
+                            nom,
+                            erreur: Some(raison),
+                        });
+                        continue;
+                    }
+                    for template in templates {
+                        if let Err(erreur) = registre.enregistrer_template(template) {
+                            let raison = erreur.to_string();
+                            eprintln!("avertissement : paquet {nom} : {raison}");
+                            tracing::warn!(paquet = %nom, erreur = %raison, "échec d'enregistrement d'un template");
+                        }
+                    }
+                    etats.push(EtatPaquet { nom, erreur: None });
+                }
+                for (nom, erreur) in resultat.ecartes {
+                    let raison = erreur.to_string();
+                    signaler_paquet(&nom, &raison);
+                    etats.push(EtatPaquet {
+                        nom,
+                        erreur: Some(raison),
+                    });
+                }
+                let _ = modeles_valides;
+            }
+            Err(erreur) => {
+                let raison = erreur.to_string();
+                eprintln!("avertissement : paquet {} : {raison}", dossier.display());
+                tracing::warn!(dossier = %dossier.display(), erreur = %raison, "chargement du dossier de paquets impossible");
+            }
+        }
+    }
+    if let Some(fichier) = configuration.substitut.as_deref()
+        && let Err(raison) = valider_substitut(fichier)
+    {
+        eprintln!("avertissement : substitut {raison}");
+        tracing::warn!(erreur = %raison, "substitut de service ignoré");
+    }
+    etats
+}
+
+fn signaler_paquet(nom: &str, raison: &str) {
+    eprintln!("avertissement : paquet {nom} : {raison}");
+    tracing::warn!(paquet = %nom, erreur = %raison, "paquet écarté au démarrage");
+}
+
+fn valider_substitut(fichier: &Path) -> Result<Substitut, String> {
+    let contenu = std::fs::read_to_string(fichier)
+        .map_err(|erreur| format!("{} : lecture impossible : {erreur}", fichier.display()))?;
+    let substitut: Substitut = yaml_serde::from_str(&contenu)
+        .map_err(|erreur| format!("{} : YAML invalide : {erreur}", fichier.display()))?;
+    if substitut.version != 1 {
+        return Err(format!(
+            "{} : version {} refusée (1 attendue)",
+            fichier.display(),
+            substitut.version
+        ));
+    }
+    if substitut.regles.is_empty() {
+        return Err(format!("{} : la liste regles est vide", fichier.display()));
+    }
+    let _references = (
+        &substitut.point_de_service,
+        substitut
+            .regles
+            .iter()
+            .map(|regle| {
+                (
+                    &regle.profil,
+                    &regle.template,
+                    &regle.equipements,
+                    &regle.variables,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    Ok(substitut)
+}
+
+impl MoteurServices for Serveur {
+    fn lister_services(
+        &self,
+    ) -> impl std::future::Future<Output = Result<ListeServices, ErreurNord>> + Send {
+        let points = self
+            .registre_services
+            .points()
+            .into_iter()
+            .map(|point| nos_north::commandes::PointServiceListe {
+                point,
+                instances: Vec::new(),
+            })
+            .collect();
+        std::future::ready(Ok(ListeServices {
+            points,
+            paquets: self.paquets.clone(),
+        }))
+    }
+
+    fn calculer_service(
+        &self,
+        _demande: &nos_north::commandes::DemandeService,
+        _format: nos_services::previsualisation::FormatPrevisualisation,
+        _meta_donnees: bool,
+    ) -> impl std::future::Future<Output = Result<nos_north::commandes::ProjetService, ErreurNord>> + Send
+    {
+        std::future::ready(Err(ErreurNord::Usage {
+            message: "les instances de service ne sont pas encore raccordées au magasin".to_owned(),
+        }))
+    }
+
+    fn appliquer_service(
+        &self,
+        _demande: &nos_north::commandes::DemandeService,
+        _empreinte: Option<EmpreintePlan>,
+        _message: &str,
+        _auteur: &str,
+    ) -> impl std::future::Future<Output = Result<nos_north::commandes::RapportService, ErreurNord>> + Send
+    {
+        std::future::ready(Err(ErreurNord::Usage {
+            message: "les instances de service ne sont pas encore raccordées au magasin".to_owned(),
+        }))
+    }
+
+    fn verifier_synchro_service(
+        &self,
+        _point: &str,
+        _cle: &str,
+    ) -> impl std::future::Future<
+        Output = Result<nos_services::redeploiement::EtatSynchroService, ErreurNord>,
+    > + Send {
+        std::future::ready(Err(ErreurNord::Usage {
+            message: "les instances de service ne sont pas encore raccordées au magasin".to_owned(),
+        }))
+    }
+
+    fn modifications_service(
+        &self,
+        _point: &str,
+        _cle: &str,
+        _inverse: bool,
+        _format: nos_services::previsualisation::FormatModifications,
+    ) -> impl std::future::Future<Output = Result<String, ErreurNord>> + Send {
+        std::future::ready(Err(ErreurNord::Usage {
+            message: "les instances de service ne sont pas encore raccordées au magasin".to_owned(),
+        }))
     }
 }
 
@@ -1356,6 +1612,80 @@ mod tests {
 
     fn args_vec(tranche: &[&str]) -> Vec<String> {
         tranche.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn dossier_test(nom: &str) -> PathBuf {
+        let chemin = std::env::temp_dir().join(format!("nos-wp323-{nom}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&chemin);
+        std::fs::create_dir_all(&chemin).expect("dossier de test créé");
+        chemin
+    }
+
+    // exigence: NSO-PKG-STRUCTURE-02
+    #[test]
+    fn accepte_le_substitut_exemple_et_refuse_schema_invalide() {
+        let exemple = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exemples/l3vpn-j3/substitut.yaml");
+        let substitut = valider_substitut(&exemple).expect("substitut d'exemple valide");
+        assert_eq!(substitut.version, 1);
+
+        let racine = dossier_test("substitut");
+        let inconnu = racine.join("inconnu.yaml");
+        std::fs::write(&inconnu, "version: 1\ncle_inconnue: x\n").expect("fichier écrit");
+        assert!(valider_substitut(&inconnu).is_err());
+        let version = racine.join("version.yaml");
+        std::fs::write(
+            &version,
+            "version: 2\npoint_de_service: p\nregles: [{profil: p, template: t, equipements: /}]\n",
+        )
+        .expect("fichier écrit");
+        assert!(valider_substitut(&version).is_err());
+        let vide = racine.join("vide.yaml");
+        std::fs::write(&vide, "version: 1\npoint_de_service: p\nregles: []\n")
+            .expect("fichier écrit");
+        assert!(valider_substitut(&vide).is_err());
+        let _ = std::fs::remove_dir_all(racine);
+    }
+
+    // exigence: NSO-PKG-CHARGEMENT-01
+    #[test]
+    fn un_paquet_casse_est_ecarte_sans_bloquer_les_autres() {
+        let racine = dossier_test("paquets");
+        for nom in ["bon-a", "casse", "bon-b"] {
+            let dossier = racine.join(nom);
+            std::fs::create_dir_all(&dossier).expect("paquet créé");
+            let contenu = if nom == "casse" {
+                "<ncs-package>"
+            } else {
+                "<ncs-package><name>nom</name></ncs-package>"
+            };
+            std::fs::write(dossier.join("package-meta-data.xml"), contenu)
+                .expect("descripteur écrit");
+        }
+        let configuration = Configuration {
+            paquets: Some(racine.clone()),
+            substitut: None,
+            ..Configuration::default()
+        };
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        let etats = charger_services(&configuration, &registre);
+        assert_eq!(etats.len(), 3);
+        assert!(
+            etats
+                .iter()
+                .any(|etat| etat.nom == "casse" && etat.erreur.is_some())
+        );
+        assert!(
+            etats
+                .iter()
+                .any(|etat| etat.nom == "bon-a" && etat.erreur.is_none())
+        );
+        assert!(
+            etats
+                .iter()
+                .any(|etat| etat.nom == "bon-b" && etat.erreur.is_none())
+        );
+        let _ = std::fs::remove_dir_all(racine);
     }
 
     async fn demarrer_simulateur_nokia(
