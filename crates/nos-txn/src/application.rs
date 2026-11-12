@@ -24,7 +24,7 @@
 //! 7. `Inventaire::cible_ssh(eq)` (variable d'identifiants absente → `Equipement`) : local, sans
 //!    étendue propre, dans `controle_plan` ;
 //! 8. **marqueur de début** : commit du magasin **sans changement**, message
-//!    [`message_debut`], auteur et horodatage des options. Échec →
+//!    [`crate::suivi::message_debut`], auteur et horodatage des options. Échec →
 //!    `Stockage` (effet `Inchange`, rien n'a été envoyé) ;
 //!
 //! puis, avec connexion :
@@ -41,7 +41,7 @@
 //!       `ErreurConnexion::Donnees(source)` ; autre → `Equipement` ; toujours `Inchange` ;
 //!     - `Editer` envoie `plan.charge` tel quel avec `OptionsEdition { operation_defaut:
 //!       Some(plan.operation_defaut), test: None, erreur: None }` ;
-//! 11. **relecture** juste après l'étape du point d'effet ([`indice_point_effet`]) et **avant** tout
+//! 11. **relecture** juste après l'étape du point d'effet ([`crate::plan::indice_point_effet`]) et **avant** tout
 //!     `Deverrouiller` du plan : `lire_config_equipement` (mêmes arguments), puis
 //!     `comparer(&plan.voulue, &lue, plan.mode_defauts)`. Les étapes restantes (`Deverrouiller`)
 //!     suivent. Une erreur de la relecture, **y compris `ErreurDonnees`**, devient
@@ -57,7 +57,7 @@
 //!     ensemble par le magasin (M1). Succès → `Applique(numero)` ; ce commit clôt aussi le marqueur.
 //!     Échec → `CopieNonEnregistree`.
 //!
-//! Sur **chaque** échec après l'étape 8, un commit de clôture ([`message_echec`],
+//! Sur **chaque** échec après l'étape 8, un commit de clôture ([`crate::suivi::message_echec`],
 //! sans changement) est écrit **au mieux** (une erreur d'écriture est un `WARN`, elle ne remplace
 //! pas l'erreur d'origine). Un échec rendu à l'appelant est donc toujours enregistré avec son effet ;
 //! une transaction dont le début n'a aucune fin est inachevée (arrêt brutal ou futur abandonné). Une
@@ -87,7 +87,7 @@
 //! # Point d'effet et nettoyage
 //!
 //! Le **point d'effet** est l'envoi de `commit` (cible `candidate`) ou de `edit-config` (cible
-//! `running`) : [`indice_point_effet`]. Avant lui, un échec laisse `running` intact ; après lui,
+//! `running`) : [`crate::plan::indice_point_effet`]. Avant lui, un échec laisse `running` intact ; après lui,
 //! plus rien n'est annulé.
 //!
 //! - échec **avant** le point d'effet : [`nettoyage_apres_echec`] (`discard-changes` si `candidate`
