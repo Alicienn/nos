@@ -1,0 +1,78 @@
+version: 1
+nom: portes_valides
+description: Les trois nouveaux types d'étapes, leurs attendus et la clé retenir
+exigences: [BRIEF-TEST-4, RFC8040-5.2-MUST-2, NSO-NB-JSONRPC-03]
+cibles:
+  nos:
+    type: http
+    hote: 127.0.0.1
+    port: 8888
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  routeur_cli:
+    type: ssh
+    hote: 127.0.0.1
+    port: 2024
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+etapes:
+  - nom: connexion
+    cible: nos
+    jsonrpc: {methode: login, parametres: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
+    attendu: {resultat_contient: {}, cookie_pose: true, cookie_securise: true}
+  - nom: ouvrir_transaction
+    cible: nos
+    jsonrpc: {methode: new_trans, parametres: {db: running, mode: read_write}}
+    retenir: {TH: "resultat.th"}
+  - nom: valider
+    cible: nos
+    jsonrpc: {methode: validate_commit, parametres: {th: "${TH}"}}
+    attendu: {resultat_contient: {}}
+  - nom: echec_attendu
+    cible: nos
+    session: autre
+    jsonrpc: {methode: commit, parametres: {th: 1}}
+    attendu: {erreur_type: session.invalid_sessionid}
+  - nom: creer
+    cible: nos
+    restconf:
+      methode: PUT
+      chemin: /restconf/data/ex:top
+      parametres: {depth: "1"}
+      en_tetes: {Content-Type: application/yang-data+json}
+      corps: {fichier: fichiers/corps_top.json}
+    attendu:
+      statut_parmi: [201, 204]
+      en_tetes_contiennent: {Location: /restconf/data/ex:top}
+      corps_vide: true
+      duree_max_ms: 5000
+  - nom: lire
+    cible: nos
+    restconf: {methode: GET, chemin: /restconf/data/ex:top}
+    attendu: {statut: 200, corps_json_egal: fichiers/corps_top.json, corps_json_contient: {"ex:top": {name: R1}}}
+    capturer_sous: http/top.json
+  - nom: rejouer
+    cible: nos
+    restconf:
+      methode: PUT
+      chemin: /restconf/data/ex:top
+      en_tetes: {Content-Type: application/yang-data+json}
+      corps: {fichier: "capture:http/top.json"}
+    attendu: {statut_parmi: [200, 204]}
+  - nom: configurer
+    cible: routeur_cli
+    cli_ssh: {lignes: [configure, "ex top name R2", commit], delai_s: 10}
+    attendu: {sortie_contient: ["Commit complete"], invite_finale: "(config)#"}
+  - nom: concurrence
+    parallele:
+      repetitions: 50
+      branches:
+        - cible: nos
+          restconf: {methode: PUT, chemin: /restconf/data/ex:top, en_tetes: {Content-Type: application/yang-data+json}, corps: {json: {"ex:top": {name: R3}}}}
+          attendu: {statut_parmi: [204, 409]}
+        - cible: routeur_cli
+          cli_ssh: {lignes: [show version], delai_s: 10}
+          attendu: {sortie_contient: [version]}
+    attendu: {duree_max_ms: 60000}

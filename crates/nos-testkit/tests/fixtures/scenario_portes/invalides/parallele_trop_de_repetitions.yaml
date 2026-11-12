@@ -1,0 +1,26 @@
+version: 1
+nom: parallele_trop_de_repetitions
+description: 1001 répétitions : refusé
+exigences: [BRIEF-TEST-7, BRIEF-TEST-6]
+cibles:
+  nos:
+    type: http
+    hote: 127.0.0.1
+    port: 8888
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  routeur_cli:
+    type: ssh
+    hote: 127.0.0.1
+    port: 2024
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+etapes:
+  - nom: concurrence
+    parallele:
+      repetitions: 1001
+      branches:
+        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b0}, attendu: {statut: 200}}
+        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b1}, attendu: {statut: 200}}
