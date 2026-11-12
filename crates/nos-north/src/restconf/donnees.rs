@@ -1059,7 +1059,11 @@ pub async fn creer(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repo
         Ok(None) => return absent(requete),
         Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format),
     };
-    if !chemin.est_racine() && running.obtenir(&chemin).is_none() {
+    // Un conteneur sans présence vide n'existe pas dans l'arbre mais existe pour RFC 8040 : seule
+    // l'instance la plus proche (entrée de liste) doit exister.
+    if let Some(ancre) = ancetre_instance(&chemin)
+        && running.obtenir(&ancre).is_none()
+    {
         return absent(requete);
     }
     if a_preconditions(requete)
@@ -2438,6 +2442,23 @@ fn chemin_instance_post(
     })
 }
 
+/// L'entrée de liste (pas avec prédicat) la plus proche, en remontant depuis `chemin` lui-même ;
+/// `None` si le chemin ne traverse que des conteneurs.
+fn ancetre_instance(chemin: &CheminDonnees) -> Option<CheminDonnees> {
+    let mut courant = chemin.clone();
+    while !courant.est_racine() {
+        if courant
+            .etapes()
+            .last()
+            .is_some_and(|e| !matches!(e.predicat, Predicat::Aucun))
+        {
+            return Some(courant);
+        }
+        courant = courant.parent()?;
+    }
+    None
+}
+
 fn fusionner_arbre(
     cible: &mut nos_data::arbre::ArbreDonnees,
     source: &nos_data::arbre::ArbreDonnees,
@@ -3754,6 +3775,47 @@ mod tests {
             404,
             "{}",
             String::from_utf8_lossy(&response.corps)
+        );
+    }
+
+    // Un POST dans un conteneur sans présence encore vide crée l'entrée (RFC 8040 §4.4.1) au lieu
+    // de répondre 404 : le conteneur existe même sans enfant.
+    // exigence: BRIEF-TEST-2
+    #[tokio::test]
+    async fn requete_post_dans_un_conteneur_vide_cree() {
+        let schema = schema_test();
+        let tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        let appels_plan = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let context = contexte_requete_avec_compteurs(
+            schema.clone(),
+            schema,
+            tree,
+            None,
+            appels_plan.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        );
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Post,
+                "/restconf/data/ex-rest:top",
+                Some("application/yang-data+xml"),
+                br#"<item xmlns="urn:ex:rest"><id>7</id><secret>s</secret></item>"#,
+            ),
+        )
+        .await;
+        // Le cœur factice refuse tout plan (500) : ce qui compte est que la requête n'est plus
+        // arrêtée en 404 et qu'un plan de création a bien été demandé.
+        assert_ne!(
+            response.statut,
+            404,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
+        );
+        assert_eq!(
+            appels_plan.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "plan de création demandé"
         );
     }
 
