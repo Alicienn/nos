@@ -57,6 +57,7 @@ async fn lancer() -> anyhow::Result<u8> {
     };
     let mut sortie = std::io::stdout().lock();
     let mut erreurs = std::io::stderr().lock();
+    let debut_commande = std::time::Instant::now();
     let code = tokio::select! {
         code = executer_commande(&commande, &serveur, &mut sortie, &mut erreurs) => code,
         signal = attendre_termination() => {
@@ -65,13 +66,29 @@ async fn lancer() -> anyhow::Result<u8> {
             130
         }
     };
+    if matches!(commande.first().map(String::as_str), Some("transaction"))
+        && matches!(
+            commande.get(1).map(String::as_str),
+            Some("plan" | "appliquer")
+        )
+    {
+        observabilite::observer_transaction_j2(code == 0, debut_commande.elapsed());
+    }
     if let Some(chemin) = configuration.metriques_fichier.as_ref() {
         let instances = if service {
-            serveur.instances_services_actives()?
+            match serveur.instances_services_actives() {
+                Ok(instances) => instances,
+                Err(erreur) => {
+                    tracing::warn!(erreur = %erreur, "impossible de calculer les métriques des instances de service");
+                    Default::default()
+                }
+            }
         } else {
             Default::default()
         };
-        observabilite::ecrire_metriques_services(chemin, &instances)?;
+        if let Err(erreur) = observabilite::ecrire_metriques_services(chemin, &instances) {
+            tracing::warn!(erreur = %erreur, "impossible d'écrire le fichier de métriques");
+        }
     }
     Ok(code)
 }

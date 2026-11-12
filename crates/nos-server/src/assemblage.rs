@@ -895,9 +895,6 @@ impl Serveur {
             .ok_or_else(|| ErreurNord::Usage {
                 message: format!("aucun schéma chargé pour le point de service {point}"),
             })?;
-        let memoire = self
-            .memoire_service()
-            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
         let donnees = if let Some(xml) = donnees_xml {
             self.charger_donnees_service(xml, &schema)
                 .map_err(|e| ErreurNord::Service(Box::new(e)))?
@@ -917,7 +914,7 @@ impl Serveur {
                 };
                 let id = IdInstance::depuis_chemin(&chemin_id);
                 if self.point_instance(&id).as_deref() != Some(point)
-                    || cle_instance(&chemin_id).as_deref() != Some(suffixe)
+                    || !cle_instance_correspond(&chemin_id, suffixe)
                 {
                     continue;
                 }
@@ -948,25 +945,15 @@ impl Serveur {
             })?;
         let instance_xml = IdInstance::depuis_chemin(&chemin);
         if let Some(cle) = cle
-            && cle_instance(&chemin).as_deref() != Some(cle)
+            && !cle_instance_correspond(&chemin, cle)
         {
             return Err(ErreurNord::Usage {
                 message: "la clé XML ne correspond pas à la clé demandée".to_owned(),
             });
         }
-        let instance = if let Some(cle) = cle {
-            trouver_instance_par_cle(&memoire, point, cle, &self.schemas_services).ok_or_else(
-                || {
-                    ErreurNord::Service(Box::new(
-                        nos_services::erreurs::ErreurService::InstanceInconnue {
-                            instance: instance_xml.clone(),
-                        },
-                    ))
-                },
-            )?
-        } else {
-            instance_xml
-        };
+        // L'identifiant de l'instance vient du XML validé. Le verrou est pris avant
+        // toute lecture de la mémoire ou des versions annexes/configurations.
+        let instance = instance_xml;
         let operation = match genre {
             GenreOperationService::Creer => OperationService::Creer {
                 instance: instance.clone(),
@@ -982,6 +969,28 @@ impl Serveur {
                 instance: instance.clone(),
             },
         };
+        let cycle = CycleServices::nouveau(
+            Arc::clone(&self.registre_services),
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        let operations = [operation];
+        let cles = cycle
+            .cles_verrou(&donnees, &operations)
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let garde = self
+            .verrouiller_instances(&cles)
+            .await
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        let memoire = self
+            .memoire_service()
+            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        if cle.is_some() && !memoire.instances().contains(&instance) {
+            return Err(ErreurNord::Service(Box::new(
+                nos_services::erreurs::ErreurService::InstanceInconnue {
+                    instance: instance.clone(),
+                },
+            )));
+        }
         let mut configs = EtatEquipements::new();
         let noms_equipements = if matches!(genre, GenreOperationService::Creer) {
             BTreeSet::new()
@@ -1026,18 +1035,6 @@ impl Serveur {
                 .numero_commit_annexe(&cle_donnees)
                 .map_err(|e| ErreurNord::Stockage(Box::new(e)))?,
         );
-        let cycle = CycleServices::nouveau(
-            Arc::clone(&self.registre_services),
-            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
-        );
-        let operations = [operation];
-        let cles = cycle
-            .cles_verrou(&donnees, &operations)
-            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
-        let garde = self
-            .verrouiller_instances(&cles)
-            .await
-            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
         let entree = EntreeCycle {
             donnees: &donnees,
             configs: &configs,
@@ -1072,10 +1069,19 @@ impl Serveur {
             Arc::clone(&self.registre_services),
             Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
         );
-        let resultat = cycle
+        let resultat = match cycle
             .appliquer(&plan_service, self, options, self, &fraicheur)
             .await
-            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
+        {
+            Ok(resultat) => resultat,
+            Err(erreur) => {
+                *self
+                    .memoire_services
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+                return Err(ErreurNord::Service(Box::new(erreur)));
+            }
+        };
         *self
             .memoire_services
             .lock()
@@ -1115,30 +1121,12 @@ impl Serveur {
                     && id
                         .chemin()
                         .ok()
-                        .and_then(|chemin| cle_instance(&chemin))
-                        .as_deref()
-                        == Some(cle)
+                        .is_some_and(|chemin| cle_instance_correspond(&chemin, cle))
             })
             .ok_or_else(|| ErreurNord::Usage {
                 message: "instance de service inconnue".to_owned(),
             })?;
-        let chemin = instance
-            .chemin()
-            .map_err(|e| ErreurNord::Service(Box::new(e)))?;
-        let point_schema = chemin.etapes().first().and_then(|etape| {
-            let module = etape.module.as_deref()?;
-            let schemas = self
-                .schemas_services
-                .par_equipement
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            schemas.values().find_map(|schema| {
-                schema
-                    .noeud(&format!("/{module}:{}", etape.nom))
-                    .ok()
-                    .and_then(|n| n.point_de_service())
-            })
-        });
+        let point_schema = self.point_instance(&instance);
         if point_schema.as_deref() != Some(point) {
             return Err(ErreurNord::Usage {
                 message: format!("le point de service de l'instance ne correspond pas à {point}"),
@@ -1379,6 +1367,7 @@ impl ExecuteurTransaction for Serveur {
         &self,
         cles: &[String],
     ) -> Result<Self::Garde, nos_services::erreurs::ErreurService> {
+        let debut_attente = std::time::Instant::now();
         let mut identifiants = BTreeSet::new();
         for cle in cles {
             let mut hacheur = std::collections::hash_map::DefaultHasher::new();
@@ -1396,6 +1385,7 @@ impl ExecuteurTransaction for Serveur {
             )
             .await
             .map_err(|e| nos_services::erreurs::ErreurService::Transaction(Box::new(e)))?;
+        crate::observabilite::observer_attente_verrou(debut_attente.elapsed());
         Ok(GardeVerrousService { _garde: garde })
     }
 
@@ -1626,9 +1616,35 @@ fn charger_services(
                     }
                     let mut echec = None;
                     for fichier in paquet.modeles_yang() {
+                        if let Some(parent) = fichier.parent() {
+                            constructeur = constructeur.chemin_recherche(parent);
+                        }
+                        let contenu = match lire_fichier_service(fichier, true) {
+                            Ok(contenu) => contenu,
+                            Err(erreur) => {
+                                echec = Some(erreur);
+                                break;
+                            }
+                        };
+                        let format = match fichier
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .as_deref()
+                        {
+                            Some("yang") => nos_yang::contexte::FormatSource::Yang,
+                            Some("yin") => nos_yang::contexte::FormatSource::Yin,
+                            _ => {
+                                echec = Some(format!(
+                                    "extension YANG invalide : {}",
+                                    fichier.display()
+                                ));
+                                break;
+                            }
+                        };
                         let courant =
                             std::mem::replace(&mut constructeur, ConstructeurContexte::nouveau());
-                        match courant.ajouter_fichier(fichier) {
+                        match courant.ajouter_module_texte(&contenu, format) {
                             Ok(suivant) => constructeur = suivant,
                             Err(erreur) => {
                                 echec = Some(erreur.to_string());
@@ -1663,6 +1679,29 @@ fn charger_services(
                                     break;
                                 }
                             }
+                        }
+                    }
+                    if let Some(raison) = echec {
+                        signaler_paquet(&nom, &raison);
+                        etats.push(EtatPaquet {
+                            nom,
+                            erreur: Some(raison),
+                        });
+                        continue;
+                    }
+                    let temporaire = RegistreServicePoint::nouveau();
+                    for template in &templates {
+                        if template.servicepoint().is_some()
+                            && let Err(erreur) = temporaire.enregistrer_template(template.clone())
+                        {
+                            echec = Some(erreur.to_string());
+                            break;
+                        }
+                        if let Some(point) = template.servicepoint()
+                            && registre.obtenir(point).is_ok()
+                        {
+                            echec = Some(format!("point de service déjà enregistré : {point}"));
+                            break;
                         }
                     }
                     if let Some(raison) = echec {
@@ -2005,10 +2044,12 @@ impl MoteurServices for Serveur {
                     let valeur_cle = cle_instance(&chemin).unwrap_or_else(|| instance.to_owned());
                     let instance_id = IdInstance::depuis_chemin(&chemin);
                     let servicepoint = self.point_instance(&instance_id);
-                    if let Some(point) = servicepoint
-                        && let Some(entree) = points.iter_mut().find(|p| p.point == point)
-                    {
-                        entree.instances.push(valeur_cle.clone());
+                    if let Some(point) = servicepoint {
+                        if let Some(entree) = points.iter_mut().find(|p| p.point == point) {
+                            entree.instances.push(valeur_cle.clone());
+                        }
+                    } else {
+                        tracing::warn!(instance = %instance, "point de service non résolu pour une instance persistée");
                     }
                 }
             }
@@ -2121,6 +2162,25 @@ fn cle_instance(chemin: &nos_data::chemin::CheminDonnees) -> Option<String> {
     }
 }
 
+fn cle_instance_correspond(chemin: &nos_data::chemin::CheminDonnees, cle: &str) -> bool {
+    use nos_data::chemin::Predicat;
+    let Some(etape) = chemin.etapes().last() else {
+        return false;
+    };
+    match &etape.predicat {
+        Predicat::Cles(cles) => {
+            let valeurs: Vec<_> = cle.split(',').collect();
+            cles.len() == valeurs.len()
+                && cles
+                    .iter()
+                    .zip(valeurs)
+                    .all(|((_, valeur), demandee)| valeur == demandee)
+        }
+        Predicat::Valeur(valeur) => valeur == cle,
+        Predicat::Aucun => false,
+    }
+}
+
 fn trouver_instance_par_cle(
     memoire: &MemoireService,
     point: &str,
@@ -2153,7 +2213,7 @@ fn trouver_instance_par_cle(
                 .as_deref()
                 == Some(point)
         });
-        bon_point && cle_instance(&chemin).as_deref() == Some(cle)
+        bon_point && cle_instance_correspond(&chemin, cle)
     })
 }
 
@@ -2548,6 +2608,7 @@ impl MoteurTransactions for Serveur {
         confirme: Option<std::time::Duration>,
         persist: Option<String>,
     ) -> Result<nos_txn::transaction::PlanTransaction, ErreurNord> {
+        let debut = std::time::Instant::now();
         let connecteur = ConnecteurNetconf::nouveau();
         let horloge = HorlogeSysteme;
         let mut contexte =
@@ -2568,9 +2629,9 @@ impl MoteurTransactions for Serveur {
             persist,
             ..OptionsTransaction::nouvelles("nos-server", "")
         };
-        let plan = transaction
-            .planifier(&contexte, &options)
-            .map_err(|e| ErreurNord::Transaction(Box::new(e)))?;
+        let resultat_plan = transaction.planifier(&contexte, &options);
+        crate::observabilite::observer_etape_j2(debut.elapsed());
+        let plan = resultat_plan.map_err(|e| ErreurNord::Transaction(Box::new(e)))?;
         self.transactions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2585,6 +2646,7 @@ impl MoteurTransactions for Serveur {
         message: &str,
         auteur: &str,
     ) -> Result<nos_txn::transaction::RapportTransaction, ErreurNord> {
+        let debut = std::time::Instant::now();
         let connecteur = ConnecteurNetconf::nouveau();
         let horloge = HorlogeSysteme;
         let mut contexte =
@@ -2611,10 +2673,12 @@ impl MoteurTransactions for Serveur {
                 message: "le plan de transaction n'appartient pas à cette invocation du serveur"
                     .to_owned(),
             })?;
-        transaction
+        let resultat = transaction
             .appliquer(&contexte, plan, &options)
             .await
-            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+            .map_err(|e| ErreurNord::Transaction(Box::new(e)));
+        crate::observabilite::observer_etape_j2(debut.elapsed());
+        resultat
     }
 
     async fn confirmer_transaction(
@@ -3037,6 +3101,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine);
     }
 
+    // exigence: NSO-PKG-CHARGEMENT-01
+    #[test]
+    fn echec_du_second_template_ne_publie_pas_le_premier() {
+        let racine = dossier_test("paquet-atomique-templates");
+        let paquet = racine.join("vpn");
+        std::fs::create_dir_all(paquet.join("templates")).expect("dossier templates créé");
+        std::fs::write(
+            paquet.join("package-meta-data.xml"),
+            "<ncs-package><name>vpn</name></ncs-package>",
+        )
+        .expect("descripteur écrit");
+        let template = "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"/>";
+        std::fs::write(paquet.join("templates/a.xml"), template).expect("premier template écrit");
+        std::fs::write(paquet.join("templates/b.xml"), template).expect("second template écrit");
+        let registre = Arc::new(RegistreServicePoint::nouveau());
+        let etats = charger_services(
+            &Configuration {
+                paquets: Some(racine.clone()),
+                substitut: None,
+                ..Configuration::default()
+            },
+            &registre,
+            &Arc::new(SchemaServices::default()),
+        )
+        .expect("échec isolé au niveau paquet");
+        assert!(
+            etats
+                .iter()
+                .any(|etat| etat.nom == "vpn" && etat.erreur.is_some())
+        );
+        assert!(matches!(
+            registre.obtenir("vpn-service"),
+            Err(nos_services::erreurs::ErreurService::PointServiceInconnu { .. })
+        ));
+        let _ = std::fs::remove_dir_all(racine);
+    }
+
     #[test]
     fn substitut_enregistre_un_rappel_seulement_sur_son_point() {
         let racine = dossier_test("substitut-rappel");
@@ -3245,7 +3346,7 @@ mod tests {
         );
         serveur
             .schemas_services
-            .par_equipement
+            .par_paquet
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert("service-fixture".to_owned(), schema);
@@ -3280,10 +3381,21 @@ mod tests {
             .await
             .expect("service planifié");
         assert!(!projet.vide);
-        serveur
-            .appliquer_service(&demande, projet.empreinte, "création", "alice")
-            .await
-            .expect("service appliqué via la transaction");
+        let (premiere, seconde) = tokio::join!(
+            serveur.appliquer_service(&demande, projet.empreinte, "création concurrente", "alice"),
+            serveur.appliquer_service(&demande, projet.empreinte, "création concurrente", "alice"),
+        );
+        assert!(
+            premiere.is_ok() || seconde.is_ok(),
+            "une application concurrente doit aboutir ou signaler un conflit"
+        );
+        if let (Ok(a), Ok(b)) = (&premiere, &seconde) {
+            assert_ne!(
+                a.equipements.is_empty(),
+                b.equipements.is_empty(),
+                "la seconde application doit recalculer sous verrou et devenir sans effet"
+            );
+        }
         assert!(matches!(
             serveur
                 .verifier_synchro_service("vpn-service", "x")
@@ -4193,6 +4305,25 @@ mod tests {
         let instance = IdInstance::depuis_chemin(&chemin);
         assert_eq!(serveur.point_instance(&instance).as_deref(), Some("pointB"));
         let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    #[test]
+    fn cle_service_compare_toutes_les_cles_dans_leur_ordre() {
+        let chemin = nos_data::chemin::CheminDonnees::analyser(
+            "/service-a:vpn[first='alpha'][second='beta']",
+        )
+        .expect("chemin à clés multiples analysé");
+        assert!(cle_instance_correspond(&chemin, "alpha,beta"));
+        assert!(!cle_instance_correspond(&chemin, "beta,alpha"));
+        assert!(!cle_instance_correspond(&chemin, "alpha"));
+        let chemin_virgule = nos_data::chemin::CheminDonnees::analyser(
+            "/service-a:vpn[first='alpha,beta'][second='gamma']",
+        )
+        .expect("chemin à valeur contenant une virgule analysé");
+        assert!(!cle_instance_correspond(
+            &chemin_virgule,
+            "alpha,beta,gamma"
+        ));
     }
 
     #[tokio::test]
