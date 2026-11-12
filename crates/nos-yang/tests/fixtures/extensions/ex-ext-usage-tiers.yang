@@ -1,0 +1,17 @@
+module ex-ext-usage-tiers {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-usage-tiers";
+  prefix ut;
+
+  import ex-ext-tiers {
+    prefix t;
+  }
+
+  container zone {
+    t:audit "eleve";
+    t:sans-effet;
+    leaf f {
+      type string;
+    }
+  }
+}

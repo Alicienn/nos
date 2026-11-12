@@ -3,7 +3,7 @@
 //! Le plan joue le rôle du `commit dry-run outformat native` de NSO (`NSO-TXN-DRYRUN-01` à
 //! `NSO-TXN-DRYRUN-04`) : il dit ce qui sera envoyé à **un** équipement, sans rien envoyer. C'est
 //! aussi la preuve du premier apport « signature » : les octets de [`Plan::charge`] sont **produits
-//! une seule fois**, au calcul, et [`appliquer_plan`](crate::application::appliquer_plan) les place
+//! une seule fois**, au calcul, et [`crate::application::appliquer_plan`] les place
 //! tels quels dans `<config>` (`BRIEF-SIG-1`).
 //!
 //! # Calcul ([`calculer_plan`], fonction pure)
@@ -320,7 +320,7 @@ impl FromStr for EmpreintePlan {
 /// Le plan d'une transaction sur **un** équipement : tout ce qui sera envoyé, rien d'autre.
 ///
 /// Le plan ne contient que des données (pas de fermeture, pas de connexion) : il peut être affiché,
-/// comparé et présenté plus tard à [`appliquer_plan`](crate::application::appliquer_plan). Les octets
+/// comparé et présenté plus tard à [`crate::application::appliquer_plan`]. Les octets
 /// de `charge` ne sont jamais régénérés.
 ///
 /// ```no_run
