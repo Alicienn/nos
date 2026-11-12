@@ -69,9 +69,7 @@ impl Default for Configuration {
             metriques: None,
             metriques_fichier: None,
             paquets: None,
-            substitut: PathBuf::from("exemples/l3vpn-j3/substitut.yaml")
-                .is_file()
-                .then(|| PathBuf::from("exemples/l3vpn-j3/substitut.yaml")),
+            substitut: None,
         }
     }
 }
@@ -184,9 +182,18 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     configuration.substitut = substitut_cli.or_else(|| {
         env::var_os("NOS_SUBSTITUT").map(PathBuf::from).or_else(|| {
             let chemin = PathBuf::from("exemples/l3vpn-j3/substitut.yaml");
-            chemin.is_file().then_some(chemin)
+            (configuration.paquets.is_some() && chemin.is_file()).then_some(chemin)
         })
     });
+    if let Some(dossier) = configuration.paquets.as_deref() {
+        let metadata = std::fs::metadata(dossier)
+            .with_context(|| format!("lecture du dossier --paquets {}", dossier.display()))?;
+        if !metadata.is_dir() {
+            anyhow::bail!("--paquets doit désigner un dossier : {}", dossier.display());
+        }
+        std::fs::read_dir(dossier)
+            .with_context(|| format!("dossier --paquets illisible : {}", dossier.display()))?;
+    }
     Ok((configuration, reste.to_vec()))
 }
 
@@ -523,9 +530,13 @@ mod tests {
 
     #[test]
     fn options_paquets_substitut_et_erreurs_de_reglages_sont_couvertes() {
+        let dossier_test =
+            std::env::temp_dir().join(format!("nos-config-paquets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier_test);
+        std::fs::create_dir_all(dossier_test.join("pkgs")).expect("dossier paquets créé");
         let args = [
             "--paquets",
-            "pkgs",
+            dossier_test.join("pkgs").to_str().expect("chemin UTF-8"),
             "--substitut",
             "s.yaml",
             "--donnees",
@@ -535,7 +546,7 @@ mod tests {
         ]
         .map(str::to_owned);
         let (config, commande) = charger_j2(&args).expect("options J3 analysées");
-        assert_eq!(config.paquets, Some(PathBuf::from("pkgs")));
+        assert_eq!(config.paquets, Some(dossier_test.join("pkgs")));
         assert_eq!(config.substitut, Some(PathBuf::from("s.yaml")));
         assert_eq!(config.donnees, PathBuf::from("db"));
         assert_eq!(commande, vec!["service", "lister"]);
@@ -564,6 +575,14 @@ mod tests {
         ] {
             assert!(charger_j2(&args).is_err());
         }
+        assert!(
+            charger_j2(&[
+                String::from("--paquets"),
+                dossier_test.join("absent").to_string_lossy().into_owned(),
+            ])
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dossier_test);
         let globales = OptionsGlobalesJ2::default();
         for (nom, valeur) in [
             ("NOS_DELAI_PREPARATION", "0"),

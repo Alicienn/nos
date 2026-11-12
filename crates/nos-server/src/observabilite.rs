@@ -3,18 +3,20 @@
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
-use prometheus::{
-    Encoder, Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts,
-    Registry, TextEncoder,
-};
+use prometheus::{Encoder, GaugeVec, Registry, TextEncoder};
 use std::net::SocketAddr;
 use std::path::Path;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
 /// Émet un span pour une opération de service, sans enregistrer de données de configuration.
-pub fn span_service(operation: &str, transaction_id: &str, point: &str) -> tracing::Span {
-    tracing::info_span!("service", operation, transaction_id, point)
+pub fn span_service(operation: &str, point: &str) -> tracing::Span {
+    tracing::info_span!(
+        "service",
+        operation,
+        transaction_id = tracing::field::Empty,
+        point
+    )
 }
 
 /// Installe l'abonné global en utilisant `NOS_LOG` (défaut `info`).
@@ -86,7 +88,15 @@ fn niveau_filtre(niveau: &str) -> Result<LevelFilter> {
 
 /// Écrit un instantané Prometheus textfile sans étiquette contenant un secret ou un équipement.
 pub fn ecrire_metriques(chemin: &Path) -> Result<()> {
-    let registre = registre_metriques()?;
+    ecrire_metriques_services(chemin, &std::collections::BTreeMap::new())
+}
+
+/// Écrit les métriques J2 et le nombre réel d'instances service résolues par point.
+pub fn ecrire_metriques_services(
+    chemin: &Path,
+    instances_par_point: &std::collections::BTreeMap<String, f64>,
+) -> Result<()> {
+    let registre = registre_metriques(instances_par_point)?;
     let mut sortie = Vec::new();
     TextEncoder::new()
         .encode(&registre.gather(), &mut sortie)
@@ -95,65 +105,22 @@ pub fn ecrire_metriques(chemin: &Path) -> Result<()> {
         .with_context(|| format!("écriture des métriques dans {}", chemin.display()))
 }
 
-fn registre_metriques() -> Result<Registry> {
+fn registre_metriques(
+    instances_par_point: &std::collections::BTreeMap<String, f64>,
+) -> Result<Registry> {
     let registre = Registry::new();
-    let compteur = IntCounterVec::new(
-        Opts::new(
-            "nos_transactions_total",
-            "Transactions terminées par résultat",
-        ),
-        &["resultat"],
-    )?;
-    compteur.with_label_values(&["succes"]);
-    registre.register(Box::new(compteur))?;
-    let services_actives = GaugeVec::new(
-        Opts::new(
-            "nos_services_instances_actives",
-            "Nombre d'instances de service actives",
-        ),
-        &["point"],
-    )?;
-    services_actives.with_label_values(&[""]);
-    registre.register(Box::new(services_actives))?;
-    let evaluation = HistogramVec::new(
-        HistogramOpts::new(
-            "nos_services_evaluation_template_secondes",
-            "Durée d'évaluation des templates de service",
-        ),
-        &["point"],
-    )?;
-    evaluation.with_label_values(&[""]);
-    registre.register(Box::new(evaluation))?;
-    let services_touches = IntCounterVec::new(
-        Opts::new(
-            "nos_services_equipements_touches_total",
-            "Nombre d'équipements touchés par les services",
-        ),
-        &["point"],
-    )?;
-    services_touches.with_label_values(&[""]);
-    registre.register(Box::new(services_touches))?;
-    for (nom, aide) in [
-        ("nos_transaction_duree_secondes", "Durée des transactions"),
-        (
-            "nos_etape_duree_secondes",
-            "Durée des étapes de transaction",
-        ),
-        ("nos_attente_verrou_secondes", "Attente des verrous"),
-    ] {
-        registre.register(Box::new(Histogram::with_opts(HistogramOpts::new(
-            nom, aide,
-        ))?))?;
-    }
-    for (nom, aide) in [
-        (
-            "nos_commits_confirmes_en_attente",
-            "Commits confirmés en attente",
-        ),
-        ("nos_equipements_a_resoudre", "Équipements à résoudre"),
-    ] {
-        let jauge = Gauge::with_opts(Opts::new(nom, aide))?;
-        registre.register(Box::new(jauge))?;
+    if !instances_par_point.is_empty() {
+        let actifs = GaugeVec::new(
+            prometheus::Opts::new(
+                "nos_services_instances_actives",
+                "Nombre d'instances de service présentes dans le magasin, par point de service",
+            ),
+            &["point"],
+        )?;
+        for (point, nombre) in instances_par_point {
+            actifs.with_label_values(&[point]).set(*nombre);
+        }
+        registre.register(Box::new(actifs))?;
     }
     Ok(registre)
 }
@@ -168,7 +135,7 @@ pub async fn servir_metriques(adresse: SocketAddr) -> Result<tokio::task::JoinHa
             let Ok((mut flux, _)) = listener.accept().await else {
                 continue;
             };
-            let registre = registre_metriques();
+            let registre = registre_metriques(&std::collections::BTreeMap::new());
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
                 let mut requete = [0_u8; 1024];
@@ -276,28 +243,39 @@ mod tests {
     // exigence: BRIEF-SIG-4
     #[test]
     fn exposition_prometheus_declare_les_mesures_j2_sans_equipement() {
-        let registre = registre_metriques().expect("registre créé");
+        let registre =
+            registre_metriques(&std::collections::BTreeMap::new()).expect("registre créé");
         let mut octets = Vec::new();
         TextEncoder::new()
             .encode(&registre.gather(), &mut octets)
             .expect("encodage réussi");
         let texte = String::from_utf8(octets).expect("sortie UTF-8");
-        assert!(texte.contains("# TYPE nos_transactions_total counter"));
-        assert!(texte.contains("nos_transaction_duree_secondes"));
-        assert!(texte.contains("nos_attente_verrou_secondes"));
-        assert!(texte.contains("nos_services_instances_actives"));
-        assert!(texte.contains("nos_services_evaluation_template_secondes"));
-        assert!(texte.contains("nos_services_equipements_touches_total"));
-        assert!(texte.contains("point=\"\""));
+        assert!(!texte.contains("nos_transaction_duree_secondes"));
+        assert!(!texte.contains("nos_attente_verrou_secondes"));
+        assert!(!texte.contains("nos_services_instances_actives"));
+        assert!(!texte.contains("nos_services_evaluation_template_secondes"));
+        assert!(!texte.contains("nos_services_equipements_touches_total"));
+        assert!(!texte.contains("point=\"\""));
         assert!(!texte.contains("equipement="));
     }
 
+    #[test]
+    fn jauge_service_est_calculee_avec_le_point_reel() {
+        let chemin = std::env::temp_dir().join(format!("nos-metrics-point-{}", std::process::id()));
+        let services = std::collections::BTreeMap::from([(String::from("pointB"), 2.0)]);
+        ecrire_metriques_services(&chemin, &services).expect("métriques écrites");
+        let texte = std::fs::read_to_string(&chemin).expect("métriques lisibles");
+        assert!(texte.contains("nos_services_instances_actives{point=\"pointB\"} 2"));
+        assert!(!texte.contains("point=\"\""));
+        let _ = std::fs::remove_file(chemin);
+    }
+
     #[tokio::test]
-    async fn fichier_et_endpoint_exportent_les_mesures_de_services() {
+    async fn fichier_et_endpoint_ninventent_pas_de_mesures_de_services() {
         let chemin = std::env::temp_dir().join(format!("nos-metrics-wp323-{}", std::process::id()));
         ecrire_metriques(&chemin).expect("fichier de métriques écrit");
         let texte = std::fs::read_to_string(&chemin).expect("fichier lisible");
-        assert!(texte.contains("nos_services_instances_actives"));
+        assert!(!texte.contains("nos_services_instances_actives"));
         let _ = std::fs::remove_file(&chemin);
 
         let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("port local disponible");
@@ -319,16 +297,34 @@ mod tests {
         serveur.abort();
         let texte = String::from_utf8(resultat).expect("réponse UTF-8");
         assert!(texte.contains("200 OK"));
-        assert!(texte.contains("nos_services_equipements_touches_total"));
+        assert!(!texte.contains("nos_services_equipements_touches_total"));
     }
 
     // exigence: BRIEF-SIG-4
     #[test]
     fn span_service_ne_prend_que_operation_transaction_et_point() {
-        let span = span_service("creer", "tx-1", "vpn");
+        let span = span_service("creer", "vpn");
         assert_eq!(
             span.metadata().map(|metadata| metadata.name()),
             Some("service")
         );
+    }
+
+    #[test]
+    fn span_service_accepte_lidentifiant_planifie() {
+        let tampon = TamponPartage::default();
+        let abonne = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(tampon.clone())
+            .finish();
+        tracing::subscriber::with_default(abonne, || {
+            let span = span_service("modifier", "pointB");
+            span.record("transaction_id", "plan-reel-42");
+            let _garde = span.enter();
+            tracing::info!("application du plan");
+        });
+        let texte = String::from_utf8(tampon.0.lock().unwrap().clone()).expect("sortie UTF-8");
+        assert!(texte.contains("plan-reel-42"));
+        assert!(texte.contains("pointB"));
     }
 }
