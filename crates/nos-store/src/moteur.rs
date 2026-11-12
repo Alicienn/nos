@@ -76,10 +76,12 @@ fn est_disque_plein_storage(e: &redb::StorageError) -> bool {
 /// ```no_run
 /// use nos_store::moteur::IdEquipement;
 ///
-/// let id = IdEquipement::nouveau("pe1.sr-os_01").unwrap();
+/// # fn main() -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let id = IdEquipement::nouveau("pe1.sr-os_01")?;
 /// assert_eq!(id.to_string(), "pe1.sr-os_01");
 /// assert!(IdEquipement::nouveau("").is_err());
 /// assert!(IdEquipement::nouveau("a b").is_err());
+/// # Ok(()) }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IdEquipement(String);
@@ -124,8 +126,10 @@ impl IdEquipement {
     ///
     /// ```no_run
     /// use nos_store::moteur::IdEquipement;
-    /// let id = IdEquipement::nouveau("pe1").unwrap();
+    /// # fn main() -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let id = IdEquipement::nouveau("pe1")?;
     /// assert_eq!(id.as_str(), "pe1");
+    /// # Ok(()) }
     /// ```
     pub fn as_str(&self) -> &str {
         &self.0
@@ -297,6 +301,55 @@ pub enum ChangementEquipement {
         /// Nouvelle fiche, ou `None` pour retirer l'équipement.
         fiche: Option<Vec<u8>>,
     },
+    /// Écrit (`Some`, remplace) ou retire (`None`) une **annexe** : des octets opaques rangés sous
+    /// une clé, qui ne sont ni une config ni une fiche d'équipement (WP325T ; par exemple la mémoire
+    /// d'un service, WP316). L'annexe entre dans le **même** commit atomique que les autres
+    /// changements : tout est écrit ou rien. Les annexes ne comptent pas parmi les équipements
+    /// touchés du commit. Retirer une annexe absente est permis : sans effet sur l'état, mais le
+    /// changement est écrit dans le journal. Pas de version par annexe : le dernier écrit gagne
+    /// (le numéro du commit qui l'a écrite se lit par [`Magasin::numero_commit_annexe`]).
+    ///
+    /// La clé est validée par [`valider_cle_annexe`] avant toute écriture
+    /// ([`ErreurStockage::IdentifiantInvalide`]).
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::ChangementEquipement;
+    /// let _ecrit = ChangementEquipement::Annexe { cle: "service_memoire/a".to_owned(), octets: Some(b"x".to_vec()) };
+    /// let _retire = ChangementEquipement::Annexe { cle: "service_memoire/a".to_owned(), octets: None };
+    /// ```
+    Annexe {
+        /// Clé de l'annexe (voir [`valider_cle_annexe`]).
+        cle: String,
+        /// Nouveaux octets, ou `None` pour retirer l'annexe.
+        octets: Option<Vec<u8>>,
+    },
+}
+
+/// Longueur maximale, en **octets** UTF-8, d'une clé d'annexe.
+///
+/// ```
+/// assert_eq!(nos_store::moteur::LONGUEUR_MAX_CLE_ANNEXE, 4096);
+/// ```
+pub const LONGUEUR_MAX_CLE_ANNEXE: usize = 4096;
+
+/// Vérifie une clé d'annexe. Règle fixée par WP325T (elle remplace `[A-Za-z0-9._-]` de 1 à 128
+/// caractères de la spec, parce que le contrat WP302 §4.5 range le texte d'une `IdInstance`, par
+/// exemple `/l3vpn:vpn[name='v1']`, après le préfixe `service_memoire/`) : de 1 à
+/// [`LONGUEUR_MAX_CLE_ANNEXE`] **octets** UTF-8, aucun caractère de contrôle (`char::is_control` :
+/// NUL, retour à la ligne, tabulation, etc.). Espaces, `/`, `[`, `'`, `:` et lettres accentuées sont admis.
+///
+/// # Erreurs
+///
+/// [`ErreurStockage::IdentifiantInvalide`] (clé vide, trop longue ou avec un caractère de contrôle).
+///
+/// ```no_run
+/// # fn exemple() -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// nos_store::moteur::valider_cle_annexe("service_memoire//l3vpn:vpn[name='v1']")?;
+/// # Ok(()) }
+/// ```
+pub fn valider_cle_annexe(cle: &str) -> Result<(), ErreurStockage> {
+    let _ = cle;
+    unimplemented!("WP325")
 }
 
 /// Un commit à enregistrer.
@@ -900,6 +953,49 @@ impl Magasin {
         self.lecture()?.dernier_commit()
     }
 
+    /// Octets de l'annexe, ou `None` si elle n'a jamais été écrite ou a été retirée. Des octets
+    /// vides (`Some(vec![])`) sont distincts de l'absence.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Magasin;
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let octets = magasin.lire_annexe("service_memoire/a")?;
+    /// # let _ = octets;
+    /// # Ok(()) }
+    /// ```
+    pub fn lire_annexe(&self, cle: &str) -> Result<Option<Vec<u8>>, ErreurStockage> {
+        self.lecture()?.lire_annexe(cle)
+    }
+
+    /// Clés des annexes présentes qui commencent par `prefixe` (`""` : toutes), triées par octets.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Magasin;
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let cles = magasin.cles_annexes("service_memoire/")?;
+    /// # let _ = cles;
+    /// # Ok(()) }
+    /// ```
+    pub fn cles_annexes(&self, prefixe: &str) -> Result<Vec<String>, ErreurStockage> {
+        self.lecture()?.cles_annexes(prefixe)
+    }
+
+    /// Numéro du commit qui a écrit la valeur **courante** de l'annexe, ou `None` si elle est
+    /// absente (jamais écrite ou retirée). Sert au contrôle de fraîcheur de `nos-services`
+    /// (`FraicheurService`, contrat WP302 §5.3) : une annexe réécrite avec les mêmes octets reçoit
+    /// quand même le numéro du nouveau commit.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Magasin;
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let vu = magasin.numero_commit_annexe("service_memoire/a")?;
+    /// # let _ = vu;
+    /// # Ok(()) }
+    /// ```
+    pub fn numero_commit_annexe(&self, cle: &str) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        self.lecture()?.numero_commit_annexe(cle)
+    }
+
     /// Équipements qui ont une config, triés par identifiant.
     ///
     /// ```no_run
@@ -1342,6 +1438,7 @@ impl TransactionEcriture<'_> {
     /// ```
     pub fn ajouter(&mut self, changement: ChangementEquipement) -> Result<(), ErreurStockage> {
         match changement {
+            ChangementEquipement::Annexe { .. } => unimplemented!("WP325"),
             ChangementEquipement::Fiche { equipement, fiche } => {
                 if fiche.is_none() {
                     let avait_config = match self.configs_modifiees.get(&equipement) {
@@ -1869,7 +1966,7 @@ impl Instantane<'_> {
     ///
     /// ```no_run
     /// # use nos_store::moteur::{IdEquipement, Instantane};
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let fiche = vue.lire_fiche(&IdEquipement::nouveau("pe1")?)?;
     /// # let _ = fiche;
     /// # Ok(()) }
@@ -1897,7 +1994,7 @@ impl Instantane<'_> {
     ///
     /// ```no_run
     /// # use nos_store::moteur::Instantane;
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let fiches = vue.fiches()?;
     /// # let _ = fiches;
     /// # Ok(()) }
@@ -1937,11 +2034,53 @@ impl Instantane<'_> {
         Ok(fiches)
     }
 
+    /// Comme [`Magasin::lire_annexe`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Instantane;
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let octets = vue.lire_annexe("service_memoire/a")?;
+    /// # let _ = octets;
+    /// # Ok(()) }
+    /// ```
+    pub fn lire_annexe(&self, cle: &str) -> Result<Option<Vec<u8>>, ErreurStockage> {
+        let _ = cle;
+        unimplemented!("WP325")
+    }
+
+    /// Comme [`Magasin::cles_annexes`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Instantane;
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let cles = vue.cles_annexes("")?;
+    /// # let _ = cles;
+    /// # Ok(()) }
+    /// ```
+    pub fn cles_annexes(&self, prefixe: &str) -> Result<Vec<String>, ErreurStockage> {
+        let _ = prefixe;
+        unimplemented!("WP325")
+    }
+
+    /// Comme [`Magasin::numero_commit_annexe`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Instantane;
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let vu = vue.numero_commit_annexe("service_memoire/a")?;
+    /// # let _ = vu;
+    /// # Ok(()) }
+    /// ```
+    pub fn numero_commit_annexe(&self, cle: &str) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        let _ = cle;
+        unimplemented!("WP325")
+    }
+
     /// Comme [`Magasin::dernier_commit`], sur l'état figé.
     ///
     /// ```no_run
     /// # use nos_store::moteur::Instantane;
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let dernier = vue.dernier_commit()?;
     /// # let _ = dernier;
     /// # Ok(()) }

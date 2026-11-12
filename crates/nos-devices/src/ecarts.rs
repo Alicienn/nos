@@ -394,7 +394,7 @@ pub fn comparer(
 ///    sans lire l'équipement ;
 /// 3. réglages : ceux de la session (`session.reglages()`) priment ; `reglages` sert si la session
 ///    n'en a pas (`warn` sans contenu s'ils diffèrent) ; aucun des deux : [`ErreurEquipement::ProfilIncompatible`] ;
-/// 4. [`lire_config_equipement`](crate::synchro::lire_config_equipement) (racines du profil seulement :
+/// 4. [`crate::synchro::lire_config_equipement`] (racines du profil seulement :
 ///    un changement hors de ces racines n'est pas un écart) ;
 /// 5. [`comparer`] avec `reglages.mode_defauts` ; `EnPhase` si la différence est vide, sinon `Ecart`.
 ///
@@ -508,7 +508,7 @@ async fn verifier_ecarts_avec_copie<S: SessionEquipement>(
 ///    sans lire l'équipement ;
 /// 3. réglages : ceux de la session (`session.reglages()`) priment ; `reglages` sert si la session
 ///    n'en a pas (`warn` sans contenu s'ils diffèrent) ; aucun des deux : [`ErreurEquipement::ProfilIncompatible`] ;
-/// 4. [`lire_config_equipement`](crate::synchro::lire_config_equipement) (racines du profil seulement :
+/// 4. [`crate::synchro::lire_config_equipement`] (racines du profil seulement :
 ///    un changement hors de ces racines n'est pas un écart) ;
 /// 5. [`comparer`] avec `reglages.mode_defauts` ; `EnPhase` si la différence est vide, sinon `Ecart`.
 ///
