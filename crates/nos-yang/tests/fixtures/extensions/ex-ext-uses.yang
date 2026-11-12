@@ -1,0 +1,63 @@
+module ex-ext-uses {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-uses";
+  prefix usg;
+
+  import ex-ext-def {
+    prefix def;
+  }
+
+  grouping g2 {
+    container c {
+      def:detail "propre";
+      leaf x {
+        type string;
+      }
+    }
+    leaf l {
+      type string;
+    }
+  }
+
+  grouping g3 {
+    uses g2 {
+      def:detail "interne";
+    }
+  }
+
+  // Extension écrite sous "uses" : portée par chaque nœud de premier niveau ajouté.
+  container r1 {
+    uses g2 {
+      def:marque "du-uses";
+    }
+  }
+
+  // Extension écrite sous "refine" : portée par le nœud raffiné seulement.
+  container r2 {
+    uses g2 {
+      refine "l" {
+        def:etiquette;
+      }
+    }
+  }
+
+  // Deux "uses" imbriqués : du plus proche du nœud au plus éloigné.
+  container r3 {
+    uses g3 {
+      def:marque "externe";
+    }
+  }
+
+  // "augment" écrit dans un "uses" : classe "augment", après celle du "uses".
+  container r4 {
+    uses g2 {
+      def:marque "du-uses";
+      augment "c" {
+        def:etiquette;
+        leaf z {
+          type string;
+        }
+      }
+    }
+  }
+}

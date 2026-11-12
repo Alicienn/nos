@@ -141,14 +141,13 @@ fn verrouiller(interne: &Mutex<EtatInterne>) -> MutexGuard<'_, EtatInterne> {
 /// Accorde, sous le verrou d'état, toutes les demandes actuellement admissibles.
 fn ordonnancer(etat: &mut EtatInterne) -> Vec<Arc<Notify>> {
     let mut reveils = Vec::new();
+    let mut bloquees: BTreeSet<IdEquipement> = etat.detenteurs.keys().cloned().collect();
     let mut index = 0;
     while index < etat.attentes.len() {
-        let admissible = etat.attentes[index].cles.iter().all(|cle| {
-            !etat.detenteurs.contains_key(cle)
-                && !etat.attentes[..index]
-                    .iter()
-                    .any(|precedente| precedente.cles.contains(cle))
-        });
+        let admissible = etat.attentes[index]
+            .cles
+            .iter()
+            .all(|cle| !bloquees.contains(cle));
         if admissible {
             let demande = etat.attentes.remove(index);
             for cle in &demande.cles {
@@ -159,9 +158,11 @@ fn ordonnancer(etat: &mut EtatInterne) -> Vec<Arc<Notify>> {
                         demande: demande.id,
                     },
                 );
+                bloquees.insert(cle.clone());
             }
             reveils.push(demande.reveil);
         } else {
+            bloquees.extend(etat.attentes[index].cles.iter().cloned());
             index += 1;
         }
     }
@@ -211,7 +212,7 @@ impl Drop for InscriptionAttente {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct GestionnaireVerrous {
-    _interne: Arc<Mutex<EtatInterne>>,
+    interne: Arc<Mutex<EtatInterne>>,
     sequence: Arc<AtomicU64>,
 }
 
@@ -264,7 +265,7 @@ impl GestionnaireVerrous {
             return Ok(GardeVerrous {
                 cles: BTreeSet::new(),
                 proprietaire,
-                _interne: Arc::clone(&self._interne),
+                interne: Arc::clone(&self.interne),
             });
         }
 
@@ -274,15 +275,16 @@ impl GestionnaireVerrous {
             .collect::<Vec<_>>()
             .join(",");
         let debut = Instant::now();
+        let echeance = delai.and_then(|duree| debut.checked_add(duree));
         let reveil = Arc::new(Notify::new());
         let id = self.sequence.fetch_add(1, Ordering::Relaxed);
         let mut inscription = InscriptionAttente {
-            interne: Arc::clone(&self._interne),
+            interne: Arc::clone(&self.interne),
             id,
             active: true,
         };
         let deja_tenue = {
-            let mut etat = verrouiller(&self._interne);
+            let mut etat = verrouiller(&self.interne);
             let tenue = cles
                 .iter()
                 .find(|cle| {
@@ -315,7 +317,7 @@ impl GestionnaireVerrous {
         }
         tracing::debug!(transaction_id = %proprietaire, equipements = %noms, "demande de verrous");
         let reveils = {
-            let mut etat = verrouiller(&self._interne);
+            let mut etat = verrouiller(&self.interne);
             ordonnancer(&mut etat)
         };
         reveiller(reveils);
@@ -327,7 +329,7 @@ impl GestionnaireVerrous {
             tokio::pin!(notification);
             notification.as_mut().enable();
             let obtenu = {
-                let etat = verrouiller(&self._interne);
+                let etat = verrouiller(&self.interne);
                 cles.iter()
                     .all(|cle| etat.detenteurs.get(cle).is_some_and(|d| d.demande == id))
             };
@@ -338,15 +340,15 @@ impl GestionnaireVerrous {
                 return Ok(GardeVerrous {
                     cles: cles.clone(),
                     proprietaire,
-                    _interne: Arc::clone(&self._interne),
+                    interne: Arc::clone(&self.interne),
                 });
             }
             if !evenement_attente {
                 tracing::debug!(transaction_id = %proprietaire, equipements = %noms, "attente de verrous");
                 evenement_attente = true;
             }
-            let resultat = match delai {
-                Some(duree) => tokio::time::timeout_at(debut + duree, &mut notification)
+            let resultat = match echeance {
+                Some(echeance) => tokio::time::timeout_at(echeance, &mut notification)
                     .await
                     .map_err(|_| ()),
                 None => {
@@ -355,37 +357,51 @@ impl GestionnaireVerrous {
                 }
             };
             if resultat.is_err() {
-                let (equipement, detenteur, devant) = {
-                    let etat = verrouiller(&self._interne);
-                    let bloquante = cles
+                let (obtenu, blocage) = {
+                    let etat = verrouiller(&self.interne);
+                    let obtenu = cles
                         .iter()
-                        .find(|cle| {
-                            etat.detenteurs.contains_key(*cle)
-                                || etat
-                                    .attentes
-                                    .iter()
-                                    .take_while(|d| d.id != id)
-                                    .any(|d| d.cles.contains(*cle))
-                        })
-                        .cloned();
-                    let Some(bloquante) = bloquante else {
-                        return Ok(GardeVerrous {
-                            cles: cles.clone(),
-                            proprietaire,
-                            _interne: Arc::clone(&self._interne),
-                        });
-                    };
-                    let detenteur = etat.detenteurs.get(&bloquante).map(|d| d.transaction);
-                    let devant = etat
-                        .attentes
-                        .iter()
-                        .take_while(|d| d.id != id)
-                        .find(|d| d.cles.contains(&bloquante))
-                        .map(|d| d.proprietaire);
-                    (bloquante, detenteur, devant)
+                        .all(|cle| etat.detenteurs.get(cle).is_some_and(|d| d.demande == id));
+                    if obtenu {
+                        (true, None)
+                    } else {
+                        let bloquante = cles
+                            .iter()
+                            .find(|cle| {
+                                etat.detenteurs.contains_key(*cle)
+                                    || etat
+                                        .attentes
+                                        .iter()
+                                        .take_while(|d| d.id != id)
+                                        .any(|d| d.cles.contains(*cle))
+                            })
+                            .cloned();
+                        let Some(bloquante) = bloquante else {
+                            continue;
+                        };
+                        let detenteur = etat.detenteurs.get(&bloquante).map(|d| d.transaction);
+                        let devant = etat
+                            .attentes
+                            .iter()
+                            .take_while(|d| d.id != id)
+                            .find(|d| d.cles.contains(&bloquante))
+                            .map(|d| d.proprietaire);
+                        (false, Some((bloquante, detenteur, devant)))
+                    }
+                };
+                if obtenu {
+                    inscription.active = false;
+                    return Ok(GardeVerrous {
+                        cles: cles.clone(),
+                        proprietaire,
+                        interne: Arc::clone(&self.interne),
+                    });
+                }
+                let Some((equipement, detenteur, devant)) = blocage else {
+                    continue;
                 };
                 inscription.active = false;
-                retirer_demande(&self._interne, id);
+                retirer_demande(&self.interne, id);
                 let delai = delai.unwrap_or_default();
                 tracing::debug!(transaction_id = %proprietaire, equipement = %equipement, duree_attente_us = debut.elapsed().as_micros(), "délai de verrou dépassé");
                 return Err(ErreurTxn::VerrouNonObtenu {
@@ -408,7 +424,7 @@ impl GestionnaireVerrous {
     /// # }
     /// ```
     pub fn etat(&self) -> EtatVerrous {
-        let etat = verrouiller(&self._interne);
+        let etat = verrouiller(&self.interne);
         EtatVerrous {
             detenteurs: etat
                 .detenteurs
@@ -441,7 +457,7 @@ impl GestionnaireVerrous {
 pub struct GardeVerrous {
     cles: BTreeSet<IdEquipement>,
     proprietaire: IdTransaction,
-    _interne: Arc<Mutex<EtatInterne>>,
+    interne: Arc<Mutex<EtatInterne>>,
 }
 
 impl GardeVerrous {
@@ -473,7 +489,7 @@ impl Drop for GardeVerrous {
     /// Ne panique jamais, même si l'état interne est empoisonné.
     fn drop(&mut self) {
         let liberees = {
-            let mut etat = verrouiller(&self._interne);
+            let mut etat = verrouiller(&self.interne);
             let mut liberees = Vec::new();
             for cle in &self.cles {
                 if etat
@@ -482,13 +498,21 @@ impl Drop for GardeVerrous {
                     .is_some_and(|d| d.transaction == self.proprietaire)
                 {
                     etat.detenteurs.remove(cle);
-                    liberees.push(cle.to_string());
+                    liberees.push(cle.clone());
                 }
             }
             let reveils = ordonnancer(&mut etat);
             (liberees, reveils)
         };
-        tracing::debug!(transaction_id = %self.proprietaire, equipements = %liberees.0.join(","), "verrous libérés");
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let noms = liberees
+                .0
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            tracing::debug!(transaction_id = %self.proprietaire, equipements = %noms, "verrous libérés");
+        }
         reveiller(liberees.1);
     }
 }
@@ -513,6 +537,40 @@ mod tests {
             .await;
         assert!(garde.is_ok());
         assert!(gestionnaire.etat().est_vide());
+    }
+
+    // exigence: BRIEF-TEST-6
+    #[tokio::test]
+    async fn duree_maximale_attend_sans_debordement() {
+        let gestionnaire = GestionnaireVerrous::nouveau();
+        let cles = BTreeSet::from([IdEquipement::nouveau("a").unwrap()]);
+        let garde_a = gestionnaire
+            .acquerir(&cles, IdTransaction::depuis_valeur(1), None)
+            .await;
+        assert!(garde_a.is_ok());
+        let garde_a = garde_a.unwrap();
+
+        let gestionnaire_b = gestionnaire.clone();
+        let cles_b = cles.clone();
+        let demande_b = tokio::spawn(async move {
+            gestionnaire_b
+                .acquerir(
+                    &cles_b,
+                    IdTransaction::depuis_valeur(2),
+                    Some(Duration::MAX),
+                )
+                .await
+        });
+
+        while gestionnaire.etat().attentes.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(gestionnaire.etat().attentes.len(), 1);
+        drop(garde_a);
+        let obtenu = demande_b.await;
+        assert!(obtenu.is_ok());
+        let garde_b = obtenu.unwrap();
+        assert!(garde_b.is_ok());
     }
 
     // exigence: BRIEF-PERF-3

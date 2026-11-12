@@ -435,7 +435,8 @@ fn substitutions_accolades() {
     ]);
     let t = analyser(&source).expect("template valide");
     let ligne = enfants(t.racine());
-    assert_eq!(ligne.len(), 6);
+    // tunnel, a, b, c, d, e, f : sept éléments
+    assert_eq!(ligne.len(), 7);
     let texte = enfants(&ligne[0]);
     assert_eq!(texte.len(), 1);
     assert_eq!(
