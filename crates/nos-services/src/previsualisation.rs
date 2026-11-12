@@ -897,15 +897,14 @@ mod tests {
                     .clone(),
             ),
         ];
-        assert!(
-            position_insertion_texte(&PositionInsertion::Avant(
-                avant
-                    .derniere_etape()
-                    .unwrap_or_else(|| panic!("étape absente"))
-                    .clone()
-            ))
-            .contains("/item[name='n1']")
-        );
+        let texte_avant = position_insertion_texte(&PositionInsertion::Avant(
+            avant
+                .derniere_etape()
+                .unwrap_or_else(|| panic!("étape absente"))
+                .clone(),
+        ));
+        assert!(texte_avant.starts_with("avant "), "{texte_avant}");
+        assert!(texte_avant.contains("item[name='n1']"), "{texte_avant}");
         assert_eq!(
             position_insertion_texte(&PositionInsertion::Premier),
             "premier"
@@ -914,15 +913,14 @@ mod tests {
             position_insertion_texte(&PositionInsertion::Dernier),
             "dernier"
         );
-        assert!(
-            position_insertion_texte(&PositionInsertion::Apres(
-                apres
-                    .derniere_etape()
-                    .unwrap_or_else(|| panic!("étape absente"))
-                    .clone()
-            ))
-            .contains("/item[name='n3']")
-        );
+        let texte_apres = position_insertion_texte(&PositionInsertion::Apres(
+            apres
+                .derniere_etape()
+                .unwrap_or_else(|| panic!("étape absente"))
+                .clone(),
+        ));
+        assert!(texte_apres.starts_with("apres "), "{texte_apres}");
+        assert!(texte_apres.contains("item[name='n3']"), "{texte_apres}");
         for position in positions {
             let modification = ModificationInstance {
                 equipement: "r1".to_owned(),
