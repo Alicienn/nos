@@ -1,0 +1,18 @@
+module ex-ext-ordre-a {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-ordre-a";
+  prefix orda;
+
+  import ex-ext-def {
+    prefix def;
+  }
+
+  description "Second module : son nom vient après ex-ext-ordre (inventé).";
+
+  container premier {
+    def:etiquette;
+    leaf p {
+      type string;
+    }
+  }
+}
