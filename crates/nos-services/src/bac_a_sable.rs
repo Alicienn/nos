@@ -2,7 +2,14 @@
 //! corps de WP319, `BRIEF-SIG-2`).
 //!
 //! Aucune `async`, aucune socket, aucune dépendance de connexion dans ce fichier : le bac à sable
-//! appelle **le même** `CycleServices::calculer` que la production.
+//! appelle **le même** `CycleServices::calculer` que la production. Le bac lui-même n'a aucun effet
+//! réseau, disque ou magasin. Les [`RappelService`](crate::servicepoint::RappelService) enregistrés
+//! s'exécutent cependant sans confinement : ils peuvent effectuer des effets externes et conserver
+//! leur propre état. Utilisez de préférence un registre dédié au bac à sable.
+//!
+//! Le cycle applique par défaut les limites de template de
+//! [`crate::template::evaluation::LimitesTemplate`]. Il n'expose pas de
+//! réglage de ces limites à `BacASable` ; le temps d'exécution d'un rappel Rust n'est pas borné.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -17,6 +24,7 @@ use crate::memoire::{EtatEquipements, MemoireService};
 use crate::servicepoint::RegistreServicePoint;
 use crate::template::evaluation::FournisseurSchemas;
 
+#[derive(Clone)]
 struct SchemasBac {
     equipements: BTreeMap<String, (String, Arc<ContexteYang>)>,
 }
@@ -54,6 +62,13 @@ pub struct ResultatBac {
 
 /// Équipements virtuels, données de service et mémoire, en mémoire vive.
 ///
+/// Le bac garantit qu'il ne fait lui-même aucun effet réseau, disque ou magasin. Les rappels Rust
+/// du registre ne sont pas confinés : ils peuvent effectuer ces effets et garder leur propre état.
+/// Pour isoler les tests, créez un registre dédié au bac. Le cycle emploie les valeurs par défaut de
+/// [`crate::template::evaluation::LimitesTemplate`] (64 niveaux, 100 000 itérations et 1 000 000 effets). L'API actuelle du cycle
+/// ne permet pas de régler ces limites depuis le bac. Le temps d'exécution d'un rappel Rust n'est
+/// pas borné.
+///
 /// ```
 /// use std::sync::Arc;
 /// use nos_services::bac_a_sable::BacASable;
@@ -64,7 +79,7 @@ pub struct ResultatBac {
 /// ```
 pub struct BacASable {
     registre: Arc<RegistreServicePoint>,
-    equipements: BTreeMap<String, (String, Arc<ContexteYang>)>,
+    equipements: Arc<SchemasBac>,
     configs: EtatEquipements,
     donnees: Option<ArbreDonnees>,
     memoire: MemoireService,
@@ -75,7 +90,9 @@ impl BacASable {
     pub fn nouveau(registre: Arc<RegistreServicePoint>) -> BacASable {
         BacASable {
             registre,
-            equipements: BTreeMap::new(),
+            equipements: Arc::new(SchemasBac {
+                equipements: BTreeMap::new(),
+            }),
             configs: BTreeMap::new(),
             donnees: None,
             memoire: MemoireService::nouvelle(),
@@ -100,7 +117,7 @@ impl BacASable {
     ) -> Result<(), ErreurService> {
         let raison = if id.is_empty() {
             Some("l'identifiant est vide")
-        } else if self.equipements.contains_key(id) {
+        } else if self.equipements.equipements.contains_key(id) {
             Some("l'identifiant est déjà utilisé")
         } else if profil.is_empty() {
             Some("le profil est vide")
@@ -116,14 +133,17 @@ impl BacASable {
             });
         }
 
-        self.equipements
+        Arc::make_mut(&mut self.equipements)
+            .equipements
             .insert(id.to_owned(), (profil.to_owned(), schema));
         self.configs.insert(id.to_owned(), config);
         Ok(())
     }
 
     /// Remplace la vue de données (instances de service et `/ncs:devices`). Sans elle, toute
-    /// création rend `InstanceInconnue`.
+    /// création rend `InstanceInconnue`. Si une instance conservée en mémoire n'a plus son nœud
+    /// dans la nouvelle vue, une modification la traite également comme inconnue et rend
+    /// `InstanceInconnue` ; une suppression reste possible tant que l'instance est en mémoire.
     ///
     /// ```no_run
     /// # fn exemple(b: &mut nos_services::bac_a_sable::BacASable, d: nos_data::arbre::ArbreDonnees) {
@@ -140,7 +160,8 @@ impl BacASable {
     ///
     /// # Erreurs
     ///
-    /// Celles de `CycleServices::calculer` (`SchemaEquipementAbsent` pour un équipement jamais ajouté),
+    /// Celles de `CycleServices::calculer` (`SchemaEquipementAbsent` pour un équipement jamais ajouté,
+    /// `InstanceInconnue` si une instance mémorisée n'a plus de nœud dans les données rechargées),
     /// puis `Donnees(Validation(..))`.
     ///
     /// ```no_run
@@ -153,7 +174,16 @@ impl BacASable {
         &mut self,
         operations: &[OperationService],
     ) -> Result<ResultatBac, ErreurService> {
-        let Some(donnees) = self.donnees.as_ref() else {
+        let donnees_vide;
+        let donnees = if let Some(donnees) = self.donnees.as_ref() {
+            donnees
+        } else if let Some((_, schema)) = self.equipements.equipements.values().next() {
+            donnees_vide = ArbreDonnees::nouveau(Arc::clone(schema));
+            &donnees_vide
+        } else {
+            // Sans données ni équipement, aucun schéma n'est disponible pour construire l'arbre
+            // vide requis par le cycle. Cette situation minimale conserve le résultat du cycle :
+            // une opération désigne nécessairement une instance absente.
             if operations.len() > 1_000_000 {
                 return Err(ErreurService::LimiteDepassee {
                     limite: crate::erreurs::LimiteTemplate::Operations,
@@ -184,9 +214,7 @@ impl BacASable {
                 ),
             });
         };
-        let fournisseur = Arc::new(SchemasBac {
-            equipements: self.equipements.clone(),
-        });
+        let fournisseur = Arc::clone(&self.equipements);
         let cycle = CycleServices::nouveau(Arc::clone(&self.registre), fournisseur);
         let plan = cycle.calculer(&EntreeCycle {
             donnees,
@@ -285,9 +313,7 @@ mod tests {
         ));
         assert!(bac.config("r1").is_some());
 
-        let fournisseur = SchemasBac {
-            equipements: bac.equipements.clone(),
-        };
+        let fournisseur = Arc::clone(&bac.equipements);
         assert!(fournisseur.schema("r1").is_some());
         assert_eq!(fournisseur.profil("r1").as_deref(), Some("profil"));
         assert_eq!(fournisseur.profil("absent"), None);
@@ -329,8 +355,15 @@ mod tests {
         let operations = vec![operation; 1_000_001];
         let mut bac = BacASable::nouveau(Arc::new(RegistreServicePoint::nouveau()));
 
+        let debut = std::time::Instant::now();
+        let refus = bac.executer(&operations);
+        let duree = debut.elapsed();
+        eprintln!(
+            "mesure WP319: executer avec {} opérations a pris {duree:?}",
+            operations.len()
+        );
         assert!(matches!(
-            bac.executer(&operations),
+            refus,
             Err(ErreurService::LimiteDepassee {
                 limite: crate::erreurs::LimiteTemplate::Operations
             })
