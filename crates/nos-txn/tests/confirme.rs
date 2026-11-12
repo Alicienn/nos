@@ -67,25 +67,16 @@ use nos_txn::transaction::{
 use nos_txn::verrous::GestionnaireVerrous;
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
 
-#[allow(dead_code)]
 const NS: &str = "urn:nos:wp217t";
-#[allow(dead_code)]
 const NOM_MODULE: &str = "nos-wp217t";
-#[allow(dead_code)]
 const VAR_UTILISATEUR: &str = "NOS_WP217T_UTILISATEUR";
-#[allow(dead_code)]
 const VAR_MOT_DE_PASSE: &str = "NOS_WP217T_MOT_DE_PASSE";
-#[allow(dead_code)]
 const VAR_ENFANT: &str = "NOS_WP217T_ENFANT";
-#[allow(dead_code)]
 const URI_ROLLBACK: &str = "urn:ietf:params:netconf:capability:rollback-on-error:1.0";
-#[allow(dead_code)]
 const SCHEMA_LEGER: &str =
     "listes:\n  - chemin: /{urn:nos:wp217t}conf/{urn:nos:wp217t}interface\n    cles: [nom]\n";
-#[allow(dead_code)]
 const DEPART_MS: u64 = 1_700_000_000_000;
 
-#[allow(dead_code)]
 const MODULE_YANG: &str = r#"module nos-wp217t {
   yang-version 1.1;
   namespace "urn:nos:wp217t";
@@ -107,18 +98,15 @@ const MODULE_YANG: &str = r#"module nos-wp217t {
 // Aides générales (sans unwrap ni expect)
 // ---------------------------------------------------------------------------------------
 
-#[allow(dead_code)]
 fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
     resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
 }
 
-#[allow(dead_code)]
 fn present<T>(valeur: Option<T>, contexte: &str) -> T {
     valeur.unwrap_or_else(|| panic!("{contexte} : absent"))
 }
 
 /// Chaîne aléatoire (hexadécimale) précédée de `prefixe`.
-#[allow(dead_code)]
 fn aleatoire(prefixe: &str) -> String {
     static COMPTEUR: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -137,19 +125,16 @@ fn aleatoire(prefixe: &str) -> String {
 
 /// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
 /// avec des tâches).
-#[allow(dead_code)]
 fn fuite<T>(valeur: T) -> &'static T {
     Box::leak(Box::new(valeur))
 }
 
-#[allow(dead_code)]
-fn contient_octets(meule: &[u8], aiguille: &[u8]) -> bool {
+fn _contient_octets(meule: &[u8], aiguille: &[u8]) -> bool {
     !aiguille.is_empty() && meule.windows(aiguille.len()).any(|f| f == aiguille)
 }
 
 /// Identifiants posés par le parent dans l'environnement de l'enfant.
 #[derive(Clone)]
-#[allow(dead_code)]
 struct Identifiants {
     utilisateur: String,
     mot_de_passe: String,
@@ -159,7 +144,6 @@ struct Identifiants {
 /// `set_var` sans `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées
 /// par `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
 /// qu'il a réussi, rend `None`.
-#[allow(dead_code)]
 fn parent_ou_enfant(test: &str) -> Option<Identifiants> {
     if std::env::var(VAR_ENFANT).as_deref() == Ok(test) {
         return Some(Identifiants {
@@ -193,12 +177,10 @@ fn parent_ou_enfant(test: &str) -> Option<Identifiants> {
 // Données de test
 // ---------------------------------------------------------------------------------------
 
-#[allow(dead_code)]
 fn element(nom: &str) -> NoeudXml {
     NoeudXml::element(Some(NS), nom)
 }
 
-#[allow(dead_code)]
 fn interface(nom: &str, description: &str, mtu: u32) -> NoeudXml {
     element("interface")
         .avec_enfant(element("nom").avec_texte(nom))
@@ -206,7 +188,6 @@ fn interface(nom: &str, description: &str, mtu: u32) -> NoeudXml {
         .avec_enfant(element("mtu").avec_texte(&mtu.to_string()))
 }
 
-#[allow(dead_code)]
 fn conf(nom: &str, interfaces: &[(&str, &str, u32)]) -> NoeudXml {
     let mut c = element("conf").avec_enfant(element("nom").avec_texte(nom));
     for (n, d, m) in interfaces {
@@ -215,7 +196,6 @@ fn conf(nom: &str, interfaces: &[(&str, &str, u32)]) -> NoeudXml {
     c
 }
 
-#[allow(dead_code)]
 fn data(enfants: Vec<NoeudXml>) -> NoeudXml {
     let mut d = NoeudXml::element(Some(NS_NETCONF_BASE), "data");
     for e in enfants {
@@ -225,7 +205,6 @@ fn data(enfants: Vec<NoeudXml>) -> NoeudXml {
 }
 
 /// Config de départ de chaque équipement.
-#[allow(dead_code)]
 fn config_depart() -> NoeudXml {
     data(vec![conf(
         "routeur",
@@ -234,7 +213,6 @@ fn config_depart() -> NoeudXml {
 }
 
 /// Config avec les descriptions données pour `eth0` et `eth1`.
-#[allow(dead_code)]
 fn config_desc(eth0: &str, eth1: &str) -> NoeudXml {
     data(vec![conf(
         "routeur",
@@ -243,12 +221,10 @@ fn config_desc(eth0: &str, eth1: &str) -> NoeudXml {
 }
 
 /// Config voulue : la description d'`eth0` change.
-#[allow(dead_code)]
 fn config_de(description: &str) -> NoeudXml {
     config_desc(description, "fibre")
 }
 
-#[allow(dead_code)]
 fn schema() -> Arc<ContexteYang> {
     let constructeur = ok(
         ConstructeurContexte::nouveau().ajouter_module_texte(MODULE_YANG, FormatSource::Yang),
@@ -258,7 +234,6 @@ fn schema() -> Arc<ContexteYang> {
 }
 
 /// Arbre de données des racines `conf` d'un `<data>`.
-#[allow(dead_code)]
 fn arbre_de(schema: &Arc<ContexteYang>, racine: &NoeudXml) -> ArbreDonnees {
     let xml: String = racine
         .enfants
@@ -281,10 +256,8 @@ fn arbre_de(schema: &Arc<ContexteYang>, racine: &NoeudXml) -> ArbreDonnees {
 
 /// Horloge du serveur pour les tests : ne bouge que par `avancer` (aucune lecture ne la fait avancer),
 /// réglée en parallèle de celle des simulateurs (`Banc::avancer`).
-#[allow(dead_code)]
 struct HorlogeTest(AtomicU64);
 
-#[allow(dead_code)]
 impl HorlogeTest {
     fn nouvelle() -> HorlogeTest {
         HorlogeTest(AtomicU64::new(DEPART_MS))
@@ -295,7 +268,6 @@ impl HorlogeTest {
     }
 }
 
-#[allow(dead_code)]
 impl Horloge for HorlogeTest {
     fn maintenant(&self) -> Horodatage {
         Horodatage(self.0.load(Ordering::SeqCst))
@@ -304,13 +276,11 @@ impl Horloge for HorlogeTest {
 
 /// Un seul module de test ; les réglages viennent du profil de chaque équipement et de ses
 /// capacités mémorisées (pas de connexion).
-#[allow(dead_code)]
 struct FournisseurBanc {
     schema: Arc<ContexteYang>,
     profils: BTreeMap<String, ProfilEquipement>,
 }
 
-#[allow(dead_code)]
 impl FournisseurEquipement for FournisseurBanc {
     fn schema(&self, _equipement: &Equipement) -> Result<Arc<ContexteYang>, ErreurTxn> {
         Ok(Arc::clone(&self.schema))
@@ -333,12 +303,10 @@ impl FournisseurEquipement for FournisseurBanc {
     }
 }
 
-#[allow(dead_code)]
 type Condition = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Attend (au plus 10 s) qu'une condition devienne vraie ; sert à imposer un ordre aux équipements
 /// (par exemple « `r2` ne se connecte qu'une fois `r1` prêt »).
-#[allow(dead_code)]
 async fn attendre(condition: &Condition) {
     for _ in 0..5000 {
         if condition() {
@@ -350,14 +318,12 @@ async fn attendre(condition: &Condition) {
 
 /// Rendez-vous de connexion : chaque connexion attend que toutes les autres soient arrivées. Une
 /// préparation séquentielle ne passe jamais le rendez-vous.
-#[allow(dead_code)]
 struct Porte {
     attendu: usize,
     arrives: AtomicUsize,
     notification: tokio::sync::Notify,
 }
 
-#[allow(dead_code)]
 impl Porte {
     async fn arriver(&self) -> Result<(), ErreurConnexion> {
         self.arrives.fetch_add(1, Ordering::SeqCst);
@@ -383,7 +349,6 @@ impl Porte {
 /// Connecteur du banc : une session réelle (simulateur) par équipement, avec le profil de
 /// l'équipement (choisi par le port), plus des commandes de test : compter les connexions, retenir
 /// une connexion jusqu'à une condition, refuser les connexions (équipement injoignable), rendez-vous.
-#[allow(dead_code)]
 struct ConnecteurBanc {
     par_port: BTreeMap<u16, ConnecteurNetconf>,
     ouvertures: AtomicUsize,
@@ -392,7 +357,6 @@ struct ConnecteurBanc {
     porte: Mutex<Option<Arc<Porte>>>,
 }
 
-#[allow(dead_code)]
 impl Connecteur for ConnecteurBanc {
     type Session = ClientNetconf;
 
@@ -448,28 +412,25 @@ impl Connecteur for ConnecteurBanc {
 /// Les types d'équipement du contrat (§2.3) : A = `candidate` + commit confirmé 1.1 + `validate` ;
 /// B = `candidate` sans commit confirmé ; C = `running` inscriptible seul.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)]
 enum Genre {
     A,
-    ASansValidate,
+    _ASansValidate,
     B,
-    C,
+    _C,
     /// `candidate` et `:confirmed-commit:1.0` seul.
     V10,
 }
 
-#[allow(dead_code)]
 impl Genre {
     fn profil(self) -> &'static str {
         match self {
             Genre::A | Genre::B | Genre::V10 => "p-candidate-valide",
-            Genre::ASansValidate => "p-candidate",
-            Genre::C => "p-running",
+            Genre::_ASansValidate => "p-candidate",
+            Genre::_C => "p-running",
         }
     }
 }
 
-#[allow(dead_code)]
 fn profil_yaml(nom: &str, cible: &str, valider: bool) -> String {
     format!(
         "nom: {nom}\nmarque: test\nmodele: simulateur\nfamille: test\nniveau_support: simulateur\n\
@@ -482,7 +443,6 @@ fn profil_yaml(nom: &str, cible: &str, valider: bool) -> String {
 }
 
 /// Un équipement simulé à créer.
-#[allow(dead_code)]
 struct Spec {
     nom: String,
     genre: Genre,
@@ -492,7 +452,6 @@ struct Spec {
     ignorer_minuteur: bool,
 }
 
-#[allow(dead_code)]
 impl Spec {
     fn nouveau(nom: &str, genre: Genre) -> Spec {
         Spec {
@@ -510,7 +469,7 @@ impl Spec {
         self
     }
 
-    fn avec_rollback(mut self) -> Spec {
+    fn _avec_rollback(mut self) -> Spec {
         self.rollback = true;
         self
     }
@@ -520,21 +479,19 @@ impl Spec {
         self
     }
 
-    fn non_synchronise(mut self) -> Spec {
+    fn _non_synchronise(mut self) -> Spec {
         self.synchroniser = false;
         self
     }
 }
 
 /// `r1`, `r2`... de type A.
-#[allow(dead_code)]
 fn specs_a(n: usize) -> Vec<Spec> {
     (1..=n)
         .map(|i| Spec::nouveau(&format!("r{i}"), Genre::A))
         .collect()
 }
 
-#[allow(dead_code)]
 async fn demarrer_sim(ids: &Identifiants, spec: &Spec) -> PoigneeSimulateur {
     let mut cfg = ConfigSimulateur::nouvelle_j2(
         &format!("sim-{}", spec.nom),
@@ -555,7 +512,7 @@ async fn demarrer_sim(ids: &Identifiants, spec: &Spec) -> PoigneeSimulateur {
     cfg.ignorer_minuteur = spec.ignorer_minuteur;
     match spec.genre {
         Genre::A => {}
-        Genre::ASansValidate => cfg.avec_validate = false,
+        Genre::_ASansValidate => cfg.avec_validate = false,
         Genre::V10 => {
             cfg = cfg.avec_commit_confirme(VersionCommitConfirme::V1_0);
         }
@@ -563,7 +520,7 @@ async fn demarrer_sim(ids: &Identifiants, spec: &Spec) -> PoigneeSimulateur {
             cfg.avec_confirmed_commit = false;
             cfg.version_commit_confirme = VersionCommitConfirme::Aucune;
         }
-        Genre::C => {
+        Genre::_C => {
             cfg.avec_candidate = false;
             cfg.avec_confirmed_commit = false;
             cfg.version_commit_confirme = VersionCommitConfirme::Aucune;
@@ -578,7 +535,6 @@ async fn demarrer_sim(ids: &Identifiants, spec: &Spec) -> PoigneeSimulateur {
 }
 
 /// Une panne à une étape précise, une seule fois.
-#[allow(dead_code)]
 fn panne_etape(operation: &str, etape: EtapeOperation, effet: Effet) -> Panne {
     Panne {
         declencheur: Declencheur::Etape {
@@ -592,13 +548,11 @@ fn panne_etape(operation: &str, etape: EtapeOperation, effet: Effet) -> Panne {
 
 /// Consomme le premier `commit` reçu (le commit confirmé provisoire) sans rien changer : la panne
 /// suivante sur `commit` vise donc la confirmation.
-#[allow(dead_code)]
 fn ignorer_premier_commit() -> Panne {
     panne_etape("commit", EtapeOperation::Recu, Effet::Delai(Duration::ZERO))
 }
 
 /// `<rpc-error>` à chaque occurrence de l'opération (une seule fois).
-#[allow(dead_code)]
 fn panne_erreur_rpc(operation: &str, tag: TagErreur) -> Panne {
     Panne {
         declencheur: Declencheur::Operation(operation.to_owned()),
@@ -611,7 +565,6 @@ fn panne_erreur_rpc(operation: &str, tag: TagErreur) -> Panne {
 }
 
 /// Le magasin vu du test : dernier numéro de commit et commits écrits depuis le début du banc.
-#[allow(dead_code)]
 struct Banc {
     sims: BTreeMap<String, PoigneeSimulateur>,
     magasin: Magasin,
@@ -624,7 +577,6 @@ struct Banc {
     base: NumeroCommit,
 }
 
-#[allow(dead_code)]
 impl Banc {
     /// Démarre les simulateurs, déclare les équipements et synchronise ceux qui doivent l'être.
     async fn creer(ids: Identifiants, specs: Vec<Spec>) -> &'static Banc {
@@ -878,7 +830,7 @@ impl Banc {
         }
     }
 
-    fn installer_porte(&self, attendu: usize) {
+    fn _installer_porte(&self, attendu: usize) {
         if let Ok(mut g) = self.connecteur.porte.lock() {
             *g = Some(Arc::new(Porte {
                 attendu,
@@ -945,7 +897,7 @@ impl Banc {
     }
 
     /// Commit sans changement (marqueur fabriqué à la main).
-    fn marqueur(&self, message: &str) -> NumeroCommit {
+    fn _marqueur(&self, message: &str) -> NumeroCommit {
         ok(
             self.magasin.valider_commit(NouveauCommit {
                 auteur: "alice".to_owned(),
@@ -966,7 +918,6 @@ impl Banc {
 /// `get-config:running`, `edit-config:candidate`, `validate:candidate`, `commit` (simple),
 /// `commit-confirme` (`<confirmed/>`), `commit-confirmation` (`<persist-id>`), `cancel-commit`,
 /// `cancel-commit:persist-id`, `discard-changes`, `unlock:running`, `close-session`.
-#[allow(dead_code)]
 fn nom_operation(xml: &str) -> String {
     let Ok(racine) = NoeudXml::analyser(xml) else {
         return "illisible".to_owned();
@@ -999,7 +950,6 @@ fn nom_operation(xml: &str) -> String {
 }
 
 /// Opérations reçues par le simulateur, dans l'ordre (le `<hello>` en premier).
-#[allow(dead_code)]
 fn ops_de(sim: &PoigneeSimulateur) -> Vec<String> {
     sim.journal()
         .into_iter()
@@ -1009,8 +959,7 @@ fn ops_de(sim: &PoigneeSimulateur) -> Vec<String> {
 }
 
 /// Opérations reçues avec le numéro de session.
-#[allow(dead_code)]
-fn ops_par_session(sim: &PoigneeSimulateur) -> Vec<(u32, String)> {
+fn _ops_par_session(sim: &PoigneeSimulateur) -> Vec<(u32, String)> {
     sim.journal()
         .into_iter()
         .filter(|m| m.sens == Sens::Recu)
@@ -1019,7 +968,6 @@ fn ops_par_session(sim: &PoigneeSimulateur) -> Vec<(u32, String)> {
 }
 
 /// Texte d'un enfant direct de l'opération du premier message reçu qui porte ce nom d'opération.
-#[allow(dead_code)]
 fn texte_de(sim: &PoigneeSimulateur, operation: &str, enfant: &str) -> Option<String> {
     sim.journal()
         .into_iter()
@@ -1033,23 +981,20 @@ fn texte_de(sim: &PoigneeSimulateur, operation: &str, enfant: &str) -> Option<St
 }
 
 /// Octets du premier message reçu qui porte ce nom d'opération.
-#[allow(dead_code)]
-fn octets_de(sim: &PoigneeSimulateur, operation: &str) -> Option<Vec<u8>> {
+fn _octets_de(sim: &PoigneeSimulateur, operation: &str) -> Option<Vec<u8>> {
     sim.journal()
         .into_iter()
         .find(|m| m.sens == Sens::Recu && nom_operation(&m.xml) == operation)
         .map(|m| m.octets)
 }
 
-#[allow(dead_code)]
-fn en_chaines(ops: &[&str]) -> Vec<String> {
+fn _en_chaines(ops: &[&str]) -> Vec<String> {
     ops.iter().map(|o| (*o).to_owned()).collect()
 }
 
 /// Journal complet d'un équipement de type A (contrat §2.3) : 13 messages avec `validate`, 12 sans.
-#[allow(dead_code)]
-fn ops_type_a(validate: bool) -> Vec<String> {
-    let mut ops = en_chaines(&[
+fn _ops_type_a(validate: bool) -> Vec<String> {
+    let mut ops = _en_chaines(&[
         "hello",
         "lock:candidate",
         "lock:running",
@@ -1060,7 +1005,7 @@ fn ops_type_a(validate: bool) -> Vec<String> {
     if validate {
         ops.push("validate:candidate".to_owned());
     }
-    ops.extend(en_chaines(&[
+    ops.extend(_en_chaines(&[
         "commit-confirme",
         "get-config:running",
         "commit-confirmation",
@@ -1072,9 +1017,8 @@ fn ops_type_a(validate: bool) -> Vec<String> {
 }
 
 /// Journal complet d'un équipement de type B : 12 messages avec `validate`, 11 sans.
-#[allow(dead_code)]
-fn ops_type_b(validate: bool) -> Vec<String> {
-    let mut ops = en_chaines(&[
+fn _ops_type_b(validate: bool) -> Vec<String> {
+    let mut ops = _en_chaines(&[
         "hello",
         "lock:candidate",
         "lock:running",
@@ -1085,7 +1029,7 @@ fn ops_type_b(validate: bool) -> Vec<String> {
     if validate {
         ops.push("validate:candidate".to_owned());
     }
-    ops.extend(en_chaines(&[
+    ops.extend(_en_chaines(&[
         "commit",
         "get-config:running",
         "unlock:running",
@@ -1096,9 +1040,8 @@ fn ops_type_b(validate: bool) -> Vec<String> {
 }
 
 /// Journal complet d'un équipement de type C : 7 messages.
-#[allow(dead_code)]
-fn ops_type_c() -> Vec<String> {
-    en_chaines(&[
+fn _ops_type_c() -> Vec<String> {
+    _en_chaines(&[
         "hello",
         "lock:running",
         "get-config:running",
@@ -1113,8 +1056,7 @@ fn ops_type_c() -> Vec<String> {
 /// provisoire, un `cancel-commit` avec `persist-id` ; s'il a reçu une édition sans commit, un
 /// `discard-changes` après elle ; dans tous les cas la dernière session rend ses verrous
 /// (`unlock:running` puis `unlock:candidate`, puis `close-session`).
-#[allow(dead_code)]
-fn verifier_defait(nom: &str, ops: &[String]) {
+fn _verifier_defait(nom: &str, ops: &[String]) {
     let position = |cible: &str| ops.iter().position(|o| o == cible);
     if let Some(i) = position("commit-confirme") {
         assert!(
@@ -1128,7 +1070,7 @@ fn verifier_defait(nom: &str, ops: &[String]) {
         );
     }
     assert!(
-        ops.ends_with(&en_chaines(&[
+        ops.ends_with(&_en_chaines(&[
             "unlock:running",
             "unlock:candidate",
             "close-session"
@@ -1143,7 +1085,6 @@ fn verifier_defait(nom: &str, ops: &[String]) {
 
 /// Un marqueur de suivi lu dans l'historique.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 enum Marque {
     Debut {
         id: IdTransaction,
@@ -1172,7 +1113,6 @@ enum Marque {
     },
 }
 
-#[allow(dead_code)]
 fn marque_de(message: &str) -> Option<Marque> {
     if let Some(m) = analyser_message_equipement(message) {
         return Some(match m.genre {
@@ -1199,7 +1139,6 @@ fn marque_de(message: &str) -> Option<Marque> {
     })
 }
 
-#[allow(dead_code)]
 impl Banc {
     /// Marqueurs écrits depuis le début du banc, du plus ancien au plus récent.
     fn marques(&self) -> Vec<Marque> {
@@ -1258,8 +1197,7 @@ impl Banc {
 }
 
 /// Tous les marqueurs de début sont clos « échec (effet inchange) » (un par équipement donné).
-#[allow(dead_code)]
-fn assert_fins_inchange(banc: &Banc, id: IdTransaction, noms: &[&str]) {
+fn _assert_fins_inchange(banc: &Banc, id: IdTransaction, noms: &[&str]) {
     let fins = banc.fins_de(id);
     for nom in noms {
         assert!(
@@ -1274,7 +1212,6 @@ fn assert_fins_inchange(banc: &Banc, id: IdTransaction, noms: &[&str]) {
 
 /// État final d'une transaction qui a échoué proprement : tous les équipements et toutes les copies
 /// sont à leur config de départ, le magasin n'a aucun commit de configuration de plus.
-#[allow(dead_code)]
 fn assert_tout_a_la_copie(banc: &Banc, noms: &[&str]) {
     for nom in noms {
         assert!(
@@ -1294,8 +1231,7 @@ fn assert_tout_a_la_copie(banc: &Banc, noms: &[&str]) {
 }
 
 /// Le couple (erreur, étape) d'un `EchecEquipement`.
-#[allow(dead_code)]
-fn echec_equipement(e: &ErreurTxn) -> (&IdEquipement, &str) {
+fn _echec_equipement(e: &ErreurTxn) -> (&IdEquipement, &str) {
     match e {
         ErreurTxn::EchecEquipement {
             equipement, etape, ..
@@ -1305,7 +1241,6 @@ fn echec_equipement(e: &ErreurTxn) -> (&IdEquipement, &str) {
 }
 
 /// L'application doit échouer : rend l'erreur.
-#[allow(dead_code)]
 fn echec(resultat: Result<RapportTransaction, ErreurTxn>) -> ErreurTxn {
     match resultat {
         Err(e) => e,
@@ -1314,7 +1249,6 @@ fn echec(resultat: Result<RapportTransaction, ErreurTxn>) -> ErreurTxn {
 }
 
 /// L'application doit réussir : rend le rapport.
-#[allow(dead_code)]
 fn reussi(resultat: Result<RapportTransaction, ErreurTxn>) -> RapportTransaction {
     match resultat {
         Ok(rapport) => rapport,
@@ -1322,15 +1256,13 @@ fn reussi(resultat: Result<RapportTransaction, ErreurTxn>) -> RapportTransaction
     }
 }
 
-#[allow(dead_code)]
-fn version_de(rapport: &RapportTransaction) -> NumeroCommit {
+fn _version_de(rapport: &RapportTransaction) -> NumeroCommit {
     match &rapport.resultat {
         ResultatTransaction::Appliquee { version } => *version,
         autre => panic!("Appliquee attendue, obtenu {autre:?}"),
     }
 }
 
-#[allow(dead_code)]
 fn noms_de(ids: &[IdEquipement]) -> Vec<String> {
     ids.iter().map(|i| i.as_str().to_owned()).collect()
 }
@@ -1340,27 +1272,23 @@ fn noms_de(ids: &[IdEquipement]) -> Vec<String> {
 // ---------------------------------------------------------------------------------------
 
 /// Un commit confirmé lancé par l'utilisateur.
-#[allow(dead_code)]
 struct Lancement {
     id: IdTransaction,
     jeton: String,
     jusqu_a: Horodatage,
 }
 
-#[allow(dead_code)]
 fn secondes(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
 /// Config attendue de `nom` après un lancement par `lancer`.
-#[allow(dead_code)]
 fn nouvelle_config(banc: &Banc, nom: &str) -> ArbreDonnees {
     banc.arbre(&config_de(&format!("nouvelle-{nom}")))
 }
 
 /// Lance `appliquer` avec `--confirme` sur les équipements `noms` (une description par équipement).
 /// Sans délai : celui des réglages (`delai_confirmation`).
-#[allow(dead_code)]
 async fn lancer(
     banc: &'static Banc,
     noms: &[&str],
@@ -1392,13 +1320,11 @@ async fn lancer(
     }
 }
 
-#[allow(dead_code)]
 fn options_conf(auteur: &str) -> OptionsConfirmation {
     OptionsConfirmation::nouvelles(auteur)
 }
 
 /// Les confirmations non terminées à l'heure du serveur.
-#[allow(dead_code)]
 fn etat(banc: &Banc) -> Vec<nos_txn::confirme::ConfirmationEnCours> {
     ok(
         etat_confirmations(&banc.magasin, banc.maintenant()),
@@ -1407,7 +1333,6 @@ fn etat(banc: &Banc) -> Vec<nos_txn::confirme::ConfirmationEnCours> {
 }
 
 /// L'opération doit échouer : rend l'erreur.
-#[allow(dead_code)]
 fn erreur<T: std::fmt::Debug>(resultat: Result<T, ErreurTxn>) -> ErreurTxn {
     match resultat {
         Err(e) => e,
@@ -1416,7 +1341,6 @@ fn erreur<T: std::fmt::Debug>(resultat: Result<T, ErreurTxn>) -> ErreurTxn {
 }
 
 /// Vide le journal de chaque simulateur et remet à zéro le compteur de connexions.
-#[allow(dead_code)]
 fn repartir_de_zero(banc: &Banc) {
     for sim in banc.sims.values() {
         sim.vider_journal();
@@ -1425,7 +1349,6 @@ fn repartir_de_zero(banc: &Banc) {
 }
 
 /// Toutes les marques « clôture » d'un équipement pour la transaction, avec leur raison.
-#[allow(dead_code)]
 fn clotures_de(banc: &Banc, id: IdTransaction) -> Vec<(String, String)> {
     banc.fins_de(id)
         .into_iter()
@@ -1440,7 +1363,6 @@ fn clotures_de(banc: &Banc, id: IdTransaction) -> Vec<(String, String)> {
 
 /// L'équipement a rendu ses verrous (quelques essais : la fermeture d'une session coupée est
 /// constatée côté équipement).
-#[allow(dead_code)]
 async fn attendre_verrous_rendus(banc: &'static Banc, noms: &[&str]) {
     for nom in noms {
         assert!(
@@ -1451,7 +1373,6 @@ async fn attendre_verrous_rendus(banc: &'static Banc, noms: &[&str]) {
 }
 
 /// Dernier message de commit qui se lit comme un marqueur d'attente.
-#[allow(dead_code)]
 fn marqueurs_attente(banc: &Banc) -> Vec<(ResumeCommit, MarqueAttente)> {
     banc.commits()
         .into_iter()
@@ -2531,7 +2452,6 @@ async fn confirme_arret_brutal_attente_continue() {
 
 /// Arrêt brutal **pendant** `confirmer` : r2 ne répond pas à sa confirmation, le futur est abandonné
 /// à ce moment. Rend le banc et le lancement.
-#[allow(dead_code)]
 async fn arret_pendant_la_confirmation(ids: Identifiants) -> (&'static Banc, Lancement) {
     let banc = Banc::creer(
         ids,
