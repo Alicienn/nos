@@ -1,0 +1,82 @@
+   Compiling nos-store v0.0.0 (/home/user/gem/wp218/crates/nos-store)
+    Finished `bench` profile [optimized] target(s) in 6.03s
+     Running benches/stockage.rs (/home/user/nos-target/gem-wp218/release/deps/stockage-cab64bd5b724b9ee)
+Gnuplot not found, using plotters backend
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1: Warming up for 1.0000 s
+STOCKAGE_DIR_ROOT /home/user/nos-target/gem-wp218/nos-stockage-wp218 fs=ext4
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1: Collecting 10 samples in estimated 3.0000 s (4.3M iterations)
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1: Analyzing
+stockage/gros/S3/redb_lecture_version_age_1
+                        time:   [701.11 ns 794.26 ns 942.16 ns]
+                        change: [−4.3769% +9.3957% +25.779%] (p = 0.30 > 0.05)
+                        No change in performance detected.
+Found 2 outliers among 10 measurements (20.00%)
+  2 (20.00%) high severe
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1000
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1000: Collecting 10 samples in estimated 3.0000 s (4.6M iterations)
+Benchmarking stockage/gros/S3/redb_lecture_version_age_1000: Analyzing
+stockage/gros/S3/redb_lecture_version_age_1000
+                        time:   [689.09 ns 725.43 ns 757.55 ns]
+                        change: [−22.778% −11.744% −2.2810%] (p = 0.06 > 0.05)
+                        No change in performance detected.
+Benchmarking stockage/gros/S3/redb_lecture_version_age_50000
+Benchmarking stockage/gros/S3/redb_lecture_version_age_50000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/redb_lecture_version_age_50000: Collecting 10 samples in estimated 3.0000 s (4.3M iterations)
+Benchmarking stockage/gros/S3/redb_lecture_version_age_50000: Analyzing
+stockage/gros/S3/redb_lecture_version_age_50000
+                        time:   [641.20 ns 646.69 ns 654.40 ns]
+                        change: [−18.332% −11.640% −5.4429%] (p = 0.00 < 0.05)
+                        Performance has improved.
+Benchmarking stockage/gros/S3/redb_lecture_version_age_100000
+Benchmarking stockage/gros/S3/redb_lecture_version_age_100000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/redb_lecture_version_age_100000: Collecting 10 samples in estimated 3.0000 s (4.3M iterations)
+Benchmarking stockage/gros/S3/redb_lecture_version_age_100000: Analyzing
+stockage/gros/S3/redb_lecture_version_age_100000
+                        time:   [696.40 ns 722.05 ns 773.15 ns]
+                        change: [+3.4132% +8.5425% +14.075%] (p = 0.01 < 0.05)
+                        Performance has regressed.
+Benchmarking stockage/gros/S3/redb_reouverture_froide
+Benchmarking stockage/gros/S3/redb_reouverture_froide: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/redb_reouverture_froide: Collecting 10 samples in estimated 3.1924 s (385 iterations)
+Benchmarking stockage/gros/S3/redb_reouverture_froide: Analyzing
+stockage/gros/S3/redb_reouverture_froide
+                        time:   [1.9967 ms 2.0560 ms 2.1367 ms]
+                        change: [+157.62% +181.23% +206.00%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_1
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_1: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_1: Collecting 10 samples in estimated 3.0000 s (5.4M iterations)
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_1: Analyzing
+stockage/gros/S3/rocksdb_lecture_version_age_1
+                        time:   [430.75 ns 497.21 ns 601.51 ns]
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_1000
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_1000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_1000: Collecting 10 samples in estimated 3.0000 s (5.6M iterations)
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_1000: Analyzing
+stockage/gros/S3/rocksdb_lecture_version_age_1000
+                        time:   [468.08 ns 520.20 ns 572.84 ns]
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_50000
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_50000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_50000: Collecting 10 samples in estimated 3.0000 s (6.8M iterations)
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_50000: Analyzing
+stockage/gros/S3/rocksdb_lecture_version_age_50000
+                        time:   [377.92 ns 452.62 ns 517.27 ns]
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_100000
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_100000: Warming up for 1.0000 s
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_100000: Collecting 10 samples in estimated 3.0000 s (6.2M iterations)
+Benchmarking stockage/gros/S3/rocksdb_lecture_version_age_100000: Analyzing
+stockage/gros/S3/rocksdb_lecture_version_age_100000
+                        time:   [417.96 ns 467.59 ns 532.77 ns]
+Benchmarking stockage/gros/S3/rocksdb_reouverture_froide
+Benchmarking stockage/gros/S3/rocksdb_reouverture_froide: Warming up for 1.0000 s
+
+Warning: Unable to complete 10 samples in 3.0s. You may wish to increase target time to 4.9s.
+Benchmarking stockage/gros/S3/rocksdb_reouverture_froide: Collecting 10 samples in estimated 4.8908 s (10 iterations)
+Benchmarking stockage/gros/S3/rocksdb_reouverture_froide: Analyzing
+stockage/gros/S3/rocksdb_reouverture_froide
+                        time:   [656.16 ms 692.16 ms 751.20 ms]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high severe
+

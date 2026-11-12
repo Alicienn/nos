@@ -47,6 +47,10 @@
 //! ```
 
 use std::fmt;
+use std::io::Read;
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
 
 use nos_store::moteur::IdEquipement;
 
@@ -111,7 +115,40 @@ impl CleMaitresse {
     /// let _cle = CleMaitresse::depuis_environnement();
     /// ```
     pub fn depuis_environnement() -> Result<CleMaitresse, ErreurEquipement> {
-        unimplemented!("WP215")
+        let variable = std::env::var(VARIABLE_CLE_MAITRESSE).ok();
+        let fichier = std::env::var(VARIABLE_CLE_MAITRESSE_FICHIER).ok();
+        match (variable, fichier) {
+            (Some(_), Some(_)) => Err(ErreurEquipement::CleMaitresseInvalide {
+                raison: "deux sources configurées".to_owned(),
+            }),
+            (Some(valeur), None) => Self::depuis_base64(&valeur),
+            (None, Some(chemin)) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let meta = std::fs::metadata(&chemin).map_err(|_| {
+                        ErreurEquipement::CleMaitresseInvalide {
+                            raison: "fichier illisible".to_owned(),
+                        }
+                    })?;
+                    if meta.permissions().mode() & 0o077 != 0 {
+                        return Err(ErreurEquipement::CleMaitresseInvalide {
+                            raison: "fichier lisible par le groupe ou les autres".to_owned(),
+                        });
+                    }
+                }
+                let contenu = std::fs::read_to_string(&chemin).map_err(|_| {
+                    ErreurEquipement::CleMaitresseInvalide {
+                        raison: "fichier illisible".to_owned(),
+                    }
+                })?;
+                Self::depuis_base64(contenu.trim())
+            }
+            (None, None) => Err(ErreurEquipement::CleMaitresseAbsente {
+                equipement: None,
+                variable: VARIABLE_CLE_MAITRESSE.to_owned(),
+            }),
+        }
     }
 
     /// Lit la clé dans un texte base 64 (celui de la variable ou du fichier).
@@ -125,8 +162,45 @@ impl CleMaitresse {
     ///
     /// assert!(CleMaitresse::depuis_base64("pas du base 64").is_err());
     /// ```
-    pub fn depuis_base64(_texte: &str) -> Result<CleMaitresse, ErreurEquipement> {
-        unimplemented!("WP215")
+    pub fn depuis_base64(texte: &str) -> Result<CleMaitresse, ErreurEquipement> {
+        let invalide = || ErreurEquipement::CleMaitresseInvalide {
+            raison: "base 64 standard invalide ou longueur différente de 32 octets".to_owned(),
+        };
+        let brut = texte.strip_suffix('=').unwrap_or(texte);
+        if brut.len() != 43
+            || texte.len() > 44
+            || texte
+                .bytes()
+                .any(|b| !(b.is_ascii_alphanumeric() || b == b'+' || b == b'/') && b != b'=')
+        {
+            return Err(invalide());
+        }
+        let mut sortie = Vec::with_capacity(32);
+        let mut acc = 0u32;
+        let mut bits = 0u8;
+        for b in brut.bytes() {
+            let v = match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return Err(invalide()),
+            };
+            acc = (acc << 6) | u32::from(v);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                sortie.push((acc >> bits) as u8);
+                acc &= (1 << bits) - 1;
+            }
+        }
+        if sortie.len() != 32 || acc != 0 {
+            return Err(invalide());
+        }
+        let mut cle = [0u8; 32];
+        cle.copy_from_slice(&sortie);
+        Ok(CleMaitresse::depuis_octets(cle))
     }
 }
 
@@ -238,12 +312,61 @@ impl IdentifiantsEnClair {
 /// # Ok(()) }
 /// ```
 pub fn chiffrer(
-    _utilisateur: &str,
-    _mot_de_passe: &str,
-    _cle: &CleMaitresse,
-    _equipement: &IdEquipement,
+    utilisateur: &str,
+    mot_de_passe: &str,
+    cle: &CleMaitresse,
+    equipement: &IdEquipement,
 ) -> Result<IdentifiantsChiffres, ErreurEquipement> {
-    unimplemented!("WP215")
+    if utilisateur.is_empty()
+        || mot_de_passe.is_empty()
+        || utilisateur.len() > 1024
+        || mot_de_passe.len() > 1024
+    {
+        return Err(ErreurEquipement::ModificationInvalide {
+            equipement: equipement.clone(),
+            champ: "identifiants".to_owned(),
+            raison: "valeurs vides ou dépassant 1 024 octets".to_owned(),
+        });
+    }
+    let mut clair = Vec::new();
+    clair.extend_from_slice(&(utilisateur.len() as u32).to_le_bytes());
+    clair.extend_from_slice(utilisateur.as_bytes());
+    clair.extend_from_slice(&(mot_de_passe.len() as u32).to_le_bytes());
+    clair.extend_from_slice(mot_de_passe.as_bytes());
+    let mut nonce = [0u8; TAILLE_NONCE];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut nonce))
+        .map_err(|_| ErreurEquipement::CleMaitresseInvalide {
+            raison: "générateur aléatoire indisponible".to_owned(),
+        })?;
+    let cipher = Aes256Gcm::new_from_slice(&cle._octets).map_err(|_| {
+        ErreurEquipement::CleMaitresseInvalide {
+            raison: "clé AES invalide".to_owned(),
+        }
+    })?;
+    let aad = [
+        b"nos-identifiants-v1\0".as_slice(),
+        equipement.as_str().as_bytes(),
+    ]
+    .concat();
+    let nonce_array =
+        Nonce::try_from(nonce.as_slice()).map_err(|_| ErreurEquipement::CleMaitresseInvalide {
+            raison: "nonce invalide".to_owned(),
+        })?;
+    let chiffre = cipher
+        .encrypt(
+            &nonce_array,
+            Payload {
+                msg: &clair,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| ErreurEquipement::CleMaitresseInvalide {
+            raison: "chiffrement impossible".to_owned(),
+        })?;
+    let mut resultat = nonce.to_vec();
+    resultat.extend_from_slice(&chiffre);
+    Ok(IdentifiantsChiffres::depuis_octets(resultat))
 }
 
 /// Déchiffre. Échoue sans jamais rendre un secret faux ni vide.
@@ -264,9 +387,132 @@ pub fn chiffrer(
 /// # }
 /// ```
 pub fn dechiffrer(
-    _chiffres: &IdentifiantsChiffres,
-    _cle: &CleMaitresse,
-    _equipement: &IdEquipement,
+    chiffres: &IdentifiantsChiffres,
+    cle: &CleMaitresse,
+    equipement: &IdEquipement,
 ) -> Result<IdentifiantsEnClair, ErreurEquipement> {
-    unimplemented!("WP215")
+    let err = || ErreurEquipement::DechiffrementImpossible {
+        equipement: equipement.clone(),
+    };
+    if chiffres.octets.len() < TAILLE_NONCE + 16 {
+        return Err(err());
+    }
+    let (nonce, reste) = chiffres.octets.split_at(TAILLE_NONCE);
+    let cipher = Aes256Gcm::new_from_slice(&cle._octets).map_err(|_| err())?;
+    let aad = [
+        b"nos-identifiants-v1\0".as_slice(),
+        equipement.as_str().as_bytes(),
+    ]
+    .concat();
+    let nonce_array = Nonce::try_from(nonce).map_err(|_| err())?;
+    let clair = cipher
+        .decrypt(
+            &nonce_array,
+            Payload {
+                msg: reste,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| err())?;
+    let mut pos = 0usize;
+    let lire = |p: &mut usize| -> Option<String> {
+        let fin_len = p.checked_add(4)?;
+        let lb = clair.get(*p..fin_len)?;
+        let n = u32::from_le_bytes([lb[0], lb[1], lb[2], lb[3]]) as usize;
+        *p = fin_len;
+        let fin = p.checked_add(n)?;
+        let s = std::str::from_utf8(clair.get(*p..fin)?).ok()?.to_owned();
+        *p = fin;
+        Some(s)
+    };
+    let utilisateur = lire(&mut pos).ok_or_else(err)?;
+    let mot_de_passe = lire(&mut pos).ok_or_else(err)?;
+    if pos != clair.len() || utilisateur.is_empty() || mot_de_passe.is_empty() {
+        return Err(err());
+    }
+    Ok(IdentifiantsEnClair {
+        utilisateur,
+        mot_de_passe,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // exigence: BRIEF-SEC-2
+    #[test]
+    fn aller_retour_et_authentification_par_equipement() {
+        let cle = CleMaitresse::depuis_octets([0x5A; TAILLE_CLE]);
+        let id = IdEquipement::nouveau("routeur-1").unwrap_or_else(|e| panic!("id valide: {e}"));
+        let autre = IdEquipement::nouveau("routeur-2").unwrap_or_else(|e| panic!("id valide: {e}"));
+        let chiffre = chiffrer("admin", "mot-de-passe", &cle, &id)
+            .unwrap_or_else(|e| panic!("chiffrement valide: {e}"));
+        let clair =
+            dechiffrer(&chiffre, &cle, &id).unwrap_or_else(|e| panic!("déchiffrement valide: {e}"));
+        assert_eq!(clair.utilisateur(), "admin");
+        assert!(dechiffrer(&chiffre, &cle, &autre).is_err());
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn base64_refuse_une_cle_tronquee() {
+        assert!(CleMaitresse::depuis_base64("AA==").is_err());
+    }
+
+    // exigence: BRIEF-SEC-2
+    #[test]
+    fn base64_refuse_les_bits_de_remplissage_non_nuls() {
+        // 32 octets nuls encodés en base 64 sans remplissage ; le dernier symbole
+        // change seulement les bits inutilisés et ne doit pas être accepté.
+        let cle_non_canonique = format!("{}B", "A".repeat(42));
+        assert!(CleMaitresse::depuis_base64(&cle_non_canonique).is_err());
+    }
+
+    // exigence: BRIEF-SEC-2
+    #[test]
+    fn dechiffrement_refuse_champs_vides_et_octets_trailing_authentifies() {
+        let cle = CleMaitresse::depuis_octets([0x37; TAILLE_CLE]);
+        let id = IdEquipement::nouveau("routeur-format").expect("id valide");
+        let chiffrer_clair = |clair: &[u8]| {
+            let cipher = Aes256Gcm::new_from_slice(&cle._octets).expect("clé AES valide");
+            let nonce = [0x19; TAILLE_NONCE];
+            let aad = [b"nos-identifiants-v1\0".as_slice(), id.as_str().as_bytes()].concat();
+            let chiffre = cipher
+                .encrypt(
+                    &Nonce::from(nonce),
+                    Payload {
+                        msg: clair,
+                        aad: &aad,
+                    },
+                )
+                .expect("chiffrement réussi");
+            let mut octets = nonce.to_vec();
+            octets.extend_from_slice(&chiffre);
+            IdentifiantsChiffres::depuis_octets(octets)
+        };
+
+        let mut utilisateur_vide = Vec::new();
+        utilisateur_vide.extend_from_slice(&0u32.to_le_bytes());
+        utilisateur_vide.extend_from_slice(&1u32.to_le_bytes());
+        utilisateur_vide.extend_from_slice(b"x");
+        assert!(dechiffrer(&chiffrer_clair(&utilisateur_vide), &cle, &id).is_err());
+
+        let mut trailing = Vec::new();
+        trailing.extend_from_slice(&1u32.to_le_bytes());
+        trailing.extend_from_slice(b"u");
+        trailing.extend_from_slice(&1u32.to_le_bytes());
+        trailing.extend_from_slice(b"p!");
+        assert!(dechiffrer(&chiffrer_clair(&trailing), &cle, &id).is_err());
+    }
+
+    // exigence: BRIEF-SEC-2
+    #[test]
+    fn dechiffrement_refuse_la_longueur_exacte_du_nonce_et_de_l_etiquette() {
+        let chiffres = IdentifiantsChiffres::depuis_octets(vec![0; TAILLE_NONCE + 16]);
+        let cle = CleMaitresse::depuis_octets([0x61; TAILLE_CLE]);
+        let id = IdEquipement::nouveau("routeur-limite").expect("id valide");
+
+        assert!(dechiffrer(&chiffres, &cle, &id).is_err());
+    }
 }

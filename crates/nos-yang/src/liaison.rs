@@ -37,8 +37,13 @@ use crate::contexte::{
     TexteModule, VersionYang, identifiant_valide,
 };
 use crate::erreurs::ErreurYang;
+use crate::extensions::{
+    ArbreBrut, CadreCompile, DefinitionExtension, ExtensionCompilee, GenreBrut, InstructionBrute,
+    ModuleBrut, NoeudBrut, SourceTextes, UsageExtension, controler,
+};
 use crate::schema::{
-    Borne, DonneesNoeud, DonneesType, GenreNoeud, GenreType, Motif, Plage, Schema,
+    Borne, ContrainteXPath, DonneesNoeud, DonneesType, DonneesWhen, GenreNoeud, GenreType, Motif,
+    Plage, Schema,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -267,6 +272,29 @@ fn appel_motif(
     unsafe { ffi::ly_pattern_match(ctx, ptr::null(), texte.as_ptr(), longueur, code) }
 }
 
+fn appel_motif_compiler(
+    ctx: *const ffi::ly_ctx,
+    expression: &CStr,
+    code: &mut *mut ffi::pcre2_code_8,
+) -> u32 {
+    // SÛRETÉ : ctx est valide (I-ctx) ; `expression` est une chaîne C valide terminée par NUL ;
+    // `code` est une variable locale valide pour l'écriture. libyang la met à nul avant de
+    // compiler et ne la remplit qu'en cas de succès : après une erreur il n'y a rien à libérer.
+    // Rien n'est écrit dans le schéma (I-fige) ; le journal d'erreurs n'est touché que sous le
+    // verrou de `Liaison` (I-fil).
+    unsafe { ffi::ly_pattern_compile(ctx, expression.as_ptr(), code) }
+}
+
+fn appel_motif_liberer(code: *mut ffi::pcre2_code_8) {
+    if code.is_null() {
+        return;
+    }
+    // SÛRETÉ : `code` est non nul et vient de `ly_pattern_compile` appelé par cette crate ; il
+    // n'appartient à aucun schéma, n'a pas déjà été libéré (l'appelant le libère une seule fois,
+    // après le dernier usage) et personne d'autre ne le détient.
+    unsafe { ffi::pcre2_code_free_8(code) }
+}
+
 // Lectures de champs d'unions C (les unions n'ont pas de lecture sûre).
 
 fn borne_signee(partie: &ffi::lysc_range_lysc_range_part) -> (i64, i64) {
@@ -407,6 +435,52 @@ impl Liaison {
         }
         drop(garde);
         Ok(())
+    }
+}
+
+impl Liaison {
+    /// `texte` correspond-il en entier à l'expression régulière XSD `expression` ? libyang ancre
+    /// le motif aux deux bouts. Une expression invalide, un NUL ou une limite de PCRE2 donnent une
+    /// erreur typée.
+    pub(crate) fn motif_correspond(
+        &self,
+        expression: &str,
+        texte: &str,
+    ) -> Result<bool, ErreurYang> {
+        let invalide = |raison: String| ErreurYang::Libyang {
+            message: format!("motif « {expression} » inutilisable : {raison}"),
+        };
+        let e = CString::new(expression).map_err(|_| invalide("NUL dans le motif".to_owned()))?;
+        let t = CString::new(texte).map_err(|_| invalide("NUL dans la valeur".to_owned()))?;
+        let longueur =
+            u32::try_from(texte.len()).map_err(|_| invalide("valeur trop longue".to_owned()))?;
+        let _garde = self
+            .verrou
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Le journal d'erreurs est vidé d'abord : celle qu'on lit ensuite est bien la nôtre.
+        appel_err_clean(self.ctx);
+        let mut code: *mut ffi::pcre2_code_8 = ptr::null_mut();
+        let r = appel_motif_compiler(self.ctx, &e, &mut code);
+        let r = if r == ffi::LY_ERR::LY_SUCCESS {
+            // Motif précompilé : libyang ne le libère pas, même en cas d'erreur de PCRE2.
+            let resultat = appel_motif(self.ctx, &mut code, &t, longueur);
+            appel_motif_liberer(code);
+            resultat
+        } else {
+            r
+        };
+        if r == ffi::LY_ERR::LY_SUCCESS {
+            return Ok(true);
+        }
+        if r == ffi::LY_ERR::LY_ENOT {
+            return Ok(false);
+        }
+        let message = lire_erreurs(self.ctx)
+            .into_iter()
+            .last()
+            .map_or_else(|| format!("code {r}"), |x| x.message);
+        Err(invalide(message))
     }
 }
 
@@ -937,8 +1011,19 @@ pub(crate) fn compiler(b: &ConstructeurContexte) -> Result<Compile, ErreurYang> 
     // Le rappel est retiré avant toute autre chose : le magasin ne doit jamais survivre à son
     // pointeur dans libyang.
     appel_set_rappel(ctx, None, ptr::null_mut());
-    chargement?;
+    if let Err(e) = chargement {
+        // `ExtensionInvalide` passe avant `Compilation` (contrat WP301, §2.4).
+        if matches!(e, ErreurYang::Compilation { .. })
+            && let Some(invalide) = controle_extensions(b)
+        {
+            return Err(invalide);
+        }
+        return Err(e);
+    }
     figer(ctx)?;
+    if let Some(invalide) = controle_extensions(b) {
+        return Err(invalide);
+    }
     let (modules, schema) = extraire(&liaison)?;
     Ok(Compile {
         modules,
@@ -1092,8 +1177,18 @@ fn extraire(liaison: &Liaison) -> Result<(Vec<InfoModule>, Schema), ErreurYang> 
         .collect();
     couples.sort_by(|a, b| (&a.0.nom, &a.0.revision).cmp(&(&b.0.nom, &b.0.revision)));
     let listes: HashSet<&str> = couples.iter().map(|(i, _)| i.nom.as_str()).collect();
-    let mut extracteur = Extracteur::nouveau(ctx);
+    let mut extracteur = Extracteur::nouveau(ctx, copier_arbre(ctx));
     let identites = extracteur.identites(&listes);
+    let mut definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>> =
+        BTreeMap::new();
+    for (info, p) in &couples {
+        if let Some(module) = reference(*p) {
+            definitions.insert(
+                (info.nom.clone(), info.revision.clone()),
+                extracteur.arbre.definitions(module.parsed as usize),
+            );
+        }
+    }
     let mut tops: Vec<u32> = Vec::new();
     for (info, p) in &couples {
         if !info.implemente {
@@ -1122,9 +1217,479 @@ fn extraire(liaison: &Liaison) -> Result<(Vec<InfoModule>, Schema), ErreurYang> 
         return Err(e);
     }
     extracteur.resoudre_references();
-    let Extracteur { noeuds, types, .. } = extracteur;
+    let Extracteur {
+        noeuds,
+        types,
+        extensions,
+        ..
+    } = extracteur;
     let modules = couples.into_iter().map(|(i, _)| i).collect();
-    Ok((modules, Schema::finaliser(noeuds, types, &tops, identites)))
+    let mut schema = Schema::finaliser(noeuds, types, &tops, identites);
+    schema.poser_definitions(definitions);
+    schema.poser_extensions(extensions);
+    Ok((modules, schema))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Extensions YANG : copie de l'arbre parsé, textes imprimés, contrôle de forme (WP310)
+// ---------------------------------------------------------------------------------------------
+//
+// Tout ce qui suit lit l'arbre parsé de libyang **pendant `compiler()`** (invariants I-ctx,
+// I-fige, I-copie) et le copie dans des structures Rust ([`ArbreBrut`]). Les clés `usize`
+// (adresses de structures libyang) ne servent que d'identité pendant `compiler()` : elles ne sont
+// jamais déréférencées, et rien n'en survit. Le seul `unsafe` ajouté est l'impression des modules
+// parsés en texte YANG (quatre appels C, plus bas) ; la lecture des champs passe par les
+// enveloppes `reference`, `tranche` et `chaine_opt` déjà justifiées.
+
+/// Copie d'un énoncé de l'arbre parsé : sa famille de listes d'enfants.
+struct ListesNoeud {
+    /// Groupements déclarés sous l'énoncé.
+    groupings: *const ffi::lysp_node,
+    /// Enfants directs (données, actions, notifications, augments), chaque liste chaînée par `next`.
+    listes: Vec<*const ffi::lysp_node>,
+    /// Énoncés isolés (entrée et sortie d'une action).
+    isoles: Vec<*const ffi::lysp_node>,
+}
+
+/// Les énoncés d'une liste chaînée par `next` (premier nul : liste vide).
+fn chainer_parse(premier: *const ffi::lysp_node) -> Vec<*const ffi::lysp_node> {
+    let mut v = Vec::new();
+    let mut courant = premier;
+    while let Some(n) = reference(courant) {
+        v.push(courant);
+        courant = n.next.cast_const();
+        if v.len() > 1_000_000 {
+            break;
+        }
+    }
+    v
+}
+
+/// Ce qu'un module (ou sous-module) parsé donne à copier.
+struct VueModule {
+    imports: *const ffi::lysp_import,
+    includes: *const ffi::lysp_include,
+    extensions: *const ffi::lysp_ext,
+    groupings: *const ffi::lysp_node,
+    listes: [*const ffi::lysp_node; 4],
+    nom: String,
+    prefixe: String,
+}
+
+impl VueModule {
+    fn depuis_module(p: &ffi::lysp_module, nom: String, prefixe: String) -> VueModule {
+        VueModule {
+            imports: p.imports.cast_const(),
+            includes: p.includes.cast_const(),
+            extensions: p.extensions.cast_const(),
+            groupings: p.groupings.cast::<ffi::lysp_node>().cast_const(),
+            listes: [
+                p.data.cast_const(),
+                p.augments.cast::<ffi::lysp_node>().cast_const(),
+                p.rpcs.cast::<ffi::lysp_node>().cast_const(),
+                p.notifs.cast::<ffi::lysp_node>().cast_const(),
+            ],
+            nom,
+            prefixe,
+        }
+    }
+
+    fn depuis_sous_module(p: &ffi::lysp_submodule) -> VueModule {
+        VueModule {
+            imports: p.imports.cast_const(),
+            includes: p.includes.cast_const(),
+            extensions: p.extensions.cast_const(),
+            groupings: p.groupings.cast::<ffi::lysp_node>().cast_const(),
+            listes: [
+                p.data.cast_const(),
+                p.augments.cast::<ffi::lysp_node>().cast_const(),
+                p.rpcs.cast::<ffi::lysp_node>().cast_const(),
+                p.notifs.cast::<ffi::lysp_node>().cast_const(),
+            ],
+            nom: chaine(p.name),
+            prefixe: chaine(p.prefix),
+        }
+    }
+}
+
+/// Profondeur maximale des sous-instructions d'une instance d'extension copiées.
+const PROFONDEUR_STMT: usize = 64;
+
+/// Copie de l'arbre parsé de tous les modules du contexte.
+struct Copieur {
+    arbre: ArbreBrut,
+    profondeur: usize,
+    visites: HashSet<usize>,
+}
+
+impl Copieur {
+    /// Sous-instructions génériques d'une instance d'extension.
+    fn copier_stmts(
+        premier: *const ffi::lysp_stmt,
+        module: usize,
+        profondeur: usize,
+    ) -> Vec<InstructionBrute> {
+        let mut v = Vec::new();
+        let mut courant = premier;
+        while let Some(s) = reference(courant) {
+            if profondeur < PROFONDEUR_STMT {
+                v.push(InstructionBrute {
+                    mot: chaine(s.stmt),
+                    argument: chaine_opt(s.arg),
+                    module,
+                    enfants: Copieur::copier_stmts(s.child.cast_const(), module, profondeur + 1),
+                });
+            }
+            courant = s.next.cast_const();
+        }
+        v
+    }
+
+    /// Instances d'extension d'un tableau `lysp_ext_instance`, écrites dans le module `module`.
+    /// Les sous-instructions d'une instance sont les instances imbriquées (libyang les range à
+    /// part, dans `exts`) puis les instructions génériques (`child`) ; l'ordre entre ces deux
+    /// familles n'est pas conservé, seul l'ordre à l'intérieur de chacune l'est.
+    fn copier_exts(
+        tab: *const ffi::lysp_ext_instance,
+        module: usize,
+        profondeur: usize,
+    ) -> Vec<InstructionBrute> {
+        if profondeur >= PROFONDEUR_STMT {
+            return Vec::new();
+        }
+        tranche(tab)
+            .iter()
+            .map(|e| {
+                let mut enfants = Copieur::copier_exts(e.exts.cast_const(), module, profondeur + 1);
+                enfants.extend(Copieur::copier_stmts(e.child.cast_const(), module, 0));
+                InstructionBrute {
+                    mot: chaine(e.name),
+                    argument: chaine_opt(e.argument),
+                    module,
+                    enfants,
+                }
+            })
+            .collect()
+    }
+
+    /// Les listes d'enfants de l'énoncé `p` selon son genre.
+    fn listes_de(p: *const ffi::lysp_node, nodetype: u32) -> ListesNoeud {
+        let mut r = ListesNoeud {
+            groupings: ptr::null(),
+            listes: Vec::new(),
+            isoles: Vec::new(),
+        };
+        match nodetype {
+            ffi::LYS_CONTAINER => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_container>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![
+                        c.child.cast_const(),
+                        c.actions.cast::<ffi::lysp_node>().cast_const(),
+                        c.notifs.cast::<ffi::lysp_node>().cast_const(),
+                    ];
+                }
+            }
+            ffi::LYS_LIST => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_list>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![
+                        c.child.cast_const(),
+                        c.actions.cast::<ffi::lysp_node>().cast_const(),
+                        c.notifs.cast::<ffi::lysp_node>().cast_const(),
+                    ];
+                }
+            }
+            ffi::LYS_GROUPING => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_grp>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![
+                        c.child.cast_const(),
+                        c.actions.cast::<ffi::lysp_node>().cast_const(),
+                        c.notifs.cast::<ffi::lysp_node>().cast_const(),
+                    ];
+                }
+            }
+            ffi::LYS_CHOICE => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_choice>()) {
+                    r.listes = vec![c.child.cast_const()];
+                }
+            }
+            ffi::LYS_CASE => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_case>()) {
+                    r.listes = vec![c.child.cast_const()];
+                }
+            }
+            ffi::LYS_AUGMENT => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_augment>()) {
+                    r.listes = vec![
+                        c.child.cast_const(),
+                        c.actions.cast::<ffi::lysp_node>().cast_const(),
+                        c.notifs.cast::<ffi::lysp_node>().cast_const(),
+                    ];
+                }
+            }
+            ffi::LYS_NOTIF => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_notif>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![c.child.cast_const()];
+                }
+            }
+            ffi::LYS_INPUT | ffi::LYS_OUTPUT => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_action_inout>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.listes = vec![c.child.cast_const()];
+                }
+            }
+            ffi::LYS_RPC | ffi::LYS_ACTION => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_action>()) {
+                    r.groupings = c.groupings.cast::<ffi::lysp_node>().cast_const();
+                    r.isoles = vec![
+                        ptr::from_ref(&c.input).cast::<ffi::lysp_node>(),
+                        ptr::from_ref(&c.output).cast::<ffi::lysp_node>(),
+                    ];
+                }
+            }
+            ffi::LYS_USES => {
+                if let Some(c) = reference(p.cast::<ffi::lysp_node_uses>()) {
+                    r.listes = vec![c.augments.cast::<ffi::lysp_node>().cast_const()];
+                }
+            }
+            _ => {}
+        }
+        r
+    }
+
+    /// Copie l'énoncé `p` et tout ce qu'il contient.
+    fn copier_noeud(&mut self, p: *const ffi::lysp_node, parent: Option<usize>, module: usize) {
+        if self.profondeur >= PROFONDEUR_MAX {
+            return;
+        }
+        let Some(base) = reference(p) else { return };
+        let nodetype = u32::from(base.nodetype);
+        let genre = match nodetype {
+            ffi::LYS_GROUPING => GenreBrut::Grouping,
+            ffi::LYS_USES => GenreBrut::Uses,
+            ffi::LYS_AUGMENT => GenreBrut::Augment,
+            _ => GenreBrut::Autre,
+        };
+        let listes = Copieur::listes_de(p, nodetype);
+        let groupings = chainer_parse(listes.groupings);
+        let refines: Vec<(String, Vec<InstructionBrute>)> = if nodetype == ffi::LYS_USES {
+            reference(p.cast::<ffi::lysp_node_uses>()).map_or_else(Vec::new, |u| {
+                tranche(u.refines.cast_const())
+                    .iter()
+                    .map(|r| {
+                        (
+                            chaine(r.nodeid),
+                            Copieur::copier_exts(r.exts.cast_const(), module, 0),
+                        )
+                    })
+                    .collect()
+            })
+        } else {
+            Vec::new()
+        };
+        let cle = p as usize;
+        self.arbre.ajouter_noeud(
+            cle,
+            NoeudBrut {
+                genre,
+                // Le nom ne sert que pour résoudre un `uses` ou retrouver un `augment`.
+                nom: if genre == GenreBrut::Autre {
+                    String::new()
+                } else {
+                    chaine(base.name)
+                },
+                parent,
+                module,
+                groupings: groupings.iter().map(|&g| g as usize).collect(),
+                exts: Copieur::copier_exts(base.exts.cast_const(), module, 0),
+                refines,
+            },
+        );
+        self.profondeur += 1;
+        for g in groupings {
+            self.copier_noeud(g, Some(cle), module);
+        }
+        for liste in listes.listes {
+            for n in chainer_parse(liste) {
+                self.copier_noeud(n, Some(cle), module);
+            }
+        }
+        for n in listes.isoles {
+            self.copier_noeud(n, Some(cle), module);
+        }
+        self.profondeur -= 1;
+    }
+
+    /// Copie un module (ou sous-module) et ses sous-modules.
+    fn copier_module(&mut self, cle: usize, principal: usize, vue: &VueModule, ns: &str) {
+        if !self.visites.insert(cle) {
+            return;
+        }
+        let imports: Vec<(String, usize)> = tranche(vue.imports)
+            .iter()
+            .filter_map(|i| {
+                let m = reference(i.module.cast_const())?;
+                Some((chaine(i.prefix), m.parsed as usize))
+            })
+            .collect();
+        let mut inclus: Vec<usize> = Vec::new();
+        let mut sous_modules: Vec<(usize, VueModule)> = Vec::new();
+        for inc in tranche(vue.includes) {
+            if let Some(sm) = reference(inc.submodule.cast_const()) {
+                let k = inc.submodule as usize;
+                inclus.push(k);
+                sous_modules.push((k, VueModule::depuis_sous_module(sm)));
+            }
+        }
+        let groupings = chainer_parse(vue.groupings);
+        self.arbre.ajouter_module(
+            cle,
+            ModuleBrut {
+                nom: vue.nom.clone(),
+                prefixe: vue.prefixe.clone(),
+                espace_de_noms: ns.to_owned(),
+                principal,
+                imports,
+                inclus,
+                extensions: tranche(vue.extensions)
+                    .iter()
+                    .map(|e| (chaine(e.name), chaine_opt(e.argname)))
+                    .collect(),
+                groupings: groupings.iter().map(|&g| g as usize).collect(),
+            },
+        );
+        for g in groupings {
+            self.copier_noeud(g, None, cle);
+        }
+        for liste in vue.listes {
+            for n in chainer_parse(liste) {
+                self.copier_noeud(n, None, cle);
+            }
+        }
+        for (k, sous) in &sous_modules {
+            self.copier_module(*k, principal, sous, ns);
+        }
+    }
+}
+
+/// Copie l'arbre parsé de tous les modules du contexte (modules internes de libyang compris).
+fn copier_arbre(ctx: *const ffi::ly_ctx) -> ArbreBrut {
+    let mut copieur = Copieur {
+        arbre: ArbreBrut::default(),
+        profondeur: 0,
+        visites: HashSet::new(),
+    };
+    for m in tous_les_modules(ctx) {
+        let Some(module) = reference(m) else { continue };
+        let Some(parse) = reference(module.parsed.cast_const()) else {
+            continue;
+        };
+        let cle = module.parsed as usize;
+        let vue = VueModule::depuis_module(parse, chaine(module.name), chaine(module.prefix));
+        copieur.copier_module(cle, cle, &vue, &chaine(module.ns));
+    }
+    copieur.arbre.finir();
+    copieur.arbre
+}
+
+/// Instances d'extension venues d'un `augment`, lues sur le nœud compilé.
+fn augments_compiles(n: &ffi::lysc_node) -> Vec<ExtensionCompilee> {
+    tranche(n.exts.cast_const())
+        .iter()
+        .filter(|e| e.parent_stmt == ffi::ly_stmt::LY_STMT_AUGMENT)
+        .filter_map(|e| {
+            let def = reference(e.def.cast_const())?;
+            let definisseur = reference(def.module.cast_const())?;
+            let ecrivain = reference(e.module.cast_const())?;
+            Some(ExtensionCompilee {
+                module_ecriture: chaine(ecrivain.name),
+                module: chaine(definisseur.name),
+                nom: chaine(def.name),
+                espace_de_noms: chaine(definisseur.ns),
+                argument: chaine_opt(e.argument),
+            })
+        })
+        .collect()
+}
+
+// --- Contrôle de forme --------------------------------------------------------------------------
+
+/// Textes d'après la demande : textes fournis au constructeur, puis fichiers des chemins de recherche.
+struct SourceDisque<'a> {
+    textes: &'a [TexteModule],
+    chemins: &'a [std::path::PathBuf],
+    /// Fichiers `.yang` des chemins de recherche : `(nom, révision, chemin)`, listés une seule fois.
+    fichiers: std::cell::OnceCell<Vec<(String, Option<String>, std::path::PathBuf)>>,
+}
+
+impl SourceDisque<'_> {
+    fn lister(&self) -> Vec<(String, Option<String>, std::path::PathBuf)> {
+        let mut v = Vec::new();
+        for dossier in self.chemins {
+            let Ok(liste) = std::fs::read_dir(dossier) else {
+                continue;
+            };
+            for entree in liste.flatten() {
+                let fichier = entree.file_name().to_string_lossy().into_owned();
+                let Some(base) = fichier.strip_suffix(".yang") else {
+                    continue;
+                };
+                let (nom, revision) = match base.split_once('@') {
+                    Some((n, r)) => (n.to_owned(), Some(r.to_owned())),
+                    None => (base.to_owned(), None),
+                };
+                v.push((nom, revision, entree.path()));
+            }
+        }
+        v
+    }
+}
+
+impl SourceTextes for SourceDisque<'_> {
+    fn texte(&self, nom: &str, revision: Option<&str>) -> Option<String> {
+        let fourni = self
+            .textes
+            .iter()
+            .filter(|e| {
+                e.nom == nom
+                    && e.format == FormatSource::Yang
+                    && (revision.is_none() || e.revision.as_deref() == revision)
+            })
+            .max_by(|a, b| a.revision.cmp(&b.revision));
+        if let Some(t) = fourni {
+            return Some(t.texte.clone());
+        }
+        let fichiers = self.fichiers.get_or_init(|| self.lister());
+        let meilleur = fichiers
+            .iter()
+            .filter(|(n, r, _)| {
+                n == nom && (r.is_none() || revision.is_none() || r.as_deref() == revision)
+            })
+            .max_by(|a, b| a.1.cmp(&b.1));
+        meilleur.and_then(|(_, _, chemin)| std::fs::read_to_string(chemin).ok())
+    }
+}
+
+/// Contrôle de forme des extensions, sur le texte de l'auteur : les textes des modules demandés et
+/// de leurs imports sont relus (textes fournis, puis chemins de recherche). libyang ne donne ni le
+/// sous-module ni l'instance entière dans ses messages, et il laisse passer un argument en trop ;
+/// ce contrôle rend `ExtensionInvalide` après un chargement réussi comme après un échec de
+/// libyang (il passe alors avant `Compilation`). `None` si rien n'est trouvé.
+fn controle_extensions(b: &ConstructeurContexte) -> Option<ErreurYang> {
+    let source = SourceDisque {
+        textes: b.textes(),
+        chemins: b.chemins(),
+        fichiers: std::cell::OnceCell::new(),
+    };
+    let racines: Vec<(String, Option<String>)> = b
+        .demandes()
+        .iter()
+        .map(|d| (d.nom.clone(), d.revision.clone()))
+        .collect();
+    controler(&source, &racines, true)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1185,6 +1750,162 @@ fn genre_type(base: &ffi::lysc_type) -> Option<GenreType> {
     })
 }
 
+// ---------------------------------------------------------------------------------------------
+// Expressions du modèle (`must`, `when`, `unique`, préfixes) : copiées pendant l'extraction
+// ---------------------------------------------------------------------------------------------
+
+/// Module d'écriture d'une expression et table `(préfixe, module)` de ce module.
+///
+/// libyang ne garde, dans le tableau `prefixes` d'une expression, que le module d'écriture (entrée
+/// sans préfixe, toujours la première) et les préfixes **utilisés**. La table rendue ajoute le
+/// préfixe propre du module et tous ses `import` (sous-modules compris), puis les préfixes utilisés
+/// qui manquent. `repli` sert de module d'écriture si libyang n'en donne pas.
+fn table_prefixes(
+    prefixes: *const ffi::lysc_prefix,
+    repli: &str,
+) -> (String, Vec<(String, String)>) {
+    let entrees = tranche(prefixes);
+    let module = entrees
+        .iter()
+        .find(|e| e.prefix.is_null())
+        .and_then(|e| reference(e.mod_));
+    let mut table: Vec<(String, String)> = Vec::new();
+    // Les préfixes résolus par libyang d'abord : ils sont justes, sous-modules compris.
+    for e in entrees {
+        if let (Some(prefixe), Some(m)) = (chaine_opt(e.prefix), reference(e.mod_)) {
+            table.push((prefixe, chaine(m.name)));
+        }
+    }
+    if let Some(m) = module {
+        let mut autres = vec![(chaine(m.prefix), chaine(m.name))];
+        if let Some(p) = reference(m.parsed) {
+            let mut imports: Vec<&ffi::lysp_import> = tranche(p.imports).iter().collect();
+            for inc in tranche(p.includes) {
+                if let Some(sm) = reference(inc.submodule) {
+                    imports.extend(tranche(sm.imports));
+                }
+            }
+            for i in imports {
+                if let Some(im) = reference(i.module) {
+                    autres.push((chaine(i.prefix), chaine(im.name)));
+                }
+            }
+        }
+        // Un préfixe déjà connu garde son module : la déduplication se fait sur le nom.
+        for (prefixe, nom) in autres {
+            if !table.iter().any(|(p, _)| *p == prefixe) {
+                table.push((prefixe, nom));
+            }
+        }
+    }
+    let nom = module.map_or_else(|| repli.to_owned(), |m| chaine(m.name));
+    (nom, table)
+}
+
+/// Copie une expression XPath de libyang (`cond`, `prefixes`) avec sa table de préfixes.
+fn contrainte_xpath(
+    cond: *const ffi::lyxp_expr,
+    prefixes: *const ffi::lysc_prefix,
+    repli: &str,
+) -> ContrainteXPath {
+    let texte = if cond.is_null() {
+        String::new()
+    } else {
+        chaine(appel_expression(cond))
+    };
+    let (module_definition, prefixes) = table_prefixes(prefixes, repli);
+    ContrainteXPath {
+        texte,
+        prefixes,
+        module_definition,
+        message_erreur: None,
+        etiquette_application: None,
+    }
+}
+
+/// Les `must` d'un nœud, dans l'ordre de déclaration (déviations comprises).
+fn lire_musts(n: *const ffi::lysc_node, repli: &str) -> Vec<ContrainteXPath> {
+    tranche(appel_musts(n).cast_const())
+        .iter()
+        .map(|m| {
+            let mut c = contrainte_xpath(m.cond.cast_const(), m.prefixes.cast_const(), repli);
+            c.message_erreur = chaine_opt(m.emsg);
+            c.etiquette_application = chaine_opt(m.eapptag);
+            c
+        })
+        .collect()
+}
+
+/// Nœud de données (`container`, `list`, `leaf`, `leaf-list`, `anydata`, `anyxml`).
+fn est_donnees(n: &ffi::lysc_node) -> bool {
+    genre_noeud(n).is_some_and(|g| {
+        g.est_noeud_de_donnees() && !matches!(g, GenreNoeud::Rpc | GenreNoeud::Action)
+    })
+}
+
+/// Nœuds de données de premier niveau portés par `n` : lui-même, ou, pour un `choice` / `case`,
+/// ceux de ses cas (ordre de déclaration). `reste` borne l'imbrication.
+fn donnees_de_premier_niveau(n: *const ffi::lysc_node, reste: usize, sortie: &mut Vec<usize>) {
+    let Some(r) = reference(n) else { return };
+    if est_donnees(r) {
+        sortie.push(n as usize);
+    } else if reste > 0 && matches!(u32::from(r.nodetype), ffi::LYS_CHOICE | ffi::LYS_CASE) {
+        for c in chainer(appel_enfants(n)) {
+            donnees_de_premier_niveau(c, reste - 1, sortie);
+        }
+    }
+}
+
+/// Premier nœud de la liste chaînée qui contient `n` (le `prev` du premier pointe sur le dernier,
+/// dont `next` est nul).
+fn premier_frere(n: *const ffi::lysc_node) -> *const ffi::lysc_node {
+    let mut courant = n;
+    while let Some(r) = reference(courant) {
+        match reference(r.prev) {
+            Some(precedent) if !precedent.next.is_null() => courant = r.prev.cast_const(),
+            _ => break,
+        }
+    }
+    courant
+}
+
+/// Chemin relatif de `feuille` sous `liste` : noms des nœuds de données séparés par `/`, sans
+/// préfixe, sans `choice` ni `case` (l'arbre de données n'en a pas).
+fn chemin_relatif(feuille: *const ffi::lysc_node, liste: *const ffi::lysc_node) -> String {
+    let mut noms = Vec::new();
+    let mut courant = feuille;
+    for _ in 0..PROFONDEUR_MAX {
+        if courant == liste {
+            break;
+        }
+        let Some(n) = reference(courant) else { break };
+        if est_donnees(n) {
+            noms.push(chaine(n.name));
+        }
+        courant = n.parent.cast_const();
+    }
+    noms.reverse();
+    noms.join("/")
+}
+
+/// Les clauses `unique` d'une liste, lues sur les feuilles **compilées** (les déviations sont déjà
+/// appliquées ; le texte parsé que libyang garde est celui d'avant elles). Chaque chemin est rendu
+/// sous la forme de [`chemin_relatif`], donc sans préfixe.
+fn lire_uniques(liste: *const ffi::lysc_node) -> Vec<Vec<String>> {
+    let Some(l) = reference(liste.cast::<ffi::lysc_node_list>()) else {
+        return Vec::new();
+    };
+    tranche(l.uniques.cast_const())
+        .iter()
+        .map(|&clause| {
+            tranche(clause.cast_const())
+                .iter()
+                .map(|&f| chemin_relatif(f.cast::<ffi::lysc_node>().cast_const(), liste))
+                .collect()
+        })
+        .collect()
+}
+
 fn identite_de(i: &ffi::lysc_ident) -> Identite {
     let module = reference(i.module).map_or_else(String::new, |m| chaine(m.name));
     Identite::nouvelle(&module, &chaine(i.name))
@@ -1243,6 +1964,12 @@ struct Enfant {
 
 struct Extracteur {
     ctx: *const ffi::ly_ctx,
+    /// Arbre parsé copié (instances d'extension).
+    arbre: ArbreBrut,
+    /// Instances d'extension `(rang, instances)` des seuls nœuds qui en portent, par rang croissant.
+    extensions: Vec<(u32, Box<[UsageExtension]>)>,
+    /// Chaîne des nœuds compilés, de la racine au nœud en cours.
+    pile: Vec<CadreCompile>,
     noeuds: Vec<DonneesNoeud>,
     types: Vec<DonneesType>,
     types_par_ptr: HashMap<usize, u32>,
@@ -1251,6 +1978,10 @@ struct Extracteur {
     cibles: Vec<(u32, usize)>,
     /// `(choix, cas par défaut)` à résoudre à la fin.
     cas_defaut: Vec<(u32, usize)>,
+    /// `(nœud, rang du when, nœuds de données ajoutés)` à résoudre à la fin.
+    ajoutes: Vec<(u32, usize, Vec<usize>)>,
+    /// Nœuds de données ajoutés par un `when` partagé, calculés une fois par `when`.
+    ajoutes_par_when: HashMap<usize, Vec<usize>>,
     /// Profondeur courante de nœuds et de types imbriqués.
     profondeur_noeuds: usize,
     profondeur_types: usize,
@@ -1262,15 +1993,20 @@ struct Extracteur {
 const PROFONDEUR_MAX: usize = 256;
 
 impl Extracteur {
-    fn nouveau(ctx: *const ffi::ly_ctx) -> Extracteur {
+    fn nouveau(ctx: *const ffi::ly_ctx, arbre: ArbreBrut) -> Extracteur {
         Extracteur {
             ctx,
+            arbre,
+            pile: Vec::new(),
+            extensions: Vec::new(),
             noeuds: Vec::new(),
             types: Vec::new(),
             types_par_ptr: HashMap::new(),
             noeud_par_ptr: HashMap::new(),
             cibles: Vec::new(),
             cas_defaut: Vec::new(),
+            ajoutes: Vec::new(),
+            ajoutes_par_when: HashMap::new(),
             profondeur_noeuds: 0,
             profondeur_types: 0,
             erreur: None,
@@ -1304,6 +2040,21 @@ impl Extracteur {
         for (choix, cas) in std::mem::take(&mut self.cas_defaut) {
             let trouve = self.noeud_par_ptr.get(&cas).copied();
             self.noeuds[choix as usize].cas_defaut = trouve;
+        }
+        for (noeud, rang, pointeurs) in std::mem::take(&mut self.ajoutes) {
+            let mut rangs: Vec<u32> = pointeurs
+                .iter()
+                .filter_map(|p| self.noeud_par_ptr.get(p).copied())
+                .collect();
+            rangs.sort_unstable();
+            rangs.dedup();
+            if let Some(w) = self
+                .noeuds
+                .get_mut(noeud as usize)
+                .and_then(|n| n.whens.get_mut(rang))
+            {
+                w.ajoutes = rangs;
+            }
         }
     }
 
@@ -1453,7 +2204,9 @@ impl Extracteur {
             return None;
         }
         self.profondeur_noeuds += 1;
+        let taille_pile = self.pile.len();
         let r = self.ajouter_interne(p, parent);
+        self.pile.truncate(taille_pile);
         self.profondeur_noeuds -= 1;
         r
     }
@@ -1487,11 +2240,28 @@ impl Extracteur {
             max: None,
             defauts: Vec::new(),
             cas_defaut: None,
-            when: !tranche(appel_when(p).cast_const()).is_empty(),
+            musts: lire_musts(p, &module.map_or_else(String::new, |m| chaine(m.name))),
+            whens: Vec::new(),
+            uniques: if nodetype == ffi::LYS_LIST {
+                lire_uniques(p)
+            } else {
+                Vec::new()
+            },
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
+            description: chaine_opt(n.dsc),
         };
+        let (whens, ajoutes) = self.lire_whens(p);
+        donnees.whens = whens;
+        self.pile.push(CadreCompile {
+            cle: n.priv_ as usize,
+            nom: chaine(n.name),
+            implicite: nodetype == ffi::LYS_CASE && n.priv_.is_null(),
+        });
+        let extensions =
+            self.arbre
+                .extensions_du_noeud(&self.pile, &donnees.module, &augments_compiles(n));
         let mut cles_ptr: Vec<usize> = Vec::new();
         match nodetype {
             ffi::LYS_LIST => {
@@ -1535,7 +2305,13 @@ impl Extracteur {
         }
         let idx = u32::try_from(self.noeuds.len()).ok()?;
         self.noeuds.push(donnees);
+        if !extensions.is_empty() {
+            self.extensions.push((idx, extensions.into_boxed_slice()));
+        }
         self.noeud_par_ptr.insert(p as usize, idx);
+        for (rang, pointeurs) in ajoutes.into_iter().enumerate() {
+            self.ajoutes.push((idx, rang, pointeurs));
+        }
         if est_feuille {
             let cible = appel_cible_leafref(p);
             if !cible.is_null() {
@@ -1562,6 +2338,72 @@ impl Extracteur {
         d.enfants = enfants;
         d.cles = cles;
         Some(idx)
+    }
+
+    /// Les `when` qui s'appliquent à `p` : le sien, puis ceux de ses ancêtres `choice` / `case`
+    /// (jamais ceux d'un autre ancêtre). Avec, pour chacun, les nœuds de données ajoutés par
+    /// l'énoncé (vides quand le `when` est écrit sur `p` lui-même).
+    fn lire_whens(&mut self, p: *const ffi::lysc_node) -> (Vec<DonneesWhen>, Vec<Vec<usize>>) {
+        let mut sources = vec![p];
+        let mut courant = p;
+        while let Some(n) = reference(courant) {
+            let Some(parent) = reference(n.parent) else {
+                break;
+            };
+            if !matches!(u32::from(parent.nodetype), ffi::LYS_CHOICE | ffi::LYS_CASE)
+                || sources.len() > PROFONDEUR_MAX
+            {
+                break;
+            }
+            courant = n.parent.cast_const();
+            sources.push(courant);
+        }
+        let mut whens = Vec::new();
+        let mut listes = Vec::new();
+        for (k, &source) in sources.iter().enumerate() {
+            let repli = reference(source)
+                .and_then(|n| reference(n.module))
+                .map_or_else(String::new, |m| chaine(m.name));
+            for &w in tranche(appel_when(source).cast_const()) {
+                let Some(r) = reference(w) else { continue };
+                let propre = k == 0 && ptr::eq(r.context.cast_const(), p);
+                let ajoutes = if propre {
+                    Vec::new()
+                } else {
+                    self.noeuds_ajoutes(w, source)
+                };
+                whens.push(DonneesWhen {
+                    contrainte: contrainte_xpath(r.cond, r.prefixes, &repli),
+                    contexte_parent: !propre,
+                    ajoutes: Vec::new(),
+                });
+                listes.push(ajoutes);
+            }
+        }
+        (whens, listes)
+    }
+
+    /// Nœuds de données de premier niveau que le `when` partagé `w` (porté par `source`) ajoute :
+    /// ceux de tous les frères de `source` qui portent le même `when`.
+    fn noeuds_ajoutes(
+        &mut self,
+        w: *const ffi::lysc_when,
+        source: *const ffi::lysc_node,
+    ) -> Vec<usize> {
+        if let Some(deja) = self.ajoutes_par_when.get(&(w as usize)) {
+            return deja.clone();
+        }
+        let mut v = Vec::new();
+        for frere in chainer(premier_frere(source)) {
+            let porte = tranche(appel_when(frere).cast_const())
+                .iter()
+                .any(|&x| ptr::eq(x.cast_const(), w));
+            if porte {
+                donnees_de_premier_niveau(frere, PROFONDEUR_MAX, &mut v);
+            }
+        }
+        self.ajoutes_par_when.insert(w as usize, v.clone());
+        v
     }
 
     /// Type écrit dans le texte (nœud parsé) d'une feuille, si le pointeur parsé est cohérent.
@@ -1659,6 +2501,7 @@ impl Extracteur {
             bits: Vec::new(),
             membres: Vec::new(),
             chemin_leafref: None,
+            contexte_leafref: None,
             reel: None,
             bases: Vec::new(),
             exige_instance: false,
@@ -1679,6 +2522,7 @@ impl Extracteur {
             bits: Vec::new(),
             membres: Vec::new(),
             chemin_leafref: None,
+            contexte_leafref: None,
             reel: None,
             bases: Vec::new(),
             exige_instance: false,
@@ -1743,6 +2587,8 @@ impl Extracteur {
             GenreType::Leafref => {
                 if let Some(x) = reference(brut.cast::<ffi::lysc_type_leafref>()) {
                     dt.chemin_leafref = chaine_opt(appel_expression(x.path.cast_const()));
+                    dt.contexte_leafref =
+                        Some(table_prefixes(x.prefixes.cast_const(), module_noeud));
                     dt.exige_instance = x.require_instance != 0;
                     if !x.realtype.is_null() {
                         dt.reel = Some(self.type_idx(x.realtype, ptr::null(), module_noeud));
@@ -2575,5 +3421,298 @@ module m {
             ),
             "{r:?}"
         );
+    }
+
+    const MODELE_EXPR: &str = r#"
+module e {
+  yang-version 1.1;
+  namespace "urn:e";
+  prefix e;
+  grouping g { leaf g1 { type string; } leaf g2 { type string; } }
+  uses g { when "/e:racine > 0"; }
+  leaf racine { type uint32; }
+  list l {
+    key k;
+    leaf k { type string; }
+    leaf a { type string; }
+    leaf b { type string; }
+    container c { leaf d { type string; } }
+    unique "a b";
+    unique "c/d";
+  }
+  rpc r {
+    input { leaf x { type uint32; } must "x > 1" { error-app-tag "petit"; } }
+  }
+  leaf-list ll { type leafref { path "/e:racine"; } }
+}
+"#;
+
+    const DEVIATION_UNIQUE: &str = r#"
+module edev {
+  yang-version 1.1;
+  namespace "urn:edev";
+  prefix ed;
+  import e { prefix e; }
+  deviation "/e:l" { deviate add { unique "b"; } }
+}
+"#;
+
+    #[test]
+    fn expressions_racine_rpc_et_liste_de_feuilles() {
+        let ctx = compiler_texte(MODELE_EXPR);
+        // `when` d'un `uses` de premier niveau : le contexte est la racine, les deux feuilles sont
+        // les nœuds ajoutés.
+        let w = noeud(&ctx, "/e:g1").conditions_when();
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contexte_parent);
+        assert_eq!(w[0].noeuds_ajoutes, ["/e:g1", "/e:g2"]);
+        assert_eq!(w[0].contrainte.module_definition, "e");
+        assert_eq!(w[0].contrainte.prefixes, [("e".to_owned(), "e".to_owned())]);
+        assert!(noeud(&ctx, "/e:racine").conditions_when().is_empty());
+        // `must` d'une entrée de `rpc` (le nœud `input` porte la contrainte).
+        let entree = noeud(&ctx, "/e:r").enfants()[0];
+        let m = entree.contraintes_must();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].texte, "x > 1");
+        assert_eq!(m[0].etiquette_application.as_deref(), Some("petit"));
+        assert!(entree.enfants()[0].contraintes_must().is_empty());
+        // `leafref` d'une liste de feuilles.
+        let t = noeud(&ctx, "/e:ll").type_feuille().unwrap();
+        assert_eq!(t.contexte_leafref().map(|c| c.0), Some("e".to_owned()));
+    }
+
+    #[test]
+    fn unique_ecrit_et_unique_ajoute_par_deviation() {
+        let ctx = compiler_texte(MODELE_EXPR);
+        assert_eq!(
+            noeud(&ctx, "/e:l").clauses_unique(),
+            [vec!["a".to_owned(), "b".to_owned()], vec!["c/d".to_owned()]]
+        );
+        let ctx = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(MODELE_EXPR, FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(DEVIATION_UNIQUE, FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        assert_eq!(
+            noeud(&ctx, "/e:l").clauses_unique(),
+            [
+                vec!["a".to_owned(), "b".to_owned()],
+                vec!["c/d".to_owned()],
+                vec!["b".to_owned()]
+            ]
+        );
+    }
+
+    #[test]
+    fn motif_texte_vide_nul_et_limites() {
+        let ctx = compiler_texte(MODELE_EXPR);
+        assert_eq!(ctx.motif_correspond("a*", false, ""), Ok(true));
+        assert_eq!(ctx.motif_correspond("a+", false, ""), Ok(false));
+        assert_eq!(ctx.motif_correspond("a+", true, ""), Ok(true));
+        assert!(ctx.motif_correspond("a", false, "a\0b").is_err());
+        assert!(ctx.motif_correspond("a\0", false, "a").is_err());
+        let e = ctx.motif_correspond("(", false, "a");
+        assert!(matches!(e, Err(ErreurYang::Libyang { .. })), "{e:?}");
+        // Une erreur n'empêche pas l'appel suivant.
+        assert_eq!(ctx.motif_correspond("[a-c]+", false, "abc"), Ok(true));
+    }
+
+    #[test]
+    fn motif_limite_pcre2_sans_fuite_ni_blocage() {
+        let ctx = compiler_texte(MODELE_EXPR);
+        let long = format!("{}b", "a".repeat(60));
+        for _ in 0..3 {
+            let e = ctx.motif_correspond("(.*a){25}", false, &long);
+            assert!(matches!(e, Err(ErreurYang::Libyang { .. })), "{e:?}");
+            // L'appel suivant, correct, n'est pas gêné par l'erreur précédente.
+            assert_eq!(ctx.motif_correspond("a+b", false, &long), Ok(true));
+        }
+    }
+
+    #[test]
+    fn unique_apres_deviate_delete_et_a_travers_un_choix() {
+        let modele = r#"
+module u {
+  yang-version 1.1;
+  namespace "urn:u"; prefix u;
+  list l {
+    key k;
+    leaf k { type string; }
+    leaf a { type string; }
+    leaf b { type string; }
+    leaf c { type string; }
+    leaf d { type string; }
+    choice ch { case cs { leaf e { type string; } } }
+    unique "a b";
+    unique "c d";
+    unique "ch/cs/e";
+  }
+}
+"#;
+        let deviation = r#"
+module udev {
+  yang-version 1.1;
+  namespace "urn:udev"; prefix ud;
+  import u { prefix u; }
+  deviation "/u:l" { deviate delete { unique "a b"; } }
+}
+"#;
+        let sans = compiler_texte(modele);
+        assert_eq!(
+            noeud(&sans, "/u:l").clauses_unique(),
+            [vec!["a", "b"], vec!["c", "d"], vec!["e"]]
+        );
+        let avec = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(modele, FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(deviation, FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        assert_eq!(
+            noeud(&avec, "/u:l").clauses_unique(),
+            [vec!["c", "d"], vec!["e"]]
+        );
+    }
+
+    #[test]
+    fn prefixe_d_un_sous_module_pour_un_autre_module() {
+        let autre = "module aut { namespace \"urn:aut\"; prefix a; leaf v { type uint32; } }";
+        let tiers = "module tie { namespace \"urn:tie\"; prefix t; leaf v { type uint32; } }";
+        let sous = "submodule sub { belongs-to prin { prefix p; } import aut { prefix x; } \
+                    leaf s { type uint32; must \"/x:v > 0\"; } }";
+        let prin = "module prin { namespace \"urn:prin\"; prefix p; import tie { prefix x; } \
+                    include sub; leaf m { type uint32; must \"/x:v > 0\"; } }";
+        let ctx = ConstructeurContexte::nouveau()
+            .ajouter_import_texte(autre, FormatSource::Yang)
+            .unwrap()
+            .ajouter_import_texte(tiers, FormatSource::Yang)
+            .unwrap()
+            .ajouter_import_texte(sous, FormatSource::Yang)
+            .unwrap()
+            .ajouter_module_texte(prin, FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        let x_de = |chemin: &str| {
+            let m = noeud(&ctx, chemin).contraintes_must();
+            assert_eq!(m.len(), 1);
+            assert_eq!(m[0].module_definition, "prin");
+            let xs: Vec<&(String, String)> =
+                m[0].prefixes.iter().filter(|(p, _)| p == "x").collect();
+            assert_eq!(xs.len(), 1, "{:?}", m[0].prefixes);
+            xs[0].1.clone()
+        };
+        assert_eq!(x_de("/prin:m"), "tie");
+        // Écrit dans le sous-module : son `x` désigne `aut`, pas le `x` du module principal.
+        assert_eq!(x_de("/prin:s"), "aut");
+    }
+}
+
+#[cfg(test)]
+mod tests_extensions {
+    use super::*;
+    use crate::contexte::{ConstructeurContexte, FormatSource};
+    use crate::erreurs::RaisonExtension;
+
+    fn dossier(nom: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("nos-yang-wp310-{}-{nom}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn fourni(nom: &str, revision: Option<&str>, texte: &str, format: FormatSource) -> TexteModule {
+        TexteModule {
+            nom: nom.to_owned(),
+            revision: revision.map(str::to_owned),
+            texte: texte.to_owned(),
+            format,
+        }
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn source_disque_textes_fournis_puis_fichiers() {
+        let d = dossier("source");
+        for (fichier, contenu) in [
+            ("m.yang", "sans-revision"),
+            ("m@2020-01-01.yang", "rev-2020"),
+            ("m@2021-06-01.yang", "rev-2021"),
+            ("n@2020-01-01.yang", "n-2020"),
+            ("lisez-moi.txt", "pas un module"),
+        ] {
+            std::fs::write(d.join(fichier), contenu).unwrap();
+        }
+        let textes = [
+            fourni("f", Some("2020-01-01"), "f-2020", FormatSource::Yang),
+            fourni("f", Some("2022-01-01"), "f-2022", FormatSource::Yang),
+            fourni("g", None, "<module/>", FormatSource::Yin),
+        ];
+        let chemins = [d.clone(), d.join("absent")];
+        let s = SourceDisque {
+            textes: &textes,
+            chemins: &chemins,
+            fichiers: std::cell::OnceCell::new(),
+        };
+        // Textes fournis d'abord : la révision demandée, sinon la plus récente.
+        assert_eq!(s.texte("f", None).as_deref(), Some("f-2022"));
+        assert_eq!(s.texte("f", Some("2020-01-01")).as_deref(), Some("f-2020"));
+        assert_eq!(s.texte("f", Some("1999-01-01")), None);
+        // Un texte YIN n'est pas du YANG : ignoré.
+        assert_eq!(s.texte("g", None), None);
+        // Fichiers ensuite : la révision demandée, sinon la plus récente.
+        assert_eq!(s.texte("m", None).as_deref(), Some("rev-2021"));
+        assert_eq!(
+            s.texte("m", Some("2020-01-01")).as_deref(),
+            Some("rev-2020")
+        );
+        // Révision demandée absente : le fichier sans révision dans son nom la remplace.
+        assert_eq!(
+            s.texte("m", Some("1999-01-01")).as_deref(),
+            Some("sans-revision")
+        );
+        assert_eq!(s.texte("n", Some("2020-01-01")).as_deref(), Some("n-2020"));
+        assert_eq!(s.texte("n", Some("1999-01-01")), None);
+        assert_eq!(s.texte("lisez-moi", None), None);
+        assert_eq!(s.texte("absent", None), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    const DEF: &str = "module d { namespace \"urn:d\"; prefix d; extension sans; }";
+
+    fn compiler(corps: &str) -> Result<crate::contexte::ContexteYang, ErreurYang> {
+        let m = format!(
+            "module m {{ namespace \"urn:m\"; prefix m; import d {{ prefix p; }} {corps} }}"
+        );
+        ConstructeurContexte::nouveau()
+            .ajouter_import_texte(DEF, FormatSource::Yang)?
+            .ajouter_module_texte(&m, FormatSource::Yang)?
+            .compiler()
+    }
+
+    // exigence: RFC7950-7.19-MUST-2
+    #[test]
+    fn extension_invalide_passe_avant_compilation() {
+        let compilation = "leaf l { type leafref { path \"/absent\"; } }";
+        // Sans faute d'extension, l'erreur de compilation de libyang est rendue telle quelle.
+        let e = compiler(compilation).expect_err("compilation refusée");
+        assert!(matches!(e, ErreurYang::Compilation { .. }), "{e:?}");
+        // Avec un argument en trop (que libyang accepte), `ExtensionInvalide` passe avant.
+        let e = compiler(&format!("container c {{ p:sans \"x\"; }} {compilation}"))
+            .expect_err("erreur");
+        assert!(
+            matches!(
+                &e,
+                ErreurYang::ExtensionInvalide { module, extension, raison, .. }
+                    if module == "m" && extension == "p:sans"
+                        && *raison == RaisonExtension::ArgumentInattendu
+            ),
+            "{e:?}"
+        );
+        // Une extension bien formée n'ajoute aucune erreur.
+        assert!(compiler("container c { p:sans; }").is_ok());
     }
 }

@@ -1,0 +1,28 @@
+module ex-ext-hom-usage {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-hom-usage";
+  prefix hu;
+
+  // Les préfixes d'import sont croisés exprès : "b" désigne le module ex-ext-hom-a.
+  import ex-ext-hom-a {
+    prefix b;
+  }
+  import ex-ext-hom-b {
+    prefix a;
+  }
+
+  container deux {
+    b:marque "valeur-a";
+    a:marque "valeur-b";
+    leaf f {
+      type string;
+    }
+  }
+
+  container un-seul {
+    a:marque "seulement-b";
+    leaf g {
+      type string;
+    }
+  }
+}

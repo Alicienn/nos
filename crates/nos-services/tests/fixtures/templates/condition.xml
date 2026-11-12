@@ -1,0 +1,20 @@
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="pont-condition">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device tags="nocreate">
+      <name>{/equipement}</name>
+      <config>
+        <?if {/debit > 1000}?>
+          <qos xmlns="urn:exemple:qos"><classe>rapide</classe></qos>
+        <?elif {/debit > 100}?>
+          <?if {/prioritaire = 'oui'}?>
+            <qos xmlns="urn:exemple:qos"><classe>moyen-prioritaire</classe></qos>
+          <?else?>
+            <qos xmlns="urn:exemple:qos"><classe>moyen</classe></qos>
+          <?end?>
+        <?else?>
+          <qos xmlns="urn:exemple:qos"><classe>lent</classe></qos>
+        <?end?>
+      </config>
+    </device>
+  </devices>
+</config-template>

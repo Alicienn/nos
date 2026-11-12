@@ -52,6 +52,10 @@ pub(crate) const TABLE_META: TableDefinition<&str, &[u8]> =
     TableDefinition::new(crate::format::TABLE_META);
 pub(crate) const TABLE_VERSIONS: TableDefinition<(&str, u64), &[u8]> =
     TableDefinition::new(crate::format::TABLE_VERSIONS);
+pub(crate) const TABLE_ANNEXES: TableDefinition<&str, &[u8]> =
+    TableDefinition::new(crate::format::TABLE_ANNEXES);
+pub(crate) const TABLE_ANNEXES_VERSIONS: TableDefinition<&str, u64> =
+    TableDefinition::new(crate::format::TABLE_ANNEXES_VERSIONS);
 
 #[derive(Debug, Clone, Copy)]
 struct SuiviEquipement {
@@ -76,10 +80,12 @@ fn est_disque_plein_storage(e: &redb::StorageError) -> bool {
 /// ```no_run
 /// use nos_store::moteur::IdEquipement;
 ///
-/// let id = IdEquipement::nouveau("pe1.sr-os_01").unwrap();
+/// # fn main() -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let id = IdEquipement::nouveau("pe1.sr-os_01")?;
 /// assert_eq!(id.to_string(), "pe1.sr-os_01");
 /// assert!(IdEquipement::nouveau("").is_err());
 /// assert!(IdEquipement::nouveau("a b").is_err());
+/// # Ok(()) }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IdEquipement(String);
@@ -124,8 +130,10 @@ impl IdEquipement {
     ///
     /// ```no_run
     /// use nos_store::moteur::IdEquipement;
-    /// let id = IdEquipement::nouveau("pe1").unwrap();
+    /// # fn main() -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let id = IdEquipement::nouveau("pe1")?;
     /// assert_eq!(id.as_str(), "pe1");
+    /// # Ok(()) }
     /// ```
     pub fn as_str(&self) -> &str {
         &self.0
@@ -297,6 +305,62 @@ pub enum ChangementEquipement {
         /// Nouvelle fiche, ou `None` pour retirer l'équipement.
         fiche: Option<Vec<u8>>,
     },
+    /// Écrit (`Some`, remplace) ou retire (`None`) une **annexe** : des octets opaques rangés sous
+    /// une clé, qui ne sont ni une config ni une fiche d'équipement (WP325T ; par exemple la mémoire
+    /// d'un service, WP316). L'annexe entre dans le **même** commit atomique que les autres
+    /// changements : tout est écrit ou rien. Les annexes ne comptent pas parmi les équipements
+    /// touchés du commit. Retirer une annexe absente est permis : sans effet sur l'état, mais le
+    /// changement est écrit dans le journal. Pas de version par annexe : le dernier écrit gagne
+    /// (le numéro du commit qui l'a écrite se lit par [`Magasin::numero_commit_annexe`]).
+    ///
+    /// La clé est validée par [`valider_cle_annexe`] avant toute écriture
+    /// ([`ErreurStockage::IdentifiantInvalide`]).
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::ChangementEquipement;
+    /// let _ecrit = ChangementEquipement::Annexe { cle: "service_memoire/a".to_owned(), octets: Some(b"x".to_vec()) };
+    /// let _retire = ChangementEquipement::Annexe { cle: "service_memoire/a".to_owned(), octets: None };
+    /// ```
+    Annexe {
+        /// Clé de l'annexe (voir [`valider_cle_annexe`]).
+        cle: String,
+        /// Nouveaux octets, ou `None` pour retirer l'annexe.
+        octets: Option<Vec<u8>>,
+    },
+}
+
+/// Longueur maximale, en **octets** UTF-8, d'une clé d'annexe.
+///
+/// ```
+/// assert_eq!(nos_store::moteur::LONGUEUR_MAX_CLE_ANNEXE, 4096);
+/// ```
+pub const LONGUEUR_MAX_CLE_ANNEXE: usize = 4096;
+
+/// Vérifie une clé d'annexe. Règle fixée par WP325T (elle remplace `[A-Za-z0-9._-]` de 1 à 128
+/// caractères de la spec, parce que le contrat WP302 §4.5 range le texte d'une `IdInstance`, par
+/// exemple `/l3vpn:vpn[name='v1']`, après le préfixe `service_memoire/`) : de 1 à
+/// [`LONGUEUR_MAX_CLE_ANNEXE`] **octets** UTF-8, aucun caractère de contrôle (`char::is_control` :
+/// NUL, retour à la ligne, tabulation, etc.). Espaces, `/`, `[`, `'`, `:` et lettres accentuées sont admis.
+///
+/// # Erreurs
+///
+/// [`ErreurStockage::IdentifiantInvalide`] (clé vide, trop longue ou avec un caractère de contrôle).
+///
+/// ```no_run
+/// # fn exemple() -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// nos_store::moteur::valider_cle_annexe("service_memoire//l3vpn:vpn[name='v1']")?;
+/// # Ok(()) }
+/// ```
+pub fn valider_cle_annexe(cle: &str) -> Result<(), ErreurStockage> {
+    if cle.is_empty() || cle.len() > LONGUEUR_MAX_CLE_ANNEXE || cle.chars().any(char::is_control) {
+        return Err(ErreurStockage::IdentifiantInvalide {
+            valeur: cle.to_owned(),
+            raison: format!(
+                "clé d'annexe invalide : attendu 1 à {LONGUEUR_MAX_CLE_ANNEXE} octets UTF-8 sans caractère de contrôle"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Un commit à enregistrer.
@@ -433,6 +497,17 @@ fn initialiser_base(
             .map_err(|e| ErreurStockage::Moteur {
                 message: format!("création table versions : {e}"),
             })?;
+        let _ = write_tx
+            .open_table(TABLE_ANNEXES)
+            .map_err(|e| ErreurStockage::Moteur {
+                message: format!("création table annexes : {e}"),
+            })?;
+        let _ =
+            write_tx
+                .open_table(TABLE_ANNEXES_VERSIONS)
+                .map_err(|e| ErreurStockage::Moteur {
+                    message: format!("création table annexes_versions : {e}"),
+                })?;
         let mut table_meta =
             write_tx
                 .open_table(TABLE_META)
@@ -455,6 +530,25 @@ fn initialiser_base(
         message: format!("validation initialisation base : {e}"),
     })?;
     Ok(())
+}
+
+fn initialiser_tables_annexes(db: &redb::Database) -> Result<(), ErreurStockage> {
+    let write_tx = db.begin_write().map_err(|e| ErreurStockage::Moteur {
+        message: format!("impossible d'ouvrir la transaction de création des annexes : {e}"),
+    })?;
+    let _ = write_tx
+        .open_table(TABLE_ANNEXES)
+        .map_err(|e| ErreurStockage::Moteur {
+            message: format!("création table annexes : {e}"),
+        })?;
+    let _ = write_tx
+        .open_table(TABLE_ANNEXES_VERSIONS)
+        .map_err(|e| ErreurStockage::Moteur {
+            message: format!("création table annexes_versions : {e}"),
+        })?;
+    write_tx.commit().map_err(|e| ErreurStockage::Moteur {
+        message: format!("validation création des tables annexes : {e}"),
+    })
 }
 
 fn verifier_base_existante(
@@ -671,10 +765,12 @@ impl Magasin {
             if sans_table {
                 initialiser_base(&db, options.intervalle_instantanes)?;
                 options.intervalle_instantanes = options.intervalle_instantanes.max(1);
-            } else if let Some(interv) = intervalle_enregistre {
-                options.intervalle_instantanes = interv;
             } else {
-                options.intervalle_instantanes = options.intervalle_instantanes.max(1);
+                initialiser_tables_annexes(&db)?;
+            }
+            if !sans_table {
+                options.intervalle_instantanes =
+                    intervalle_enregistre.unwrap_or(options.intervalle_instantanes.max(1));
             }
             db
         };
@@ -837,6 +933,8 @@ impl Magasin {
             fiches_initiales: HashMap::new(),
             configs_retirees: std::collections::BTreeSet::new(),
             configs_retirees_puis_recreees: std::collections::BTreeSet::new(),
+            annexes_modifiees: BTreeMap::new(),
+            annexes: Vec::new(),
         })
     }
 
@@ -898,6 +996,49 @@ impl Magasin {
     /// ```
     pub fn dernier_commit(&self) -> Result<Option<NumeroCommit>, ErreurStockage> {
         self.lecture()?.dernier_commit()
+    }
+
+    /// Octets de l'annexe, ou `None` si elle n'a jamais été écrite ou a été retirée. Des octets
+    /// vides (`Some(vec![])`) sont distincts de l'absence.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Magasin;
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let octets = magasin.lire_annexe("service_memoire/a")?;
+    /// # let _ = octets;
+    /// # Ok(()) }
+    /// ```
+    pub fn lire_annexe(&self, cle: &str) -> Result<Option<Vec<u8>>, ErreurStockage> {
+        self.lecture()?.lire_annexe(cle)
+    }
+
+    /// Clés des annexes présentes qui commencent par `prefixe` (`""` : toutes), triées par octets.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Magasin;
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let cles = magasin.cles_annexes("service_memoire/")?;
+    /// # let _ = cles;
+    /// # Ok(()) }
+    /// ```
+    pub fn cles_annexes(&self, prefixe: &str) -> Result<Vec<String>, ErreurStockage> {
+        self.lecture()?.cles_annexes(prefixe)
+    }
+
+    /// Numéro du commit qui a écrit la valeur **courante** de l'annexe, ou `None` si elle est
+    /// absente (jamais écrite ou retirée). Sert au contrôle de fraîcheur de `nos-services`
+    /// (`FraicheurService`, contrat WP302 §5.3) : une annexe réécrite avec les mêmes octets reçoit
+    /// quand même le numéro du nouveau commit.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Magasin;
+    /// # fn exemple(magasin: &Magasin) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let vu = magasin.numero_commit_annexe("service_memoire/a")?;
+    /// # let _ = vu;
+    /// # Ok(()) }
+    /// ```
+    pub fn numero_commit_annexe(&self, cle: &str) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        self.lecture()?.numero_commit_annexe(cle)
     }
 
     /// Équipements qui ont une config, triés par identifiant.
@@ -970,6 +1111,7 @@ impl Magasin {
         let mut etat = crate::format::EtatApplique::vide();
         let mut suivi_map: HashMap<IdEquipement, SuiviEquipement> = HashMap::new();
         let mut versions_attendues: BTreeMap<(String, u64), Vec<u8>> = BTreeMap::new();
+        let mut versions_annexes_attendues: BTreeMap<String, u64> = BTreeMap::new();
         let intervalle = self.options.intervalle_instantanes.max(1);
 
         for ligne in iter {
@@ -979,19 +1121,21 @@ impl Magasin {
                 raison: e.to_string(),
             })?;
             index_journal_attendu = cle.value().saturating_add(1);
-            let entree =
-                crate::format::decoder_entree(octets.value(), schemas).map_err(|e| match e {
-                    ErreurStockage::Corrompu {
-                        table,
-                        cle: c,
-                        raison,
-                    } if c == "entree" => ErreurStockage::Corrompu {
-                        table,
-                        cle: cle.value().to_string(),
-                        raison,
+            let (entree, annexes) =
+                crate::format::decoder_entree_avec_annexes(octets.value(), schemas).map_err(
+                    |e| match e {
+                        ErreurStockage::Corrompu {
+                            table,
+                            cle: c,
+                            raison,
+                        } if c == "entree" => ErreurStockage::Corrompu {
+                            table,
+                            cle: cle.value().to_string(),
+                            raison,
+                        },
+                        autre => autre,
                     },
-                    autre => autre,
-                })?;
+                )?;
             if entree.index != cle.value() {
                 return Err(ErreurStockage::Corrompu {
                     table: "journal".to_owned(),
@@ -1003,7 +1147,14 @@ impl Magasin {
                     ),
                 });
             }
-            etat.appliquer(&entree, schemas)?;
+            etat.appliquer_avec_annexes(&entree, &annexes, schemas)?;
+            for annexe in &annexes {
+                if annexe.octets.is_some() {
+                    versions_annexes_attendues.insert(annexe.cle.clone(), entree.index);
+                } else {
+                    versions_annexes_attendues.remove(&annexe.cle);
+                }
+            }
 
             let mut equipements_touches = std::collections::BTreeSet::new();
             for ch in &entree.commit.changements {
@@ -1279,6 +1430,56 @@ impl Magasin {
             }
         }
 
+        let mut annexes_stockees = BTreeMap::new();
+        for cle in vue.cles_annexes("")? {
+            let octets = vue
+                .lire_annexe(&cle)?
+                .ok_or_else(|| ErreurStockage::Corrompu {
+                    table: "annexes".to_owned(),
+                    cle: cle.clone(),
+                    raison: "clé listée sans valeur".to_owned(),
+                })?;
+            annexes_stockees.insert(cle, octets);
+        }
+        if annexes_stockees != *etat.annexes() {
+            return Err(ErreurStockage::Corrompu {
+                table: "annexes".to_owned(),
+                cle: "annexes".to_owned(),
+                raison: "les annexes rejouées diffèrent des annexes stockées".to_owned(),
+            });
+        }
+        let table_versions_annexes =
+            vue.rx
+                .open_table(TABLE_ANNEXES_VERSIONS)
+                .map_err(|e| ErreurStockage::Corrompu {
+                    table: "annexes_versions".to_owned(),
+                    cle: "annexes_versions".to_owned(),
+                    raison: e.to_string(),
+                })?;
+        let mut versions_annexes_stockees = BTreeMap::new();
+        for ligne in table_versions_annexes
+            .iter()
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "annexes_versions".to_owned(),
+                cle: "annexes_versions".to_owned(),
+                raison: e.to_string(),
+            })?
+        {
+            let (cle, numero) = ligne.map_err(|e| ErreurStockage::Corrompu {
+                table: "annexes_versions".to_owned(),
+                cle: "annexes_versions".to_owned(),
+                raison: e.to_string(),
+            })?;
+            versions_annexes_stockees.insert(cle.value().to_owned(), numero.value());
+        }
+        if versions_annexes_stockees != versions_annexes_attendues {
+            return Err(ErreurStockage::Corrompu {
+                table: "annexes_versions".to_owned(),
+                cle: "annexes_versions".to_owned(),
+                raison: "les numéros de commit des annexes diffèrent du rejeu".to_owned(),
+            });
+        }
+
         Ok(())
     }
 }
@@ -1312,6 +1513,8 @@ pub struct TransactionEcriture<'a> {
     fiches_initiales: HashMap<IdEquipement, Option<Vec<u8>>>,
     configs_retirees: std::collections::BTreeSet<IdEquipement>,
     configs_retirees_puis_recreees: std::collections::BTreeSet<IdEquipement>,
+    annexes_modifiees: BTreeMap<String, Option<Vec<u8>>>,
+    annexes: Vec<crate::format::AnnexeEnregistree>,
 }
 
 impl TransactionEcriture<'_> {
@@ -1342,6 +1545,18 @@ impl TransactionEcriture<'_> {
     /// ```
     pub fn ajouter(&mut self, changement: ChangementEquipement) -> Result<(), ErreurStockage> {
         match changement {
+            ChangementEquipement::Annexe { cle, octets } => {
+                valider_cle_annexe(&cle)?;
+                if octets.as_ref().is_some_and(|o| o.len() > u32::MAX as usize) {
+                    return Err(ErreurStockage::EspaceInsuffisant {
+                        message: format!("annexe {cle:?} dépasse u32::MAX octets"),
+                    });
+                }
+                self.annexes_modifiees.insert(cle.clone(), octets.clone());
+                self.annexes
+                    .push(crate::format::AnnexeEnregistree { cle, octets });
+                Ok(())
+            }
             ChangementEquipement::Fiche { equipement, fiche } => {
                 if fiche.is_none() {
                     let avait_config = match self.configs_modifiees.get(&equipement) {
@@ -1506,7 +1721,7 @@ impl TransactionEcriture<'_> {
             commit,
         };
 
-        let octets_entree = crate::format::encoder_entree(&entree)?;
+        let octets_entree = crate::format::encoder_entree_avec_annexes(&entree, &self.annexes)?;
 
         let write_tx = self
             .magasin
@@ -1755,6 +1970,56 @@ impl TransactionEcriture<'_> {
             }
         }
 
+        if !self.annexes_modifiees.is_empty() {
+            let mut table_annexes = write_tx
+                .open_table(TABLE_ANNEXES)
+                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table annexes"))?;
+            let mut table_annexes_versions =
+                write_tx.open_table(TABLE_ANNEXES_VERSIONS).map_err(|e| {
+                    convertir_erreur_table(self.magasin, e, "accès table annexes_versions")
+                })?;
+            for (cle, octets) in &self.annexes_modifiees {
+                match octets {
+                    Some(valeur) => {
+                        table_annexes
+                            .insert(cle.as_str(), valeur.as_slice())
+                            .map_err(|e| {
+                                convertir_erreur_insert(
+                                    self.magasin,
+                                    e,
+                                    &format!("écriture annexe {cle:?}"),
+                                )
+                            })?;
+                        table_annexes_versions
+                            .insert(cle.as_str(), self.numero.0)
+                            .map_err(|e| {
+                                convertir_erreur_insert(
+                                    self.magasin,
+                                    e,
+                                    &format!("indexation annexe {cle:?}"),
+                                )
+                            })?;
+                    }
+                    None => {
+                        table_annexes.remove(cle.as_str()).map_err(|e| {
+                            convertir_erreur_insert(
+                                self.magasin,
+                                e,
+                                &format!("retrait annexe {cle:?}"),
+                            )
+                        })?;
+                        table_annexes_versions.remove(cle.as_str()).map_err(|e| {
+                            convertir_erreur_insert(
+                                self.magasin,
+                                e,
+                                &format!("retrait index annexe {cle:?}"),
+                            )
+                        })?;
+                    }
+                }
+            }
+        }
+
         {
             let mut table_meta = write_tx
                 .open_table(TABLE_META)
@@ -1935,6 +2200,108 @@ impl Instantane<'_> {
         }
         fiches.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(fiches)
+    }
+
+    /// Comme [`Magasin::lire_annexe`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Instantane;
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let octets = vue.lire_annexe("service_memoire/a")?;
+    /// # let _ = octets;
+    /// # Ok(()) }
+    /// ```
+    pub fn lire_annexe(&self, cle: &str) -> Result<Option<Vec<u8>>, ErreurStockage> {
+        valider_cle_annexe(cle)?;
+        let table = self
+            .rx
+            .open_table(TABLE_ANNEXES)
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "annexes".to_owned(),
+                cle: cle.to_owned(),
+                raison: e.to_string(),
+            })?;
+        table
+            .get(cle)
+            .map(|v| v.map(|g| g.value().to_vec()))
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "annexes".to_owned(),
+                cle: cle.to_owned(),
+                raison: e.to_string(),
+            })
+    }
+
+    /// Comme [`Magasin::cles_annexes`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Instantane;
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let cles = vue.cles_annexes("")?;
+    /// # let _ = cles;
+    /// # Ok(()) }
+    /// ```
+    pub fn cles_annexes(&self, prefixe: &str) -> Result<Vec<String>, ErreurStockage> {
+        let table = self
+            .rx
+            .open_table(TABLE_ANNEXES)
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "annexes".to_owned(),
+                cle: prefixe.to_owned(),
+                raison: e.to_string(),
+            })?;
+        let mut cles = Vec::new();
+        let mut derniere = String::new();
+        for ligne in table.iter().map_err(|e| ErreurStockage::Corrompu {
+            table: "annexes".to_owned(),
+            cle: prefixe.to_owned(),
+            raison: e.to_string(),
+        })? {
+            let (cle, _) = ligne.map_err(|e| ErreurStockage::Corrompu {
+                table: "annexes".to_owned(),
+                cle: derniere.clone(),
+                raison: e.to_string(),
+            })?;
+            derniere = cle.value().to_owned();
+            if derniere.starts_with(prefixe) {
+                valider_cle_annexe(&derniere).map_err(|e| ErreurStockage::Corrompu {
+                    table: "annexes".to_owned(),
+                    cle: derniere.clone(),
+                    raison: e.to_string(),
+                })?;
+                cles.push(derniere.clone());
+            }
+        }
+        Ok(cles)
+    }
+
+    /// Comme [`Magasin::numero_commit_annexe`], sur l'état figé.
+    ///
+    /// ```no_run
+    /// # use nos_store::moteur::Instantane;
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let vu = vue.numero_commit_annexe("service_memoire/a")?;
+    /// # let _ = vu;
+    /// # Ok(()) }
+    /// ```
+    pub fn numero_commit_annexe(&self, cle: &str) -> Result<Option<NumeroCommit>, ErreurStockage> {
+        valider_cle_annexe(cle)?;
+        let table =
+            self.rx
+                .open_table(TABLE_ANNEXES_VERSIONS)
+                .map_err(|e| ErreurStockage::Corrompu {
+                    table: "annexes_versions".to_owned(),
+                    cle: cle.to_owned(),
+                    raison: e.to_string(),
+                })?;
+        let numero = table
+            .get(cle)
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "annexes_versions".to_owned(),
+                cle: cle.to_owned(),
+                raison: e.to_string(),
+            })?
+            .map(|v| v.value());
+        Ok(numero.map(NumeroCommit))
     }
 
     /// Comme [`Magasin::dernier_commit`], sur l'état figé.
@@ -3375,5 +3742,132 @@ mod tests {
         let rx = vue.transaction_lecture();
         let table = rx.open_table(TABLE_META);
         assert!(table.is_ok());
+    }
+
+    #[test]
+    fn annexe_cle_borne_et_remplacement_dans_une_transaction() {
+        let cle = "k".repeat(LONGUEUR_MAX_CLE_ANNEXE);
+        assert!(valider_cle_annexe(&cle).is_ok());
+        assert!(valider_cle_annexe(&(cle.clone() + "x")).is_err());
+
+        let magasin = Magasin::en_memoire().expect("magasin");
+        let mut tx = magasin.ecriture().expect("transaction");
+        tx.ajouter(ChangementEquipement::Annexe {
+            cle: "meme".to_owned(),
+            octets: Some(Vec::new()),
+        })
+        .expect("annexe vide");
+        tx.ajouter(ChangementEquipement::Annexe {
+            cle: "meme".to_owned(),
+            octets: Some(vec![7; 1_048_576]),
+        })
+        .expect("remplacement volumineux");
+        tx.valider("alice".to_owned(), "annexe".to_owned(), Horodatage(1))
+            .expect("commit");
+        assert_eq!(
+            magasin.lire_annexe("meme").expect("lecture"),
+            Some(vec![7; 1_048_576])
+        );
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn mesure_annexes_sur_disque_reel() {
+        use std::io::Write;
+        use std::time::Instant;
+
+        let dossier = Path::new("../../target/wp325-mesures-annexes");
+        std::fs::create_dir_all(dossier).expect("créer le dossier de mesures");
+        let chemin = dossier.join(format!("annexes-{}.nos", std::process::id()));
+        let _ = std::fs::remove_file(&chemin);
+        let magasin =
+            Magasin::ouvrir(&chemin, OptionsMagasin::default()).expect("magasin sur disque");
+
+        let mut changement = Vec::with_capacity(10_000);
+        for index in 0..10_000_u32 {
+            let mut octets = vec![0_u8; 200];
+            let mut etat = index.wrapping_add(0x9e37_79b9);
+            for octet in &mut octets {
+                etat ^= etat << 13;
+                etat ^= etat >> 17;
+                etat ^= etat << 5;
+                *octet = etat as u8;
+            }
+            changement.push(ChangementEquipement::Annexe {
+                cle: format!("service/{index:05}"),
+                octets: Some(octets),
+            });
+        }
+        let numero_journal = magasin
+            .valider_commit(NouveauCommit {
+                auteur: "mesure".to_owned(),
+                message: "10 000 annexes de 200 octets".to_owned(),
+                horodatage: Horodatage(1),
+                changements: changement,
+            })
+            .expect("commit des annexes de mesure");
+        let longueur_journal = {
+            let lecture = magasin.db.begin_read().expect("lecture du journal");
+            let journal = lecture.open_table(TABLE_JOURNAL).expect("table du journal");
+            journal
+                .get(numero_journal.0)
+                .expect("entrée du journal")
+                .expect("entrée présente")
+                .value()
+                .len()
+        };
+        assert_eq!(
+            magasin.cles_annexes("").expect("clés mesurées").len(),
+            10_000
+        );
+
+        let mut durees_sans = Vec::new();
+        let mut durees_avec = Vec::new();
+        for repetition in 0..2_u64 {
+            let transaction = magasin.ecriture().expect("transaction sans annexe");
+            let debut = Instant::now();
+            transaction
+                .valider(
+                    "mesure".to_owned(),
+                    format!("commit sans annexe {repetition}"),
+                    Horodatage(2 + repetition * 2),
+                )
+                .expect("commit sans annexe");
+            durees_sans.push(debut.elapsed().as_nanos());
+
+            let mut transaction = magasin.ecriture().expect("transaction avec annexe");
+            transaction
+                .ajouter(ChangementEquipement::Annexe {
+                    cle: format!("mesure/{repetition}"),
+                    octets: Some(
+                        (0..200)
+                            .map(|v| (v * 37 + repetition as usize) as u8)
+                            .collect(),
+                    ),
+                })
+                .expect("ajout annexe de mesure");
+            let debut = Instant::now();
+            transaction
+                .valider(
+                    "mesure".to_owned(),
+                    format!("commit avec annexe {repetition}"),
+                    Horodatage(3 + repetition * 2),
+                )
+                .expect("commit avec annexe");
+            durees_avec.push(debut.elapsed().as_nanos());
+        }
+
+        let mut sortie = std::fs::File::create("../../target/wp325-mesures-annexes.txt")
+            .expect("fichier de mesures");
+        writeln!(sortie, "journal_10k_annexes_octets={longueur_journal}")
+            .expect("écrire mesure journal");
+        writeln!(sortie, "commit_sans_annexe_ns={durees_sans:?}")
+            .expect("écrire mesures sans annexe");
+        writeln!(sortie, "commit_avec_annexe_ns={durees_avec:?}")
+            .expect("écrire mesures avec annexe");
+        assert_eq!(durees_sans.len(), 2);
+        assert_eq!(durees_avec.len(), 2);
+        drop(magasin);
+        let _ = std::fs::remove_file(chemin);
     }
 }

@@ -1791,6 +1791,9 @@ impl VerificateurRetour for VerificateurTest<'_> {
 // Déroulé normal
 // ---------------------------------------------------------------------------------------
 
+// exigence: NSO-TXN-ATOMIQUE-08
+// exigence: NSO-TXN-ATOMIQUE-14
+// exigence: NSO-TXN-ATOMIQUE-19
 // exigence: NSO-TXN-ATOMIQUE-01, RFC6241-8.3.4.1-MUST-2, RFC6241-7.5-MUST-1, BRIEF-SIG-1
 #[tokio::test]
 async fn txn_deux_equipements_ordre_des_messages() {
@@ -1971,6 +1974,8 @@ async fn txn_candidate_sans_commit_confirme() {
     assert!(banc.running("r2") == banc.arbre(&config_de("nouvelle-r2")));
 }
 
+// exigence: NSO-DEVICE-DATASTORE-09
+// exigence: NSO-TXN-ATOMIQUE-08
 // exigence: NSO-TXN-CONFIRME-04, NSO-TXN-ATOMIQUE-06
 #[tokio::test]
 async fn txn_running_seul_restauration() {
@@ -2074,6 +2079,8 @@ async fn txn_validation_locale_refusee_rien_envoye() {
     assert!(banc.commits().is_empty());
 }
 
+// exigence: NSO-TXN-ATOMIQUE-08
+// exigence: NSO-TXN-ATOMIQUE-19
 // exigence: NSO-TXN-ATOMIQUE-21, NSO-TXN-ATOMIQUE-06, RFC6241-7.6-MUST-1
 #[tokio::test]
 async fn txn_refus_edit_config_deuxieme_equipement() {
@@ -3332,6 +3339,7 @@ fn txn_reglages_invalides() {
     );
 }
 
+// exigence: NSO-DEVICE-DATASTORE-09
 // exigence: NSO-TXN-CONFIRME-04, NSO-TXN-ATOMIQUE-13
 #[test]
 fn txn_mode_protection_selon_les_capacites() {

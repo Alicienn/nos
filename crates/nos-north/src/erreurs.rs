@@ -4,7 +4,7 @@
 //! variante range, **sans conversion implicite** (aucun `From`), l'erreur d'un module (M1 à M6) ou une
 //! erreur propre à la commande, et sait dire son code de sortie ([`ErreurNord::code_sortie`]).
 //!
-//! Ce fichier est **complet** (aucun `unimplemented!()`) : la table « erreur → code de sortie » est
+//! Ce fichier est **complet** : la table « erreur → code de sortie » est
 //! une décision de contrat, pas un calcul à écrire plus tard. Les deux fonctions de table
 //! [`code_sortie_transaction`] et [`code_sortie_equipement`] sont des `match` **exhaustifs** (sans
 //! branche joker) : si un module ajoute une variante, la compilation casse ici et la table doit être
@@ -20,6 +20,7 @@
 //! | `Modeles` | 8 |
 //! | `Equipement(..)` | [`code_sortie_equipement`] |
 //! | `Transaction(..)` | [`code_sortie_transaction`] |
+//! | **J3** `Service(..)` | [`code_sortie_service`] |
 //!
 //! `ErreurEquipement` (14 variantes de J1, WP105 §6, plus 4 de J2) : `EquipementInconnu`, `Doublon`, `ProfilInconnu`,
 //! `CapacitesInconnues` → 3 (comme `ErreurTxn::Equipement`, code unique) ; `InventaireInvalide`, `NomInvalide` → 2 ; `IdentifiantsAbsents`,
@@ -46,6 +47,7 @@ use std::path::PathBuf;
 
 use nos_data::erreurs::ErreurDonnees;
 use nos_devices::erreurs::ErreurEquipement;
+use nos_services::erreurs::ErreurService;
 use nos_store::erreurs::ErreurStockage;
 use nos_txn::erreurs::{EffetSurEquipement, ErreurTxn};
 use nos_yang::erreurs::ErreurYang;
@@ -122,6 +124,11 @@ pub enum ErreurNord {
         /// Ce qui est invalide, sans secret.
         raison: String,
     },
+
+    /// **J3** (WP302) : erreur de `nos-services` (template, mémoire de service, cycle, registre).
+    /// Code selon [`code_sortie_service`]. Ajoutée en fin d'énumération.
+    #[error("{0}")]
+    Service(Box<ErreurService>),
 }
 
 impl ErreurNord {
@@ -145,6 +152,7 @@ impl ErreurNord {
             ErreurNord::Stockage(_) => CodeSortie::Stockage,
             ErreurNord::Donnees(_) => CodeSortie::ValidationRefusee,
             ErreurNord::Modeles(_) => CodeSortie::Modeles,
+            ErreurNord::Service(e) => code_sortie_service(e),
         }
     }
 }
@@ -275,5 +283,67 @@ pub fn code_sortie_equipement(erreur: &ErreurEquipement) -> CodeSortie {
         | ErreurEquipement::DechiffrementImpossible { .. } => CodeSortie::Equipement,
         ErreurEquipement::CleMaitresseInvalide { .. }
         | ErreurEquipement::ModificationInvalide { .. } => CodeSortie::Usage,
+    }
+}
+
+/// Code de sortie d'une [`ErreurService`] (J3, WP302 §9). `match` exhaustif, sans branche joker.
+///
+/// | Variante | Code |
+/// |---|---|
+/// | `PointServiceInconnu`, `InstanceInconnue`, `InstanceDejaExistante` | 9 |
+/// | `ConflitOperations`, `PointServiceDejaEnregistre`, `FormatIndisponible`, `EquipementInvalide` | 2 |
+/// | `StockageMemoire`, `MemoireCorrompue` | 6 |
+/// | `Template`, `Donnees`, `RappelEchoue`, `LimiteDepassee` | 7 |
+/// | `SchemaEquipementAbsent` | 8 |
+/// | `ConflitService` | 5 (recalculer le plan) |
+/// | `Transaction(e)` | [`code_sortie_transaction`] |
+///
+/// ```
+/// use nos_north::commandes::CodeSortie;
+/// use nos_north::erreurs::code_sortie_service;
+/// use nos_services::erreurs::ErreurService;
+///
+/// let e = ErreurService::PointServiceInconnu { point: "vpn".to_owned() };
+/// assert_eq!(code_sortie_service(&e), CodeSortie::EquipementInconnu);
+/// ```
+pub fn code_sortie_service(erreur: &ErreurService) -> CodeSortie {
+    match erreur {
+        ErreurService::PointServiceInconnu { .. }
+        | ErreurService::InstanceInconnue { .. }
+        | ErreurService::InstanceDejaExistante { .. } => CodeSortie::EquipementInconnu,
+        ErreurService::ConflitOperations { .. }
+        | ErreurService::PointServiceDejaEnregistre { .. }
+        | ErreurService::FormatIndisponible { .. }
+        | ErreurService::EquipementInvalide { .. } => CodeSortie::Usage,
+        ErreurService::StockageMemoire { .. } | ErreurService::MemoireCorrompue { .. } => {
+            CodeSortie::Stockage
+        }
+        ErreurService::Template(_)
+        | ErreurService::Donnees(_)
+        | ErreurService::RappelEchoue { .. }
+        | ErreurService::LimiteDepassee { .. } => CodeSortie::ValidationRefusee,
+        ErreurService::SchemaEquipementAbsent { .. } => CodeSortie::Modeles,
+        ErreurService::ConflitService { .. } => CodeSortie::PlanPerime,
+        ErreurService::Transaction(e) => code_sortie_transaction(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_transaction_j2_reste_stable() {
+        let erreur = ErreurTxn::TransactionVide;
+        assert_eq!(code_sortie_transaction(&erreur), CodeSortie::Usage);
+    }
+
+    #[test]
+    fn instance_service_introuvable_garde_le_code_equipement_inconnu() {
+        let chemin = nos_data::chemin::CheminDonnees::racine();
+        let erreur = ErreurNord::Service(Box::new(ErreurService::InstanceInconnue {
+            instance: nos_services::memoire::IdInstance::depuis_chemin(&chemin),
+        }));
+        assert_eq!(erreur.code_sortie(), CodeSortie::EquipementInconnu);
     }
 }

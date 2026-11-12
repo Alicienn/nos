@@ -43,6 +43,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::contexte::{ContexteYang, IdNoeudSchema, Identite};
 use crate::erreurs::ErreurYang;
+use crate::extensions::{DefinitionExtension, UsageExtension};
 
 /// Genre d'un nœud de schéma.
 ///
@@ -414,6 +415,19 @@ impl<'c> NoeudSchema<'c> {
             .map(|e| self.voisin(e))
     }
 
+    /// Texte de la clause `description` du nœud, tel qu'écrit dans le module (`None` s'il n'en
+    /// a pas).
+    ///
+    /// ```no_run
+    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// let aide = n.description().unwrap_or("");
+    /// # let _ = aide;
+    /// # }
+    /// ```
+    pub fn description(&self) -> Option<&'c str> {
+        self.d().description.as_deref()
+    }
+
     /// Chemin de schéma texte (format de `ContexteYang::noeud`). Pour un `Choix` ou un `Cas`, le
     /// chemin de leur plus proche ancêtre de données ; s'ils sont de premier niveau, le chemin
     /// `/module:` suivi du nom du nœud lui-même.
@@ -518,15 +532,17 @@ impl<'c> NoeudSchema<'c> {
             .map(|(choix, cas)| (self.voisin(choix), self.voisin(cas)))
     }
 
-    /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses` ou d'un
-    /// `augment` qui s'applique à lui. Le `when` d'un ancêtre ne compte pas. Le texte de la
-    /// condition n'est pas exposé (XPath : M2, J2).
+    /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses`, d'un
+    /// `augment`, d'un `choice` ou d'un `case` qui s'applique à lui : un nœud sous un `case` ou un
+    /// `choice` qui a un `when` rend donc `true`. Le `when` d'un autre ancêtre ne compte pas. Vrai
+    /// si et seulement si [`conditions_when`](NoeudSchema::conditions_when) n'est pas vide ; le
+    /// texte des conditions y est exposé.
     ///
     /// ```no_run
     /// # fn exemple(role: nos_yang::schema::NoeudSchema<'_>) { assert!(role.a_condition_when()); }
     /// ```
     pub fn a_condition_when(&self) -> bool {
-        self.d().when
+        !self.d().whens.is_empty()
     }
 
     /// Type d'une `Feuille` ou d'une `ListeFeuilles` ; `None` pour tout autre genre. Temps
@@ -785,7 +801,7 @@ impl<'c> TypeFeuille<'c> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Expressions du modèle : `must`, `when`, `unique`, motifs (WP224T : squelette ; corps en WP224).
+// Expressions du modèle : `must`, `when`, `unique`, motifs (WP224T : squelette, WP224 : corps).
 // ---------------------------------------------------------------------------------------------
 
 /// Une expression XPath d'un modèle, avec ce qu'il faut pour l'évaluer.
@@ -835,7 +851,8 @@ pub struct ConditionWhen {
     pub contexte_parent: bool,
     /// Chemins de schéma des nœuds de données de premier niveau que l'énoncé (`uses`, `augment`,
     /// `choice`, `case`) ajoute, dans l'ordre de déclaration : leurs instances sont retirées de
-    /// l'arbre accessible pendant l'évaluation. Vide quand `contexte_parent` est faux.
+    /// l'arbre accessible pendant l'évaluation. Vide quand `contexte_parent` est faux. Un nœud
+    /// que `nos-yang` n'extrait pas (genre inconnu) n'y figure pas.
     pub noeuds_ajoutes: Vec<String>,
 }
 
@@ -850,7 +867,7 @@ impl<'c> NoeudSchema<'c> {
     /// # }
     /// ```
     pub fn contraintes_must(&self) -> Vec<ContrainteXPath> {
-        unimplemented!("WP224")
+        self.d().musts.clone()
     }
 
     /// Les `when` du nœud, de son `uses`, de son `augment`, de son `choice` et de son `case`
@@ -864,12 +881,27 @@ impl<'c> NoeudSchema<'c> {
     /// # }
     /// ```
     pub fn conditions_when(&self) -> Vec<ConditionWhen> {
-        unimplemented!("WP224")
+        let schema = self.schema();
+        self.d()
+            .whens
+            .iter()
+            .map(|w| ConditionWhen {
+                contrainte: w.contrainte.clone(),
+                contexte_parent: w.contexte_parent,
+                noeuds_ajoutes: w
+                    .ajoutes
+                    .iter()
+                    .map(|&i| schema.noeuds[i as usize].chemin.clone())
+                    .collect(),
+            })
+            .collect()
     }
 
-    /// Pour une `List` : un élément par clause `unique`, dans l'ordre de déclaration ; chaque
-    /// clause est la liste des chemins relatifs aux feuilles, tels qu'écrits (`"a/b"` reste un
-    /// seul chemin). Vide pour un autre genre ou une liste sans `unique`.
+    /// Pour une `List` : un élément par clause `unique` (déviations appliquées), dans l'ordre de
+    /// déclaration ; chaque clause est la liste des chemins des feuilles relatifs à la liste, sous
+    /// **une seule forme** : noms des nœuds de données séparés par `/` (`"a/b"` reste un seul
+    /// chemin), sans préfixe de module et sans nom de `choice` ni de `case`. Vide pour un autre
+    /// genre ou une liste sans `unique`.
     ///
     /// ```no_run
     /// # fn exemple(l: nos_yang::schema::NoeudSchema<'_>) {
@@ -877,7 +909,7 @@ impl<'c> NoeudSchema<'c> {
     /// # }
     /// ```
     pub fn clauses_unique(&self) -> Vec<Vec<String>> {
-        unimplemented!("WP224")
+        self.d().uniques.clone()
     }
 }
 
@@ -894,7 +926,7 @@ impl<'c> TypeFeuille<'c> {
     /// # }
     /// ```
     pub fn contexte_leafref(&self) -> Option<(String, Vec<(String, String)>)> {
-        unimplemented!("WP224")
+        self.d().contexte_leafref.clone()
     }
 }
 
@@ -917,8 +949,8 @@ impl ContexteYang {
         inverse: bool,
         texte: &str,
     ) -> Result<bool, ErreurYang> {
-        let _ = (expression, inverse, texte);
-        unimplemented!("WP224")
+        let correspond = self.liaison().motif_correspond(expression, texte)?;
+        Ok(correspond != inverse)
     }
 }
 
@@ -934,6 +966,18 @@ const LONGUEUR_MAX_CHEMIN: usize = 4096;
 
 /// Taille maximale d'un texte à canoniser (1 Mio).
 const TAILLE_MAX_VALEUR: usize = 1024 * 1024;
+
+/// Un `when` copié hors de libyang (réservé à l'implémentation de la crate).
+#[derive(Debug, Clone)]
+pub(crate) struct DonneesWhen {
+    /// Texte, préfixes et module de l'expression.
+    pub contrainte: ContrainteXPath,
+    /// Le contexte est le plus proche nœud de données ancêtre, pas le nœud lui-même.
+    pub contexte_parent: bool,
+    /// Rangs des nœuds de données de premier niveau ajoutés par l'énoncé (vide si le `when` est
+    /// écrit sur le nœud).
+    pub ajoutes: Vec<u32>,
+}
 
 /// Données d'un nœud de schéma (réservé à l'implémentation de la crate).
 #[derive(Debug, Clone)]
@@ -968,14 +1012,21 @@ pub(crate) struct DonneesNoeud {
     pub defauts: Vec<String>,
     /// Cas par défaut d'un choix.
     pub cas_defaut: Option<u32>,
-    /// Le nœud porte un `when`.
-    pub when: bool,
+    /// Les `must` du nœud (déviations comprises), dans l'ordre de déclaration.
+    pub musts: Vec<ContrainteXPath>,
+    /// Les `when` qui s'appliquent au nœud (le sien, ceux d'un `uses`, d'un `augment`, d'un
+    /// `choice` ou d'un `case` englobant).
+    pub whens: Vec<DonneesWhen>,
+    /// Les clauses `unique` d'une liste.
+    pub uniques: Vec<Vec<String>>,
     /// Type (feuilles et listes de feuilles).
     pub type_: Option<u32>,
     /// Cible du `leafref` de premier niveau.
     pub cible_leafref: Option<u32>,
     /// Chemin de schéma texte (calculé par [`Schema::finaliser`]).
     pub chemin: String,
+    /// Texte de la clause `description` du nœud, s'il en a une.
+    pub description: Option<String>,
 }
 
 /// Données d'un type (réservé à l'implémentation de la crate).
@@ -1001,6 +1052,8 @@ pub(crate) struct DonneesType {
     pub membres: Vec<u32>,
     /// Texte du `path` d'un `leafref`.
     pub chemin_leafref: Option<String>,
+    /// Module d'écriture et table de préfixes du `path` d'un `leafref`.
+    pub contexte_leafref: Option<(String, Vec<(String, String)>)>,
     /// Type réel d'un `leafref`.
     pub reel: Option<u32>,
     /// Bases d'une `identityref`.
@@ -1022,6 +1075,14 @@ pub(crate) struct Schema {
     index: HashMap<(u32, String), u32>,
     /// Identités : pour chacune, ses identités directement dérivées.
     identites: BTreeMap<Identite, Vec<Identite>>,
+    /// `(module qui définit, nom local)` de l'extension vers les rangs des nœuds qui la portent,
+    /// dans l'ordre croissant (construit une fois, par [`Schema::finaliser`]).
+    index_ext: BTreeMap<(String, String), Vec<u32>>,
+    /// Instances d'extension, triées par rang de nœud : seuls les nœuds qui en portent y figurent
+    /// (un nœud sans extension ne coûte rien).
+    extensions: Vec<(u32, Box<[UsageExtension]>)>,
+    /// `(module, révision)` vers les `extension` que le module déclare.
+    definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
 }
 
 fn cle_index(module: &str, nom: &str) -> String {
@@ -1070,6 +1131,9 @@ impl Schema {
             racines: Vec::new(),
             index: HashMap::new(),
             identites,
+            index_ext: BTreeMap::new(),
+            extensions: Vec::new(),
+            definitions: BTreeMap::new(),
         };
         let mut plats = Vec::new();
         schema.aplatir(tops, &mut plats);
@@ -1096,6 +1160,51 @@ impl Schema {
             }
         }
         schema
+    }
+
+    /// Pose les instances d'extension des nœuds (couples `(rang, instances)` triés par rang, sans
+    /// liste vide) et construit l'index `(module, nom) -> rangs`.
+    pub(crate) fn poser_extensions(&mut self, extensions: Vec<(u32, Box<[UsageExtension]>)>) {
+        self.index_ext.clear();
+        for (rang, liste) in &extensions {
+            for u in liste.iter() {
+                let rangs = self
+                    .index_ext
+                    .entry((u.module().to_owned(), u.nom().to_owned()))
+                    .or_default();
+                // Un nœud n'apparaît qu'une fois, même s'il porte l'extension deux fois.
+                if rangs.last() != Some(rang) {
+                    rangs.push(*rang);
+                }
+            }
+        }
+        self.extensions = extensions;
+    }
+
+    /// Pose les `extension` déclarées par chaque module (copiées pendant `compiler()`).
+    pub(crate) fn poser_definitions(
+        &mut self,
+        definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
+    ) {
+        self.definitions = definitions;
+    }
+
+    /// Rangs (croissants) des nœuds qui portent l'extension `nom` du module `module`.
+    pub(crate) fn noeuds_avec_extension(&self, module: &str, nom: &str) -> &[u32] {
+        self.index_ext
+            .get(&(module.to_owned(), nom.to_owned()))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Les `extension` déclarées par le module `(nom, révision)`.
+    pub(crate) fn definitions(
+        &self,
+        module: &str,
+        revision: Option<&str>,
+    ) -> &[DefinitionExtension] {
+        self.definitions
+            .get(&(module.to_owned(), revision.map(str::to_owned)))
+            .map_or(&[], Vec::as_slice)
     }
 
     fn ancetre_donnees(noeuds: &[DonneesNoeud], mut parent: Option<u32>) -> Option<u32> {
@@ -1222,6 +1331,18 @@ impl<'c> NoeudSchema<'c> {
 
     fn d(&self) -> &'c DonneesNoeud {
         &self.schema().noeuds[self.idx as usize]
+    }
+
+    /// Les instances d'extension du nœud (copiées pendant `compiler()`).
+    pub(crate) fn extensions_donnees(&self) -> &'c [UsageExtension] {
+        let schema = self.schema();
+        match schema
+            .extensions
+            .binary_search_by_key(&self.idx, |(r, _)| *r)
+        {
+            Ok(i) => &schema.extensions[i].1,
+            Err(_) => &[],
+        }
     }
 
     fn voisin(&self, idx: u32) -> NoeudSchema<'c> {
@@ -1985,10 +2106,13 @@ mod tests {
             max: None,
             defauts: Vec::new(),
             cas_defaut: None,
-            when: false,
+            musts: Vec::new(),
+            whens: Vec::new(),
+            uniques: Vec::new(),
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
+            description: None,
         }
     }
 
