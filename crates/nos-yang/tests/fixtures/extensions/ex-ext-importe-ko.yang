@@ -1,0 +1,16 @@
+module ex-ext-importe-ko {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-importe-ko";
+  prefix iko;
+
+  typedef nom {
+    type string;
+  }
+
+  container zone {
+    iko:inconnue "x";
+    leaf f {
+      type string;
+    }
+  }
+}
