@@ -522,7 +522,9 @@ pub enum ErreurDonnees {
     /// Un espace de noms XML ne correspond à aucun module implémenté.
     #[error("espace de noms inconnu : « {espace} »")]
     EspaceDeNomsInconnu {
-        /// L'URI reçue ; chaîne vide pour un élément sans espace de noms.
+        /// En XML : l'URI reçue, chaîne vide pour un élément sans espace de noms. En JSON : le nom du
+        /// module reçu comme préfixe du membre (RFC 7951 §4), chaîne vide pour un membre de premier
+        /// niveau sans préfixe.
         espace: String,
     },
 
@@ -678,10 +680,12 @@ pub enum ErreurDonnees {
     },
 
     /// Le JSON est mal formé ou n'est pas de l'UTF-8 (RFC 7951 §5, RFC 7493). Ajout de J4 (WP401).
-    #[error("JSON mal formé à l'octet {position} : {raison}")]
+    #[error("JSON mal formé (ligne {ligne}, colonne {colonne}) : {raison}")]
     JsonMalForme {
-        /// Décalage en octets (à partir de 0) de l'erreur ; `0` si la position est inconnue.
-        position: usize,
+        /// Ligne (à partir de 1) ; `0` si la position est inconnue.
+        ligne: u32,
+        /// Colonne en caractères (à partir de 1) ; `0` si la position est inconnue.
+        colonne: u32,
         /// Explication, jamais vide.
         raison: String,
     },
