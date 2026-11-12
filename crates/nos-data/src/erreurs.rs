@@ -29,6 +29,9 @@
 //! | `XmlMalForme` | `malformed-message` | — |
 //! | `DoctypeInterdit` | `malformed-message` | — |
 //! | `ProfondeurExcessive` | `malformed-message` | — |
+//! | `JsonMalForme` | `malformed-message` | — |
+//! | `MembreJsonEnDouble` | `malformed-message` | — |
+//! | `TailleExcessive` | `too-big` | — |
 //! | `Conflit` | `operation-failed` | — |
 //! | `SchemaDifferent` | `operation-failed` | — |
 //! | `CapaciteInvalide` | `invalid-value` | — |
@@ -674,6 +677,32 @@ pub enum ErreurDonnees {
         limite: usize,
     },
 
+    /// Le JSON est mal formé ou n'est pas de l'UTF-8 (RFC 7951 §5, RFC 7493). Ajout de J4 (WP401).
+    #[error("JSON mal formé à l'octet {position} : {raison}")]
+    JsonMalForme {
+        /// Décalage en octets (à partir de 0) de l'erreur ; `0` si la position est inconnue.
+        position: usize,
+        /// Explication, jamais vide.
+        raison: String,
+    },
+
+    /// Un même objet JSON contient deux fois le même nom de membre (I-JSON, RFC 7493 §2.3).
+    /// Ajout de J4 (WP401).
+    #[error("membre JSON en double « {nom} » sous {chemin}")]
+    MembreJsonEnDouble {
+        /// Chemin du nœud dont l'objet contient le doublon (racine pour le premier niveau).
+        chemin: CheminDonnees,
+        /// Le nom du membre tel qu'écrit (avec son préfixe de module éventuel).
+        nom: String,
+    },
+
+    /// Le texte reçu dépasse la taille maximale permise. Ajout de J4 (WP401).
+    #[error("texte supérieur à {limite} octets")]
+    TailleExcessive {
+        /// La limite appliquée, en octets.
+        limite: usize,
+    },
+
     /// L'état de l'arbre ne correspond pas à ce que la différence ou l'opération attend (valeur
     /// `avant` différente, nœud à créer déjà présent, nœud à supprimer absent ou différent...).
     #[error("conflit sur {chemin} : {raison}")]
@@ -745,7 +774,10 @@ impl ErreurDonnees {
             ErreurDonnees::AttributManquant { .. } => "missing-attribute",
             ErreurDonnees::XmlMalForme { .. }
             | ErreurDonnees::DoctypeInterdit
-            | ErreurDonnees::ProfondeurExcessive { .. } => "malformed-message",
+            | ErreurDonnees::ProfondeurExcessive { .. }
+            | ErreurDonnees::JsonMalForme { .. }
+            | ErreurDonnees::MembreJsonEnDouble { .. } => "malformed-message",
+            ErreurDonnees::TailleExcessive { .. } => "too-big",
             ErreurDonnees::Conflit { .. } | ErreurDonnees::SchemaDifferent { .. } => {
                 "operation-failed"
             }
@@ -786,7 +818,7 @@ impl ErreurDonnees {
 
     /// Chemin du nœud en cause, pour les variantes qui en ont un (`None` pour `CheminSyntaxe`,
     /// `EspaceDeNomsInconnu`, `XmlMalForme`, `DoctypeInterdit`, `ProfondeurExcessive`,
-    /// `SchemaDifferent`, `Validation`, `Schema`, `CapaciteInvalide`).
+    /// `JsonMalForme`, `TailleExcessive`, `SchemaDifferent`, `Validation`, `Schema`, `CapaciteInvalide`).
     ///
     /// ```
     /// use nos_data::chemin::CheminDonnees;
@@ -813,12 +845,15 @@ impl ErreurDonnees {
             | ErreurDonnees::AttributInconnu { chemin, .. }
             | ErreurDonnees::AttributManquant { chemin, .. }
             | ErreurDonnees::AttributInvalide { chemin, .. }
+            | ErreurDonnees::MembreJsonEnDouble { chemin, .. }
             | ErreurDonnees::Conflit { chemin, .. } => Some(chemin),
             ErreurDonnees::CheminSyntaxe { .. }
             | ErreurDonnees::EspaceDeNomsInconnu { .. }
             | ErreurDonnees::XmlMalForme { .. }
             | ErreurDonnees::DoctypeInterdit
             | ErreurDonnees::ProfondeurExcessive { .. }
+            | ErreurDonnees::JsonMalForme { .. }
+            | ErreurDonnees::TailleExcessive { .. }
             | ErreurDonnees::SchemaDifferent { .. }
             | ErreurDonnees::Validation(_)
             | ErreurDonnees::Schema(_)
