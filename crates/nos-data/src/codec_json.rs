@@ -80,13 +80,15 @@
 //!
 //! Exemples chiffrés : proposition de contrat, section 3.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
 
 use nos_yang::contexte::{ContexteYang, IdNoeudSchema};
+use nos_yang::schema::{GenreNoeud, GenreType, NoeudSchema};
 
-use crate::arbre::ArbreDonnees;
-use crate::chemin::CheminDonnees;
+use crate::arbre::{ArbreDonnees, VueNoeud};
+use crate::chemin::{CheminDonnees, Etape, Predicat};
 use crate::codec_xml::{ElementIgnore, Inconnus};
 use crate::defauts::ModeDefauts;
 use crate::erreurs::ErreurDonnees;
@@ -356,8 +358,7 @@ pub fn decoder_json(
     contexte: &ContexteDecodageJson,
     options: &OptionsDecodageJson,
 ) -> Result<ArbreDonnees, ErreurDonnees> {
-    let _ = (schema, octets, contexte, options);
-    unimplemented!("WP410")
+    decoder_json_detaille(schema, octets, contexte, options).map(|(a, _)| a)
 }
 
 /// Comme [`decoder_json`], et rend en plus la liste des membres et métadonnées ignorés (toujours
@@ -380,8 +381,269 @@ pub fn decoder_json_detaille(
     contexte: &ContexteDecodageJson,
     options: &OptionsDecodageJson,
 ) -> Result<(ArbreDonnees, Vec<ElementIgnore>), ErreurDonnees> {
-    let _ = (schema, octets, contexte, options);
-    unimplemented!("WP410")
+    if octets.len() > options.taille_max {
+        return Err(ErreurDonnees::TailleExcessive {
+            limite: options.taille_max,
+        });
+    }
+    let mut texte = std::str::from_utf8(octets)
+        .map_err(|e| json_err(octets, e.valid_up_to(), e.to_string()))?;
+    if let Some(s) = texte.strip_prefix('\u{feff}') {
+        texte = s;
+    }
+    let (niveau, doublon) = scanner_json(texte.as_bytes(), options.profondeur_max);
+    if niveau > options.profondeur_max {
+        return Err(ErreurDonnees::ProfondeurExcessive {
+            limite: options.profondeur_max,
+        });
+    }
+    if let Some((nom, parents)) = doublon {
+        return Err(ErreurDonnees::MembreJsonEnDouble {
+            chemin: chemin_parents(&parents),
+            nom,
+        });
+    }
+    let racine: serde_json::Value = serde_json::from_str(texte).map_err(|e| {
+        if e.to_string().contains("number out of range") {
+            ErreurDonnees::ValeurInvalide {
+                chemin: CheminDonnees::racine(),
+                valeur: String::new(),
+                raison: "nombre JSON hors plage".to_owned(),
+                etiquette_app: None,
+            }
+        } else {
+            json_err(texte.as_bytes(), e.column(), e.to_string())
+        }
+    })?;
+    let Some(obj) = racine.as_object() else {
+        return Err(json_err(
+            texte.as_bytes(),
+            0,
+            "la valeur JSON de premier niveau doit être un objet".to_owned(),
+        ));
+    };
+    let mut document = racine.clone();
+    if obj.contains_key("ietf-restconf:data") && obj.len() != 1 {
+        return Err(genre(
+            &CheminDonnees::racine(),
+            "l'enveloppe ietf-restconf:data doit être le seul membre de premier niveau",
+        ));
+    }
+    if obj.len() == 1
+        && let Some(d) = obj.get("ietf-restconf:data").filter(|x| x.is_object())
+    {
+        document = d.clone();
+    }
+    if let ContexteDecodageJson::Ressource(_) | ContexteDecodageJson::Enfant(_) = contexte {
+        document = envelopper_contexte(schema, document, contexte)?;
+    } else if matches!(
+        contexte,
+        ContexteDecodageJson::EntreeOperation(_) | ContexteDecodageJson::SortieOperation(_)
+    ) {
+        return Err(genre(
+            &CheminDonnees::racine(),
+            "ce contexte exige decoder_operation_json",
+        ));
+    }
+    let Some(donnees) = document.as_object() else {
+        return Err(genre(&CheminDonnees::racine(), "objet JSON attendu"));
+    };
+    let mut arbre = ArbreDonnees::nouveau(schema.clone());
+    let mut ignores = Vec::new();
+    let mut vus = HashSet::new();
+    let racines = schema.racines();
+    for (cle, valeur) in donnees {
+        let Some((module, nom)) = cle.split_once(':') else {
+            return Err(ErreurDonnees::EspaceDeNomsInconnu {
+                espace: String::new(),
+            });
+        };
+        let Some(info) = schema.module(module) else {
+            if options.inconnus == Inconnus::Ignorer {
+                ignores.push(ElementIgnore {
+                    parent: CheminDonnees::racine(),
+                    espace: module.to_owned(),
+                    nom: nom.to_owned(),
+                    est_attribut: false,
+                });
+                continue;
+            }
+            return Err(ErreurDonnees::EspaceDeNomsInconnu {
+                espace: module.to_owned(),
+            });
+        };
+        let _ = info;
+        let Some(noeud) = racines
+            .iter()
+            .find(|n| n.module() == module && n.nom() == nom)
+            .copied()
+        else {
+            if options.inconnus == Inconnus::Ignorer {
+                ignores.push(ElementIgnore {
+                    parent: CheminDonnees::racine(),
+                    espace: module.to_owned(),
+                    nom: nom.to_owned(),
+                    est_attribut: false,
+                });
+                continue;
+            }
+            return Err(ErreurDonnees::CheminInconnu {
+                chemin: CheminDonnees::racine().joindre(Etape::simple(Some(module), nom)),
+            });
+        };
+        decode_noeud(
+            &mut arbre,
+            noeud,
+            valeur,
+            &CheminDonnees::racine(),
+            options,
+            &mut ignores,
+            &mut vus,
+        )?;
+    }
+    Ok((arbre, ignores))
+}
+
+fn envelopper_contexte(
+    ctx: &Arc<ContexteYang>,
+    doc: serde_json::Value,
+    contexte: &ContexteDecodageJson,
+) -> Result<serde_json::Value, ErreurDonnees> {
+    let (path, resource) = match contexte {
+        ContexteDecodageJson::Ressource(p) => (p, true),
+        ContexteDecodageJson::Enfant(p) => (p, false),
+        _ => return Ok(doc),
+    };
+    let Some(current) = doc.as_object().cloned() else {
+        return Err(genre(&CheminDonnees::racine(), "objet JSON attendu"));
+    };
+    if current.len() != 1 {
+        return Err(genre(
+            &CheminDonnees::racine(),
+            "un seul membre est attendu dans ce contexte",
+        ));
+    }
+    let (received, value) = match current.into_iter().next() {
+        Some(x) => x,
+        None => return Err(genre(&CheminDonnees::racine(), "un membre est attendu")),
+    };
+    let (modu, local) =
+        received
+            .split_once(':')
+            .ok_or_else(|| ErreurDonnees::EspaceDeNomsInconnu {
+                espace: String::new(),
+            })?;
+    let steps = path.etapes();
+    if steps.is_empty() {
+        return Err(genre(path, "le chemin racine ne désigne aucun nœud"));
+    }
+    let target_index = if resource {
+        steps.len() - 1
+    } else {
+        steps.len()
+    };
+    let parent_schema = if target_index == 0 {
+        None
+    } else {
+        Some(
+            ctx.noeud(&schema_path(steps, target_index - 1))
+                .map_err(|_| ErreurDonnees::CheminInconnu {
+                    chemin: path.clone(),
+                })?,
+        )
+    };
+    let target = if resource {
+        ctx.noeud(&schema_path(steps, steps.len() - 1)).ok()
+    } else {
+        parent_schema.and_then(|p| p.enfant(Some(modu), local))
+    };
+    let Some(target) = target else {
+        return Err(ErreurDonnees::CheminInconnu {
+            chemin: path.clone(),
+        });
+    };
+    if target.module() != modu || target.nom() != local {
+        return Err(ErreurDonnees::CheminInconnu {
+            chemin: path.clone(),
+        });
+    }
+    let singleton = Some(target);
+    if matches!(
+        singleton.map(|n| n.genre()),
+        Some(GenreNoeud::Liste | GenreNoeud::ListeFeuilles)
+    ) {
+        let Some(items) = value.as_array() else {
+            return Err(genre(path, "tableau requis pour une liste"));
+        };
+        if items.len() != 1 {
+            return Err(genre(path, "une seule entrée est requise dans ce contexte"));
+        }
+        if resource && let Predicat::Cles(expected) = &steps[steps.len() - 1].predicat {
+            let item = items
+                .first()
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(|| genre(path, "entrée de liste objet attendue"))?;
+            for (k, v) in expected {
+                if item.get(k).and_then(serde_json::Value::as_str) != Some(v.as_str()) {
+                    return Err(ErreurDonnees::ValeurInvalide {
+                        chemin: path.clone(),
+                        valeur: item
+                            .get(k)
+                            .map_or_else(|| "<absent>".to_owned(), ToString::to_string),
+                        raison: format!("la clé {k} diffère du chemin de ressource"),
+                        etiquette_app: None,
+                    });
+                }
+            }
+        }
+        if resource
+            && let Predicat::Valeur(expected) = &steps[steps.len() - 1].predicat
+            && items.first().and_then(serde_json::Value::as_str) != Some(expected.as_str())
+        {
+            return Err(ErreurDonnees::ValeurInvalide {
+                chemin: path.clone(),
+                valeur: value.to_string(),
+                raison: "la valeur diffère du chemin de ressource".to_owned(),
+                etiquette_app: None,
+            });
+        }
+    }
+    let mut wrapped = serde_json::Value::Object([(received, value)].into_iter().collect());
+    let wrap_count = if resource {
+        steps.len().saturating_sub(1)
+    } else {
+        steps.len()
+    };
+    for idx in (0..wrap_count).rev() {
+        let step = &steps[idx];
+        let name = if idx == 0 || steps[idx - 1].module.as_deref() != step.module.as_deref() {
+            format!("{}:{}", step.module.as_deref().unwrap_or(""), step.nom)
+        } else {
+            step.nom.clone()
+        };
+        let mut value = wrapped;
+        if let Predicat::Cles(keys) = &step.predicat {
+            let mut ent = value.as_object().cloned().unwrap_or_default();
+            for (k, v) in keys {
+                ent.insert(k.clone(), serde_json::Value::String(v.clone()));
+            }
+            value = serde_json::Value::Array(vec![serde_json::Value::Object(ent)]);
+        }
+        wrapped = serde_json::Value::Object([(name, value)].into_iter().collect());
+    }
+    Ok(wrapped)
+}
+fn schema_path(steps: &[Etape], end: usize) -> String {
+    let mut p = String::new();
+    for (i, s) in steps.iter().take(end + 1).enumerate() {
+        p.push('/');
+        if i == 0 || steps[i - 1].module != s.module {
+            p.push_str(s.module.as_deref().unwrap_or(""));
+            p.push(':')
+        }
+        p.push_str(&s.nom);
+    }
+    p
 }
 
 /// Encode l'arbre complet en JSON canonique (règles de sortie dans la documentation du module).
@@ -396,8 +658,47 @@ pub fn decoder_json_detaille(
 /// # }
 /// ```
 pub fn encoder_json(arbre: &ArbreDonnees, options: &OptionsEncodageJson) -> String {
-    let _ = (arbre, options);
-    unimplemented!("WP410")
+    let complet;
+    let reduit;
+    let arbre = match options.mode_defauts {
+        ModeDefauts::RapporterTout | ModeDefauts::RapporterToutMarque => {
+            complet = crate::defauts::forme_complete(arbre);
+            &complet
+        }
+        ModeDefauts::Reduire => {
+            reduit = crate::defauts::forme_reduite(arbre);
+            &reduit
+        }
+        ModeDefauts::Explicite => arbre,
+    };
+    let mut s = String::new();
+    let mut membres = Vec::new();
+    for n in arbre.racines() {
+        if inclure(&n, options) {
+            membres.push((
+                format!("{}:{}", n.module(), n.nom()),
+                render_noeud(&n, options, if options.enveloppe.is_some() { 2 } else { 1 }),
+            ));
+        }
+    }
+    render_obj(
+        &membres,
+        &mut s,
+        options.indentation,
+        if options.enveloppe.is_some() { 1 } else { 0 },
+    );
+    if options.enveloppe.is_some() {
+        let mut out = String::new();
+        render_obj(
+            &[("ietf-restconf:data".to_owned(), s)],
+            &mut out,
+            options.indentation,
+            0,
+        );
+        out
+    } else {
+        s
+    }
 }
 
 /// Encode un seul nœud de l'arbre, pour une réponse RESTCONF `GET` : un objet avec un seul membre de
@@ -420,8 +721,31 @@ pub fn encoder_json_cible(
     chemin: &CheminDonnees,
     options: &OptionsEncodageJson,
 ) -> Result<String, ErreurDonnees> {
-    let _ = (arbre, chemin, options);
-    unimplemented!("WP410")
+    let Some(n) = arbre.obtenir(chemin) else {
+        return Err(ErreurDonnees::CheminInconnu {
+            chemin: chemin.clone(),
+        });
+    };
+    if options.portee == Portee::Config && !n.schema().est_config() {
+        return Err(ErreurDonnees::NoeudNonConfig {
+            chemin: chemin.clone(),
+        });
+    }
+    let mut value = render_noeud(&n, options, 1);
+    if matches!(
+        n.schema().genre(),
+        GenreNoeud::Liste | GenreNoeud::ListeFeuilles
+    ) {
+        value = format!("[{value}]");
+    }
+    let mut out = String::new();
+    render_obj(
+        &[(format!("{}:{}", n.module(), n.nom()), value)],
+        &mut out,
+        options.indentation,
+        0,
+    );
+    Ok(out)
 }
 
 /// Comme [`encoder_json`], vers un flux (grosses réponses) : écrit exactement le même texte. Les
@@ -440,8 +764,7 @@ pub fn encoder_json_vers<W: Write>(
     options: &OptionsEncodageJson,
     sortie: &mut W,
 ) -> std::io::Result<()> {
-    let _ = (arbre, options, sortie);
-    unimplemented!("WP410")
+    sortie.write_all(encoder_json(arbre, options).as_bytes())
 }
 
 /// Décode l'entrée ou la sortie d'une opération. `contexte` doit être `EntreeOperation(chemin)` ou
@@ -469,8 +792,109 @@ pub fn decoder_operation_json(
     contexte: &ContexteDecodageJson,
     options: &OptionsDecodageJson,
 ) -> Result<ArbreOperation, ErreurDonnees> {
-    let _ = (schema, octets, contexte, options);
-    unimplemented!("WP410")
+    let (operation, sens) = match contexte {
+        ContexteDecodageJson::EntreeOperation(p) => (p, SensOperation::Entree),
+        ContexteDecodageJson::SortieOperation(p) => (p, SensOperation::Sortie),
+        _ => {
+            return Err(genre(
+                &CheminDonnees::racine(),
+                "contexte d'opération attendu",
+            ));
+        }
+    };
+    if octets.is_empty() {
+        return Err(json_err(octets, 0, "document JSON vide".to_owned()));
+    }
+    let text = std::str::from_utf8(octets)
+        .map_err(|e| json_err(octets, e.valid_up_to(), e.to_string()))?;
+    if octets.len() > options.taille_max {
+        return Err(ErreurDonnees::TailleExcessive {
+            limite: options.taille_max,
+        });
+    }
+    let (d, dupe) = scanner_json(text.as_bytes(), options.profondeur_max);
+    if d > options.profondeur_max {
+        return Err(ErreurDonnees::ProfondeurExcessive {
+            limite: options.profondeur_max,
+        });
+    }
+    if let Some((nom, parents)) = dupe {
+        return Err(ErreurDonnees::MembreJsonEnDouble {
+            chemin: chemin_parents(&parents),
+            nom,
+        });
+    }
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| json_err(text.as_bytes(), e.column(), e.to_string()))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| genre(&CheminDonnees::racine(), "objet JSON attendu"))?;
+    if obj.len() != 1 {
+        return Err(genre(
+            &CheminDonnees::racine(),
+            "un seul membre d'opération est requis",
+        ));
+    }
+    let oper = schema
+        .noeud(&schema_path(
+            operation.etapes(),
+            operation.profondeur().saturating_sub(1),
+        ))
+        .map_err(|_| ErreurDonnees::CheminInconnu {
+            chemin: operation.clone(),
+        })?;
+    if !matches!(oper.genre(), GenreNoeud::Rpc | GenreNoeud::Action) {
+        return Err(ErreurDonnees::CheminInconnu {
+            chemin: operation.clone(),
+        });
+    }
+    let name = if sens == SensOperation::Entree {
+        "input"
+    } else {
+        "output"
+    };
+    let Some((k, body)) = obj.iter().next() else {
+        return Err(genre(operation, "membre d'opération absent"));
+    };
+    if k != &format!("{}:{name}", oper.module()) {
+        return Err(ErreurDonnees::CheminInconnu {
+            chemin: operation.joindre(Etape::simple(Some(oper.module()), name)),
+        });
+    }
+    let schema_body = oper
+        .enfant(None, name)
+        .ok_or_else(|| ErreurDonnees::CheminInconnu {
+            chemin: operation.joindre(Etape::simple(Some(oper.module()), name)),
+        })?;
+    let body_obj = body
+        .as_object()
+        .ok_or_else(|| genre(operation, "objet input/output attendu"))?;
+    let mut noeuds = Vec::new();
+    let mut consommes = HashSet::new();
+    for child in schema_body.enfants_donnees() {
+        let qualified = format!("{}:{}", child.module(), child.nom());
+        if let Some((key, value)) = body_obj
+            .iter()
+            .find(|(k, _)| *k == child.nom() || **k == qualified)
+        {
+            consommes.insert(key.clone());
+            noeuds.extend(decode_operation_nodes(child, value, operation)?);
+        }
+    }
+    if let Some(key) = body_obj.keys().find(|k| !consommes.contains(*k)) {
+        let (m, n) = key
+            .split_once(':')
+            .map_or((None, key.as_str()), |(m, n)| (Some(m), n));
+        return Err(ErreurDonnees::CheminInconnu {
+            chemin: operation.joindre(Etape::simple(m.or(Some(schema_body.module())), n)),
+        });
+    }
+    Ok(ArbreOperation {
+        schema: schema.clone(),
+        operation: operation.clone(),
+        sens,
+        noeuds,
+    })
 }
 
 /// Encode l'entrée ou la sortie d'une opération : `{"module:input": {...}}` (ou `output`), mêmes
@@ -488,6 +912,1101 @@ pub fn encoder_operation_json(
     arbre: &ArbreOperation,
     options: &OptionsEncodageJson,
 ) -> Result<String, ErreurDonnees> {
-    let _ = (arbre, options);
-    unimplemented!("WP410")
+    let op = arbre
+        .schema
+        .noeud(&schema_path(
+            arbre.operation.etapes(),
+            arbre.operation.profondeur().saturating_sub(1),
+        ))
+        .map_err(|_| ErreurDonnees::CheminInconnu {
+            chemin: arbre.operation.clone(),
+        })?;
+    let label = if arbre.sens == SensOperation::Entree {
+        "input"
+    } else {
+        "output"
+    };
+    let fields = operation_nodes_json(&arbre.schema, &arbre.noeuds, options)?;
+    let mut inner = String::new();
+    render_obj(&fields, &mut inner, options.indentation, 1);
+    let mut outer = String::new();
+    render_obj(
+        &[(format!("{}:{label}", op.module()), inner)],
+        &mut outer,
+        options.indentation,
+        0,
+    );
+    Ok(outer)
+}
+
+fn decode_operation_nodes(
+    n: NoeudSchema<'_>,
+    v: &serde_json::Value,
+    path: &CheminDonnees,
+) -> Result<Vec<NoeudOperation>, ErreurDonnees> {
+    let ch = path.joindre(Etape::simple(Some(n.module()), n.nom()));
+    match n.genre() {
+        GenreNoeud::Feuille => Ok(vec![NoeudOperation::Feuille {
+            noeud: n.id(),
+            valeur: scalar(n, v, &ch)?,
+        }]),
+        GenreNoeud::ListeFeuilles => {
+            let arr = v.as_array().ok_or_else(|| genre(&ch, "tableau attendu"))?;
+            let mut nodes = Vec::new();
+            for x in arr {
+                let val = scalar(n, x, &ch)?;
+                nodes.push(NoeudOperation::FeuilleListe {
+                    noeud: n.id(),
+                    valeur: val,
+                });
+            }
+            Ok(nodes)
+        }
+        GenreNoeud::Liste => {
+            let arr = v.as_array().ok_or_else(|| genre(&ch, "tableau attendu"))?;
+            let mut out = Vec::new();
+            for item in arr {
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| genre(&ch, "entrée de liste objet attendue"))?;
+                let mut keys = Vec::new();
+                for key in n.cles() {
+                    let x = obj
+                        .get(key.nom())
+                        .ok_or_else(|| ErreurDonnees::ClesManquantes {
+                            chemin: ch.clone(),
+                            cles: vec![key.nom().to_owned()],
+                        })?;
+                    keys.push((key.id(), scalar(key, x, &ch)?));
+                }
+                let mut children = Vec::new();
+                for (k, x) in obj {
+                    if n.cles().iter().any(|key| key.nom() == k) {
+                        continue;
+                    }
+                    let (m, name) = k
+                        .split_once(':')
+                        .map_or((None, k.as_str()), |(m, n)| (Some(m), n));
+                    let child = n
+                        .enfant(m, name)
+                        .ok_or_else(|| ErreurDonnees::CheminInconnu {
+                            chemin: ch.joindre(Etape::simple(m.or(Some(n.module())), name)),
+                        })?;
+                    children.extend(decode_operation_nodes(child, x, &ch)?);
+                }
+                out.push(NoeudOperation::Liste {
+                    noeud: n.id(),
+                    cles: keys,
+                    enfants: children,
+                });
+            }
+            Ok(out)
+        }
+        GenreNoeud::Conteneur { .. } | GenreNoeud::Entree | GenreNoeud::Sortie => {
+            let obj = v.as_object().ok_or_else(|| genre(&ch, "objet attendu"))?;
+            let mut enfants = Vec::new();
+            for (k, x) in obj {
+                let (m, name) = k
+                    .split_once(':')
+                    .map_or((None, k.as_str()), |(m, n)| (Some(m), n));
+                let c = n
+                    .enfant(m, name)
+                    .ok_or_else(|| ErreurDonnees::CheminInconnu {
+                        chemin: ch.joindre(Etape::simple(m, name)),
+                    })?;
+                enfants.extend(decode_operation_nodes(c, x, &ch)?)
+            }
+            Ok(vec![NoeudOperation::Conteneur {
+                noeud: n.id(),
+                enfants,
+            }])
+        }
+        _ => Err(genre(&ch, "genre d'opération non pris en charge")),
+    }
+}
+fn operation_node_json(
+    ctx: &Arc<ContexteYang>,
+    n: &NoeudOperation,
+    o: &OptionsEncodageJson,
+) -> Result<(String, String), ErreurDonnees> {
+    let id = match n {
+        NoeudOperation::Feuille { noeud, .. }
+        | NoeudOperation::FeuilleListe { noeud, .. }
+        | NoeudOperation::Conteneur { noeud, .. }
+        | NoeudOperation::Liste { noeud, .. } => *noeud,
+    };
+    let s = ctx
+        .noeud_par_id(id)
+        .ok_or_else(|| ErreurDonnees::CheminInconnu {
+            chemin: CheminDonnees::racine(),
+        })?;
+    let name = s.nom().to_owned();
+    let val = match n {
+        NoeudOperation::Feuille { valeur, .. } | NoeudOperation::FeuilleListe { valeur, .. } => {
+            scalar_json(valeur)
+        }
+        NoeudOperation::Conteneur { enfants, .. } => {
+            let mut fields = Vec::new();
+            for c in enfants {
+                fields.push(operation_node_json(ctx, c, o)?)
+            }
+            let mut out = String::new();
+            render_obj(&fields, &mut out, o.indentation, 2);
+            out
+        }
+        NoeudOperation::Liste { cles, enfants, .. } => {
+            let mut fields = Vec::new();
+            for (id, val) in cles {
+                let key = ctx
+                    .noeud_par_id(*id)
+                    .ok_or_else(|| ErreurDonnees::CheminInconnu {
+                        chemin: CheminDonnees::racine(),
+                    })?;
+                fields.push((key.nom().to_owned(), scalar_json(val)));
+            }
+            for child in enfants {
+                fields.push(operation_node_json(ctx, child, o)?);
+            }
+            let mut out = String::new();
+            render_obj(&fields, &mut out, o.indentation, 3);
+            out
+        }
+    };
+    Ok((name, val))
+}
+fn operation_nodes_json(
+    ctx: &Arc<ContexteYang>,
+    nodes: &[NoeudOperation],
+    o: &OptionsEncodageJson,
+) -> Result<Vec<(String, String)>, ErreurDonnees> {
+    let mut fields = Vec::new();
+    let mut i = 0;
+    while i < nodes.len() {
+        let id = operation_node_id(&nodes[i]);
+        let mut j = i + 1;
+        while j < nodes.len() && operation_node_id(&nodes[j]) == id {
+            j += 1
+        }
+        let (name, value) = operation_node_json(ctx, &nodes[i], o)?;
+        let schema = ctx
+            .noeud_par_id(id)
+            .ok_or_else(|| ErreurDonnees::CheminInconnu {
+                chemin: CheminDonnees::racine(),
+            })?;
+        let rendered = match nodes[i] {
+            NoeudOperation::Liste { .. } => {
+                let vals = nodes[i..j]
+                    .iter()
+                    .map(|x| operation_node_json(ctx, x, o).map(|(_, v)| v))
+                    .collect::<Result<Vec<_>, _>>()?;
+                format!("[{}]", vals.join(","))
+            }
+            NoeudOperation::FeuilleListe { .. } => {
+                let vals = nodes[i..j]
+                    .iter()
+                    .map(|x| operation_node_json(ctx, x, o).map(|(_, v)| v))
+                    .collect::<Result<Vec<_>, _>>()?;
+                format!("[{}]", vals.join(","))
+            }
+            _ => value,
+        };
+        let _ = schema;
+        fields.push((name, rendered));
+        i = j;
+    }
+    Ok(fields)
+}
+fn operation_node_id(n: &NoeudOperation) -> IdNoeudSchema {
+    match n {
+        NoeudOperation::Feuille { noeud, .. }
+        | NoeudOperation::FeuilleListe { noeud, .. }
+        | NoeudOperation::Conteneur { noeud, .. }
+        | NoeudOperation::Liste { noeud, .. } => *noeud,
+    }
+}
+
+fn json_err(b: &[u8], pos: usize, raison: String) -> ErreurDonnees {
+    let p = pos.min(b.len());
+    let t = String::from_utf8_lossy(&b[..p]);
+    let ligne = t.bytes().filter(|x| *x == b'\n').count() as u32 + 1;
+    let colonne = t
+        .rsplit('\n')
+        .next()
+        .map_or(1, |s| s.chars().count() as u32 + 1);
+    ErreurDonnees::JsonMalForme {
+        ligne,
+        colonne,
+        raison,
+    }
+}
+
+// Le petit scanner conserve les doublons avant que serde_json ne construise ses Map.
+fn scanner_json(b: &[u8], limite: usize) -> (usize, Option<(String, Vec<String>)>) {
+    let mut i = 0;
+    let mut max = 0;
+    let mut dup = None;
+    let mut parents = Vec::new();
+    scan_val(b, &mut i, 0, &mut max, &mut dup, limite, &mut parents);
+    (max, dup)
+}
+fn chemin_parents(parents: &[String]) -> CheminDonnees {
+    let mut chemin = CheminDonnees::racine();
+    for key in parents {
+        if key == "ietf-restconf:data" {
+            continue;
+        }
+        let (module, nom) = key
+            .split_once(':')
+            .map_or((None, key.as_str()), |(m, n)| (Some(m), n));
+        let herite = chemin.derniere_etape().and_then(|e| e.module.as_deref());
+        chemin = chemin.joindre(Etape::simple(module.or(herite), nom));
+    }
+    chemin
+}
+fn scan_ws(b: &[u8], i: &mut usize) {
+    while b.get(*i).is_some_and(u8::is_ascii_whitespace) {
+        *i += 1;
+    }
+}
+fn scan_str(b: &[u8], i: &mut usize) -> Option<String> {
+    let start = *i;
+    if b.get(*i) != Some(&b'"') {
+        return None;
+    }
+    *i += 1;
+    while let Some(c) = b.get(*i) {
+        *i += 1;
+        if *c == b'\\' {
+            *i = (*i + 1).min(b.len());
+        } else if *c == b'"' {
+            return serde_json::from_slice(&b[start..*i]).ok();
+        }
+    }
+    None
+}
+fn scan_val(
+    b: &[u8],
+    i: &mut usize,
+    d: usize,
+    m: &mut usize,
+    dup: &mut Option<(String, Vec<String>)>,
+    limite: usize,
+    parents: &mut Vec<String>,
+) {
+    if *m > limite {
+        return;
+    }
+    scan_ws(b, i);
+    match b.get(*i).copied() {
+        Some(b'{') => {
+            *i += 1;
+            let dep = d + 1;
+            *m = (*m).max(dep);
+            if dep > limite {
+                return;
+            }
+            let mut keys = HashSet::new();
+            scan_ws(b, i);
+            while b.get(*i) == Some(&b'"') {
+                let key = scan_str(b, i);
+                if let Some(k) = key.as_ref()
+                    && !keys.insert(k.clone())
+                    && dup.is_none()
+                {
+                    *dup = Some((k.clone(), parents.clone()))
+                }
+                scan_ws(b, i);
+                if b.get(*i) == Some(&b':') {
+                    *i += 1
+                }
+                let pushed = key.is_some();
+                if let Some(k) = key {
+                    parents.push(k);
+                }
+                scan_val(b, i, dep, m, dup, limite, parents);
+                if pushed {
+                    parents.pop();
+                }
+                if *m > limite {
+                    return;
+                }
+                scan_ws(b, i);
+                if b.get(*i) == Some(&b',') {
+                    *i += 1;
+                    scan_ws(b, i)
+                } else {
+                    break;
+                }
+            }
+            if b.get(*i) == Some(&b'}') {
+                *i += 1
+            }
+        }
+        Some(b'[') => {
+            *i += 1;
+            let dep = d + 1;
+            *m = (*m).max(dep);
+            if dep > limite {
+                return;
+            }
+            scan_ws(b, i);
+            while *i < b.len() && b[*i] != b']' {
+                scan_val(b, i, dep, m, dup, limite, parents);
+                if *m > limite {
+                    return;
+                }
+                scan_ws(b, i);
+                if b.get(*i) == Some(&b',') {
+                    *i += 1
+                } else {
+                    break;
+                }
+            }
+            if b.get(*i) == Some(&b']') {
+                *i += 1
+            }
+        }
+        Some(b'"') => {
+            let _ = scan_str(b, i);
+        }
+        Some(_) => {
+            while *i < b.len()
+                && !matches!(b[*i], b',' | b']' | b'}')
+                && !b[*i].is_ascii_whitespace()
+            {
+                *i += 1
+            }
+        }
+        None => {}
+    }
+}
+
+fn decode_noeud(
+    a: &mut ArbreDonnees,
+    n: NoeudSchema<'_>,
+    v: &serde_json::Value,
+    parent: &CheminDonnees,
+    o: &OptionsDecodageJson,
+    ign: &mut Vec<ElementIgnore>,
+    vus: &mut HashSet<CheminDonnees>,
+) -> Result<(), ErreurDonnees> {
+    let ch = parent.joindre(Etape::simple(Some(n.module()), n.nom()));
+    if o.portee == Portee::Config && !n.est_config() {
+        return Err(ErreurDonnees::NoeudNonConfig { chemin: ch });
+    }
+    match n.genre() {
+        GenreNoeud::Conteneur { .. } => {
+            let Some(obj) = v.as_object() else {
+                return Err(genre(&ch, "objet attendu"));
+            };
+            if obj.is_empty() && matches!(n.genre(), GenreNoeud::Conteneur { presence: true }) {
+                a.creer(&ch)?;
+            }
+            let mut marques: HashMap<String, serde_json::Value> = HashMap::new();
+            for (k, x) in obj {
+                if k.starts_with('@') {
+                    let nom = k.trim_start_matches('@');
+                    if nom.is_empty() {
+                        return Err(ErreurDonnees::AttributInconnu {
+                            chemin: ch.clone(),
+                            attribut: k.clone(),
+                        });
+                    }
+                    if !o.metadonnee_defaut {
+                        if o.inconnus == Inconnus::Rejeter {
+                            return Err(ErreurDonnees::AttributInconnu {
+                                chemin: ch.joindre(Etape::simple(Some(n.module()), nom)),
+                                attribut: k.clone(),
+                            });
+                        }
+                        ign.push(ElementIgnore {
+                            parent: ch.clone(),
+                            espace: n.module().to_owned(),
+                            nom: nom.to_owned(),
+                            est_attribut: true,
+                        });
+                        continue;
+                    }
+                    let Some(sibling) = n.enfant(None, nom) else {
+                        return Err(ErreurDonnees::CheminInconnu {
+                            chemin: ch.joindre(Etape::simple(Some(n.module()), nom)),
+                        });
+                    };
+                    let chemin_sibling =
+                        ch.joindre(Etape::simple(Some(sibling.module()), sibling.nom()));
+                    match sibling.genre() {
+                        GenreNoeud::Feuille => {
+                            if !x.is_object() {
+                                return Err(genre(&ch, "objet de métadonnées attendu"));
+                            }
+                            verifier_meta_extra(x, &chemin_sibling, o, ign)?;
+                            if let Some(flag) = x
+                                .as_object()
+                                .and_then(|m| m.get("ietf-netconf-with-defaults:default"))
+                            {
+                                let flag = metadata_flag_value(flag, &chemin_sibling)?;
+                                marques.insert(nom.to_owned(), serde_json::Value::Bool(flag));
+                            }
+                        }
+                        GenreNoeud::ListeFeuilles => {
+                            let Some(items) = x.as_array() else {
+                                return Err(genre(&ch, "tableau de métadonnées attendu"));
+                            };
+                            for item in items {
+                                if !item.is_null() {
+                                    if !item.is_object() {
+                                        return Err(genre(
+                                            &ch,
+                                            "élément de métadonnées ni null ni objet",
+                                        ));
+                                    }
+                                    verifier_meta_extra(item, &chemin_sibling, o, ign)?;
+                                    if let Some(flag) = item
+                                        .as_object()
+                                        .and_then(|m| m.get("ietf-netconf-with-defaults:default"))
+                                    {
+                                        let _ = metadata_flag_value(flag, &chemin_sibling)?;
+                                    }
+                                }
+                            }
+                            marques.insert(nom.to_owned(), x.clone());
+                        }
+                        _ => return Err(genre(&ch, "métadonnée sur ce genre non prise en charge")),
+                    }
+                    continue;
+                }
+                let (m, name) = k
+                    .split_once(':')
+                    .map_or((None, k.as_str()), |(m, n)| (Some(m), n));
+                let Some(child) = n.enfant(m, name) else {
+                    if let Some(module) = m
+                        && module != n.module()
+                    {
+                        return Err(ErreurDonnees::EspaceDeNomsInconnu {
+                            espace: module.to_owned(),
+                        });
+                    }
+                    if o.inconnus == Inconnus::Ignorer {
+                        ign.push(ElementIgnore {
+                            parent: ch.clone(),
+                            espace: m.unwrap_or(n.module()).to_owned(),
+                            nom: name.to_owned(),
+                            est_attribut: false,
+                        });
+                        continue;
+                    }
+                    return Err(ErreurDonnees::CheminInconnu {
+                        chemin: ch.joindre(Etape::simple(m.or(Some(n.module())), name)),
+                    });
+                };
+                let normalized = ch.joindre(Etape::simple(Some(child.module()), child.nom()));
+                if !vus.insert(normalized.clone()) {
+                    return Err(ErreurDonnees::ElementDuplique { chemin: normalized });
+                }
+                decode_noeud(a, child, x, &ch, o, ign, vus)?;
+                if let Some(mark) = marques.get(name) {
+                    if child.genre() == GenreNoeud::Feuille && mark.as_bool() == Some(true) {
+                        let p = ch.joindre(Etape::simple(Some(child.module()), child.nom()));
+                        if let Some(value) = a.obtenir(&p).and_then(|v| v.valeur()).cloned() {
+                            verifier_valeur_defaut(child, &value, &p)?;
+                            a.supprimer(&p)?;
+                            a.definir_defaut(&p, value)?;
+                        }
+                    } else if child.genre() == GenreNoeud::ListeFeuilles {
+                        let values = x.as_array().ok_or_else(|| genre(&ch, "tableau attendu"))?;
+                        let tags = mark.as_array().ok_or_else(|| {
+                            genre(&ch, "tableau parallèle de métadonnées attendu")
+                        })?;
+                        if values.len() != tags.len() {
+                            return Err(genre(
+                                &ch,
+                                "longueurs des tableaux de métadonnées et de valeurs différentes",
+                            ));
+                        }
+                        for (value, tag) in values.iter().zip(tags) {
+                            if tag.as_object().is_some() && metadata_flag(tag, &ch, name)? {
+                                let val = scalar(child, value, &ch)?;
+                                let p = ch.joindre(Etape::nouvelle(
+                                    Some(child.module()),
+                                    child.nom(),
+                                    Predicat::Valeur(val.canonique()),
+                                ));
+                                verifier_valeur_defaut(child, &val, &p)?;
+                                a.supprimer(&p)?;
+                                a.definir_defaut(&p, val)?;
+                            }
+                        }
+                    }
+                }
+            }
+            for name in marques.keys() {
+                if !obj.contains_key(name) && !obj.contains_key(&format!("{}:{name}", n.module())) {
+                    return Err(ErreurDonnees::CheminInconnu {
+                        chemin: ch.joindre(Etape::simple(Some(n.module()), name)),
+                    });
+                }
+            }
+        }
+        GenreNoeud::Liste => {
+            let Some(arr) = v.as_array() else {
+                return Err(genre(&ch, "tableau attendu pour une liste"));
+            };
+            for item in arr {
+                let Some(obj) = item.as_object() else {
+                    return Err(genre(&ch, "entrée de liste objet attendue"));
+                };
+                let mut keyvals = Vec::new();
+                for k in n.cles() {
+                    let Some(x) = obj.get(k.nom()) else {
+                        return Err(ErreurDonnees::ClesManquantes {
+                            chemin: ch.clone(),
+                            cles: vec![k.nom().to_owned()],
+                        });
+                    };
+                    let val = scalar(k, x, &ch)?;
+                    keyvals.push((k.nom().to_owned(), val));
+                }
+                let pred = Predicat::Cles(
+                    keyvals
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.canonique()))
+                        .collect(),
+                );
+                let entry = parent.joindre(Etape::nouvelle(Some(n.module()), n.nom(), pred));
+                if !vus.insert(entry.clone()) {
+                    return Err(ErreurDonnees::ElementDuplique { chemin: entry });
+                }
+                for (k, val) in &keyvals {
+                    a.definir_feuille(
+                        &entry.joindre(Etape::simple(Some(n.module()), k)),
+                        val.clone(),
+                    )?;
+                }
+                let mut entry_marks = HashSet::new();
+                for (k, meta) in obj.iter().filter(|(k, _)| k.starts_with('@')) {
+                    let name = k.trim_start_matches('@');
+                    if !o.metadonnee_defaut {
+                        if o.inconnus == Inconnus::Rejeter {
+                            return Err(ErreurDonnees::AttributInconnu {
+                                chemin: entry.clone(),
+                                attribut: k.clone(),
+                            });
+                        }
+                        ign.push(ElementIgnore {
+                            parent: entry.clone(),
+                            espace: n.module().to_owned(),
+                            nom: name.to_owned(),
+                            est_attribut: true,
+                        });
+                        continue;
+                    }
+                    let child =
+                        n.enfant(None, name)
+                            .ok_or_else(|| ErreurDonnees::CheminInconnu {
+                                chemin: entry.joindre(Etape::simple(Some(n.module()), name)),
+                            })?;
+                    if child.genre() != GenreNoeud::Feuille || !meta.is_object() {
+                        return Err(genre(&entry, "métadonnée de feuille invalide"));
+                    }
+                    verifier_meta_extra(
+                        meta,
+                        &entry.joindre(Etape::simple(Some(child.module()), child.nom())),
+                        o,
+                        ign,
+                    )?;
+                    if let Some(flag) = meta
+                        .as_object()
+                        .and_then(|m| m.get("ietf-netconf-with-defaults:default"))
+                        && metadata_flag_value(flag, &entry)?
+                    {
+                        entry_marks.insert(name.to_owned());
+                    }
+                }
+                for (k, x) in obj {
+                    if k.starts_with('@') {
+                        continue;
+                    }
+                    if n.cles().iter().any(|z| z.nom() == k) {
+                        continue;
+                    }
+                    let (m, name) = k
+                        .split_once(':')
+                        .map_or((None, k.as_str()), |(m, n)| (Some(m), n));
+                    let Some(child) = n.enfant(m, name) else {
+                        return Err(ErreurDonnees::CheminInconnu {
+                            chemin: entry.joindre(Etape::simple(m, name)),
+                        });
+                    };
+                    decode_noeud(a, child, x, &entry, o, ign, vus)?;
+                    if entry_marks.contains(name) && child.genre() == GenreNoeud::Feuille {
+                        let p = entry.joindre(Etape::simple(Some(child.module()), child.nom()));
+                        if let Some(value) = a.obtenir(&p).and_then(|v| v.valeur()).cloned() {
+                            verifier_valeur_defaut(child, &value, &p)?;
+                            a.supprimer(&p)?;
+                            a.definir_defaut(&p, value)?;
+                        }
+                    }
+                }
+            }
+        }
+        GenreNoeud::ListeFeuilles => {
+            let Some(arr) = v.as_array() else {
+                return Err(genre(&ch, "tableau attendu"));
+            };
+            for x in arr {
+                let val = scalar(n, x, &ch)?;
+                let it = parent.joindre(Etape::nouvelle(
+                    Some(n.module()),
+                    n.nom(),
+                    Predicat::Valeur(val.canonique()),
+                ));
+                if !vus.insert(it.clone()) {
+                    return Err(ErreurDonnees::ElementDuplique { chemin: it });
+                }
+                a.definir_feuille(&it, val)?;
+            }
+        }
+        GenreNoeud::Feuille => {
+            if v.is_object() {
+                return Err(genre(&ch, "une valeur JSON scalaire est attendue"));
+            }
+            let val = scalar(n, v, &ch)?;
+            a.definir_feuille(&ch, val)?
+        }
+        _ => return Err(genre(&ch, "genre YANG non pris en charge")),
+    }
+    Ok(())
+}
+fn genre(c: &CheminDonnees, r: &str) -> ErreurDonnees {
+    ErreurDonnees::GenreIncompatible {
+        chemin: c.clone(),
+        raison: r.to_owned(),
+    }
+}
+fn metadata_flag(
+    v: &serde_json::Value,
+    path: &CheminDonnees,
+    attribute: &str,
+) -> Result<bool, ErreurDonnees> {
+    let Some(meta) = v.as_object() else {
+        return Err(genre(path, "objet de métadonnées attendu"));
+    };
+    let Some(flag) = meta.get("ietf-netconf-with-defaults:default") else {
+        return Err(ErreurDonnees::AttributInconnu {
+            chemin: path.clone(),
+            attribut: attribute.to_owned(),
+        });
+    };
+    metadata_flag_value(flag, path)
+}
+fn metadata_flag_value(
+    flag: &serde_json::Value,
+    path: &CheminDonnees,
+) -> Result<bool, ErreurDonnees> {
+    flag.as_bool().ok_or_else(|| ErreurDonnees::ValeurInvalide {
+        chemin: path.clone(),
+        valeur: flag.to_string(),
+        raison: "default doit être un booléen JSON".to_owned(),
+        etiquette_app: None,
+    })
+}
+fn verifier_valeur_defaut(
+    n: NoeudSchema<'_>,
+    value: &Valeur,
+    path: &CheminDonnees,
+) -> Result<(), ErreurDonnees> {
+    let valide = n
+        .defauts()
+        .iter()
+        .any(|d| Valeur::depuis_lexical(n, d).is_ok_and(|v| v == *value));
+    if valide {
+        Ok(())
+    } else {
+        Err(ErreurDonnees::ValeurInvalide {
+            chemin: path.clone(),
+            valeur: value.canonique(),
+            raison: "la valeur marquée n'est pas un défaut effectif".to_owned(),
+            etiquette_app: None,
+        })
+    }
+}
+fn verifier_meta_extra(
+    v: &serde_json::Value,
+    path: &CheminDonnees,
+    o: &OptionsDecodageJson,
+    ign: &mut Vec<ElementIgnore>,
+) -> Result<(), ErreurDonnees> {
+    if let Some(m) = v.as_object() {
+        for key in m
+            .keys()
+            .filter(|k| k.as_str() != "ietf-netconf-with-defaults:default")
+        {
+            if o.inconnus == Inconnus::Rejeter {
+                return Err(ErreurDonnees::AttributInconnu {
+                    chemin: path.clone(),
+                    attribut: key.clone(),
+                });
+            }
+            let (espace, nom) = key
+                .split_once(':')
+                .map_or(("", key.as_str()), |(a, b)| (a, b));
+            ign.push(ElementIgnore {
+                parent: path.clone(),
+                espace: espace.to_owned(),
+                nom: nom.to_owned(),
+                est_attribut: true,
+            });
+        }
+    }
+    Ok(())
+}
+fn scalar(
+    n: NoeudSchema<'_>,
+    v: &serde_json::Value,
+    c: &CheminDonnees,
+) -> Result<Valeur, ErreurDonnees> {
+    let type_feuille = n.type_feuille();
+    let cible_leafref = type_feuille
+        .as_ref()
+        .filter(|t| t.genre() == GenreType::Leafref)
+        .and_then(|t| t.cible_leafref());
+    let ty = cible_leafref
+        .as_ref()
+        .and_then(|t| t.type_feuille())
+        .map(|t| t.genre())
+        .or_else(|| type_feuille.map(|t| t.genre()));
+    let txt = match (ty, v) {
+        (
+            Some(GenreType::Int64 | GenreType::Uint64 | GenreType::Decimal64 { .. }),
+            serde_json::Value::String(s),
+        ) => s.clone(),
+        (
+            Some(
+                GenreType::Chaine
+                | GenreType::Enumeration
+                | GenreType::Bits
+                | GenreType::Binaire
+                | GenreType::Identityref
+                | GenreType::InstanceIdentifier,
+            ),
+            serde_json::Value::String(s),
+        ) => s.clone(),
+        (Some(GenreType::Leafref), serde_json::Value::String(s)) => s.clone(),
+        (Some(GenreType::Leafref), serde_json::Value::Number(x)) if x.is_i64() || x.is_u64() => {
+            x.to_string()
+        }
+        (Some(GenreType::Booleen), serde_json::Value::Bool(b)) => b.to_string(),
+        (
+            Some(
+                GenreType::Int8
+                | GenreType::Int16
+                | GenreType::Int32
+                | GenreType::Uint8
+                | GenreType::Uint16
+                | GenreType::Uint32,
+            ),
+            serde_json::Value::Number(x),
+        ) if x.is_i64() || x.is_u64() => x.to_string(),
+        (Some(GenreType::Vide), serde_json::Value::Array(a)) if a.len() == 1 && a[0].is_null() => {
+            String::new()
+        }
+        (Some(GenreType::Union), serde_json::Value::String(s)) => s.clone(),
+        (Some(GenreType::Union), serde_json::Value::Bool(b)) => b.to_string(),
+        (Some(GenreType::Union), serde_json::Value::Number(x)) if x.is_i64() || x.is_u64() => {
+            x.to_string()
+        }
+        _ => {
+            return Err(ErreurDonnees::ValeurInvalide {
+                chemin: c.clone(),
+                valeur: v.to_string(),
+                raison: "forme JSON incompatible avec le type YANG".to_owned(),
+                etiquette_app: None,
+            });
+        }
+    };
+    let parsed = Valeur::depuis_lexical(n, &txt).map_err(|e| match e {
+        ErreurDonnees::ValeurInvalide {
+            valeur,
+            raison,
+            etiquette_app,
+            ..
+        } => ErreurDonnees::ValeurInvalide {
+            chemin: c.clone(),
+            valeur,
+            raison,
+            etiquette_app,
+        },
+        x => x,
+    })?;
+    if ty == Some(GenreType::Union) {
+        let matches_json = match v {
+            serde_json::Value::String(_) => matches!(
+                &parsed,
+                Valeur::Chaine(_)
+                    | Valeur::Enumeration(_)
+                    | Valeur::Bits(_)
+                    | Valeur::Binaire(_)
+                    | Valeur::Identityref(_)
+                    | Valeur::InstanceIdentifier(_)
+                    | Valeur::Int64(_)
+                    | Valeur::Uint64(_)
+                    | Valeur::Decimal64 { .. }
+            ),
+            serde_json::Value::Number(_) => matches!(
+                &parsed,
+                Valeur::Int8(_)
+                    | Valeur::Int16(_)
+                    | Valeur::Int32(_)
+                    | Valeur::Int64(_)
+                    | Valeur::Uint8(_)
+                    | Valeur::Uint16(_)
+                    | Valeur::Uint32(_)
+                    | Valeur::Uint64(_)
+                    | Valeur::Decimal64 { .. }
+            ),
+            _ => false,
+        };
+        if !matches_json {
+            return Err(ErreurDonnees::ValeurInvalide {
+                chemin: c.clone(),
+                valeur: txt,
+                raison: "aucun membre de l'union n'accepte ce type JSON".to_owned(),
+                etiquette_app: None,
+            });
+        }
+    }
+    Ok(parsed)
+}
+fn inclure(v: &VueNoeud<'_>, o: &OptionsEncodageJson) -> bool {
+    if o.portee == Portee::Config && !v.schema().est_config() {
+        return false;
+    }
+    match o.mode_defauts {
+        ModeDefauts::Explicite | ModeDefauts::Reduire => !v.est_defaut(),
+        _ => true,
+    }
+}
+fn render_noeud(v: &VueNoeud<'_>, o: &OptionsEncodageJson, depth: usize) -> String {
+    match v.schema().genre() {
+        GenreNoeud::Conteneur { .. } | GenreNoeud::Liste => {
+            let mut m = Vec::new();
+            let children = v.enfants();
+            let mut i = 0;
+            while i < children.len() {
+                let c = &children[i];
+                let mut j = i + 1;
+                while j < children.len()
+                    && children[j].module() == c.module()
+                    && children[j].nom() == c.nom()
+                {
+                    j += 1
+                }
+                if inclure(c, o) {
+                    let nom = if c.module() != v.module() {
+                        format!("{}:{}", c.module(), c.nom())
+                    } else {
+                        c.nom().to_owned()
+                    };
+                    let value = match c.schema().genre() {
+                        GenreNoeud::Liste => render_array(&children[i..j], o, depth + 2),
+                        GenreNoeud::ListeFeuilles => {
+                            render_array_values(&children[i..j], o.indentation, depth + 2)
+                        }
+                        _ => render_noeud(c, o, depth + 1),
+                    };
+                    if o.mode_defauts == ModeDefauts::RapporterToutMarque {
+                        if c.schema().genre() == GenreNoeud::ListeFeuilles
+                            && children[i..j].iter().any(VueNoeud::est_defaut)
+                        {
+                            let tags: Vec<String> = children[i..j]
+                                .iter()
+                                .map(|x| {
+                                    if x.est_defaut() {
+                                        meta_default()
+                                    } else {
+                                        "null".to_owned()
+                                    }
+                                })
+                                .collect();
+                            m.push((
+                                format!("@{}", c.nom()),
+                                render_raw_array(&tags, o.indentation, depth + 1),
+                            ));
+                        } else if c.schema().genre() == GenreNoeud::Feuille && c.est_defaut() {
+                            m.push((format!("@{}", c.nom()), meta_default()));
+                        }
+                    }
+                    m.push((nom, value));
+                }
+                i = j;
+            }
+            let mut s = String::new();
+            render_obj(&m, &mut s, o.indentation, depth);
+            s
+        }
+        GenreNoeud::ListeFeuilles => v.valeur().map_or("null".to_owned(), scalar_json),
+        _ => v.valeur().map_or("null".to_owned(), scalar_json),
+    }
+}
+fn render_array(nodes: &[VueNoeud<'_>], o: &OptionsEncodageJson, depth: usize) -> String {
+    let mut s = String::from("[");
+    for (i, n) in nodes.iter().enumerate() {
+        if i > 0 {
+            s.push(',')
+        }
+        if let Some(w) = o.indentation {
+            s.push('\n');
+            s.push_str(&" ".repeat(w as usize * depth));
+        }
+        s.push_str(&render_noeud(n, o, depth));
+    }
+    if !nodes.is_empty()
+        && let Some(w) = o.indentation
+    {
+        s.push('\n');
+        s.push_str(&" ".repeat(w as usize * depth.saturating_sub(1)));
+    }
+    s.push(']');
+    s
+}
+fn render_array_values(nodes: &[VueNoeud<'_>], indent: Option<u8>, depth: usize) -> String {
+    let mut s = String::from("[");
+    for (i, n) in nodes.iter().enumerate() {
+        if i > 0 {
+            s.push(',')
+        }
+        if let Some(w) = indent {
+            s.push('\n');
+            s.push_str(&" ".repeat(w as usize * depth));
+        }
+        s.push_str(&n.valeur().map_or("null".to_owned(), scalar_json));
+    }
+    if !nodes.is_empty()
+        && let Some(w) = indent
+    {
+        s.push('\n');
+        s.push_str(&" ".repeat(w as usize * depth.saturating_sub(1)));
+    }
+    s.push(']');
+    s
+}
+fn scalar_json(v: &Valeur) -> String {
+    match v {
+        Valeur::Chaine(s) | Valeur::Enumeration(s) => json_string(s),
+        Valeur::InstanceIdentifier(c) => json_string(&c.to_string()),
+        Valeur::Identityref(i) => json_string(&i.to_string()),
+        Valeur::Binaire(b) => json_string(&base64_encode(b)),
+        Valeur::Bits(b) => json_string(&b.join(" ")),
+        Valeur::Decimal64 { .. } | Valeur::Uint64(_) | Valeur::Int64(_) => {
+            json_string(&v.canonique())
+        }
+        Valeur::Booleen(b) => b.to_string(),
+        Valeur::Vide => "[null]".to_owned(),
+        x => x.canonique(),
+    }
+}
+fn json_string(s: &str) -> String {
+    let mut o = String::new();
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            '\u{08}' => o.push_str("\\b"),
+            '\u{0c}' => o.push_str("\\f"),
+            c if c < ' ' => o.push_str(&format!("\\u{:04X}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+fn meta_default() -> String {
+    "{\"ietf-netconf-with-defaults:default\":true}".to_owned()
+}
+fn render_raw_array(values: &[String], indent: Option<u8>, depth: usize) -> String {
+    let mut s = String::from("[");
+    for (i, v) in values.iter().enumerate() {
+        if i > 0 {
+            s.push(',')
+        }
+        if let Some(w) = indent {
+            s.push('\n');
+            s.push_str(&" ".repeat(w as usize * depth));
+        }
+        s.push_str(v);
+    }
+    if !values.is_empty()
+        && let Some(w) = indent
+    {
+        s.push('\n');
+        s.push_str(&" ".repeat(w as usize * depth.saturating_sub(1)));
+    }
+    s.push(']');
+    s
+}
+fn base64_encode(b: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in b.chunks(3) {
+        let n = ((c[0] as u32) << 16)
+            | ((c.get(1).copied().unwrap_or(0) as u32) << 8)
+            | c.get(2).copied().unwrap_or(0) as u32;
+        for j in 0..4 {
+            if j > c.len() {
+                s.push('=')
+            } else {
+                s.push(T[((n >> (18 - 6 * j)) & 63) as usize] as char)
+            }
+        }
+    }
+    s
+}
+fn render_obj(m: &[(String, String)], out: &mut String, indent: Option<u8>, depth: usize) {
+    out.push('{');
+    for (i, (k, v)) in m.iter().enumerate() {
+        if i > 0 {
+            out.push(',')
+        }
+        if let Some(n) = indent {
+            out.push('\n');
+            out.push_str(&" ".repeat(n as usize * (depth + 1)));
+        }
+        out.push_str(&json_string(k));
+        if indent.is_some() {
+            out.push_str(": ")
+        } else {
+            out.push(':')
+        }
+        out.push_str(v)
+    }
+    if !m.is_empty()
+        && let Some(n) = indent
+    {
+        out.push('\n');
+        out.push_str(&" ".repeat(n as usize * depth));
+    }
+    out.push('}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{json_string, scanner_json};
+
+    #[test]
+    fn scanner_json_garde_doublons_et_limite() {
+        let (depth, duplicate) = scanner_json(br#"{"m:r":{"x":1,"x":2}}"#, 16);
+        assert_eq!(depth, 2);
+        assert_eq!(duplicate, Some(("x".to_owned(), vec!["m:r".to_owned()])));
+        let deep = format!("{}{}", "[".repeat(20), "]".repeat(20));
+        assert_eq!(scanner_json(deep.as_bytes(), 4).0, 5);
+    }
+
+    #[test]
+    fn json_string_echappe_les_controles() {
+        assert_eq!(json_string("a\n\"é"), r#""a\n\"é""#);
+    }
 }
