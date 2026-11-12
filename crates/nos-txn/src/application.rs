@@ -1510,6 +1510,7 @@ pub struct ParametresEquipement<'a> {
 /// Barrière qui empêche toute édition tant que chaque équipement n'a pas passé son contrôle de synchro.
 pub struct ControleSynchroTransaction {
     attendus: usize,
+    semaphore: Arc<tokio::sync::Semaphore>,
     arrives: std::sync::atomic::AtomicUsize,
     annule: std::sync::atomic::AtomicBool,
     ouvert: std::sync::atomic::AtomicBool,
@@ -1519,8 +1520,13 @@ pub struct ControleSynchroTransaction {
 impl ControleSynchroTransaction {
     /// Crée une barrière pour le nombre d'équipements préparés.
     pub fn nouvelle(attendus: usize) -> Self {
+        Self::avec_parallelisme(attendus, attendus.max(1))
+    }
+
+    pub(crate) fn avec_parallelisme(attendus: usize, parallelisme: usize) -> Self {
         Self {
             attendus,
+            semaphore: Arc::new(tokio::sync::Semaphore::new(parallelisme)),
             arrives: std::sync::atomic::AtomicUsize::new(0),
             annule: std::sync::atomic::AtomicBool::new(false),
             ouvert: std::sync::atomic::AtomicBool::new(false),
@@ -1614,6 +1620,25 @@ pub async fn preparer_equipement<C: Connecteur>(
     use nos_devices::synchro::lire_config_equipement;
     let observer = Arc::new(ObservateurTxn::new());
     let obs: Arc<dyn ObservateurEchanges> = observer.clone();
+    let mut permis = if let Some(barriere) = &parametres.controle_synchro {
+        match barriere.semaphore.acquire().await {
+            Ok(permis) => Some(permis),
+            Err(_) => {
+                return Err(Box::new(EchecOperationEquipement {
+                    erreur: ErreurTxn::ReglagesInvalides {
+                        champ: "parallelisme".into(),
+                        raison: "sémaphore de préparation fermé".into(),
+                    },
+                    etat: EtatEquipement::Intact,
+                    session: None,
+                    envoye: Vec::new(),
+                    annulee_par_controle: false,
+                }));
+            }
+        }
+    } else {
+        None
+    };
     let mut session = match tokio::time::timeout(
         parametres.delai_preparation,
         connecteur.ouvrir(parametres.cible, Some(obs)),
@@ -1872,20 +1897,37 @@ pub async fn preparer_equipement<C: Connecteur>(
         }
         if *step == ET::ControlerSynchro
             && let Some(barriere) = &parametres.controle_synchro
-            && !barriere.attendre().await
         {
-            return Err(Box::new(EchecOperationEquipement {
-                erreur: ErreurTxn::EchecEquipement {
-                    equipement: parametres.plan.equipement.clone(),
-                    etape: "controle_synchro".into(),
-                    effet: EffetSurEquipement::Inchange,
-                    source: Box::new(ErreurConnexion::SessionFermee),
-                },
-                etat,
-                session: Some(session),
-                envoye: observer.recuperer_messages(),
-                annulee_par_controle: true,
-            }));
+            drop(permis.take());
+            if !barriere.attendre().await {
+                return Err(Box::new(EchecOperationEquipement {
+                    erreur: ErreurTxn::EchecEquipement {
+                        equipement: parametres.plan.equipement.clone(),
+                        etape: "controle_synchro".into(),
+                        effet: EffetSurEquipement::Inchange,
+                        source: Box::new(ErreurConnexion::SessionFermee),
+                    },
+                    etat,
+                    session: Some(session),
+                    envoye: observer.recuperer_messages(),
+                    annulee_par_controle: true,
+                }));
+            }
+            permis = match barriere.semaphore.acquire().await {
+                Ok(permis) => Some(permis),
+                Err(_) => {
+                    return Err(Box::new(EchecOperationEquipement {
+                        erreur: ErreurTxn::ReglagesInvalides {
+                            champ: "parallelisme".into(),
+                            raison: "sémaphore de préparation fermé".into(),
+                        },
+                        etat,
+                        session: Some(session),
+                        envoye: observer.recuperer_messages(),
+                        annulee_par_controle: false,
+                    }));
+                }
+            };
         }
     }
     if matches!(parametres.sequence.mode, ModeProtection::RunningSeul) {
@@ -2730,20 +2772,19 @@ mod tests {
     }
 
     // exigence: BRIEF-SIG-3
-    #[test]
-    fn application_futur_est_send() {
+    // Vérification faite à la compilation (pas un `#[test]` : rien à affirmer à l'exécution) :
+    // le futur rendu par `appliquer_plan` est `Send` pour tout connecteur. S'il cesse de l'être,
+    // le module de tests ne compile plus. (Nom en `_` : jamais appelée, sans avertissement.)
+    fn _application_futur_est_send<C: Connecteur>(
+        plan: &Plan,
+        connecteur: &C,
+        eq: &Equipement,
+        magasin: &Magasin,
+        options: &OptionsApplication,
+    ) {
         fn exige_send<T: Send>(_: &T) {}
-        #[allow(unreachable_code, unused_variables, dead_code)]
-        fn assert_send<C: Connecteur>(
-            plan: &Plan,
-            connecteur: &C,
-            eq: &Equipement,
-            magasin: &Magasin,
-            options: &OptionsApplication,
-        ) {
-            let fut = appliquer_plan(plan, connecteur, eq, magasin, options);
-            exige_send(&fut);
-        }
+        let fut = appliquer_plan(plan, connecteur, eq, magasin, options);
+        exige_send(&fut);
     }
 
     // exigence: BRIEF-SIG-1, NSO-TXN-ATOMIQUE-02

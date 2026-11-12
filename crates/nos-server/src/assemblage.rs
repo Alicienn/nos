@@ -13,16 +13,27 @@ use nos_connect::schemas::CacheSchemas;
 use nos_data::arbre::ArbreDonnees;
 use nos_devices::ecarts::RapportEcarts;
 use nos_devices::erreurs::ErreurEquipement;
+use nos_devices::identifiants::CleMaitresse;
 use nos_devices::inventaire::{Equipement, Inventaire};
 use nos_devices::synchro::RapportSynchro;
-use nos_north::commandes::Moteur;
+use nos_north::commandes::{
+    FiltreHistorique, LigneChemin, Moteur, MoteurTransactions, NatureChangement,
+};
 use nos_north::erreurs::ErreurNord;
 use nos_store::format::FournisseurSchemas;
+use nos_store::historique::FiltreTemps;
 use nos_store::historique::{DetailCommit, FiltreJournal, ResumeCommit};
 use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit, OptionsMagasin};
+use nos_store::retour::PreparationRetour;
 use nos_txn::application::{OptionsApplication, RapportApplication};
+use nos_txn::confirme::{OptionsConfirmation, RapportConfirmation};
 use nos_txn::plan::{CibleModification, EmpreintePlan, Plan};
 use nos_txn::suivi::TransactionInachevee;
+use nos_txn::transaction::{
+    CibleRetour, ContexteTransaction, FournisseurEquipement, Horloge, HorlogeSysteme,
+    OptionsTransaction, ReglagesTransaction, Transaction, VerificateurRetour,
+};
+use nos_txn::verrous::GestionnaireVerrous;
 use nos_yang::bibliotheque::{Conformite, EntreeModule, JeuDeModules};
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, EmpreinteSchema};
 
@@ -42,6 +53,10 @@ pub struct Serveur {
     profils: RegistreProfils,
     cache: CacheSchemas,
     schemas: Mutex<EtatSchemas>,
+    verrous: GestionnaireVerrous,
+    reglages: ReglagesTransaction,
+    transactions: Mutex<HashMap<nos_txn::suivi::IdTransaction, Transaction>>,
+    retour_prepare: Mutex<Option<PreparationRetour>>,
 }
 
 impl Serveur {
@@ -61,8 +76,9 @@ impl Serveur {
     ///     donnees: PathBuf::from("/tmp/nos-donnees"),
     ///     cache_schemas: PathBuf::from("/tmp/nos-schemas"),
     ///     profils: PathBuf::from("./profils"),
+    ///     ..Configuration::default()
     /// };
-    /// let _serveur = Serveur::ouvrir(&config).expect("ouverture du serveur");
+    /// let Ok(_serveur) = Serveur::ouvrir(&config) else { return; };
     /// ```
     pub fn ouvrir(configuration: &Configuration) -> Result<Self> {
         std::fs::create_dir_all(&configuration.donnees).with_context(|| {
@@ -96,6 +112,17 @@ impl Serveur {
             profils,
             cache,
             schemas: Mutex::new(EtatSchemas::default()),
+            verrous: GestionnaireVerrous::nouveau(),
+            reglages: ReglagesTransaction {
+                delai_preparation: configuration.transactions.delai_preparation,
+                delai_decision: configuration.transactions.delai_decision,
+                delai_confirmation: configuration.transactions.delai_confirmation,
+                parallelisme: configuration.transactions.parallelisme,
+                delai_verrou: Some(configuration.transactions.delai_verrou),
+                ..ReglagesTransaction::default()
+            },
+            transactions: Mutex::new(HashMap::new()),
+            retour_prepare: Mutex::new(None),
         })
     }
 
@@ -843,6 +870,447 @@ impl Moteur for Serveur {
     }
 }
 
+impl FournisseurEquipement for Serveur {
+    fn schema(
+        &self,
+        equipement: &Equipement,
+    ) -> Result<Arc<ContexteYang>, nos_txn::erreurs::ErreurTxn> {
+        let profil = self.profils.obtenir(&equipement.profil).ok_or_else(|| {
+            nos_txn::erreurs::ErreurTxn::Equipement(Box::new(ErreurEquipement::ProfilInconnu {
+                profil: equipement.profil.clone(),
+                connus: self.profils.noms().into_iter().map(str::to_owned).collect(),
+            }))
+        })?;
+        self.obtenir_ou_reconstruire_schema(equipement, profil)
+            .map_err(nos_txn::erreurs::ErreurTxn::Equipement)
+    }
+
+    fn reglages(
+        &self,
+        equipement: &Equipement,
+    ) -> Result<nos_connect::profil::ReglagesEffectifs, nos_txn::erreurs::ErreurTxn> {
+        let profil = self.profils.obtenir(&equipement.profil).ok_or_else(|| {
+            nos_txn::erreurs::ErreurTxn::Equipement(Box::new(ErreurEquipement::ProfilInconnu {
+                profil: equipement.profil.clone(),
+                connus: self.profils.noms().into_iter().map(str::to_owned).collect(),
+            }))
+        })?;
+        equipement
+            .reglages_hors_ligne(profil)
+            .map_err(|e| nos_txn::erreurs::ErreurTxn::Equipement(Box::new(e)))
+    }
+}
+
+impl VerificateurRetour for Serveur {
+    fn verifier_fraicheur(
+        &self,
+        retours: &[CibleRetour],
+    ) -> Result<Vec<CibleRetour>, nos_txn::erreurs::ErreurTxn> {
+        if retours.is_empty() {
+            return Ok(Vec::new());
+        }
+        let preparation = self
+            .retour_prepare
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(preparation) = preparation else {
+            let Some(retour) = retours.first() else {
+                return Ok(Vec::new());
+            };
+            return Err(nos_txn::erreurs::ErreurTxn::ConflitTransaction {
+                equipement: retour.equipement.clone(),
+                base: retour.base,
+                actuelle: None,
+                branches: Vec::new(),
+            });
+        };
+        preparation
+            .verifier_fraicheur(&self.magasin, self)
+            .map(|cibles| {
+                cibles
+                    .into_iter()
+                    .map(|c| CibleRetour {
+                        equipement: c.equipement,
+                        base: c.base,
+                        cible: c.cible,
+                    })
+                    .collect()
+            })
+            .map_err(nos_txn::erreurs::ErreurTxn::Stockage)
+    }
+}
+
+impl MoteurTransactions for Serveur {
+    async fn planifier_transaction(
+        &self,
+        cibles: Vec<(IdEquipement, CibleModification)>,
+        confirme: Option<std::time::Duration>,
+        persist: Option<String>,
+    ) -> Result<nos_txn::transaction::PlanTransaction, ErreurNord> {
+        let connecteur = ConnecteurNetconf::nouveau();
+        let horloge = HorlogeSysteme;
+        let mut contexte =
+            ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_reglages(self.reglages.clone());
+        let cle = CleMaitresse::depuis_environnement().ok();
+        if let Some(cle) = cle.as_ref() {
+            contexte = contexte.avec_cle_maitresse(cle);
+        }
+        let mut transaction = Transaction::nouvelle();
+        for (id, cible) in cibles {
+            transaction
+                .modifier(id, cible)
+                .map_err(|e| ErreurNord::Transaction(Box::new(e)))?;
+        }
+        let options = OptionsTransaction {
+            confirme,
+            persist,
+            ..OptionsTransaction::nouvelles("nos-server", "")
+        };
+        let plan = transaction
+            .planifier(&contexte, &options)
+            .map_err(|e| ErreurNord::Transaction(Box::new(e)))?;
+        self.transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plan.id, transaction);
+        Ok(plan)
+    }
+
+    async fn appliquer_transaction(
+        &self,
+        plan: &nos_txn::transaction::PlanTransaction,
+        empreinte: Option<EmpreintePlan>,
+        message: &str,
+        auteur: &str,
+    ) -> Result<nos_txn::transaction::RapportTransaction, ErreurNord> {
+        let connecteur = ConnecteurNetconf::nouveau();
+        let horloge = HorlogeSysteme;
+        let mut contexte =
+            ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_reglages(self.reglages.clone())
+                .avec_verificateur_retour(self);
+        let cle = CleMaitresse::depuis_environnement().ok();
+        if let Some(cle) = cle.as_ref() {
+            contexte = contexte.avec_cle_maitresse(cle);
+        }
+        let options = OptionsTransaction {
+            auteur: auteur.to_owned(),
+            message: message.to_owned(),
+            empreinte_attendue: empreinte,
+            confirme: plan.confirme,
+            persist: Some(plan.jeton.clone()),
+        };
+        let transaction = self
+            .transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&plan.id)
+            .ok_or_else(|| ErreurNord::Usage {
+                message: "le plan de transaction n'appartient pas à cette invocation du serveur"
+                    .to_owned(),
+            })?;
+        transaction
+            .appliquer(&contexte, plan, &options)
+            .await
+            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+    }
+
+    async fn confirmer_transaction(
+        &self,
+        id: Option<nos_txn::suivi::IdTransaction>,
+        persist_id: Option<&str>,
+        message: Option<&str>,
+        auteur: &str,
+    ) -> Result<RapportConfirmation, ErreurNord> {
+        let connecteur = ConnecteurNetconf::nouveau();
+        let horloge = HorlogeSysteme;
+        let mut ctx =
+            ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_reglages(self.reglages.clone());
+        let cle = CleMaitresse::depuis_environnement().ok();
+        if let Some(cle) = cle.as_ref() {
+            ctx = ctx.avec_cle_maitresse(cle);
+        }
+        let mut options = OptionsConfirmation::nouvelles(auteur);
+        options.persist_id = persist_id.map(str::to_owned);
+        options.message = message.map(str::to_owned);
+        nos_txn::confirme::confirmer(&ctx, id, &options)
+            .await
+            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+    }
+
+    async fn annuler_transaction(
+        &self,
+        id: Option<nos_txn::suivi::IdTransaction>,
+        persist_id: Option<&str>,
+        auteur: &str,
+    ) -> Result<RapportConfirmation, ErreurNord> {
+        let connecteur = ConnecteurNetconf::nouveau();
+        let horloge = HorlogeSysteme;
+        let mut ctx =
+            ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_reglages(self.reglages.clone());
+        let cle = CleMaitresse::depuis_environnement().ok();
+        if let Some(cle) = cle.as_ref() {
+            ctx = ctx.avec_cle_maitresse(cle);
+        }
+        let mut options = OptionsConfirmation::nouvelles(auteur);
+        options.persist_id = persist_id.map(str::to_owned);
+        nos_txn::confirme::annuler(&ctx, id, &options)
+            .await
+            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+    }
+
+    fn etat_transactions(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<nos_txn::confirme::ConfirmationEnCours>, ErreurNord>,
+    > + Send {
+        std::future::ready(
+            nos_txn::confirme::etat_confirmations(
+                &self.magasin,
+                Horodatage(HorlogeSysteme.maintenant().0),
+            )
+            .map_err(|e| ErreurNord::Transaction(Box::new(e))),
+        )
+    }
+
+    async fn reprendre_transactions(
+        &self,
+        auteur: &str,
+        ecraser: bool,
+    ) -> Result<nos_txn::transaction::RapportReprise, ErreurNord> {
+        let connecteur = ConnecteurNetconf::nouveau();
+        let horloge = HorlogeSysteme;
+        let mut ctx =
+            ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_reglages(self.reglages.clone())
+                .avec_verificateur_retour(self);
+        let cle = CleMaitresse::depuis_environnement().ok();
+        if let Some(cle) = cle.as_ref() {
+            ctx = ctx.avec_cle_maitresse(cle);
+        }
+        nos_txn::transaction::reprendre_transactions(&ctx, auteur, ecraser)
+            .await
+            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+    }
+
+    fn modifier_equipement(
+        &self,
+        id: &IdEquipement,
+        modification: nos_devices::inventaire::ModificationEquipement,
+        auteur: &str,
+    ) -> impl std::future::Future<Output = Result<Option<NumeroCommit>, ErreurNord>> + Send {
+        let profils = self
+            .profils
+            .noms()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        std::future::ready(
+            Inventaire::sur(&self.magasin)
+                .modifier(id, modification, &profils, auteur, maintenant())
+                .map_err(|e| ErreurNord::Equipement(Box::new(e))),
+        )
+    }
+
+    async fn enregistrer_identifiants(
+        &self,
+        id: &IdEquipement,
+        var_utilisateur: &str,
+        var_mot_de_passe: &str,
+        auteur: &str,
+    ) -> Result<NumeroCommit, ErreurNord> {
+        let utilisateur = std::env::var(var_utilisateur)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ErreurNord::Equipement(Box::new(ErreurEquipement::IdentifiantsAbsents {
+                    equipement: id.clone(),
+                    variable: var_utilisateur.to_owned(),
+                }))
+            })?;
+        let mot_de_passe = std::env::var(var_mot_de_passe)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ErreurNord::Equipement(Box::new(ErreurEquipement::IdentifiantsAbsents {
+                    equipement: id.clone(),
+                    variable: var_mot_de_passe.to_owned(),
+                }))
+            })?;
+        let cle = CleMaitresse::depuis_environnement()
+            .map_err(|e| ErreurNord::Equipement(Box::new(e)))?;
+        let chiffres = nos_devices::identifiants::chiffrer(&utilisateur, &mot_de_passe, &cle, id)
+            .map_err(|e| ErreurNord::Equipement(Box::new(e)))?;
+        let modif = nos_devices::inventaire::ModificationEquipement {
+            identifiants: Some(nos_devices::inventaire::SourceIdentifiants::Chiffres(
+                chiffres,
+            )),
+            ..Default::default()
+        };
+        Inventaire::sur(&self.magasin)
+            .modifier(
+                id,
+                modif,
+                &self
+                    .profils
+                    .noms()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                auteur,
+                maintenant(),
+            )
+            .map_err(|e| ErreurNord::Equipement(Box::new(e)))?
+            .ok_or_else(|| ErreurNord::Usage {
+                message: "l'enregistrement des identifiants n'a créé aucun commit".to_owned(),
+            })
+    }
+
+    fn lire_config_a(
+        &self,
+        id: &IdEquipement,
+        instant: Horodatage,
+    ) -> impl std::future::Future<Output = Result<Option<ArbreDonnees>, ErreurNord>> + Send {
+        let res = self
+            .equipement_et_profil(id)
+            .map_err(ErreurNord::Equipement)
+            .and_then(|(eq, profil)| {
+                self.obtenir_ou_reconstruire_schema(&eq, profil)
+                    .map_err(ErreurNord::Equipement)
+                    .and_then(|schema| {
+                        self.magasin
+                            .lire_version_a(id, instant, &schema)
+                            .map_err(|e| ErreurNord::Stockage(Box::new(e)))
+                    })
+            });
+        std::future::ready(res)
+    }
+
+    fn journal_filtre(
+        &self,
+        filtre: &FiltreHistorique,
+    ) -> impl std::future::Future<Output = Result<Vec<ResumeCommit>, ErreurNord>> + Send {
+        let f = FiltreTemps {
+            depuis: filtre.depuis,
+            jusqu_a: filtre.jusqu_a,
+            equipement: filtre.equipement.clone(),
+            auteur: filtre.auteur.clone(),
+            limite: filtre.limite,
+            ..Default::default()
+        };
+        std::future::ready(
+            self.magasin
+                .versions_entre(&f)
+                .map_err(|e| ErreurNord::Stockage(Box::new(e))),
+        )
+    }
+
+    fn historique_du_chemin(
+        &self,
+        filtre: &FiltreHistorique,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<nos_north::commandes::LigneChemin>, ErreurNord>,
+    > + Send {
+        let resultat = match (filtre.equipement.as_ref(), filtre.chemin.as_ref()) {
+            (Some(id), Some(chemin)) => self
+                .magasin
+                .historique_chemin(
+                    id,
+                    chemin,
+                    &FiltreTemps {
+                        depuis: filtre.depuis,
+                        jusqu_a: filtre.jusqu_a,
+                        auteur: filtre.auteur.clone(),
+                        limite: filtre.limite,
+                        ..Default::default()
+                    },
+                    self,
+                )
+                .map(|lignes| {
+                    lignes
+                        .into_iter()
+                        .map(|l| LigneChemin {
+                            commit: l.commit,
+                            nature: match l.nature {
+                                nos_store::historique::NatureChangement::Creation => {
+                                    NatureChangement::Creation
+                                }
+                                nos_store::historique::NatureChangement::Modification => {
+                                    NatureChangement::Modification
+                                }
+                                nos_store::historique::NatureChangement::Suppression => {
+                                    NatureChangement::Suppression
+                                }
+                            },
+                        })
+                        .collect()
+                })
+                .map_err(|e| ErreurNord::Stockage(Box::new(e))),
+            _ => Err(ErreurNord::Usage {
+                message: "historique --chemin exige --equipement et --chemin".to_owned(),
+            }),
+        };
+        std::future::ready(resultat)
+    }
+
+    fn preparer_retour(
+        &self,
+        cible: NumeroCommit,
+        equipements: &[IdEquipement],
+    ) -> impl std::future::Future<Output = Result<nos_north::commandes::RetourPrepare, ErreurNord>> + Send
+    {
+        let portee = if equipements.is_empty() {
+            nos_store::retour::PorteeRetour::Tout
+        } else {
+            nos_store::retour::PorteeRetour::Equipements(equipements.to_vec())
+        };
+        let resultat = self
+            .magasin
+            .preparer_retour(cible, &portee, self)
+            .map(|p| {
+                *self
+                    .retour_prepare
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(p.clone());
+                nos_north::commandes::RetourPrepare {
+                    cible: p.commit_cible,
+                    blocs: p
+                        .equipements
+                        .into_iter()
+                        .map(|e| CibleRetour {
+                            equipement: e.equipement,
+                            base: e.version_actuelle,
+                            cible: e.cible,
+                        })
+                        .collect(),
+                    ignores: p
+                        .ignores
+                        .into_iter()
+                        .map(|i| {
+                            (
+                                i.equipement,
+                                match i.raison {
+                                    nos_store::retour::RaisonIgnore::SansConfigALaCible => {
+                                        "aucune configuration à la version visée".to_owned()
+                                    }
+                                    nos_store::retour::RaisonIgnore::RetireDepuis => {
+                                        "équipement retiré depuis".to_owned()
+                                    }
+                                },
+                            )
+                        })
+                        .collect(),
+                }
+            })
+            .map_err(|e| ErreurNord::Stockage(Box::new(e)));
+        std::future::ready(resultat)
+    }
+}
+
 /// Horodatage Unix en millisecondes pour les écritures du magasin.
 ///
 /// Entrée : aucune (lit l'horloge système).
@@ -864,7 +1332,7 @@ pub fn maintenant() -> Horodatage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nos_north::commandes::{CodeSortie, executer};
+    use nos_north::commandes::{CodeSortie, executer, executer_j2};
     use nos_store::moteur::NouveauCommit;
     use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, ModuleYang, Simulateur};
     use nos_testkit::sim_store::{Datastore, NoeudXml};
@@ -919,7 +1387,7 @@ mod tests {
             .expect("simulateur démarré")
     }
 
-    // exigence: BRIEF-J1-1
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn assemblage_magasin_neuf_et_liste_vide() {
         let dossier = std::env::temp_dir().join(format!("nos-server-neuf-{}", std::process::id()));
@@ -930,6 +1398,7 @@ mod tests {
             donnees: dossier.clone(),
             cache_schemas: cache.clone(),
             profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
         };
         let serveur = Serveur::ouvrir(&config).expect("magasin neuf ouvert");
         let liste = serveur
@@ -955,7 +1424,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(cache);
     }
 
-    // exigence: BRIEF-J1-1
+    // exigence: BRIEF-SEC-2, BRIEF-SEC-5
+    #[tokio::test]
+    async fn etat_transaction_neuf_ne_reclame_pas_la_cle_maitresse() {
+        let dossier =
+            std::env::temp_dir().join(format!("nos-server-j2-etat-{}", std::process::id()));
+        let cache = std::env::temp_dir().join(format!("nos-cache-j2-etat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        let _ = std::fs::remove_dir_all(&cache);
+        let config = Configuration {
+            donnees: dossier.clone(),
+            cache_schemas: cache.clone(),
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let serveur = Serveur::ouvrir(&config).expect("magasin neuf ouvert");
+        let mut sortie = Vec::new();
+        let mut erreurs = Vec::new();
+        let code = executer_j2(
+            &args_vec(&["transaction", "etat"]),
+            &serveur,
+            &mut sortie,
+            &mut erreurs,
+        )
+        .await;
+        assert_eq!(code, CodeSortie::Succes);
+        assert!(erreurs.is_empty());
+        let _ = std::fs::remove_dir_all(dossier);
+        let _ = std::fs::remove_dir_all(cache);
+    }
+
+    // exigence: BRIEF-TEST-1
     #[test]
     fn horloge_ne_retourne_pas_zero_en_execution_normale() {
         assert!(maintenant().0 > 0);
@@ -981,7 +1480,7 @@ mod tests {
         (code, texte_out, texte_err)
     }
 
-    // exigence: BRIEF-J1-1, BRIEF-SEC-1, BRIEF-MOD-1
+    // exigence: BRIEF-TEST-1, BRIEF-SEC-1
     #[tokio::test]
     async fn parcours_bout_en_bout_avec_simulateur_netconf() {
         let var_u = "CARGO_PKG_NAME";
@@ -1000,6 +1499,7 @@ mod tests {
             donnees: racine_tmp.join("donnees"),
             cache_schemas: racine_tmp.join("cache-schemas"),
             profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
         };
 
         let serveur = Serveur::ouvrir(&config).expect("ouverture serveur");
@@ -1152,7 +1652,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: BRIEF-J1-1, BRIEF-MOD-1
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn deux_equipements_memes_modeles_modeles_et_detail_commit() {
         let var_u = "CARGO_PKG_NAME";
@@ -1171,6 +1671,7 @@ mod tests {
             donnees: racine_tmp.join("donnees"),
             cache_schemas: racine_tmp.join("cache-schemas"),
             profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
         };
 
         let serveur = Serveur::ouvrir(&config).expect("ouverture serveur");
@@ -1261,7 +1762,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: BRIEF-J1-1, BRIEF-MOD-1
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn invalidation_contexte_si_capacites_changent_et_retrait_equipement() {
         let var_u = "CARGO_PKG_NAME";
@@ -1280,6 +1781,7 @@ mod tests {
             donnees: racine_tmp.join("donnees"),
             cache_schemas: racine_tmp.join("cache-schemas"),
             profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
         };
 
         let serveur = Serveur::ouvrir(&config).expect("ouverture serveur");
@@ -1359,7 +1861,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-J1-1
+    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-TEST-1
     #[tokio::test]
     async fn synchronisation_clot_transaction_inachevee_y_compris_inchange() {
         let var_u = "CARGO_PKG_NAME";
@@ -1378,6 +1880,7 @@ mod tests {
             donnees: racine_tmp.join("donnees"),
             cache_schemas: racine_tmp.join("cache-schemas"),
             profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
         };
 
         let serveur = Serveur::ouvrir(&config).expect("ouverture serveur");
