@@ -987,6 +987,26 @@ pub enum SourceCopie {
     Config(NoeudXml),
 }
 
+/// Commit confirmé en attente dans un [`MagasinSimule`] (J2, WP203, `RFC6241-8.4.1`).
+///
+/// ```
+/// use std::time::Duration;
+/// use nos_testkit::sim_store::ConfirmationSimulee;
+///
+/// let c = ConfirmationSimulee { session: 1, persist: None, echeance: Duration::from_secs(600) };
+/// assert!(c.persist.is_none());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmationSimulee {
+    /// Session qui a lancé le commit confirmé.
+    pub session: u32,
+    /// Jeton `persist` (`None` : la confirmation doit venir de la même session, et la fin de cette
+    /// session fait revenir l'état d'avant, `RFC6241-8.4.1-MUST-4`).
+    pub persist: Option<String>,
+    /// Échéance sur l'horloge du simulateur (durée écoulée depuis son démarrage).
+    pub echeance: std::time::Duration,
+}
+
 /// Magasin de configuration du simulateur : `running`, `candidate` facultatif, verrous.
 ///
 /// Toutes les méthodes agissent au nom d'une session (identifiant `session`), pour les
@@ -2472,6 +2492,159 @@ impl Ecrivain {
         }
         self.defaut = defaut_avant;
         self.liaisons.truncate(liaisons_avant);
+    }
+}
+
+// ================================================================================================
+// Extensions J2 du magasin simulé (contrat WP203, corps de WP223) : `candidate` complet, commit
+// confirmé 1.1 (`persist`, `persist-id`, `cancel-commit`), `validate`, redémarrage. Les méthodes de
+// J1 ne changent pas (`valider_candidate` reste le `commit` simple de J0 ; WP223 lui ajoute le
+// contrôle de validité du schéma léger demandé par `commit_refuse_candidate_invalide_running_intact`
+// sans changer son résultat pour une `candidate` valide).
+// ================================================================================================
+impl MagasinSimule {
+    /// `<validate><source><candidate/></source></validate>` : contrôle `candidate` contre le schéma
+    /// léger (clés de liste présentes, racine `<data>`…) sans rien modifier.
+    ///
+    /// # Erreurs
+    ///
+    /// `operation-failed` ou `missing-element` (type `application`) si `candidate` est invalide ;
+    /// `operation-not-supported` sans `candidate`.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.valider_contenu_candidate().is_ok());
+    /// ```
+    pub fn valider_contenu_candidate(&self) -> Result<(), ErreurRpc> {
+        unimplemented!("WP223")
+    }
+
+    /// `<commit><confirmed/>[<confirm-timeout>][<persist>]</commit>` : comme `valider_candidate`, et
+    /// garde l'état d'**avant** pour le retour. `maintenant` : horloge du simulateur. Un commit confirmé
+    /// déjà en attente est **prolongé** (le délai repart, l'état de retour reste le plus ancien :
+    /// `RFC6241-8.4.1`, tous les changements des deux commits sont défaits à l'expiration). `delai` :
+    /// 600 s par défaut à l'appelant.
+    ///
+    /// # Erreurs
+    ///
+    /// Celles de `valider_candidate` (`in-use`, validité) ; `invalid-value` si un `persist` est donné
+    /// alors qu'une confirmation sans `persist` est en attente d'une autre session.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.commit_confirme(1, Duration::from_secs(60), Some("jeton"), Duration::ZERO).is_ok());
+    /// ```
+    pub fn commit_confirme(
+        &mut self,
+        _session: u32,
+        _delai: std::time::Duration,
+        _persist: Option<&str>,
+        _maintenant: std::time::Duration,
+    ) -> Result<(), ErreurRpc> {
+        unimplemented!("WP223")
+    }
+
+    /// `<commit/>` (`persist_id` `None`) ou `<commit><persist-id>…</persist-id></commit>` : **confirme**
+    /// le commit confirmé en attente. Sans `persist` au lancement : même session exigée
+    /// (`RFC6241-8.4.1-MUST-2`). Sans commit en attente : un `commit` simple (compatibilité J0).
+    ///
+    /// # Erreurs
+    ///
+    /// `invalid-value` (mauvais `persist-id`, la confirmation en attente reste) ; `operation-failed` (autre
+    /// session sans `persist`).
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.confirmer(1, Some("jeton"), Duration::ZERO).is_err());
+    /// ```
+    pub fn confirmer(
+        &mut self,
+        _session: u32,
+        _persist_id: Option<&str>,
+        _maintenant: std::time::Duration,
+    ) -> Result<(), ErreurRpc> {
+        unimplemented!("WP223")
+    }
+
+    /// `<cancel-commit/>` ou `<cancel-commit><persist-id>…</persist-id></cancel-commit>` : retour
+    /// **immédiat** à l'état d'avant le commit confirmé (`RFC6241-8.4.4.1`).
+    ///
+    /// # Erreurs
+    ///
+    /// `invalid-value` (mauvais `persist-id`, ou aucun commit confirmé en attente) ; sans `persist-id`
+    /// depuis une autre session que celle du lancement : `operation-failed`.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.annuler_commit(1, None).is_err());
+    /// ```
+    pub fn annuler_commit(
+        &mut self,
+        _session: u32,
+        _persist_id: Option<&str>,
+    ) -> Result<(), ErreurRpc> {
+        unimplemented!("WP223")
+    }
+
+    /// À appeler quand l'horloge avance : si l'échéance du commit confirmé est atteinte
+    /// (`echeance <= maintenant`) et que le minuteur n'est pas ignoré, restaure l'état d'avant et rend
+    /// `true`.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(!m.verifier_expiration(Duration::from_secs(1), false));
+    /// ```
+    pub fn verifier_expiration(
+        &mut self,
+        _maintenant: std::time::Duration,
+        _ignorer_minuteur: bool,
+    ) -> bool {
+        unimplemented!("WP223")
+    }
+
+    /// Le commit confirmé en attente, s'il y en a un.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// assert!(m.confirmation_en_attente().is_none());
+    /// ```
+    pub fn confirmation_en_attente(&self) -> Option<&ConfirmationSimulee> {
+        unimplemented!("WP223")
+    }
+
+    /// Fin d'une session **avec** retour : `liberer_session` de J1 (verrous, `candidate`) **plus** le
+    /// retour à l'état d'avant si la session avait lancé un commit confirmé **sans** `persist`
+    /// (`RFC6241-8.4.1-MUST-4`, `kill-session` compris, `RFC6241-7.9-MUST-1`). Avec `persist` : rien.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// m.terminer_session(1);
+    /// ```
+    pub fn terminer_session(&mut self, _session: u32) {
+        unimplemented!("WP223")
+    }
+
+    /// Redémarrage de l'équipement (`RFC6241-8.4.1-MUST-5`) : oublie **tous** les verrous, rend
+    /// `candidate` égale à `running` et restaure `running` à l'état d'avant le commit confirmé en
+    /// attente (avec ou sans `persist`), puis oublie la confirmation.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
+    /// let Ok(mut m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
+    /// m.redemarrer();
+    /// ```
+    pub fn redemarrer(&mut self) {
+        unimplemented!("WP223")
     }
 }
 
