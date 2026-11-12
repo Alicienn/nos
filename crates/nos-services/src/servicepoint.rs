@@ -9,8 +9,9 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use crate::erreurs::ErreurService;
-use crate::template::Template;
+use crate::erreurs::{ErreurTemplate, PositionTemplate};
 use crate::template::evaluation::{ContexteTemplate, Effets};
+use crate::template::{Template, TypeRappel};
 
 /// Rappel Rust d'un point de service (équivalent du `create` de NSO, `NSO-SERVICE-MAPPING-06`,
 /// `-07`). Il reçoit le contexte (données, instance, schémas, configs) et rend les effets ; il ne
@@ -78,7 +79,7 @@ impl fmt::Debug for Implementation {
 /// ```
 #[derive(Debug, Default)]
 pub struct RegistreServicePoint {
-    _points: RwLock<BTreeMap<String, Implementation>>,
+    points: RwLock<BTreeMap<String, Implementation>>,
 }
 
 impl RegistreServicePoint {
@@ -103,10 +104,26 @@ impl RegistreServicePoint {
     /// ```
     pub fn enregistrer(
         &self,
-        _point: &str,
-        _implementation: Implementation,
+        point: &str,
+        implementation: Implementation,
     ) -> Result<(), ErreurService> {
-        unimplemented!("WP319")
+        if point.is_empty() {
+            return Err(ErreurService::PointServiceInconnu {
+                point: String::new(),
+            });
+        }
+
+        let mut points = self
+            .points
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if points.contains_key(point) {
+            return Err(ErreurService::PointServiceDejaEnregistre {
+                point: point.to_owned(),
+            });
+        }
+        points.insert(point.to_owned(), implementation);
+        Ok(())
     }
 
     /// L'implémentation d'un point. Erreur : `PointServiceInconnu`.
@@ -116,8 +133,15 @@ impl RegistreServicePoint {
     /// let _i = r.obtenir("vpn-p1")?;
     /// # Ok(()) }
     /// ```
-    pub fn obtenir(&self, _point: &str) -> Result<Implementation, ErreurService> {
-        unimplemented!("WP319")
+    pub fn obtenir(&self, point: &str) -> Result<Implementation, ErreurService> {
+        self.points
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(point)
+            .cloned()
+            .ok_or_else(|| ErreurService::PointServiceInconnu {
+                point: point.to_owned(),
+            })
     }
 
     /// Les points enregistrés, triés.
@@ -128,7 +152,12 @@ impl RegistreServicePoint {
     /// # }
     /// ```
     pub fn points(&self) -> Vec<String> {
-        unimplemented!("WP319")
+        self.points
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
     }
 
     /// Enregistre un template qui porte l'attribut `servicepoint` et rend le nom du point. Erreurs,
@@ -142,7 +171,46 @@ impl RegistreServicePoint {
     /// println!("{point}");
     /// # Ok(()) }
     /// ```
-    pub fn enregistrer_template(&self, _template: Template) -> Result<String, ErreurService> {
-        unimplemented!("WP319")
+    pub fn enregistrer_template(&self, template: Template) -> Result<String, ErreurService> {
+        let Some(point) = template.servicepoint().filter(|point| !point.is_empty()) else {
+            let position = match template.racine() {
+                crate::template::NoeudTemplate::Element { position, .. } => position.clone(),
+                _ => PositionTemplate::nouvelle(template.nom(), 1, 1),
+            };
+            return Err(ErreurService::Template(Box::new(
+                ErreurTemplate::RacineInvalide { position },
+            )));
+        };
+        let point = point.to_owned();
+        if template.type_rappel() != TypeRappel::Create {
+            let position = match template.racine() {
+                crate::template::NoeudTemplate::Element { position, .. } => position.clone(),
+                _ => PositionTemplate::nouvelle(template.nom(), 1, 1),
+            };
+            return Err(ErreurService::Template(Box::new(
+                ErreurTemplate::InstructionNonSupportee {
+                    position,
+                    nom: "cbtype".to_owned(),
+                },
+            )));
+        }
+        self.enregistrer(&point, Implementation::TemplateSeul(Arc::new(template)))?;
+        Ok(point)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Implementation, RappelService, RegistreServicePoint};
+    use std::sync::Arc;
+
+    fn verifier<T: Send + Sync>() {}
+
+    #[test]
+    fn types_partages_sont_send_sync_et_registre_vide() {
+        verifier::<RegistreServicePoint>();
+        verifier::<Implementation>();
+        verifier::<Arc<dyn RappelService>>();
+        assert!(RegistreServicePoint::nouveau().points().is_empty());
     }
 }
