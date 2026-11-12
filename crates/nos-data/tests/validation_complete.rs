@@ -309,7 +309,7 @@ fn vc_must_lit_ailleurs_dans_l_arbre() {
 
 // exigence: RFC7950-7.5.3-MUST-1, RFC7950-15.4-MUST-1
 #[test]
-fn vc_must_conteneur_sans_presence() {
+fn vc_must_conteneur_sans_presence_absent() {
     // Conteneur sans `presence` absent : son `must` (faux : `plafond` manque) n'est pas évalué.
     let a = base();
     assert!(a.obtenir(&ch("/ex-vc:conf/verif")).is_none());
@@ -397,6 +397,33 @@ fn vc_when_ordre_de_dependance() {
     cree(&mut b, &vlan(1));
     let r2 = rapport_de(complet(&b), "ordre 2");
     assert_eq!(r1, r2);
+}
+
+// exigence: RFC7950-7.21.5-MUST-3
+#[test]
+fn vc_when_contexte_parent_et_factice() {
+    // `when` du `case` `tcp` (contexte = l'entrée, le plus proche ancêtre nœud de données) : faux
+    // avec `mtu` à 900. Les nœuds du `case` sont signalés (`when`), sans autre violation sur eux.
+    // `debit` : `when` du nœud lui-même (contexte factice, `..` désigne l'entrée), aussi faux.
+    let mut a = base();
+    txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
+    txt(&mut a, &format!("{}/tcp1", i("eth0")), "80");
+    txt(&mut a, &format!("{}/tcp2", i("eth0")), "81");
+    txt(&mut a, &format!("{}/debit", i("eth0")), "100");
+    let r = rapport_de(complet(&a), "when faux sur case et sur nœud");
+    assert_eq!(
+        resume(&r),
+        attendu(&[
+            (&format!("{}/debit", i("eth0")), "when"),
+            (&format!("{}/tcp1", i("eth0")), "when"),
+            (&format!("{}/tcp2", i("eth0")), "when"),
+        ])
+    );
+    assert!(trie_et_sans_doublon(&r));
+
+    // Même arbre avec `mtu` à 1500 : les deux `when` sont vrais.
+    txt(&mut a, &format!("{}/mtu", i("eth0")), "1500");
+    assert_eq!(complet(&a), Ok(()));
 }
 
 // exigence: RFC7950-7.21.5-MUST-4
@@ -677,7 +704,7 @@ fn vc_leafref_vers_leaf_list() {
 
 // exigence: RFC7950-9.9-MUST-1
 #[test]
-fn vc_leafref_cible_par_defaut() {
+fn vc_leafref_feuille_defaut_compte() {
     // `machine` m1 n'a pas de `zone` explicite : la valeur par défaut `z0` est une cible valide.
     let mut a = base();
     txt(&mut a, &format!("{}/serial", machine("m1")), "S1");
@@ -766,7 +793,7 @@ fn vc_unique_feuille_absente_ignoree() {
 
 // exigence: RFC7950-7.8.3-MUST-4
 #[test]
-fn vc_unique_defaut_compte() {
+fn vc_unique_feuille_defaut_compte() {
     // `zone` vaut `z0` par défaut : deux machines de même `serial` sans `zone` explicite sont égales.
     let mut a = base();
     txt(&mut a, &format!("{}/serial", machine("m1")), "S1");
@@ -1202,4 +1229,59 @@ fn vc_partielle_precondition_documentee() {
 
     let r = rapport_de(complet(&b), "arbre complet");
     assert_eq!(resume(&r), attendu(&[(&i("eth9"), "must")]));
+}
+
+// exigence: RFC7950-15.4-MUST-1
+#[test]
+fn vc_etiquette_application_finale() {
+    let mut a = base();
+    txt(&mut a, &format!("{}/mtu", i("eth0")), "100");
+    let r = rapport_de(complet(&a), "mtu 100");
+    let e = &r.erreurs[0];
+    assert_eq!(e.etiquette_application_finale(), Some("mtu-min"));
+    assert_eq!(e.genre.etiquette_application_finale(), Some("mtu-min"));
+    // L'ancienne méthode de l'erreur ignore le modèle ; celle de l'ensemble ne s'en sert plus.
+    assert_eq!(e.etiquette_application(), Some("must-violation"));
+    let globale = ErreurDonnees::Validation(r);
+    assert_eq!(globale.etiquette_application(), Some("mtu-min"));
+}
+
+// exigence: RFC7950-8.3.3-MUST-2
+#[test]
+fn vc_partielle_schema_different() {
+    // Arbre du schéma `ex-vc` qui porte une vraie violation de données (`eth9` : `must` sur `mtu`).
+    let mut a = base();
+    ajouter_entree(&mut a, "eth9", None, None);
+    txt(&mut a, &format!("{}/mtu", i("eth9")), "100");
+    assert!(
+        complet(&a).is_err(),
+        "l'arbre porte une violation de données"
+    );
+
+    // Différence réelle (non vide) faite sur un autre schéma que celui de l'arbre.
+    let autre = ctx_cycle();
+    let vide = ArbreDonnees::nouveau(Arc::clone(&autre));
+    let mut rempli = ArbreDonnees::nouveau(Arc::clone(&autre));
+    txt(&mut rempli, "/ex-vc-cycle:c/a", "x");
+    let d = difference(&vide, &rempli);
+    assert!(!d.chemins_touches().is_empty(), "différence non vide");
+
+    // Le résultat est une seule erreur `SchemaDifferent` à la racine, sans panique, et ne se
+    // confond avec aucune violation de données (la violation de `eth9` n'est pas rendue).
+    let r = rapport_de(valider_modifications(&a, &d, &options()), "autre schéma");
+    assert_eq!(r.erreurs.len(), 1);
+    assert_eq!(
+        r.erreurs[0].genre,
+        GenreValidation::SchemaDifferent {
+            attendu: a.empreinte_schema(),
+            trouve: autre.empreinte(),
+        }
+    );
+    assert!(r.erreurs[0].chemin.est_racine());
+    assert!(
+        r.erreurs
+            .iter()
+            .all(|e| !matches!(e.genre, GenreValidation::MustViolation { .. })),
+        "aucune violation de données dans le rapport"
+    );
 }

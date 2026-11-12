@@ -1,0 +1,489 @@
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling rand_core v0.10.1
+   Compiling getrandom v0.4.3
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling autocfg v1.5.1
+   Compiling memchr v2.8.3
+   Compiling bytes v1.12.1
+   Compiling zeroize v1.9.1
+   Compiling subtle v2.6.1
+   Compiling scopeguard v1.2.0
+   Compiling smallvec v1.16.5
+   Compiling parking_lot_core v0.9.12
+   Compiling cmov v0.5.4
+   Compiling typenum v1.20.1
+   Compiling ctutils v0.4.8
+   Compiling lock_api v0.4.14
+   Compiling regex-syntax v0.8.11
+   Compiling parking_lot v0.12.5
+   Compiling hybrid-array v0.4.15
+   Compiling once_cell v1.21.4
+   Compiling syn v2.0.119
+   Compiling crypto-common v0.2.2
+   Compiling regex-automata v0.4.18
+   Compiling bstr v1.13.1
+   Compiling gix-error v0.5.2
+   Compiling bitflags v2.13.2
+   Compiling fastrand v2.5.0
+   Compiling block-buffer v0.12.1
+   Compiling bytesize v2.7.0
+   Compiling crossbeam-utils v0.8.23
+   Compiling tinyvec v1.13.3
+   Compiling human_format v1.2.1
+   Compiling prodash v31.0.1
+   Compiling unicode-normalization v0.1.26
+   Compiling itoa v1.0.19
+   Compiling gix-utils v0.5.2
+   Compiling errno v0.3.14
+   Compiling signal-hook-registry v1.4.8
+   Compiling gix-trace v0.3.1
+   Compiling gix-validate v0.13.1
+   Compiling allocator-api2 v0.2.21
+   Compiling byteorder v1.5.0
+   Compiling foldhash v0.2.0
+   Compiling equivalent v1.0.3
+   Compiling gix-path v0.14.1
+   Compiling const-oid v0.10.2
+   Compiling hashbrown v0.17.1
+   Compiling crossbeam-channel v0.5.17
+   Compiling rustix v1.1.6
+   Compiling heapless v0.8.0
+   Compiling same-file v1.0.6
+   Compiling digest v0.11.3
+   Compiling walkdir v2.5.0
+   Compiling hash32 v0.3.1
+   Compiling syn v3.0.10
+   Compiling num-traits v0.2.19
+   Compiling faster-hex v0.10.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling linux-raw-sys v0.12.1
+   Compiling gix-parallel v0.50.1
+   Compiling gix-fs v0.24.1
+   Compiling cpufeatures v0.3.1
+   Compiling gix-quote v0.10.1
+   Compiling tempfile v3.27.0
+   Compiling sha1dc v0.1.5
+   Compiling signal-hook v0.4.6
+   Compiling jiff-core v0.1.4
+   Compiling gix-hash v0.28.1
+   Compiling jiff v0.2.41
+   Compiling block-padding v0.4.2
+   Compiling hashbrown v0.14.5
+   Compiling inout v0.2.6
+   Compiling dashmap v6.2.1
+   Compiling gix-command v0.12.1
+   Compiling gix-tempfile v26.0.1
+   Compiling cipher v0.5.2
+   Compiling gix-hashtable v0.18.1
+   Compiling cpubits v0.1.1
+   Compiling memmap2 v0.9.12
+   Compiling pin-project-lite v0.2.17
+   Compiling base64ct v1.8.3
+   Compiling pem-rfc7468 v1.0.0
+   Compiling jobserver v0.1.35
+   Compiling rustversion v1.0.23
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+   Compiling sha2 v0.11.1
+   Compiling cc v1.11.1
+   Compiling gix-date v0.18.1
+   Compiling hmac v0.13.0
+   Compiling gix-chunk v0.10.1
+   Compiling gix-actor v0.44.1
+   Compiling gix-object v0.66.1
+   Compiling universal-hash v0.6.1
+   Compiling crossbeam-epoch v0.9.21
+   Compiling futures-core v0.3.34
+   Compiling nonempty v0.12.0
+   Compiling crossbeam-deque v0.8.8
+   Compiling fnv v1.0.7
+   Compiling polyval v0.7.3
+   Compiling der v0.8.3
+   Compiling crypto-bigint v0.7.11
+   Compiling gix-glob v0.29.1
+   Compiling unicode-bom v2.0.3
+   Compiling ghash v0.6.0
+   Compiling gix-commitgraph v0.42.0
+   Compiling pbkdf2 v0.13.0
+   Compiling aes v0.9.4
+   Compiling ctr v0.10.1
+   Compiling gix-lock v26.0.1
+   Compiling aead v0.6.1
+   Compiling tracing-core v0.1.36
+   Compiling serde_core v1.0.229
+   Compiling futures-sink v0.3.34
+   Compiling aes-gcm v0.11.1
+   Compiling gix-revwalk v0.38.0
+   Compiling spki v0.8.1
+   Compiling salsa20 v0.11.0
+   Compiling tokio-macros v2.7.2
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling anyhow v1.0.104
+   Compiling tokio v1.54.1
+   Compiling scrypt v0.12.0
+   Compiling gix-attributes v0.37.1
+   Compiling cmake v0.1.58
+   Compiling cbc v0.2.1
+   Compiling tracing-attributes v0.1.31
+   Compiling slab v0.4.12
+   Compiling either v1.19.0
+   Compiling pkg-config v0.3.34
+   Compiling itertools v0.14.0
+   Compiling tracing v0.1.44
+   Compiling pkcs5 v0.8.1
+   Compiling futures-channel v0.3.34
+   Compiling prost-derive v0.13.5
+   Compiling pkcs8 v0.11.0
+   Compiling gix-traverse v0.64.0
+   Compiling encoding_rs v0.8.44
+   Compiling futures-macro v0.3.34
+   Compiling gix-packetline v0.24.1
+   Compiling gix-config-value v0.21.1
+   Compiling ff v0.14.0
+   Compiling heck v0.5.0
+   Compiling core_detect v1.0.0
+   Compiling futures-task v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling futures-util v0.3.34
+   Compiling crossbeam-queue v0.3.14
+   Compiling http v1.5.0
+   Compiling zerocopy v0.8.63
+   Compiling simdutf8 v0.1.5
+   Compiling semver v1.0.28
+   Compiling serde v1.0.229
+   Compiling multiversion_no_op v1.0.0
+   Compiling crossbeam v0.8.5
+   Compiling group v0.14.0
+   Compiling serde_derive v1.0.229
+   Compiling signature v3.0.0
+   Compiling indexmap v2.14.2
+   Compiling gix-sec v0.16.1
+   Compiling gix-bitmap v0.6.1
+   Compiling zerocopy-derive v0.8.63
+   Compiling filetime v0.2.29
+   Compiling prettyplease v0.2.37
+   Compiling base16ct v1.0.0
+   Compiling percent-encoding v2.3.2
+   Compiling sec1 v0.8.1
+   Compiling prost v0.13.5
+   Compiling gix-index v0.58.0
+   Compiling gix-filter v0.36.1
+   Compiling dua-core v4.2.0
+   Compiling http-body v1.1.0
+   Compiling tokio-util v0.7.20
+   Compiling gix-ignore v0.24.1
+   Compiling hkdf v0.13.0
+   Compiling crc32fast v1.5.4
+   Compiling log v0.4.35
+   Compiling fixedbitset v0.5.9
+   Compiling petgraph v0.7.1
+   Compiling gix-worktree v0.59.0
+   Compiling elliptic-curve v0.14.3
+   Compiling regex v1.13.1
+   Compiling prost-types v0.13.5
+   Compiling primefield v0.14.0
+   Compiling gix-pathspec v0.22.1
+   Compiling gix-ref v0.69.1
+   Compiling zmij v1.0.23
+   Compiling multimap v0.10.1
+   Compiling httparse v1.10.1
+   Compiling tower-service v0.3.3
+   Compiling arrayvec v0.7.8
+   Compiling prost-build v0.13.5
+   Compiling wnaf v0.14.1
+   Compiling rustc_version v0.4.1
+   Compiling rfc6979 v0.6.0
+   Compiling chacha20 v0.10.2
+   Compiling serde_json v1.0.154
+   Compiling atomic-waker v1.1.2
+   Compiling thiserror v2.0.21
+   Compiling dunce v1.0.5
+   Compiling fs_extra v1.3.0
+   Compiling try-lock v0.2.5
+   Compiling utf8parse v0.2.2
+   Compiling anstyle-parse v1.0.0
+   Compiling aws-lc-sys v0.47.0
+   Compiling want v0.3.2
+   Compiling h2 v0.4.20
+   Compiling ecdsa v0.17.0
+   Compiling curve25519-dalek v5.0.0
+   Compiling primeorder v0.14.0
+   Compiling tonic-build v0.13.1
+   Compiling gix-url v0.40.1
+   Compiling libyang3-sys v0.7.0
+   Compiling thiserror-impl v2.0.21
+   Compiling gix-imara-diff v0.3.3
+   Compiling pin-project-internal v1.1.13
+   Compiling anstyle-query v1.1.5
+   Compiling httpdate v1.0.3
+   Compiling sync_wrapper v1.0.2
+   Compiling cfg_aliases v0.2.2
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle v1.0.14
+   Compiling colorchoice v1.0.5
+   Compiling tower-layer v0.3.3
+   Compiling anstream v1.0.0
+   Compiling nix v0.31.3
+   Compiling hyper v1.12.0
+   Compiling pin-project v1.1.13
+   Compiling gix-diff v0.70.0
+   Compiling http-body-util v0.1.5
+   Compiling futures-executor v0.3.34
+   Compiling ssh-encoding v0.3.0
+   Compiling hashbrown v0.16.1
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling getrandom v0.2.17
+   Compiling keccak v0.2.2
+   Compiling mime v0.3.18
+   Compiling clap_lex v1.1.1
+   Compiling rust_decimal v1.43.0
+   Compiling sponge-cursor v0.1.0
+   Compiling zlib-rs v0.6.8
+   Compiling strsim v0.11.1
+   Compiling clap_builder v4.6.7
+   Compiling gix-zlib v0.4.0
+   Compiling axum-core v0.5.6
+   Compiling rand_core v0.6.4
+   Compiling clru v0.6.3
+   Compiling futures v0.3.34
+   Compiling hyper-util v0.1.21
+   Compiling tower v0.5.3
+   Compiling rand v0.10.3
+   Compiling gix-discover v0.57.1
+   Compiling uluru v3.1.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling ed25519 v3.0.0
+   Compiling clap_derive v4.6.7
+   Compiling pkcs1 v0.8.0-rc.4
+   Compiling crypto-primes v0.7.2
+   Compiling poly1305 v0.9.1
+   Compiling blowfish v0.10.0
+   Compiling blake2 v0.11.0
+   Compiling num-derive v0.4.2
+   Compiling quick-xml v0.42.0
+   Compiling simd-adler32 v0.3.10
+   Compiling rayon-core v1.13.0
+   Compiling thiserror v1.0.69
+   Compiling iana-time-zone v0.1.65
+   Compiling adler2 v2.0.1
+   Compiling unicode-xid v0.2.6
+   Compiling aws-lc-rs v1.19.0
+   Compiling matchit v0.8.4
+   Compiling axum v0.8.9
+   Compiling yang3 v0.19.0
+   Compiling derive_more-impl v1.0.0
+   Compiling miniz_oxide v0.9.1
+   Compiling chrono v0.4.45
+   Compiling argon2 v0.6.0
+   Compiling bcrypt-pbkdf v0.11.0
+   Compiling ssh-cipher v0.3.0
+   Compiling rsa v0.10.0-rc.18
+   Compiling clap v4.6.7
+   Compiling ed25519-dalek v3.0.0
+   Compiling rand_chacha v0.3.1
+   Compiling gix-pack v0.77.0
+   Compiling gix-dir v0.32.0
+   Compiling hyper-timeout v0.5.2
+   Compiling shake v0.1.0
+   Compiling sha3 v0.12.0
+   Compiling gix-transport v0.62.0
+   Compiling p384 v0.14.0
+   Compiling p521 v0.14.0
+   Compiling p256 v0.14.0
+   Compiling gix-config v0.62.2
+   Compiling half v2.7.1
+   Compiling gix-worktree-stream v0.39.0
+   Compiling anyerror v0.1.13
+   Compiling gix-prompt v0.19.1
+   Compiling tokio-stream v0.1.19
+   Compiling gix-revision v0.52.0
+   Compiling gix-shallow v0.15.1
+   Compiling arc-swap v1.9.5
+   Compiling alloca v0.4.0
+   Compiling gix-refspec v0.47.1
+   Compiling async-trait v0.1.92
+   Compiling sha1 v0.11.0
+   Compiling module-lattice v0.2.4
+   Compiling num-integer v0.1.47
+   Compiling thiserror-impl v1.0.69
+   Compiling gix-macros v0.2.1
+   Compiling kem v0.3.0
+   Compiling io-close v0.3.7
+   Compiling socket2 v0.5.10
+   Compiling redb v4.5.0
+   Compiling plotters-backend v0.3.7
+   Compiling base64 v0.22.1
+   Compiling ciborium-io v0.2.2
+   Compiling hex v0.4.3
+   Compiling utf8-width v0.1.9
+   Compiling byte-unit v5.2.6
+   Compiling ssh-key v0.7.0-rc.11
+   Compiling ciborium-ll v0.2.2
+   Compiling tonic v0.13.1
+   Compiling plotters-svg v0.3.7
+   Compiling gix-worktree-state v0.37.0
+   Compiling ml-kem v0.3.4
+   Compiling gix-protocol v0.68.0
+   Compiling num-bigint v0.5.1
+   Compiling gix-submodule v0.36.1
+   Compiling gix-odb v0.87.0
+   Compiling gix-merge v0.23.0
+   Compiling gix-credentials v0.42.1
+   Compiling validit v0.2.6
+   Compiling gix-archive v0.39.0
+   Compiling russh-cryptovec v0.62.0
+   Compiling gix-status v0.37.0
+   Compiling rand v0.8.8
+   Compiling openraft-macros v0.9.26
+   Compiling derive_more v1.0.0
+   Compiling flate2 v1.1.11
+   Compiling nos-yang v0.0.0 (/home/user/gem/wp218/crates/nos-yang)
+   Compiling itertools v0.13.0
+   Compiling gix-blame v0.20.0
+   Compiling tracing-futures v0.2.5
+   Compiling nos-store v0.0.0 (/home/user/gem/wp218/crates/nos-store)
+   Compiling nos-testkit v0.0.0 (/home/user/gem/wp218/crates/nos-testkit)
+   Compiling enum_dispatch v0.3.13
+   Compiling russh-util v0.52.0
+   Compiling gix-negotiate v0.38.0
+   Compiling generic-array v1.4.5
+   Compiling gix-note v0.3.1
+   Compiling gix-mailmap v0.36.1
+   Compiling delegate v0.13.5
+   Compiling wait-timeout v0.2.1
+   Compiling ryu v1.0.23
+   Compiling libyaml-rs v0.3.0
+   Compiling bit-vec v0.10.1
+   Compiling quick-error v1.2.3
+   Compiling md5 v0.8.1
+   Compiling hex-literal v1.1.0
+   Compiling data-encoding v2.11.1
+   Compiling cast v0.3.0
+   Compiling lazy_static v1.5.1
+   Compiling maplit v1.0.2
+   Compiling openraft v0.9.26
+   Compiling sharded-slab v0.1.7
+   Compiling criterion-plot v0.8.2
+   Compiling russh v0.65.1
+   Compiling rusty-fork v0.3.1
+   Compiling yaml_serde v0.10.7
+   Compiling bit-set v0.11.1
+   Compiling gix v0.90.0
+   Compiling nos-data v0.0.0 (/home/user/gem/wp218/crates/nos-data)
+   Compiling rayon v1.12.0
+   Compiling plotters v0.3.7
+   Compiling ciborium v0.2.2
+   Compiling tinytemplate v1.2.1
+   Compiling tracing-log v0.2.0
+   Compiling page_size v0.6.0
+   Compiling rand_xorshift v0.5.0
+   Compiling thread_local v1.1.10
+   Compiling unarray v0.1.4
+   Compiling oorandom v11.1.5
+   Compiling anes v0.1.6
+   Compiling nu-ansi-term v0.50.3
+   Compiling tracing-subscriber v0.3.23
+   Compiling criterion v0.8.2
+   Compiling proptest v1.12.0
+    Finished `bench` profile [optimized] target(s) in 6m 33s
+     Running benches/stockage.rs (/home/user/nos-target/gem-wp218/release/deps/stockage-a7724c576ee0e51b)
+MESURE S7 redb scenario=petit operation=S2 cache_mio=64 vmhwm_kio=72192
+MESURE S7 redb scenario=petit operation=S5 cache_mio=64 vmhwm_kio=8064
+MESURE S7 redb scenario=petit operation=S2 cache_mio=256 vmhwm_kio=274176
+MESURE S7 redb scenario=petit operation=S5 cache_mio=256 vmhwm_kio=7424
+Gnuplot not found, using plotters backend
+Benchmarking stockage/petit/S1/redb_1000_commits_5_feuilles
+Benchmarking stockage/petit/S1/redb_1000_commits_5_feuilles: Warming up for 1.0000 s
+STOCKAGE_DIR_ROOT /home/user/nos-target/gem-wp218/nos-stockage-wp218 fs=ext4
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2678987 p99_ns=14777542 commits_par_seconde=273.20
+
+Warning: Unable to complete 10 samples in 3.0s. You may wish to increase target time to 36.9s.
+Benchmarking stockage/petit/S1/redb_1000_commits_5_feuilles: Collecting 10 samples in estimated 36.879 s (10 iterations)
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2593532 p99_ns=10311791 commits_par_seconde=313.06
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2615058 p99_ns=13095230 commits_par_seconde=271.33
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2657984 p99_ns=11053452 commits_par_seconde=286.59
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2666004 p99_ns=42447032 commits_par_seconde=223.51
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2630201 p99_ns=10968287 commits_par_seconde=299.42
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2539063 p99_ns=9741886 commits_par_seconde=320.78
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2644944 p99_ns=25020748 commits_par_seconde=222.48
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2710223 p99_ns=10515840 commits_par_seconde=290.37
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2729694 p99_ns=18215564 commits_par_seconde=230.74
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2691034 p99_ns=28760755 commits_par_seconde=230.39
+Benchmarking stockage/petit/S1/redb_1000_commits_5_feuilles: Analyzing
+stockage/petit/S1/redb_1000_commits_5_feuilles
+                        time:   [3.5024 s 3.8341 s 4.1813 s]
+Benchmarking stockage/petit/S2/redb_50k_lignes_par_equipement
+Benchmarking stockage/petit/S2/redb_50k_lignes_par_equipement: Warming up for 1.0000 s
+
+Warning: Unable to complete 10 samples in 3.0s. You may wish to increase target time to 101.9s.
+Benchmarking stockage/petit/S2/redb_50k_lignes_par_equipement: Collecting 10 samples in estimated 101.90 s (10 iterations)
+Benchmarking stockage/petit/S2/redb_50k_lignes_par_equipement: Analyzing
+stockage/petit/S2/redb_50k_lignes_par_equipement
+                        time:   [9.0264 s 10.054 s 11.107 s]
+Benchmarking stockage/petit/S3/redb_lecture_version_age_1
+Benchmarking stockage/petit/S3/redb_lecture_version_age_1: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_lecture_version_age_1: Collecting 10 samples in estimated 3.0000 s (3.5M iterations)
+Benchmarking stockage/petit/S3/redb_lecture_version_age_1: Analyzing
+stockage/petit/S3/redb_lecture_version_age_1
+                        time:   [879.02 ns 978.45 ns 1.0531 µs]
+Found 2 outliers among 10 measurements (20.00%)
+  1 (10.00%) high mild
+  1 (10.00%) high severe
+Benchmarking stockage/petit/S3/redb_lecture_version_age_100
+Benchmarking stockage/petit/S3/redb_lecture_version_age_100: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_lecture_version_age_100: Collecting 10 samples in estimated 3.0000 s (2.7M iterations)
+Benchmarking stockage/petit/S3/redb_lecture_version_age_100: Analyzing
+stockage/petit/S3/redb_lecture_version_age_100
+                        time:   [814.22 ns 857.05 ns 907.90 ns]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+Benchmarking stockage/petit/S3/redb_lecture_version_age_5000
+Benchmarking stockage/petit/S3/redb_lecture_version_age_5000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_lecture_version_age_5000: Collecting 10 samples in estimated 3.0000 s (3.7M iterations)
+Benchmarking stockage/petit/S3/redb_lecture_version_age_5000: Analyzing
+stockage/petit/S3/redb_lecture_version_age_5000
+                        time:   [734.32 ns 746.03 ns 774.91 ns]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+Benchmarking stockage/petit/S3/redb_lecture_version_age_10000
+Benchmarking stockage/petit/S3/redb_lecture_version_age_10000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_lecture_version_age_10000: Collecting 10 samples in estimated 3.0000 s (3.5M iterations)
+Benchmarking stockage/petit/S3/redb_lecture_version_age_10000: Analyzing
+stockage/petit/S3/redb_lecture_version_age_10000
+                        time:   [835.60 ns 865.34 ns 888.56 ns]
+Benchmarking stockage/petit/S3/redb_reouverture_froide
+Benchmarking stockage/petit/S3/redb_reouverture_froide: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_reouverture_froide: Collecting 10 samples in estimated 3.3075 s (330 iterations)
+Benchmarking stockage/petit/S3/redb_reouverture_froide: Analyzing
+stockage/petit/S3/redb_reouverture_froide
+                        time:   [2.2013 ms 2.8225 ms 4.7349 ms]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high severe
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Warming up for 1.0000 s
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.0136 s (3685 iterations)
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Analyzing
+stockage/petit/S4/redb_recherche_instant_et_chemin
+                        time:   [755.44 µs 819.73 µs 944.66 µs]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+Benchmarking stockage/petit/S5/redb_ouverture_inventaire_10000
+Benchmarking stockage/petit/S5/redb_ouverture_inventaire_10000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S5/redb_ouverture_inventaire_10000: Collecting 10 samples in estimated 3.5628 s (330 iterations)
+Benchmarking stockage/petit/S5/redb_ouverture_inventaire_10000: Analyzing
+stockage/petit/S5/redb_ouverture_inventaire_10000
+                        time:   [10.647 ms 10.903 ms 11.466 ms]
+Found 2 outliers among 10 measurements (20.00%)
+  2 (20.00%) high mild
+MESURE S6 redb scenario=petit grosses=100 petites=10000 taille_octets=538972160 construction_ms=5231.184
+Benchmarking stockage/petit/S6/redb_octets_disque
+Benchmarking stockage/petit/S6/redb_octets_disque: Warming up for 1.0000 s
+Benchmarking stockage/petit/S6/redb_octets_disque: Collecting 10 samples in estimated 3.0000 s (4.8M iterations)
+Benchmarking stockage/petit/S6/redb_octets_disque: Analyzing
+stockage/petit/S6/redb_octets_disque
+                        time:   [596.05 ns 617.82 ns 651.72 ns]
+

@@ -1,0 +1,17 @@
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="pont-operations">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device tags="nocreate">
+      <name>{/equipement}</name>
+      <config tags="merge">
+        <acl xmlns="urn:exemple:acl" tags="replace" child-tags="merge">
+          <regle insert="first"><nom>premiere</nom></regle>
+          <regle insert="after" value="premiere"><nom>suivante</nom></regle>
+          <regle insert="last" guard="{$DERNIERE}"><nom>derniere</nom></regle>
+          <regle tags="delete" inherit="false"><nom>ancienne</nom></regle>
+          <regle tags="create"><nom>nouvelle</nom></regle>
+          <regle tags="nocreate"><nom>existante</nom></regle>
+        </acl>
+      </config>
+    </device>
+  </devices>
+</config-template>
