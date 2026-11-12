@@ -202,17 +202,17 @@ impl GenreValidation {
                 "missing-element"
             }
             GenreValidation::ChoixObligatoireManquant { .. } => "data-missing",
+            GenreValidation::InstanceRequise { .. } => "data-missing",
             GenreValidation::NoeudNonConfig => "bad-element",
             GenreValidation::NoeudInconnu => "unknown-element",
             GenreValidation::ValeurInvalide { .. } => "invalid-value",
             GenreValidation::MustViolation { .. }
             | GenreValidation::WhenFaux { .. }
-            | GenreValidation::InstanceRequise { .. }
             | GenreValidation::ValeurNonUnique { .. }
             | GenreValidation::TropPeuDElements { .. }
             | GenreValidation::TropDElements { .. }
             | GenreValidation::ExpressionInvalide { .. }
-            | GenreValidation::SchemaDifferent { .. } => unimplemented!("WP211"),
+            | GenreValidation::SchemaDifferent { .. } => "operation-failed",
         }
     }
 
@@ -230,11 +230,11 @@ impl GenreValidation {
     pub fn etiquette_application(&self) -> Option<&'static str> {
         match self {
             GenreValidation::ChoixObligatoireManquant { .. } => Some("missing-choice"),
-            GenreValidation::MustViolation { .. }
-            | GenreValidation::InstanceRequise { .. }
-            | GenreValidation::ValeurNonUnique { .. }
-            | GenreValidation::TropPeuDElements { .. }
-            | GenreValidation::TropDElements { .. } => unimplemented!("WP211"),
+            GenreValidation::MustViolation { .. } => Some("must-violation"),
+            GenreValidation::InstanceRequise { .. } => Some("instance-required"),
+            GenreValidation::ValeurNonUnique { .. } => Some("data-not-unique"),
+            GenreValidation::TropPeuDElements { .. } => Some("too-few-elements"),
+            GenreValidation::TropDElements { .. } => Some("too-many-elements"),
             _ => None,
         }
     }
@@ -254,7 +254,15 @@ impl GenreValidation {
     /// assert_eq!(g.etiquette_application_finale(), Some("mtu-trop-petit"));
     /// ```
     pub fn etiquette_application_finale(&self) -> Option<&str> {
-        unimplemented!("WP211")
+        if let GenreValidation::MustViolation {
+            etiquette_app_modele: Some(tag),
+            ..
+        } = self
+        {
+            Some(tag)
+        } else {
+            self.etiquette_application()
+        }
     }
 }
 
@@ -334,7 +342,7 @@ impl ErreurValidation {
     /// # }
     /// ```
     pub fn etiquette_application_finale(&self) -> Option<&str> {
-        unimplemented!("WP211")
+        self.genre.etiquette_application_finale()
     }
 }
 
@@ -813,9 +821,9 @@ impl ErreurDonnees {
         match self {
             ErreurDonnees::InstanceManquante { .. } => Some("missing-instance"),
             ErreurDonnees::ValeurInvalide { etiquette_app, .. } => etiquette_app.as_deref(),
-            ErreurDonnees::Validation(rapport) => {
-                rapport.premiere().and_then(|e| e.etiquette_application())
-            }
+            ErreurDonnees::Validation(rapport) => rapport
+                .premiere()
+                .and_then(|e| e.etiquette_application_finale()),
             _ => None,
         }
     }
