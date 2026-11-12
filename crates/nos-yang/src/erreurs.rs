@@ -57,7 +57,7 @@ fn suffixe_chemin(chemin: &Option<String>) -> String {
 /// compilation, révision en conflit, fonctionnalité inconnue) est rendue **soit** par la méthode
 /// qui introduit le module (`ajouter_*`, `charger_module`), **soit** par `compiler()`. La variante
 /// et ses champs ne dépendent pas de l'endroit. Voir la documentation de
-/// [`ConstructeurContexte`](crate::contexte::ConstructeurContexte).
+/// [`crate::contexte::ConstructeurContexte`].
 ///
 /// ```
 /// use nos_yang::erreurs::ErreurYang;

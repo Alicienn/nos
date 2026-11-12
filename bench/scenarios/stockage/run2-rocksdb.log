@@ -1,0 +1,220 @@
+   Compiling nos-store v0.0.0 (/home/user/gem/wp218/crates/nos-store)
+    Finished `bench` profile [optimized] target(s) in 7.32s
+     Running benches/stockage.rs (/home/user/nos-target/gem-wp218/release/deps/stockage-cab64bd5b724b9ee)
+MESURE S7 rocksdb scenario=petit operation=S2 cache_mio=64 vmhwm_kio=65532
+MESURE S7 rocksdb scenario=petit operation=S5 cache_mio=64 vmhwm_kio=18836
+MESURE S7 rocksdb scenario=petit operation=S2 cache_mio=256 vmhwm_kio=129256
+MESURE S7 rocksdb scenario=petit operation=S5 cache_mio=256 vmhwm_kio=18832
+Gnuplot not found, using plotters backend
+Benchmarking stockage/petit/S1/redb_1000_commits_5_feuilles
+Benchmarking stockage/petit/S1/redb_1000_commits_5_feuilles: Warming up for 1.0000 s
+STOCKAGE_DIR_ROOT /home/user/nos-target/gem-wp218/nos-stockage-wp218 fs=ext4
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2077919 p99_ns=7112152 commits_par_seconde=372.35
+
+Warning: Unable to complete 10 samples in 3.0s. You may wish to increase target time to 27.0s.
+Benchmarking stockage/petit/S1/redb_1000_commits_5_feuilles: Collecting 10 samples in estimated 27.037 s (10 iterations)
+MESURE S1 redb scenario=petit commits=1000 p50_ns=1979532 p99_ns=5674357 commits_par_seconde=408.28
+MESURE S1 redb scenario=petit commits=1000 p50_ns=1988518 p99_ns=5492903 commits_par_seconde=417.60
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2032834 p99_ns=6935115 commits_par_seconde=405.93
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2066678 p99_ns=6056553 commits_par_seconde=404.41
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2010274 p99_ns=5860247 commits_par_seconde=412.22
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2034772 p99_ns=6105679 commits_par_seconde=403.74
+MESURE S1 redb scenario=petit commits=1000 p50_ns=1963499 p99_ns=6384522 commits_par_seconde=417.39
+MESURE S1 redb scenario=petit commits=1000 p50_ns=1950438 p99_ns=5453342 commits_par_seconde=420.18
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2043107 p99_ns=8287005 commits_par_seconde=399.62
+MESURE S1 redb scenario=petit commits=1000 p50_ns=2183814 p99_ns=6554207 commits_par_seconde=366.67
+Benchmarking stockage/petit/S1/redb_1000_commits_5_feuilles: Analyzing
+stockage/petit/S1/redb_1000_commits_5_feuilles
+                        time:   [2.4400 s 2.4872 s 2.5530 s]
+                        change: [+163.56% +186.42% +208.99%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high severe
+Benchmarking stockage/petit/S2/redb_50k_lignes_par_equipement
+Benchmarking stockage/petit/S2/redb_50k_lignes_par_equipement: Warming up for 1.0000 s
+
+Warning: Unable to complete 10 samples in 3.0s. You may wish to increase target time to 54.8s.
+Benchmarking stockage/petit/S2/redb_50k_lignes_par_equipement: Collecting 10 samples in estimated 54.768 s (10 iterations)
+Benchmarking stockage/petit/S2/redb_50k_lignes_par_equipement: Analyzing
+stockage/petit/S2/redb_50k_lignes_par_equipement
+                        time:   [4.6942 s 4.8299 s 4.9713 s]
+                        change: [−18.399% −8.8294% +0.9595%] (p = 0.14 > 0.05)
+                        No change in performance detected.
+Benchmarking stockage/petit/S3/redb_lecture_version_age_1
+Benchmarking stockage/petit/S3/redb_lecture_version_age_1: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_lecture_version_age_1: Collecting 10 samples in estimated 3.0000 s (4.2M iterations)
+Benchmarking stockage/petit/S3/redb_lecture_version_age_1: Analyzing
+stockage/petit/S3/redb_lecture_version_age_1
+                        time:   [613.14 ns 676.32 ns 726.80 ns]
+                        change: [−1.4454% +3.3458% +10.170%] (p = 0.31 > 0.05)
+                        No change in performance detected.
+Found 2 outliers among 10 measurements (20.00%)
+  1 (10.00%) high mild
+  1 (10.00%) high severe
+Benchmarking stockage/petit/S3/redb_lecture_version_age_100
+Benchmarking stockage/petit/S3/redb_lecture_version_age_100: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_lecture_version_age_100: Collecting 10 samples in estimated 3.0000 s (3.4M iterations)
+Benchmarking stockage/petit/S3/redb_lecture_version_age_100: Analyzing
+stockage/petit/S3/redb_lecture_version_age_100
+                        time:   [757.87 ns 791.53 ns 854.11 ns]
+                        change: [+19.328% +25.610% +32.507%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Benchmarking stockage/petit/S3/redb_lecture_version_age_5000
+Benchmarking stockage/petit/S3/redb_lecture_version_age_5000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_lecture_version_age_5000: Collecting 10 samples in estimated 3.0000 s (3.9M iterations)
+Benchmarking stockage/petit/S3/redb_lecture_version_age_5000: Analyzing
+stockage/petit/S3/redb_lecture_version_age_5000
+                        time:   [758.34 ns 787.32 ns 829.17 ns]
+                        change: [−0.2829% +4.8428% +10.665%] (p = 0.10 > 0.05)
+                        No change in performance detected.
+Benchmarking stockage/petit/S3/redb_lecture_version_age_10000
+Benchmarking stockage/petit/S3/redb_lecture_version_age_10000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_lecture_version_age_10000: Collecting 10 samples in estimated 3.0000 s (4.0M iterations)
+Benchmarking stockage/petit/S3/redb_lecture_version_age_10000: Analyzing
+stockage/petit/S3/redb_lecture_version_age_10000
+                        time:   [754.92 ns 788.18 ns 830.77 ns]
+                        change: [−13.920% −6.2127% +1.9274%] (p = 0.20 > 0.05)
+                        No change in performance detected.
+Benchmarking stockage/petit/S3/redb_reouverture_froide
+Benchmarking stockage/petit/S3/redb_reouverture_froide: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/redb_reouverture_froide: Collecting 10 samples in estimated 3.0661 s (385 iterations)
+Benchmarking stockage/petit/S3/redb_reouverture_froide: Analyzing
+stockage/petit/S3/redb_reouverture_froide
+                        time:   [2.2714 ms 2.6374 ms 3.1952 ms]
+                        change: [+0.8057% +18.097% +39.249%] (p = 0.09 > 0.05)
+                        No change in performance detected.
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Warming up for 1.0000 s
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.0358 s (2860 iterations)
+Benchmarking stockage/petit/S4/redb_recherche_instant_et_chemin: Analyzing
+stockage/petit/S4/redb_recherche_instant_et_chemin
+                        time:   [1.1904 ms 1.2566 ms 1.3410 ms]
+                        change: [+19.314% +27.006% +34.909%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Benchmarking stockage/petit/S5/redb_ouverture_inventaire_10000
+Benchmarking stockage/petit/S5/redb_ouverture_inventaire_10000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S5/redb_ouverture_inventaire_10000: Collecting 10 samples in estimated 3.5149 s (220 iterations)
+Benchmarking stockage/petit/S5/redb_ouverture_inventaire_10000: Analyzing
+stockage/petit/S5/redb_ouverture_inventaire_10000
+                        time:   [11.165 ms 11.753 ms 12.239 ms]
+                        change: [−12.537% −2.7682% +6.5687%] (p = 0.65 > 0.05)
+                        No change in performance detected.
+MESURE S6 redb scenario=petit grosses=100 petites=10000 taille_octets=538972160 construction_ms=9623.305
+Benchmarking stockage/petit/S6/redb_octets_disque
+Benchmarking stockage/petit/S6/redb_octets_disque: Warming up for 1.0000 s
+Benchmarking stockage/petit/S6/redb_octets_disque: Collecting 10 samples in estimated 3.0000 s (3.5M iterations)
+Benchmarking stockage/petit/S6/redb_octets_disque: Analyzing
+stockage/petit/S6/redb_octets_disque
+                        time:   [769.36 ns 788.96 ns 812.61 ns]
+                        change: [+10.883% +21.914% +32.862%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) low mild
+Benchmarking stockage/petit/S1/rocksdb_1000_commits_5_feuilles
+Benchmarking stockage/petit/S1/rocksdb_1000_commits_5_feuilles: Warming up for 1.0000 s
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4798391 p99_ns=47777882 commits_par_seconde=141.00
+
+Warning: Unable to complete 10 samples in 3.0s. You may wish to increase target time to 71.9s.
+Benchmarking stockage/petit/S1/rocksdb_1000_commits_5_feuilles: Collecting 10 samples in estimated 71.905 s (10 iterations)
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4664291 p99_ns=10766871 commits_par_seconde=202.26
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4685538 p99_ns=23832619 commits_par_seconde=178.49
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4184695 p99_ns=19043932 commits_par_seconde=203.08
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4106492 p99_ns=9904098 commits_par_seconde=226.64
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4035351 p99_ns=9259710 commits_par_seconde=236.01
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4079322 p99_ns=8071969 commits_par_seconde=232.26
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4146760 p99_ns=7789683 commits_par_seconde=230.75
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4152611 p99_ns=11457233 commits_par_seconde=220.38
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=4156609 p99_ns=10496863 commits_par_seconde=227.59
+MESURE S1 rocksdb scenario=petit commits=1000 p50_ns=3666240 p99_ns=7845056 commits_par_seconde=257.53
+Benchmarking stockage/petit/S1/rocksdb_1000_commits_5_feuilles: Analyzing
+stockage/petit/S1/rocksdb_1000_commits_5_feuilles
+                        time:   [4.3503 s 4.6158 s 4.9205 s]
+                        change: [−19.875% −11.912% −2.7430%] (p = 0.03 < 0.05)
+                        Performance has improved.
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+Benchmarking stockage/petit/S2/rocksdb_50k_lignes_par_equipement
+Benchmarking stockage/petit/S2/rocksdb_50k_lignes_par_equipement: Warming up for 1.0000 s
+
+Warning: Unable to complete 10 samples in 3.0s. You may wish to increase target time to 27.8s.
+Benchmarking stockage/petit/S2/rocksdb_50k_lignes_par_equipement: Collecting 10 samples in estimated 27.815 s (10 iterations)
+Benchmarking stockage/petit/S2/rocksdb_50k_lignes_par_equipement: Analyzing
+stockage/petit/S2/rocksdb_50k_lignes_par_equipement
+                        time:   [2.6128 s 2.7038 s 2.7933 s]
+                        change: [−7.6299% −3.6399% +0.4232%] (p = 0.11 > 0.05)
+                        No change in performance detected.
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_1
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_1: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_1: Collecting 10 samples in estimated 3.0000 s (8.4M iterations)
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_1: Analyzing
+stockage/petit/S3/rocksdb_lecture_version_age_1
+                        time:   [315.55 ns 364.51 ns 426.09 ns]
+                        change: [−21.717% −7.8924% +8.1752%] (p = 0.39 > 0.05)
+                        No change in performance detected.
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high severe
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_100
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_100: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_100: Collecting 10 samples in estimated 3.0000 s (7.2M iterations)
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_100: Analyzing
+stockage/petit/S3/rocksdb_lecture_version_age_100
+                        time:   [304.76 ns 388.44 ns 481.57 ns]
+                        change: [−19.478% −1.6544% +20.104%] (p = 0.88 > 0.05)
+                        No change in performance detected.
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_5000
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_5000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_5000: Collecting 10 samples in estimated 3.0000 s (8.3M iterations)
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_5000: Analyzing
+stockage/petit/S3/rocksdb_lecture_version_age_5000
+                        time:   [324.89 ns 352.31 ns 380.57 ns]
+                        change: [−13.055% +0.6150% +15.870%] (p = 0.94 > 0.05)
+                        No change in performance detected.
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_10000
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_10000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_10000: Collecting 10 samples in estimated 3.0000 s (9.0M iterations)
+Benchmarking stockage/petit/S3/rocksdb_lecture_version_age_10000: Analyzing
+stockage/petit/S3/rocksdb_lecture_version_age_10000
+                        time:   [308.79 ns 340.02 ns 366.58 ns]
+                        change: [−14.541% −4.0447% +7.4388%] (p = 0.51 > 0.05)
+                        No change in performance detected.
+Benchmarking stockage/petit/S3/rocksdb_reouverture_froide
+Benchmarking stockage/petit/S3/rocksdb_reouverture_froide: Warming up for 1.0000 s
+Benchmarking stockage/petit/S3/rocksdb_reouverture_froide: Collecting 10 samples in estimated 3.6257 s (110 iterations)
+Benchmarking stockage/petit/S3/rocksdb_reouverture_froide: Analyzing
+stockage/petit/S3/rocksdb_reouverture_froide
+                        time:   [27.627 ms 28.779 ms 30.521 ms]
+                        change: [−46.488% −31.545% −12.552%] (p = 0.01 < 0.05)
+                        Performance has improved.
+Found 2 outliers among 10 measurements (20.00%)
+  1 (10.00%) high mild
+  1 (10.00%) high severe
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Warming up for 1.0000 s
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.0453 s (3520 iterations)
+Benchmarking stockage/petit/S4/rocksdb_recherche_instant_et_chemin: Analyzing
+stockage/petit/S4/rocksdb_recherche_instant_et_chemin
+                        time:   [986.37 µs 1.0303 ms 1.0737 ms]
+                        change: [+46.664% +61.179% +74.014%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Benchmarking stockage/petit/S5/rocksdb_ouverture_inventaire_10000
+Benchmarking stockage/petit/S5/rocksdb_ouverture_inventaire_10000: Warming up for 1.0000 s
+Benchmarking stockage/petit/S5/rocksdb_ouverture_inventaire_10000: Collecting 10 samples in estimated 3.7620 s (110 iterations)
+Benchmarking stockage/petit/S5/rocksdb_ouverture_inventaire_10000: Analyzing
+stockage/petit/S5/rocksdb_ouverture_inventaire_10000
+                        time:   [29.895 ms 31.578 ms 34.181 ms]
+                        change: [−2.7120% +8.4612% +19.625%] (p = 0.18 > 0.05)
+                        No change in performance detected.
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+MESURE S6 rocksdb scenario=petit grosses=100 petites=10000 taille_octets=394294507 construction_ms=56876.027
+Benchmarking stockage/petit/S6/rocksdb_octets_disque
+Benchmarking stockage/petit/S6/rocksdb_octets_disque: Warming up for 1.0000 s
+Benchmarking stockage/petit/S6/rocksdb_octets_disque: Collecting 10 samples in estimated 3.0009 s (164k iterations)
+Benchmarking stockage/petit/S6/rocksdb_octets_disque: Analyzing
+stockage/petit/S6/rocksdb_octets_disque
+                        time:   [18.263 µs 18.640 µs 18.975 µs]
+                        change: [−4.7156% −2.2583% +0.0375%] (p = 0.09 > 0.05)
+                        No change in performance detected.
+

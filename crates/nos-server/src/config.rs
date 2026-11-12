@@ -363,7 +363,7 @@ mod tests {
         move |key| map.get(key).map(std::ffi::OsString::from)
     }
 
-    // exigence: BRIEF-J1-1
+    // exigence: BRIEF-TEST-1
     #[test]
     fn option_variable_defaut_pour_les_trois_dossiers() {
         let options = OptionsGlobalesJ2 {
@@ -463,7 +463,7 @@ mod tests {
         );
     }
 
-    // exigence: BRIEF-MOD-1
+    // exigence: BRIEF-TEST-1
     #[test]
     fn cache_dans_depot_refuse() {
         let base = env::current_dir().expect("répertoire courant");

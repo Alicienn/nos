@@ -1,0 +1,15 @@
+module ex-ext-feature-ko {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-feature-ko";
+  prefix fko;
+
+  feature f;
+
+  container option {
+    if-feature f;
+    fko:inconnue "x";
+    leaf b {
+      type string;
+    }
+  }
+}

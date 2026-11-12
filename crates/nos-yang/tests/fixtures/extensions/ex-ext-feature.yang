@@ -1,0 +1,26 @@
+module ex-ext-feature {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-feature";
+  prefix fea;
+
+  import ex-ext-def {
+    prefix def;
+  }
+
+  feature f;
+
+  container actif {
+    def:etiquette;
+    leaf a {
+      type string;
+    }
+  }
+
+  container option {
+    if-feature f;
+    def:etiquette;
+    leaf b {
+      type string;
+    }
+  }
+}
