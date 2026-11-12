@@ -1025,7 +1025,7 @@ pub fn completer(
                         } else {
                             n.nom().to_owned()
                         },
-                        aide: None,
+                        aide: description_aide(n.description()),
                         genre: GenreProposition::Noeud,
                     }),
             );
@@ -1227,7 +1227,7 @@ pub fn completer(
         };
         propositions.push(Proposition {
             texte: text,
-            aide: None,
+            aide: description_aide(node.description()),
             genre: GenreProposition::Noeud,
         });
     }
@@ -1790,6 +1790,21 @@ fn prop_mots(mots: Vec<String>, aide: &str, genre: GenreProposition) -> Vec<Prop
             genre,
         })
         .collect()
+}
+
+fn description_aide(description: Option<&str>) -> Option<String> {
+    let description = description?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if description.is_empty() {
+        return None;
+    }
+    let fin = description
+        .find('.')
+        .map(|position| position + 1)
+        .unwrap_or(description.len());
+    Some(description[..fin].to_owned())
 }
 fn parse_commit(ts: &[Jeton]) -> Result<CommandeCli, ErreurAnalyse> {
     if ts.len() == 2 && ts[1].texte == "check" {
