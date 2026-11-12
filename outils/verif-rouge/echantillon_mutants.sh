@@ -48,5 +48,6 @@ echo "échantillon $crate : base $base, graine $graine, $total mutants, tranche 
 
 sortie="target/echantillon-mutants/$crate"
 rm -rf "$sortie"
+mkdir -p "$sortie"
 cargo mutants "${args[@]}" --shard "$k/$n" --sharding round-robin -o "$sortie" -- --no-tests=pass
 python3 outils/verif-rouge/score_mutants.py "$sortie" "$seuil"
