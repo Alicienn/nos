@@ -42,7 +42,7 @@ etapes:
       chemin: /restconf/data/ex:top
       parametres: {depth: "1"}
       en_tetes: {Content-Type: application/yang-data+json}
-      corps: {fichier: fichiers/corps_top.json}
+      corps: {fichier: ../fichiers/corps_top.json}
     attendu:
       statut_parmi: [201, 204]
       en_tetes_contiennent: {Location: /restconf/data/ex:top}
@@ -51,7 +51,7 @@ etapes:
   - nom: lire
     cible: nos
     restconf: {methode: GET, chemin: /restconf/data/ex:top}
-    attendu: {statut: 200, corps_json_egal: fichiers/corps_top.json, corps_json_contient: {"ex:top": {name: R1}}}
+    attendu: {statut: 200, corps_json_egal: ../fichiers/corps_top.json, corps_json_contient: {"ex:top": {name: R1}}}
     capturer_sous: http/top.json
   - nom: rejouer
     cible: nos

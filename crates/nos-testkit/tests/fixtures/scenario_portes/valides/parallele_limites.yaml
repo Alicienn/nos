@@ -1,6 +1,6 @@
 version: 1
 nom: parallele_limites
-description: Limites permises : 1000 répétitions, 16 branches
+description: "Limites permises : 1000 répétitions, 16 branches"
 exigences: [BRIEF-TEST-7, BRIEF-TEST-6]
 cibles:
   nos:
