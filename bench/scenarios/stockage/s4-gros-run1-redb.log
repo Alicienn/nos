@@ -1,0 +1,13 @@
+    Finished `bench` profile [optimized] target(s) in 0.20s
+     Running benches/stockage.rs (/home/user/nos-target/gem-wp218/release/deps/stockage-a7724c576ee0e51b)
+Gnuplot not found, using plotters backend
+Benchmarking stockage/gros/S4/redb_recherche_instant_et_chemin
+Benchmarking stockage/gros/S4/redb_recherche_instant_et_chemin: Warming up for 1.0000 s
+STOCKAGE_DIR_ROOT /home/user/nos-target/gem-wp218/nos-stockage-wp218 fs=ext4
+Benchmarking stockage/gros/S4/redb_recherche_instant_et_chemin: Collecting 10 samples in estimated 3.2205 s (275 iterations)
+Benchmarking stockage/gros/S4/redb_recherche_instant_et_chemin: Analyzing
+stockage/gros/S4/redb_recherche_instant_et_chemin
+                        time:   [12.768 ms 13.196 ms 13.507 ms]
+                        change: [−31.346% −26.004% −21.062%] (p = 0.00 < 0.05)
+                        Performance has improved.
+
