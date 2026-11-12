@@ -102,15 +102,26 @@ fn value(i: usize, size: usize) -> Vec<u8> {
         .collect()
 }
 fn random_value(seed: u64, item: usize, size: usize) -> Vec<u8> {
+    let mut out = vec![0; size];
+    fill_random(seed, item, &mut out);
+    out
+}
+fn random_64(seed: u64, item: usize) -> [u8; 64] {
+    let mut out = [0; 64];
+    fill_random(seed, item, &mut out);
+    out
+}
+fn fill_random(seed: u64, item: usize, out: &mut [u8]) {
     let mut state = seed ^ (item as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    (0..size)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 24) as u8
-        })
-        .collect()
+    for chunk in out.chunks_mut(8) {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut word = state;
+        word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        word ^= word >> 31;
+        let bytes = word.to_le_bytes();
+        chunk.copy_from_slice(&bytes[..chunk.len()]);
+    }
 }
 trait MoteurCleValeur {
     fn longueur_cle(&self, key: &str) -> R<usize>;
@@ -288,10 +299,7 @@ fn s6_redb(cache: usize) -> R<u64> {
             let mut t = tx.open_table(TABLE)?;
             for row in 0..50_000 {
                 let key = format!("grosse/{e:05}/{row:05}");
-                t.insert(
-                    key.as_str(),
-                    random_value(218, e * 50_000 + row, 64).as_slice(),
-                )?;
+                t.insert(key.as_str(), random_64(218, e * 50_000 + row).as_slice())?;
             }
         }
         tx.commit()?;
@@ -396,7 +404,7 @@ fn s6_rocks(cache: usize) -> R<u64> {
         for row in 0..50_000 {
             b.put(
                 format!("grosse/{e:05}/{row:05}"),
-                random_value(218, e * 50_000 + row, 64),
+                random_64(218, e * 50_000 + row),
             );
         }
         db.write_opt(b, &w)?;
