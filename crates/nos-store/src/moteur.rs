@@ -1831,7 +1831,7 @@ impl Instantane<'_> {
     /// # use std::sync::Arc;
     /// # use nos_store::moteur::{IdEquipement, Instantane};
     /// # use nos_yang::contexte::ContexteYang;
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let config = vue.lire_config(&IdEquipement::nouveau("pe1")?, &schema)?;
     /// # let _ = config;
     /// # Ok(()) }
@@ -1869,7 +1869,7 @@ impl Instantane<'_> {
     ///
     /// ```no_run
     /// # use nos_store::moteur::{IdEquipement, Instantane};
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let fiche = vue.lire_fiche(&IdEquipement::nouveau("pe1")?)?;
     /// # let _ = fiche;
     /// # Ok(()) }
@@ -1897,7 +1897,7 @@ impl Instantane<'_> {
     ///
     /// ```no_run
     /// # use nos_store::moteur::Instantane;
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let fiches = vue.fiches()?;
     /// # let _ = fiches;
     /// # Ok(()) }
@@ -1941,7 +1941,7 @@ impl Instantane<'_> {
     ///
     /// ```no_run
     /// # use nos_store::moteur::Instantane;
-    /// # fn exemple(vue: &Instantane<'_>, schema: Arc<ContexteYang>) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// # fn exemple(vue: &Instantane<'_>) -> Result<(), nos_store::erreurs::ErreurStockage> {
     /// let dernier = vue.dernier_commit()?;
     /// # let _ = dernier;
     /// # Ok(()) }
