@@ -1,7 +1,7 @@
 //! Lecture des templates XML au format NSO.
 //!
 //! L'analyse conserve les positions en caractères et développe les macros avant de construire l'arbre.
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use quick_xml::{Reader, events::Event};
 
@@ -14,6 +14,64 @@ use crate::erreurs::{ErreurTemplate, LimiteTemplate, PositionTemplate};
 const NS_CONFIG: &str = "http://tail-f.com/ns/config/1.0";
 const MAX_SIZE: usize = 8 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
+const MAX_MACRO_DEPTH: usize = 16;
+const MAX_EXPANSION_NODES: usize = 1_000_000;
+type PositionCheckpoint = (usize, u32, u32);
+type PositionCache = Option<(usize, usize, Vec<PositionCheckpoint>)>;
+thread_local! {
+    static POSITIONS: RefCell<PositionCache> = const { RefCell::new(None) };
+}
+
+struct PositionScope;
+impl PositionScope {
+    fn new(source: &str) -> Self {
+        let mut checkpoints = vec![(0, 1, 1)];
+        let (mut line, mut col, mut count, mut cr) = (1u32, 1u32, 0usize, false);
+        let mut chars = source.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            count += 1;
+            match c {
+                '\r' => {
+                    line = line.saturating_add(1);
+                    col = 1;
+                    cr = true;
+                    if let Some((next, '\n')) = chars.peek().copied() {
+                        chars.next();
+                        count += 1;
+                        checkpoints.push((next + 1, line, col));
+                        cr = false;
+                    } else {
+                        checkpoints.push((i + 1, line, col));
+                    }
+                }
+                '\n' => {
+                    if !cr {
+                        line = line.saturating_add(1);
+                    }
+                    col = 1;
+                    cr = false;
+                    checkpoints.push((i + 1, line, col));
+                }
+                _ => {
+                    col = col.saturating_add(1);
+                    cr = false;
+                    if count % 64 == 0 {
+                        checkpoints.push((i + c.len_utf8(), line, col));
+                    }
+                }
+            }
+        }
+        POSITIONS.with(|cache| {
+            *cache.borrow_mut() = Some((source.as_ptr() as usize, source.len(), checkpoints))
+        });
+        Self
+    }
+}
+impl Drop for PositionScope {
+    fn drop(&mut self) {
+        POSITIONS.with(|cache| *cache.borrow_mut() = None);
+    }
+}
 struct SequenceMode {
     depth: usize,
     opening: Option<usize>,
@@ -54,6 +112,7 @@ impl Template {
                 limite: LimiteTemplate::Taille,
             });
         }
+        let _positions = PositionScope::new(src);
         if let Some(at) = macro_ouverte(src) {
             return Err(ErreurTemplate::InstructionNonFermee {
                 position: pos(nom, src, at),
@@ -62,7 +121,9 @@ impl Template {
         }
         validate_xml(nom, src)?;
         let toks = tokenize(nom, src, base)?;
-        let mut roots = Vec::new();
+        let mut root = None;
+        let mut root_count = 0usize;
+        let mut second_root_pos = 0usize;
         let mut stack: Vec<Raw> = Vec::new();
         for t in toks {
             match t {
@@ -71,7 +132,13 @@ impl Template {
                     if let Some(x) = stack.last_mut() {
                         x.children.push(Tok::Node(r));
                     } else {
-                        roots.push(r);
+                        if root_count == 1 {
+                            second_root_pos = r.pos;
+                        }
+                        root_count += 1;
+                        if root.is_none() {
+                            root = Some(r);
+                        }
                     }
                 }
                 Tok::Text(s, p) => {
@@ -95,18 +162,29 @@ impl Template {
                     if let Some(x) = stack.last_mut() {
                         x.children.push(Tok::Node(r));
                     } else {
-                        roots.push(r);
+                        if root_count == 1 {
+                            second_root_pos = r.pos;
+                        }
+                        root_count += 1;
+                        if root.is_none() {
+                            root = Some(r);
+                        }
                     }
                 }
             }
         }
-        let Some(root) = roots.first().cloned() else {
+        let Some(root) = root else {
             return Err(ErreurTemplate::RacineInvalide {
                 position: pos(nom, src, 0),
             });
         };
-        if roots.len() > 1 {
-            return Err(xmlerr(nom, src, roots[1].pos, "plusieurs éléments racines"));
+        if root_count > 1 {
+            return Err(xmlerr(
+                nom,
+                src,
+                second_root_pos,
+                "plusieurs éléments racines",
+            ));
         }
         if root.name.split(':').next_back() != Some("config-template") || root.ns != NS_CONFIG {
             return Err(ErreurTemplate::RacineInvalide {
@@ -142,7 +220,8 @@ impl Template {
         let mut macro_names = Vec::new();
         let body = extract_macros(root.children, nom, src, &mut defs, &mut macro_names)?;
         let mut deps = Vec::new();
-        let expanded = expand_toks(body, &defs, nom, src, 0)?;
+        let mut expansion_nodes = 0;
+        let expanded = expand_toks(body, &defs, nom, src, 0, false, &mut expansion_nodes)?;
         let children = build_nodes(&expanded, nom, src, &mut deps, &mut prefixes, 0)?;
         let racine = NoeudTemplate::Element {
             nom: "config-template".into(),
@@ -166,29 +245,65 @@ impl Template {
 
 fn pos(file: &str, s: &str, byte: usize) -> PositionTemplate {
     let b = byte.min(s.len());
-    let mut line = 1u32;
-    let mut col = 1u32;
-    let mut cr = false;
-    for c in s[..s.floor_char_boundary(b)].chars() {
-        match c {
-            '\r' => {
-                line += 1;
-                col = 1;
-                cr = true
-            }
-            '\n' => {
-                if !cr {
-                    line += 1;
+    let (line, col) = POSITIONS.with(|cache| {
+        let cached = cache.borrow();
+        if let Some((_, _, checkpoints)) = cached
+            .as_ref()
+            .filter(|(ptr, len, _)| *ptr == s.as_ptr() as usize && *len == s.len())
+        {
+            let index = checkpoints
+                .partition_point(|(offset, _, _)| *offset <= b)
+                .saturating_sub(1);
+            let (start, mut line, mut col) = checkpoints[index];
+            let mut cr = false;
+            for c in s[start..s.floor_char_boundary(b)].chars() {
+                match c {
+                    '\r' => {
+                        line = line.saturating_add(1);
+                        col = 1;
+                        cr = true;
+                    }
+                    '\n' => {
+                        if !cr {
+                            line = line.saturating_add(1);
+                        }
+                        col = 1;
+                        cr = false;
+                    }
+                    _ => {
+                        col = col.saturating_add(1);
+                        cr = false;
+                    }
                 }
-                col = 1;
-                cr = false
             }
-            _ => {
-                col += 1;
-                cr = false
+            (line, col)
+        } else {
+            let mut line = 1u32;
+            let mut col = 1u32;
+            let mut cr = false;
+            for c in s[..s.floor_char_boundary(b)].chars() {
+                match c {
+                    '\r' => {
+                        line += 1;
+                        col = 1;
+                        cr = true;
+                    }
+                    '\n' => {
+                        if !cr {
+                            line += 1;
+                        }
+                        col = 1;
+                        cr = false;
+                    }
+                    _ => {
+                        col += 1;
+                        cr = false;
+                    }
+                }
             }
+            (line, col)
         }
-    }
+    });
     PositionTemplate::nouvelle(file, line, col)
 }
 fn offset_ligne_colonne(source: &str, ligne: u32, colonne: u32) -> usize {
@@ -560,10 +675,9 @@ fn extract_macros(
                     });
                 }
                 let raw = ts[begin..i].iter().map(tok_source).collect::<String>();
-                if let Some(inner) = raw.find("<?macro") {
-                    let body_start = s.find(&raw).unwrap_or(start);
+                if let Some(at) = find_nested_macro(&ts[begin..i]) {
                     return Err(ErreurTemplate::MacroImbriquee {
-                        position: pos(n, s, body_start + inner),
+                        position: pos(n, s, at),
                     });
                 }
                 if defs.iter().any(|d| d.nom == macro_name) {
@@ -590,6 +704,25 @@ fn extract_macros(
     }
     ts.clear();
     Ok(body)
+}
+fn find_nested_macro(tokens: &[Tok]) -> Option<usize> {
+    for token in tokens {
+        match token {
+            Tok::Pi(value, at) if pi_parts(value).0 == "macro" => return Some(*at),
+            Tok::Text(value, at) => {
+                if let Some(offset) = value.find("<?macro") {
+                    return Some(at + offset);
+                }
+            }
+            Tok::Node(node) => {
+                if let Some(at) = find_nested_macro(&node.children) {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 fn pi_pos(t: &Tok) -> usize {
     match t {
@@ -623,18 +756,57 @@ fn tok_source(t: &Tok) -> String {
 }
 type MacroArguments = (String, Vec<(String, Option<String>)>);
 fn parse_macro_args(a: &str) -> Option<MacroArguments> {
-    let mut words = a.split_whitespace();
+    let mut words = split_quoted_words(a)?.into_iter();
     let name = words.next()?.to_owned();
     let mut params = Vec::new();
     for w in words {
         let mut parts = w.splitn(2, '=');
         let k = parts.next()?.to_owned();
-        let v = parts
-            .next()
-            .map(|x| x.trim_matches(&['\'', '"'][..]).to_owned());
+        let v = parts.next().map(unquote);
         params.push((k, v));
     }
     Some((name, params))
+}
+fn split_quoted_words(s: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    for c in s.chars() {
+        if let Some(q) = quote {
+            word.push(c);
+            if c == q {
+                quote = None;
+            }
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+            word.push(c);
+        } else if c.is_whitespace() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    Some(words)
+}
+fn unquote(s: &str) -> String {
+    if s.len() >= 2
+        && matches!(
+            (s.as_bytes()[0], s.as_bytes()[s.len() - 1]),
+            (b'\'', b'\'') | (b'"', b'"')
+        )
+    {
+        s[1..s.len() - 1].to_owned()
+    } else {
+        s.to_owned()
+    }
 }
 fn expand_toks(
     ts: Vec<Tok>,
@@ -642,40 +814,52 @@ fn expand_toks(
     n: &str,
     s: &str,
     depth: usize,
+    in_macro: bool,
+    produced_nodes: &mut usize,
 ) -> Result<Vec<Tok>, ErreurTemplate> {
-    if depth > MAX_DEPTH {
-        return Err(ErreurTemplate::LimiteDepassee {
-            position: pos(n, s, 0),
-            limite: LimiteTemplate::Profondeur,
-        });
-    }
     let mut out = Vec::new();
     for t in ts {
         if let Tok::Node(mut node) = t {
-            node.children = expand_toks(node.children, defs, n, s, depth)?;
+            let at = node.pos;
+            node.children =
+                expand_toks(node.children, defs, n, s, depth, in_macro, produced_nodes)?;
+            if in_macro {
+                *produced_nodes = produced_nodes.saturating_add(1);
+                if *produced_nodes >= MAX_EXPANSION_NODES {
+                    return Err(ErreurTemplate::LimiteDepassee {
+                        position: pos(n, s, at),
+                        limite: LimiteTemplate::Expansion,
+                    });
+                }
+            }
             out.push(Tok::Node(node));
             continue;
         }
         if let Tok::Pi(ref p, at) = t {
             let (k, a) = pi_parts(p);
             if k == "expand" {
-                let mut words = a.split_whitespace();
-                let name = words.next().unwrap_or("");
+                let mut words = split_quoted_words(a)
+                    .ok_or_else(|| exprerr(n, s, at, a, "paramètre d'expansion mal formé"))?
+                    .into_iter();
+                let name = words.next().unwrap_or_default();
                 let Some(d) = defs.iter().find(|d| d.nom == name) else {
                     return Err(ErreurTemplate::MacroInconnue {
                         position: pos(n, s, at),
-                        nom: name.into(),
+                        nom: name,
                     });
                 };
+                if depth >= MAX_MACRO_DEPTH {
+                    return Err(ErreurTemplate::LimiteDepassee {
+                        position: pos(n, s, at),
+                        limite: LimiteTemplate::Profondeur,
+                    });
+                }
                 let mut values = BTreeMap::new();
                 for w in words {
                     let Some((key, val)) = w.split_once('=') else {
                         return Err(exprerr(n, s, at, a, "paramètre d'expansion mal formé"));
                     };
-                    values.insert(
-                        key.to_owned(),
-                        val.trim_matches(&['\'', '"'][..]).to_owned(),
-                    );
+                    values.insert(key.to_owned(), unquote(val));
                 }
                 let mut text = d.corps.clone();
                 for (key, default) in &d.parametres {
@@ -685,7 +869,7 @@ fn expand_toks(
                             .or_else(|| default.clone())
                             .ok_or_else(|| ErreurTemplate::MacroParametreManquant {
                                 position: pos(n, s, at),
-                                macro_nom: name.into(),
+                                macro_nom: name.clone(),
                                 parametre: key.clone(),
                             })?;
                     text = replace_param(&text, key, &value);
@@ -694,7 +878,13 @@ fn expand_toks(
                     let (key, val) = values.into_iter().next().unwrap_or_default();
                     return Err(attrerr(n, s, at, &key, &val));
                 }
-                let body_offset = s.find(&d.corps).unwrap_or(0);
+                let definition_offset =
+                    offset_ligne_colonne(s, d.position.ligne, d.position.colonne);
+                let body_offset = s
+                    .get(definition_offset..)
+                    .and_then(|tail| tail.find("?>"))
+                    .map(|end| definition_offset + end + 2)
+                    .unwrap_or(definition_offset);
                 if let Err(ErreurTemplate::XmlInvalide { position, raison }) =
                     validate_xml(n, &d.corps)
                 {
@@ -716,7 +906,7 @@ fn expand_toks(
                         source: Box::new(source),
                     });
                 }
-                match expand_toks(made, defs, n, s, depth + 1) {
+                match expand_toks(made, defs, n, s, depth + 1, true, produced_nodes) {
                     Ok(mut x) => {
                         rebase_element_positions(&mut x, at);
                         out.append(&mut x)
@@ -825,7 +1015,10 @@ fn build_nodes(
 ) -> Result<Vec<NoeudTemplate>, ErreurTemplate> {
     if depth > MAX_DEPTH {
         return Err(ErreurTemplate::LimiteDepassee {
-            position: pos(n, s, 0),
+            position: ts
+                .first()
+                .map(|t| pos(n, s, tok_pos(t)))
+                .unwrap_or_else(|| pos(n, s, 0)),
             limite: LimiteTemplate::Profondeur,
         });
     }
@@ -872,6 +1065,12 @@ fn build_nodes(
         }
     }
     Ok(out)
+}
+fn tok_pos(token: &Tok) -> usize {
+    match token {
+        Tok::Node(node) => node.pos,
+        Tok::Text(_, p) | Tok::Pi(_, p) | Tok::Cdata(_, p) => *p,
+    }
 }
 fn build_element(
     r: &Raw,
@@ -1514,6 +1713,151 @@ fn parse_instruction_block(
     };
     let _ = opened;
     Ok(out)
+}
+
+#[cfg(test)]
+mod retouches_tests {
+    use super::*;
+    use std::time::Instant;
+
+    const ROOT: &str = "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\">";
+    const END: &str = "</config-template>";
+
+    fn chain_template(levels: usize, fanout: usize) -> String {
+        let mut source = String::from(ROOT);
+        for level in (0..levels).rev() {
+            source.push_str(&format!("<?macro M{level}?>"));
+            if level + 1 == levels {
+                source.push_str("<leaf/>");
+            } else {
+                for _ in 0..fanout {
+                    source.push_str(&format!("<?expand M{}?>", level + 1));
+                }
+            }
+            source.push_str("<?endmacro?>");
+        }
+        source.push_str("<?expand M0?>");
+        source.push_str(END);
+        source
+    }
+
+    fn contains_limit(error: &ErreurTemplate, limit: LimiteTemplate) -> bool {
+        match error {
+            ErreurTemplate::LimiteDepassee { limite, .. } => *limite == limit,
+            ErreurTemplate::DansMacro { source, .. } => contains_limit(source, limit),
+            _ => false,
+        }
+    }
+
+    fn limit_position(error: &ErreurTemplate, limit: LimiteTemplate) -> Option<&PositionTemplate> {
+        match error {
+            ErreurTemplate::LimiteDepassee { position, limite } if *limite == limit => {
+                Some(position)
+            }
+            ErreurTemplate::DansMacro { source, .. } => limit_position(source, limit),
+            _ => None,
+        }
+    }
+
+    fn generated_elements(count: usize) -> String {
+        let mut source = String::with_capacity(count.saturating_mul(30) + ROOT.len() + END.len());
+        source.push_str(ROOT);
+        for index in 0..count {
+            source.push_str(&format!("<node>item-{index:05}</node>"));
+        }
+        source.push_str(END);
+        source
+    }
+
+    #[test]
+    fn positions_utf8_crlf_et_fin_de_ligne() {
+        let source = "α\r\nβ\rγ\n";
+        let _scope = PositionScope::new(source);
+        assert_eq!(pos("p", source, "α".len()).ligne, 1);
+        assert_eq!(pos("p", source, "α\r\nβ".len()).colonne, 2);
+        assert_eq!(pos("p", source, "α\r\nβ\r".len()).ligne, 3);
+    }
+
+    #[test]
+    fn analyse_quarante_mille_elements_en_temps_lineaire() {
+        let source = generated_elements(40_000);
+        let start = Instant::now();
+        let result = Template::analyser("grand.xml", &source);
+        let elapsed = start.elapsed();
+        assert!(result.is_ok(), "analyse du template: {result:?}");
+        assert!(
+            elapsed.as_secs() < 5,
+            "analyse de 40 000 éléments trop lente: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn expansion_limitee_a_un_million_de_noeuds() {
+        let source = chain_template(7, 10);
+        let result = Template::analyser("expansion.xml", &source);
+        assert!(
+            result.is_err(),
+            "l'expansion doit échouer à un million de nœuds"
+        );
+        let Err(error) = result else { return };
+        assert!(
+            contains_limit(&error, LimiteTemplate::Expansion),
+            "erreur reçue: {error:?}"
+        );
+    }
+
+    #[test]
+    fn profondeur_macro_limitee_a_seize_appels() {
+        let source = chain_template(18, 1);
+        let error = Template::analyser("profondeur.xml", &source)
+            .expect_err("le dix-septième appel doit échouer");
+        assert!(
+            contains_limit(&error, LimiteTemplate::Profondeur),
+            "erreur reçue: {error:?}"
+        );
+        let expected_col = source
+            .rfind("<?expand M16?>")
+            .map(|offset| u32::try_from(offset + 1).unwrap_or(u32::MAX));
+        let position = limit_position(&error, LimiteTemplate::Profondeur)
+            .expect("la limite de profondeur conserve sa position");
+        assert_eq!((position.ligne, Some(position.colonne)), (1, expected_col));
+    }
+
+    #[test]
+    fn parametre_macro_garde_les_espaces_entre_quotes() {
+        let source =
+            format!("{ROOT}<?macro M x?><leaf>$x</leaf><?endmacro?><?expand M x='b c'?>{END}");
+        let template = Template::analyser("quotes.xml", &source).expect("valeur quotée acceptée");
+        let NoeudTemplate::Element { enfants, .. } = &template.racine else {
+            panic!("racine attendue")
+        };
+        let NoeudTemplate::Element { enfants, .. } = &enfants[0] else {
+            panic!("élément développé attendu")
+        };
+        let NoeudTemplate::Texte { segments, .. } = &enfants[0] else {
+            panic!("texte développé attendu")
+        };
+        assert_eq!(segments, &[SegmentValeur::Statique("b c".to_owned())]);
+    }
+
+    #[test]
+    fn mesure_analyse_template_huit_mio_en_release() {
+        let mut source = generated_elements(240_000);
+        if source.len() < MAX_SIZE {
+            let padding = MAX_SIZE - source.len();
+            source.insert_str(source.len() - END.len(), &" ".repeat(padding));
+        }
+        assert_eq!(source.len(), MAX_SIZE);
+        let start = Instant::now();
+        let result = Template::analyser("limite.xml", &source);
+        let elapsed = start.elapsed();
+        assert!(result.is_ok(), "analyse de 8 Mio: {result:?}");
+        println!(
+            "analyse seule, template de {} octets: {:?}",
+            source.len(),
+            elapsed
+        );
+    }
 }
 fn parse_sequence(
     ts: &[Tok],
