@@ -7,8 +7,10 @@
 //!
 //! # Cycle de vie
 //!
-//! 1. **Ouverture** : l'utilisateur est déjà authentifié (SSH). La session écrit la bannière et
-//!    l'invite `nos# ` (mode opérationnel).
+//! 1. **Ouverture** : l'utilisateur est déjà authentifié (SSH) et enregistré dans le
+//!    `RegistreSessions` (`InfoSession`, numéro de session unique partagé avec NETCONF et JSON-RPC).
+//!    La session reçoit le type et la taille du terminal (`pty-req`, `window-change` par
+//!    `redimensionner`), écrit la bannière et l'invite `nos# ` (mode opérationnel).
 //! 2. **Saisie** : édition de ligne (retour arrière, flèches gauche et droite, historique des lignes
 //!    avec haut et bas, `Ctrl-C` efface la ligne, `Ctrl-D` à ligne vide quitte, tabulation et `?`
 //!    complètent par [`completer`](super::analyse::completer)) ; la ligne validée par Entrée est
@@ -18,7 +20,8 @@
 //!    (une transaction M4, message `cli commit`, commentaire et étiquette repris) ; `abort` rend
 //!    `candidate` identique à `running`.
 //! 4. **Fermeture** (`exit` au mode opérationnel, `Ctrl-D`, coupure, inactivité si réglée) : les
-//!    verrous pris sont libérés ; des changements non commités de `candidate` restent à l'état de
+//!    `Coeur::session_terminee` libère les verrous pris et annule un commit confirmé sans `persist`,
+//!    puis la session sort du registre ; des changements non commités de `candidate` restent à l'état de
 //!    `candidate` (partagé) et la sortie de session les signale par un message.
 //!
 //! Corps : WP419.
@@ -26,10 +29,11 @@
 //! ```no_run
 //! use std::sync::Arc;
 //! use nos_north::cli_interactive::session::SessionCli;
-//! use nos_north::tls::{ContextePortes, Identite};
+//! use nos_north::netconf_serveur::session::ParametresTerminal;
+//! use nos_north::tls::{ContextePortes, InfoSession};
 //!
-//! # async fn exemple(contexte: Arc<ContextePortes>, identite: Identite) {
-//! let mut session = SessionCli::nouvelle(contexte, identite);
+//! # async fn exemple(contexte: Arc<ContextePortes>, info: InfoSession) {
+//! let mut session = SessionCli::nouvelle(contexte, info, ParametresTerminal::par_defaut());
 //! let sortie = session.recevoir_octets(b"show configuration\r").await;
 //! println!("{}", sortie.octets.len());
 //! # }
@@ -40,8 +44,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::analyse::{ContexteCli, ModeCli};
-use crate::netconf_serveur::session::{SessionOctets, SortieSession};
-use crate::tls::{ContextePortes, Identite};
+use crate::netconf_serveur::session::{ParametresTerminal, SessionOctets, SortieSession};
+use crate::tls::{ContextePortes, InfoSession};
 
 /// La session d'un utilisateur de la CLI.
 ///
@@ -49,30 +53,39 @@ use crate::tls::{ContextePortes, Identite};
 /// use std::sync::Arc;
 /// use nos_north::cli_interactive::session::SessionCli;
 ///
-/// # fn exemple(c: Arc<nos_north::tls::ContextePortes>, i: nos_north::tls::Identite) {
-/// let s = SessionCli::nouvelle(c, i);
+/// # fn exemple(c: Arc<nos_north::tls::ContextePortes>, i: nos_north::tls::InfoSession) {
+/// use nos_north::netconf_serveur::session::ParametresTerminal;
+/// let s = SessionCli::nouvelle(c, i, ParametresTerminal::par_defaut());
 /// assert_eq!(s.invite(), "nos# ");
 /// # }
 /// ```
 pub struct SessionCli {
     contexte_portes: Arc<ContextePortes>,
-    identite: Identite,
+    info: InfoSession,
+    terminal: ParametresTerminal,
     contexte: ContexteCli,
     ligne: String,
 }
 
 impl SessionCli {
-    /// Session neuve en mode opérationnel. Fonction écrite.
+    /// Session neuve en mode opérationnel, pour une session déjà enregistrée dans le
+    /// `RegistreSessions` (`info`). Fonction écrite.
     ///
     /// ```no_run
-    /// # fn exemple(c: std::sync::Arc<nos_north::tls::ContextePortes>, i: nos_north::tls::Identite) {
-    /// let _ = nos_north::cli_interactive::session::SessionCli::nouvelle(c, i);
+    /// # fn exemple(c: std::sync::Arc<nos_north::tls::ContextePortes>, i: nos_north::tls::InfoSession) {
+    /// use nos_north::netconf_serveur::session::ParametresTerminal;
+    /// let _ = nos_north::cli_interactive::session::SessionCli::nouvelle(c, i, ParametresTerminal::par_defaut());
     /// # }
     /// ```
-    pub fn nouvelle(contexte_portes: Arc<ContextePortes>, identite: Identite) -> SessionCli {
+    pub fn nouvelle(
+        contexte_portes: Arc<ContextePortes>,
+        info: InfoSession,
+        terminal: ParametresTerminal,
+    ) -> SessionCli {
         SessionCli {
             contexte_portes,
-            identite,
+            info,
+            terminal,
             contexte: ContexteCli::nouveau(),
             ligne: String::new(),
         }
@@ -102,7 +115,12 @@ impl SessionCli {
     /// # }
     /// ```
     pub fn ouverture_octets(&mut self) -> Vec<u8> {
-        let _ = (&self.contexte_portes, &self.identite, &self.ligne);
+        let _ = (
+            &self.contexte_portes,
+            &self.info,
+            &self.terminal,
+            &self.ligne,
+        );
         unimplemented!("WP419")
     }
 
@@ -125,7 +143,7 @@ impl std::fmt::Debug for SessionCli {
     /// Utilisateur et mode seulement.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionCli")
-            .field("identite", &self.identite)
+            .field("identite", &self.info.identite)
             .field("mode", &self.contexte.mode)
             .finish_non_exhaustive()
     }
@@ -135,6 +153,11 @@ impl SessionOctets for SessionCli {
     /// Voir [`SessionCli::ouverture_octets`].
     fn ouverture(&mut self) -> Vec<u8> {
         self.ouverture_octets()
+    }
+
+    /// Mémorise la nouvelle taille du terminal. Fonction écrite.
+    fn redimensionner(&mut self, terminal: &ParametresTerminal) {
+        self.terminal = terminal.clone();
     }
 
     /// Voir [`SessionCli::recevoir_octets`].

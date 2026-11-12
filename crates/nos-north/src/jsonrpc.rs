@@ -6,15 +6,22 @@
 //!
 //! 1. **Connexion** : HTTPS seulement (même serveur que RESTCONF, port 8888). Aucun appel sauf `login`
 //!    n'est permis sans cookie valide.
-//! 2. **Authentification** : `login` (`user`, `passwd`) vérifié par l'`Authentificateur` unique ; succès :
-//!    un jeton aléatoire de 256 bits (32 octets, encodé en hexadécimal) est rendu dans `Set-Cookie:
-//!    sessionid=<jeton>; HttpOnly; Secure; Path=/`. Refus : erreur d'application `rpc.method.failed`.
+//! 2. **Authentification** : `login` (`user`, `passwd`) vérifié par l'`Authentificateur` unique ;
+//!    succès : une session est ouverte dans le `RegistreSessions` (numéro unique partagé avec NETCONF
+//!    et la CLI, au plus `sessions_jsonrpc_max`) et un jeton aléatoire de 256 bits (32 octets, encodé
+//!    en hexadécimal) est rendu dans `Set-Cookie: sessionid=<jeton>; HttpOnly; Secure;
+//!    SameSite=Strict; Path=/`. Refus : erreur d'application `rpc.method.failed`. Toute requête doit
+//!    porter `Content-Type: application/json` (sinon `415`) : un formulaire d'un autre site ne peut
+//!    donc pas déclencher d'appel.
 //! 3. **Requêtes** : chaque requête (ou lot) porte le cookie ; la session compte ses requêtes (au plus
 //!    `requetes_par_session_max`, sinon `session.overload`) et son dernier accès (inactivité 30 minutes,
 //!    sinon la session est supprimée et l'erreur est `session.invalid_sessionid`).
-//! 4. **Transactions** : `new_trans` ouvre une transaction logique (`th`) rattachée à la session ;
-//!    les écritures s'accumulent, `validate_commit` puis `commit` les envoient en **une** transaction M4
-//!    (message `jsonrpc commit`) ; le résultat porte `transaction_id`.
+//! 4. **Transactions** : `new_trans` ouvre une transaction logique (`th`) rattachée à la session (au
+//!    plus `transactions_logiques_max` par session) ; les écritures s'accumulent, `validate_commit`
+//!    puis `commit` les envoient par `Coeur::preparer_plan` et `appliquer_plan` : **une** transaction
+//!    M4 (message `jsonrpc commit`), **sans passer par `candidate`**, qui reste partagé et protégé par
+//!    les verrous. Le résultat porte `transaction_id`. Une transaction logique garde une base (la
+//!    version de `running` vue à `new_trans`) : un `commit` est refusé si `running` a changé depuis.
 //! 5. **Fermeture** : `logout`, `kick_user`, inactivité : les transactions logiques ouvertes sont
 //!    abandonnées, les verrous pris par `new_trans` exclusif sont libérés, le cookie est invalidé.
 //!
@@ -304,7 +311,8 @@ pub type IdJsonRpc = serde_json::Value;
 /// Résultat de la lecture d'un élément d'un lot : la requête, ou l'`id` lu et l'erreur à rendre.
 pub type LectureRequete = Result<RequeteRpc, (IdJsonRpc, ErreurJsonRpc)>;
 
-/// Une requête JSON-RPC lue.
+/// Une requête JSON-RPC lue. Le `Debug` est écrit à la main : il ne montre pas `params` (mots de
+/// passe de `login`, valeurs de configuration).
 ///
 /// ```
 /// use nos_north::jsonrpc::{MethodeRpc, RequeteRpc};
@@ -312,7 +320,7 @@ pub type LectureRequete = Result<RequeteRpc, (IdJsonRpc, ErreurJsonRpc)>;
 /// let r = RequeteRpc { id: serde_json::json!(1), methode: MethodeRpc::Logout, params: serde_json::Value::Null };
 /// assert_eq!(r.methode, MethodeRpc::Logout);
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct RequeteRpc {
     /// `id`.
     pub id: IdJsonRpc,
@@ -320,6 +328,16 @@ pub struct RequeteRpc {
     pub methode: MethodeRpc,
     /// `params` (objet, ou `null`).
     pub params: serde_json::Value,
+}
+
+impl std::fmt::Debug for RequeteRpc {
+    /// `id` et méthode, jamais `params`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequeteRpc")
+            .field("id", &self.id)
+            .field("methode", &self.methode)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Lit le corps d'une requête HTTP : une requête ou un lot (tableau). Chaque élément est lu à part
@@ -338,7 +356,8 @@ pub fn analyser_requetes(_corps: &[u8]) -> Result<Vec<LectureRequete>, ErreurJso
     unimplemented!("WP417")
 }
 
-/// Une requête HTTP vers `/jsonrpc`, déjà bornée en taille.
+/// Une requête HTTP vers `/jsonrpc`, déjà bornée en taille. Le `Debug` ne montre ni en-têtes (cookie
+/// `sessionid`) ni corps.
 ///
 /// ```
 /// use nos_north::jsonrpc::RequeteHttp;
@@ -352,7 +371,7 @@ pub fn analyser_requetes(_corps: &[u8]) -> Result<Vec<LectureRequete>, ErreurJso
 /// };
 /// assert_eq!(r.cookie("sessionid"), None);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RequeteHttp {
     /// Méthode HTTP (seule `POST` est servie ; sinon `405`).
     pub methode: String,
@@ -364,6 +383,19 @@ pub struct RequeteHttp {
     pub corps: Vec<u8>,
     /// Adresse du client.
     pub adresse: IpAddr,
+}
+
+impl std::fmt::Debug for RequeteHttp {
+    /// Méthode, chemin, nombre d'en-têtes, taille du corps, adresse.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequeteHttp")
+            .field("methode", &self.methode)
+            .field("chemin", &self.chemin)
+            .field("en_tetes", &self.en_tetes.len())
+            .field("corps", &self.corps.len())
+            .field("adresse", &self.adresse)
+            .finish()
+    }
 }
 
 impl RequeteHttp {
@@ -392,7 +424,7 @@ impl RequeteHttp {
     }
 }
 
-/// Une réponse HTTP de `/jsonrpc`.
+/// Une réponse HTTP de `/jsonrpc`. Le `Debug` ne montre ni en-têtes (`Set-Cookie`) ni corps.
 ///
 /// ```
 /// use nos_north::jsonrpc::ReponseHttp;
@@ -400,7 +432,7 @@ impl RequeteHttp {
 /// let r = ReponseHttp { statut: 200, en_tetes: Vec::new(), corps: b"{}".to_vec() };
 /// assert_eq!(r.statut, 200);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReponseHttp {
     /// Statut HTTP (200 même pour une erreur JSON-RPC ; table `statut_http` pour les refus HTTP).
     pub statut: u16,
@@ -410,8 +442,25 @@ pub struct ReponseHttp {
     pub corps: Vec<u8>,
 }
 
-/// L'état des sessions JSON-RPC (jeton de cookie vers compteur de requêtes ; WP417 y ajoute le dernier
-/// accès et les transactions logiques). Partagé entre les requêtes du serveur HTTPS.
+impl std::fmt::Debug for ReponseHttp {
+    /// Statut, nombre d'en-têtes, taille du corps.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReponseHttp")
+            .field("statut", &self.statut)
+            .field("en_tetes", &self.en_tetes.len())
+            .field("corps", &self.corps.len())
+            .finish()
+    }
+}
+
+/// L'état des sessions JSON-RPC, partagé entre les requêtes du serveur HTTPS. Il contient, par jeton
+/// de cookie : le numéro de session du `RegistreSessions`, l'identité authentifiée, le nombre de
+/// requêtes (borné par `requetes_par_session_max`), l'instant du dernier accès (inactivité), les
+/// transactions logiques (`th`) avec leur base, leurs modifications en attente et leur commentaire,
+/// les requêtes de `start_query` et les canaux `comet`. Bornes : `sessions_jsonrpc_max` sessions,
+/// `transactions_logiques_max` transactions par session. Le jeton n'est jamais écrit dans un
+/// journal ni un `Debug`. Les champs sont ajoutés par WP417 (aujourd'hui : jeton vers compteur de
+/// requêtes).
 ///
 /// ```
 /// use nos_north::jsonrpc::EtatJsonRpc;

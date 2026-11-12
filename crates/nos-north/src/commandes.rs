@@ -5291,6 +5291,26 @@ pub enum CommandeUtilisateur {
         /// Source du nouveau mot de passe.
         source: SourceMotDePasse,
     },
+    /// `utilisateur ajouter-cle <nom> --fichier <f>` : le fichier contient une ligne
+    /// `authorized_keys` (clé **publique**).
+    AjouterCle {
+        /// Nom de l'utilisateur.
+        nom: String,
+        /// Fichier de la clé publique.
+        fichier: PathBuf,
+    },
+    /// `utilisateur supprimer-cle <nom> --empreinte <SHA256:...>`.
+    SupprimerCle {
+        /// Nom de l'utilisateur.
+        nom: String,
+        /// Empreinte de la clé à retirer (comme `ssh-keygen -l`).
+        empreinte: String,
+    },
+    /// `utilisateur lister-cles <nom>` : une empreinte par ligne, triées.
+    ListerCles {
+        /// Nom de l'utilisateur.
+        nom: String,
+    },
 }
 
 /// Ce que les commandes `utilisateur ...` demandent en plus de [`MoteurServices`] (supertrait : tout
@@ -5331,6 +5351,27 @@ pub trait MoteurUtilisateurs: MoteurServices {
         nom: &str,
         mot_de_passe: &str,
     ) -> impl Future<Output = Result<(), ErreurNord>> + Send;
+
+    /// Ajoute une clé publique (`BaseUtilisateurs::ajouter_cle_publique`) ; `cle_openssh` est la
+    /// ligne lue dans le fichier.
+    fn ajouter_cle_utilisateur(
+        &self,
+        nom: &str,
+        cle_openssh: &str,
+    ) -> impl Future<Output = Result<(), ErreurNord>> + Send;
+
+    /// Retire une clé publique par son empreinte (`BaseUtilisateurs::supprimer_cle_publique`).
+    fn supprimer_cle_utilisateur(
+        &self,
+        nom: &str,
+        empreinte: &str,
+    ) -> impl Future<Output = Result<(), ErreurNord>> + Send;
+
+    /// Empreintes des clés publiques de l'utilisateur, triées (`BaseUtilisateurs::cles_publiques`).
+    fn lister_cles_utilisateur(
+        &self,
+        nom: &str,
+    ) -> impl Future<Output = Result<Vec<String>, ErreurNord>> + Send;
 }
 
 /// `true` si, après les options globales de J2, la première commande est `utilisateur`, **ou** `aide`,
@@ -5368,6 +5409,9 @@ pub fn aide_utilisateurs() -> String {
             "nos-server [globales] utilisateur ajouter <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
             "nos-server [globales] utilisateur supprimer <nom>",
             "nos-server [globales] utilisateur mot-de-passe <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
+            "nos-server [globales] utilisateur ajouter-cle <nom> --fichier <cle-publique>",
+            "nos-server [globales] utilisateur supprimer-cle <nom> --empreinte <SHA256:...>",
+            "nos-server [globales] utilisateur lister-cles <nom>",
         ]
         .join("\n")
     )
@@ -5376,7 +5420,8 @@ pub fn aide_utilisateurs() -> String {
 /// Analyse une ligne `utilisateur ...` **sans** les options globales. Fonction pure. Règles : celles de
 /// J1 (valeur d'option = argument suivant, option inconnue nommée sans sa valeur, option répétée,
 /// valeur manquante, argument en trop) ; exactement une source de mot de passe pour `ajouter` et
-/// `mot-de-passe`, aucune pour `lister` et `supprimer`. La validité du nom est vérifiée à l'exécution
+/// `mot-de-passe`, aucune pour `lister`, `supprimer` et les commandes de clés ; `--fichier` pour
+/// `ajouter-cle`, `--empreinte` pour `supprimer-cle`. La validité du nom est vérifiée à l'exécution
 /// (`valider_nom`). Corps : WP425.
 ///
 /// # Erreurs

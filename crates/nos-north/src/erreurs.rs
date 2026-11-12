@@ -24,6 +24,14 @@
 //! | **J4** `Tls`, `Authentification`, `Protocole`, `Limite`, `NomUtilisateurInvalide` | 2 |
 //! | **J4** `UtilisateurInconnu`, `UtilisateurExistant` | 9 |
 //!
+//! **Code de sortie partagé (J4).** Les variantes J4 n'ajoutent aucun `CodeSortie` : les valeurs 0 à 10
+//! sont publiées et des scripts les testent. `Tls`, `Authentification`, `Protocole`, `Limite` et
+//! `NomUtilisateurInvalide` sont des refus de la demande (réglage, identifiants, protocole) et
+//! partagent le code 2 des erreurs d'utilisation ; `UtilisateurInconnu` et `UtilisateurExistant`
+//! partagent le code 9 de `Doublon` / `EquipementInconnu` (« l'objet nommé n'existe pas / existe
+//! déjà »). Les portes, elles, ne rendent pas de code de sortie : elles utilisent
+//! [`statut_http`] ou l'`error-tag`.
+//!
 //! **J4 (WP402)** : les erreurs des portes d'entrée. [`EtiquetteErreur`] (les 19 `error-tag` de la
 //! RFC 6241 annexe A), [`TypeErreur`] et [`SituationHttp`] portent la **table unique** `error-tag` →
 //! statut HTTP de la RFC 8040 §7, [`statut_http`], partagée par RESTCONF et JSON-RPC (le serveur
@@ -157,8 +165,9 @@ pub enum ErreurNord {
         raison: String,
     },
 
-    /// **J4** : erreur de protocole d'une porte, avec les champs d'un `rpc-error` (RFC 6241 §4.3) :
-    /// `error-type`, `error-tag`, `error-path` et `error-message`. Code 2.
+    /// **J4** : erreur de protocole d'une porte, avec tous les champs d'un `rpc-error` (RFC 6241
+    /// §4.3) : `error-type`, `error-tag`, `error-app-tag`, `error-path`, `error-message` et
+    /// `error-info`. La sévérité est toujours `error`. Code 2.
     #[error("{message}")]
     Protocole {
         /// `error-type`.
@@ -169,6 +178,11 @@ pub enum ErreurNord {
         chemin: Option<String>,
         /// `error-message`.
         message: String,
+        /// `error-app-tag` (RFC 6241 §4.3, RFC 7950 §15), si connu (par exemple `candidate-perime`).
+        app_tag: Option<String>,
+        /// `error-info` : paires (nom d'élément, valeur), par exemple `("session-id", "4")` pour un
+        /// `lock-denied` ou `("bad-element", "mtu")` pour un `bad-element`. Jamais de secret.
+        info: Vec<(String, String)>,
     },
 
     /// **J4** : une limite des portes est dépassée (taille de message, nombre de sessions, nombre de
@@ -382,15 +396,23 @@ impl EtiquetteErreur {
     }
 
     /// Lit un texte d'`error-tag` (par exemple celui de `ErreurDonnees::etiquette_netconf`). `None` si
-    /// le texte n'est pas l'une des 19 valeurs. Fonction écrite.
+    /// le texte n'est pas l'une des 19 valeurs. `partial-operation` (obsolète) se replie sur
+    /// `operation-failed`. Fonction écrite.
     ///
     /// ```
     /// use nos_north::erreurs::EtiquetteErreur;
     ///
     /// assert_eq!(EtiquetteErreur::depuis_texte("too-big"), Some(EtiquetteErreur::TooBig));
+    /// assert_eq!(
+    ///     EtiquetteErreur::depuis_texte("partial-operation"),
+    ///     Some(EtiquetteErreur::OperationFailed)
+    /// );
     /// assert_eq!(EtiquetteErreur::depuis_texte("autre"), None);
     /// ```
     pub fn depuis_texte(texte: &str) -> Option<EtiquetteErreur> {
+        if texte == "partial-operation" {
+            return Some(EtiquetteErreur::OperationFailed);
+        }
         EtiquetteErreur::TOUTES
             .into_iter()
             .find(|etiquette| etiquette.texte() == texte)
@@ -422,6 +444,8 @@ pub enum SituationHttp {
     PreconditionFausse,
     /// `too-big` : c'est la **réponse** qui est trop grosse (`400`).
     ReponseTropGrosse,
+    /// `invalid-value` : type de contenu du corps non pris en charge (`415`).
+    TypeMediaNonSupporte,
 }
 
 /// **Table unique** `error-tag` → statut HTTP (RFC 8040 §7, `RFC8040-7.1-MUST-2`), partagée par
@@ -430,7 +454,7 @@ pub enum SituationHttp {
 /// | `error-tag` | Cas général | Autres cas |
 /// |---|---|---|
 /// | `in-use`, `lock-denied`, `resource-denied`, `data-exists`, `data-missing` | 409 | |
-/// | `invalid-value` | 400 | 404 (cible absente), 406 (`Accept`) |
+/// | `invalid-value` | 400 | 404 (cible absente), 406 (`Accept`), 415 (type de contenu) |
 /// | `too-big` | 413 | 400 (réponse trop grosse) |
 /// | `missing-attribute`, `bad-attribute`, `unknown-attribute`, `missing-element`, `bad-element`, `unknown-element`, `unknown-namespace`, `malformed-message` | 400 | |
 /// | `access-denied` | 403 | 401 (non authentifié) |
@@ -444,6 +468,7 @@ pub enum SituationHttp {
 /// assert_eq!(statut_http(EtiquetteErreur::DataExists, SituationHttp::Generale), 409);
 /// assert_eq!(statut_http(EtiquetteErreur::InvalidValue, SituationHttp::RessourceCibleAbsente), 404);
 /// assert_eq!(statut_http(EtiquetteErreur::AccessDenied, SituationHttp::NonAuthentifie), 401);
+/// assert_eq!(statut_http(EtiquetteErreur::InvalidValue, SituationHttp::TypeMediaNonSupporte), 415);
 /// ```
 pub fn statut_http(etiquette: EtiquetteErreur, situation: SituationHttp) -> u16 {
     match etiquette {
@@ -455,6 +480,7 @@ pub fn statut_http(etiquette: EtiquetteErreur, situation: SituationHttp) -> u16 
         EtiquetteErreur::InvalidValue => match situation {
             SituationHttp::RessourceCibleAbsente => 404,
             SituationHttp::RepresentationNonServie => 406,
+            SituationHttp::TypeMediaNonSupporte => 415,
             _ => 400,
         },
         EtiquetteErreur::TooBig => match situation {

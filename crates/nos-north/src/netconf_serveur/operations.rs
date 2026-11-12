@@ -10,8 +10,15 @@
 //!
 //! # Règles des opérations
 //!
-//! - `running` est inscriptible : `edit-config` sur `running` = une transaction M4 immédiate ;
-//!   `edit-config` sur `candidate` ne touche que la copie, `commit` la publie (une transaction M4).
+//! - `running` est inscriptible : `edit-config` sur `running` passe par `Coeur::preparer_plan` puis
+//!   `appliquer_plan` (une transaction M4 immédiate) **sans toucher `candidate`**. `edit-config` sur
+//!   `candidate` ne touche que la copie partagée (protégée par les verrous), `commit` la publie (une
+//!   transaction M4) ; un `commit` est refusé (`operation-failed`, `error-app-tag`
+//!   `candidate-perime`) si `running` a changé depuis la synchronisation de `candidate`.
+//! - `kill-session` passe par `RegistreSessions::demander_fermeture` (session d'une autre porte
+//!   comprise ; sa propre session ou un numéro inconnu : `invalid-value`) ; le monitoring
+//!   (`sessions`, compteurs `in-rpcs`, `in-bad-rpcs`) lit `RegistreSessions::lister` ;
+//!   `ietf-netconf-monitoring` est servi sous son URI de module **sans paramètres de requête**.
 //! - Le serveur annule toujours tout en cas d'erreur (`rollback-on-error`) : `error-option` `stop-on-error`
 //!   et `continue-on-error` sont refusés (`operation-not-supported`), `rollback-on-error` accepté.
 //! - Verrous : `lock`/`unlock` (`Coeur::poser_verrou`) ; un verrou tenu par une autre session refuse
@@ -19,8 +26,10 @@
 //!   `error-info` (`session-id`).
 //! - Commit confirmé : `commit` avec `confirmed`, `confirm-timeout`, `persist` ; confirmation par un
 //!   `commit` (avec `persist-id` si besoin) ; `cancel-commit` ; retour automatique à l'expiration.
-//! - Chaque `rpc-error` porte `error-type`, `error-tag`, `error-severity`, et selon le cas `error-path`
-//!   et `error-message` ; l'`error-tag` est celui de l'erreur, sans table HTTP (`etiquette_de`).
+//! - Chaque `rpc-error` porte `error-type`, `error-tag`, `error-severity`, et selon le cas
+//!   `error-app-tag`, `error-path`, `error-message` et `error-info` (`ErreurNord::Protocole`) ;
+//!   l'`error-tag` est celui de l'erreur, sans table HTTP (`etiquette_de`). Le `<rpc-reply>` recopie
+//!   **tous** les attributs du `<rpc>` reçu, espaces de noms compris (RFC 6241 §4.2).
 //! - Nom de session de commit : `netconf <opération>` (point n° 8).
 //!
 //! Corps : WP416.
@@ -75,6 +84,25 @@ pub enum ModeDefautsNetconf {
     ReportAllTagged,
 }
 
+/// Un texte XML fourni par le client (configuration, RPC) : son `Debug` n'écrit que la taille, jamais
+/// le contenu.
+///
+/// ```
+/// use nos_north::netconf_serveur::operations::TexteXml;
+///
+/// let t = TexteXml("<mtu>1500</mtu>".to_owned());
+/// assert!(!format!("{t:?}").contains("mtu"));
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct TexteXml(pub String);
+
+impl std::fmt::Debug for TexteXml {
+    /// Taille seulement.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TexteXml({} octets)", self.0.len())
+    }
+}
+
 /// Source ou cible d'une opération (`<config>` en ligne est permis pour `edit-config` et `copy-config`
 /// vers `candidate` ; `url` est refusé).
 ///
@@ -89,7 +117,7 @@ pub enum Magasin {
     /// `<running/>` ou `<candidate/>`.
     Datastore(Datastore),
     /// Contenu `<config>` donné dans le message.
-    Config(String),
+    Config(TexteXml),
 }
 
 /// Une opération NETCONF décodée. Les opérations propres aux modèles YANG (RPC et actions) sont
@@ -123,7 +151,7 @@ pub enum OperationNetconf {
         /// Cible.
         cible: Datastore,
         /// `<config>` : le XML de l'édition.
-        config: String,
+        config: TexteXml,
         /// Opération par défaut : `merge` (défaut), `replace` ou `none`.
         operation_par_defaut: String,
         /// `test-option` : `test-then-set` (défaut), `set` ou `test-only`.
@@ -179,7 +207,7 @@ pub enum OperationNetconf {
     /// RPC ou action définie par un module YANG.
     Yang {
         /// XML complet du contenu de `<rpc>`.
-        xml: String,
+        xml: TexteXml,
     },
 }
 
@@ -188,13 +216,20 @@ pub enum OperationNetconf {
 /// ```
 /// use nos_north::netconf_serveur::operations::{OperationNetconf, RequeteRpc};
 ///
-/// let r = RequeteRpc { id_message: "101".to_owned(), operation: OperationNetconf::CloseSession };
+/// let r = RequeteRpc {
+///     id_message: "101".to_owned(),
+///     attributs: vec![("message-id".to_owned(), "101".to_owned())],
+///     operation: OperationNetconf::CloseSession,
+/// };
 /// assert_eq!(r.id_message, "101");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequeteRpc {
     /// Attribut `message-id` (recopié dans la réponse).
     pub id_message: String,
+    /// **Tous** les attributs de `<rpc>` (`message-id` compris, espaces de noms compris), recopiés
+    /// dans la réponse (RFC 6241 §4.2).
+    pub attributs: Vec<(String, String)>,
     /// Opération.
     pub operation: OperationNetconf,
 }
@@ -221,18 +256,20 @@ pub fn analyser_rpc(_octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
 }
 
 /// Écrit un `rpc-error` dans un `<rpc-reply>` : `error-type`, `error-tag`, `error-severity` `error`,
-/// `error-path` si connu, `error-message`. `id_message` : `None` si le message n'a pas pu être lu.
-/// Corps : WP416.
+/// `error-app-tag`, `error-path`, `error-message` et `error-info` quand ils sont connus.
+/// `attributs` : les attributs du `<rpc>` reçu, tous recopiés sur `<rpc-reply>` (RFC 6241 §4.2) ;
+/// vide si le message n'a pas pu être lu. Corps : WP416.
 ///
 /// ```no_run
 /// use nos_north::erreurs::ErreurNord;
 /// use nos_north::netconf_serveur::operations::reponse_erreur;
 ///
 /// let e = ErreurNord::Usage { message: "filtre invalide".to_owned() };
-/// let xml = reponse_erreur(Some("101"), &e);
+/// let attributs = vec![("message-id".to_owned(), "101".to_owned())];
+/// let xml = reponse_erreur(&attributs, &e);
 /// assert!(xml.contains("rpc-error"));
 /// ```
-pub fn reponse_erreur(_id_message: Option<&str>, _erreur: &ErreurNord) -> String {
+pub fn reponse_erreur(_attributs: &[(String, String)], _erreur: &ErreurNord) -> String {
     unimplemented!("WP416")
 }
 

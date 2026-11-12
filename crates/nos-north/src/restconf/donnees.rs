@@ -3,17 +3,35 @@
 //!
 //! # Cycle d'une requête
 //!
-//! 1. Le routeur de `restconf.rs` (WP427) authentifie le client (`401` sinon), lit le corps (au plus
-//!    `LimitesPortes::taille_message_max`, sinon `413`), puis appelle [`traiter`] avec la
-//!    [`RequeteRestconf`].
-//! 2. [`analyser_uri`] décode l'URI en deux temps (arbre du serveur, puis schéma de l'équipement après
-//!    `device=<id>/config`).
-//! 3. Une lecture appelle `Coeur::lire_config` ou `lire_etat`, puis `encoder_json_cible` /
-//!    l'encodeur XML. Une écriture suit `RFC8040-1.4-MUST-1` : `candidate` puis validation puis commit,
-//!    en **une** transaction M4 (`preparer_plan` puis `appliquer_plan`), avec le message
-//!    `restconf <MÉTHODE> <uri>` ; la réponse porte `Nos-Transaction-Id`.
+//! 1. Le routeur de `restconf.rs` (WP427) authentifie le client (`401` sinon), borne l'URI
+//!    (`LimitesPortes::longueur_uri_max`, `414`), les en-têtes (`taille_entetes_max`, `431`) et le
+//!    corps (`taille_message_max`, `413`), puis appelle [`traiter`] avec la [`RequeteRestconf`].
+//! 2. L'URI est analysé **en deux passes** : [`extraire_equipement`] (pure) repère
+//!    `devices/device=<id>/config` ; le routeur charge alors le schéma de cet équipement
+//!    (`Coeur::schema_equipement`) ; [`analyser_uri`] décode ensuite avec le schéma préchargé.
+//! 3. Une lecture appelle `Coeur::lire_config` ou `lire_etat`, puis `encoder_json_cible` ou
+//!    l'encodeur XML. Une écriture appelle `Coeur::preparer_plan` puis `appliquer_plan` : **une**
+//!    transaction M4, **sans passer par `candidate`** (qui est partagé et protégé par les verrous).
+//!    Le comportement est celui de `RFC8040-1.4-MUST-1` (validation puis commit aussitôt). Message
+//!    de commit `restconf <MÉTHODE> <uri>` ; la réponse porte `Nos-Transaction-Id`. Un verrou
+//!    NETCONF ou un commit confirmé d'une autre session refuse avec `409`.
 //! 4. Une erreur devient un corps `ietf-restconf:errors` ([`reponse_erreur`]) avec le statut de
-//!    `erreurs::statut_http`. Statuts laissés au choix par la RFC : voir la proposition WP402, § 3.
+//!    `erreurs::statut_http`. Une réponse plus grande que `taille_reponse_max` est remplacée par une
+//!    erreur `too-big`.
+//!
+//! # En-têtes
+//!
+//! `OPTIONS` répond `Allow` (et `Accept-Patch: application/yang-data+json, application/yang-data+xml`
+//! pour une ressource de données). Un `405` porte aussi `Allow`. Les réponses de lecture portent
+//! `Cache-Control: no-cache`. `ETag` et `Last-Modified` accompagnent la configuration.
+//!
+//! # Statuts
+//!
+//! Ressource absente (`GET`, `HEAD`, `PATCH`, `DELETE`) : `404` + `invalid-value`, **y compris** une
+//! liste ou liste de feuilles du schéma sans entrée (RFC 8040 §4.3). NSO répond `204` à ce dernier
+//! cas : l'écart est une question ouverte, à comparer par le scénario n° 06 de WP424T. `POST` d'un
+//! enfant existant : `409` + `data-exists`. `Content-Type` absent avec un corps : `400` ; type
+//! inconnu : `415` ; méthode non permise : `405`.
 //!
 //! Corps : WP412 (lecture) et WP414 (écriture).
 //!
@@ -26,14 +44,12 @@
 //! # }
 //! ```
 
-use std::sync::Arc;
-
 use nos_store::moteur::IdEquipement;
 use nos_yang::contexte::ContexteYang;
 
 use super::requete::MethodeHttp;
 use crate::erreurs::ErreurNord;
-use crate::tls::{CibleNord, ContextePortes, Datastore, Identite};
+use crate::tls::{CibleNord, ContextePortes, Identite};
 
 /// Format d'un corps RESTCONF.
 ///
@@ -68,6 +84,10 @@ impl FormatCorps {
 
 /// Une requête RESTCONF reçue (déjà authentifiée, corps déjà borné).
 ///
+/// Le `Debug` est écrit à la main : il ne montre **ni en-têtes ni corps** (`Authorization`, cookies,
+/// valeurs de configuration), seulement la méthode, l'URI sans requête, le nombre d'en-têtes, la
+/// taille du corps et l'identité.
+///
 /// ```
 /// use nos_north::restconf::donnees::RequeteRestconf;
 /// use nos_north::restconf::requete::MethodeHttp;
@@ -82,8 +102,9 @@ impl FormatCorps {
 ///     identite,
 /// };
 /// assert_eq!(r.en_tete("accept"), Some("application/yang-data+json"));
+/// assert!(!format!("{r:?}").contains("yang-data"));
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RequeteRestconf {
     /// Méthode.
     pub methode: MethodeHttp,
@@ -95,6 +116,19 @@ pub struct RequeteRestconf {
     pub corps: Vec<u8>,
     /// Identité authentifiée du client.
     pub identite: Identite,
+}
+
+impl std::fmt::Debug for RequeteRestconf {
+    /// Méthode, chemin sans paramètres, nombre d'en-têtes, taille du corps, identité.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequeteRestconf")
+            .field("methode", &self.methode)
+            .field("chemin", &self.uri.split('?').next().unwrap_or_default())
+            .field("en_tetes", &self.en_tetes.len())
+            .field("corps", &self.corps.len())
+            .field("identite", &self.identite)
+            .finish()
+    }
 }
 
 impl RequeteRestconf {
@@ -115,7 +149,8 @@ impl RequeteRestconf {
     }
 }
 
-/// Une réponse RESTCONF à envoyer.
+/// Une réponse RESTCONF à envoyer. Le `Debug` écrit le statut et les tailles, jamais le corps ni les
+/// valeurs d'en-têtes (`Set-Cookie`, `ETag`).
 ///
 /// ```
 /// use nos_north::restconf::donnees::ReponseRestconf;
@@ -123,14 +158,26 @@ impl RequeteRestconf {
 /// let r = ReponseRestconf::vide(204);
 /// assert!(r.corps.is_empty());
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReponseRestconf {
     /// Statut HTTP.
     pub statut: u16,
-    /// En-têtes (`Content-Type`, `ETag`, `Last-Modified`, `Location`, `Nos-Transaction-Id`...).
+    /// En-têtes (`Content-Type`, `ETag`, `Last-Modified`, `Location`, `Allow`, `Accept-Patch`,
+    /// `Cache-Control`, `Nos-Transaction-Id`...).
     pub en_tetes: Vec<(String, String)>,
     /// Corps.
     pub corps: Vec<u8>,
+}
+
+impl std::fmt::Debug for ReponseRestconf {
+    /// Statut, nombre d'en-têtes, taille du corps.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReponseRestconf")
+            .field("statut", &self.statut)
+            .field("en_tetes", &self.en_tetes.len())
+            .field("corps", &self.corps.len())
+            .finish()
+    }
 }
 
 impl ReponseRestconf {
@@ -173,13 +220,51 @@ pub enum RessourceRestconf {
     Decouverte,
 }
 
-/// Décode un URI RESTCONF **sans** la requête (`?...`) en deux temps (point n° 1 du contrat) : la
-/// partie avant `device=<id>/config` est résolue dans le schéma du serveur, la partie après dans celui
-/// de l'équipement donné par `schema_equipement`. Fonction pure (lecteur de fuzzing).
+/// Résultat de la première passe de l'analyse d'URI : où se trouve, s'il y en a un, le montage d'un
+/// équipement.
+///
+/// ```
+/// use nos_north::restconf::donnees::ExtractionUri;
+///
+/// let e = ExtractionUri { equipement: None };
+/// assert!(e.equipement.is_none());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractionUri {
+    /// L'équipement visé et la partie de l'URI après `config` (déjà décodée en pourcentage), ou
+    /// `None` si l'URI reste dans l'arbre du serveur.
+    pub equipement: Option<(IdEquipement, String)>,
+}
+
+/// **Première passe**, pure et sans schéma : repère `devices/device=<id>/config` dans l'URI (sans la
+/// requête `?...`) et rend l'identifiant décodé de l'équipement et le reste de l'URI. Le routeur
+/// charge ensuite le schéma de l'équipement. Fonction pure (cible de fuzzing). Identifiant
+/// invalide : `Protocole` (`invalid-value`, `400`). Corps : WP412.
+///
+/// # Erreurs
+///
+/// [`ErreurNord::Protocole`].
+///
+/// ```no_run
+/// use nos_north::restconf::donnees::extraire_equipement;
+///
+/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let e = extraire_equipement("/restconf/data/ncs:devices/device=r1/config/interface=eth0")?;
+/// assert!(e.equipement.is_some());
+/// # Ok(()) }
+/// ```
+pub fn extraire_equipement(_uri: &str) -> Result<ExtractionUri, ErreurNord> {
+    unimplemented!("WP412")
+}
+
+/// **Seconde passe** : décode un URI RESTCONF **sans** la requête (`?...`) avec les schémas déjà
+/// chargés. `schema_equipement` est `Some` si et seulement si [`extraire_equipement`] a trouvé un
+/// équipement ; la partie avant `config` est résolue dans `schema_serveur`, celle après dans le schéma
+/// de l'équipement. Fonction pure (lecteur de fuzzing, aucun accès au cœur).
 ///
 /// Règles : encodage en pourcentage (RFC 3986), clés de liste séparées par `,`, préfixe de module sur
 /// le premier nœud et quand le module change (RFC 8040 §3.5.3). Une clé fausse, un nœud inconnu ou un
-/// équipement inconnu donnent `Protocole` (`invalid-value`, ressource cible absente : `404`).
+/// schéma d'équipement absent donnent `Protocole` (`invalid-value`, ressource cible absente : `404`).
 ///
 /// # Erreurs
 ///
@@ -188,22 +273,23 @@ pub enum RessourceRestconf {
 /// ```no_run
 /// use nos_north::restconf::donnees::analyser_uri;
 ///
-/// # fn exemple(schema: &nos_yang::contexte::ContexteYang) -> Result<(), nos_north::erreurs::ErreurNord> {
-/// let r = analyser_uri("/restconf/data/ncs:devices/device=r1/config", schema, &|_| None)?;
+/// # fn exemple(serveur: &nos_yang::contexte::ContexteYang, equipement: &nos_yang::contexte::ContexteYang) -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let r = analyser_uri("/restconf/data/ncs:devices/device=r1/config", serveur, Some(equipement))?;
 /// println!("{r:?}");
 /// # Ok(()) }
 /// ```
 pub fn analyser_uri(
     _uri: &str,
     _schema_serveur: &ContexteYang,
-    _schema_equipement: &dyn Fn(&IdEquipement) -> Option<Arc<ContexteYang>>,
+    _schema_equipement: Option<&ContexteYang>,
 ) -> Result<RessourceRestconf, ErreurNord> {
     unimplemented!("WP412")
 }
 
 /// Point d'entrée des ressources de données : répartit par méthode vers [`lire`], [`creer`],
 /// [`remplacer`], [`modifier`], [`supprimer`] ; `OPTIONS` répond `Allow`. Une méthode non permise sur
-/// la ressource : `405`. Ne rend jamais d'erreur Rust : toute erreur devient une [`ReponseRestconf`].
+/// la ressource : `405` avec `Allow`. Ne rend jamais d'erreur Rust : toute erreur devient une
+/// [`ReponseRestconf`].
 ///
 /// ```no_run
 /// use nos_north::restconf::donnees::{traiter, RequeteRestconf};
@@ -218,8 +304,7 @@ pub async fn traiter(_contexte: &ContextePortes, _requete: &RequeteRestconf) -> 
 
 /// `GET` et `HEAD` : lit un nœud ou le datastore, selon les paramètres (`content`, `depth`, `fields`,
 /// `exclude`, `with-defaults`), avec `ETag` et `Last-Modified` pour une ressource de configuration.
-/// Une liste ou une liste de feuilles du schéma sans entrée : `204` (point n° 10) ; tout autre nœud
-/// absent : `404` + `invalid-value`.
+/// Tout nœud absent, liste ou liste de feuilles sans entrée comprises : `404` + `invalid-value`.
 ///
 /// ```no_run
 /// use nos_north::restconf::donnees::{lire, RequeteRestconf};
@@ -274,7 +359,7 @@ pub async fn modifier(_contexte: &ContextePortes, _requete: &RequeteRestconf) ->
     unimplemented!("WP414")
 }
 
-/// `DELETE` : `204`. Ressource absente : `404` + `invalid-value` (point n° 10).
+/// `DELETE` : `204`. Ressource absente : `404` + `invalid-value`.
 ///
 /// ```no_run
 /// use nos_north::restconf::donnees::{supprimer, RequeteRestconf};
@@ -289,8 +374,10 @@ pub async fn supprimer(_contexte: &ContextePortes, _requete: &RequeteRestconf) -
 
 /// Construit la réponse d'erreur RESTCONF (`ietf-restconf:errors`, RFC 8040 §7.1,
 /// `RFC8040-7.1-MUST-1`) au format demandé : statut tiré de `erreurs::statut_http`, type de contenu
-/// de l'erreur, `WWW-Authenticate: Basic realm="nos"` pour un `401`. Aucun secret dans le corps.
-/// Partagée par `donnees`, `operations` et `decouverte`.
+/// de l'erreur, tous les champs de l'erreur (`error-type`, `error-tag`, `error-app-tag`,
+/// `error-path`, `error-message`, `error-info`), `WWW-Authenticate: Basic realm="nos"` pour un `401`,
+/// `Allow` pour un `405`. Aucun secret dans le corps. Partagée par `donnees`, `operations` et
+/// `decouverte`.
 ///
 /// ```no_run
 /// use nos_north::erreurs::{ErreurNord, SituationHttp};
@@ -306,16 +393,4 @@ pub fn reponse_erreur(
     _format: FormatCorps,
 ) -> ReponseRestconf {
     unimplemented!("WP412")
-}
-
-/// Le datastore d'une écriture RESTCONF : toujours `candidate` (point n° 8), validé et committé aussitôt.
-///
-/// ```
-/// use nos_north::restconf::donnees::datastore_d_ecriture;
-/// use nos_north::tls::Datastore;
-///
-/// assert_eq!(datastore_d_ecriture(), Datastore::Candidate);
-/// ```
-pub fn datastore_d_ecriture() -> Datastore {
-    Datastore::Candidate
 }

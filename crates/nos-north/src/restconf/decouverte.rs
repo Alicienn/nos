@@ -9,7 +9,9 @@
 //! - Le module `ietf-restconf-monitoring` donne les capacités de [`capacites_restconf`].
 //! - Ressource de schéma : texte YANG d'un module chargé (`Coeur::source_module`), type `application/yang`.
 //!
-//! Ces ressources ne demandent pas de `Content-Type`. Corps : WP413.
+//! Ces ressources ne demandent pas de `Content-Type` et n'acceptent que les paramètres `depth` et
+//! `fields` (tout autre : `400`). Seules `GET`, `HEAD` et `OPTIONS` sont permises (`405` + `Allow`).
+//! Le paramètre `filter` et la capacité `filter` viennent avec les flux, en J7. Corps : WP413.
 //!
 //! ```no_run
 //! use nos_north::restconf::decouverte::traiter;
@@ -54,7 +56,7 @@ pub fn host_meta() -> String {
     unimplemented!("WP413")
 }
 
-/// Les capacités RESTCONF annoncées dans `ietf-restconf-monitoring` : `depth`, `fields`, `filter`,
+/// Les capacités RESTCONF annoncées dans `ietf-restconf-monitoring` : `depth`, `fields`,
 /// `with-defaults` (mode de base `explicit`) et `defaults`. Pas de `replay` ni de `start-time` avant
 /// J7. Fonction écrite (liste fixe, `NSO-NB-RCDECOUVERTE-02`).
 ///
@@ -67,7 +69,6 @@ pub fn capacites_restconf() -> Vec<String> {
     [
         "urn:ietf:params:restconf:capability:depth:1.0",
         "urn:ietf:params:restconf:capability:fields:1.0",
-        "urn:ietf:params:restconf:capability:filter:1.0",
         "urn:ietf:params:restconf:capability:with-defaults:1.0",
         "urn:ietf:params:restconf:capability:defaults:1.0?basic-mode=explicit",
     ]

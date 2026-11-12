@@ -1,5 +1,5 @@
 //! Paramètres de requête RESTCONF (contrat de WP402, J4) : `content`, `depth`, `fields`, `exclude`,
-//! `with-defaults`, `insert`, `point`, `filter` (RFC 8040 §4.8 ; `exclude` est l'extension de NSO,
+//! `with-defaults`, `insert`, `point` (RFC 8040 §4.8 ; `exclude` est l'extension de NSO,
 //! `NSO-NB-RCPARAM-06`). Le paramètre `params` de NSO est reporté à J6.
 //!
 //! Lecteur **pur** (aucun cœur, aucun réseau) : [`analyser`] est appelée par `donnees` et se fuzze
@@ -161,8 +161,6 @@ pub struct ParametresRequete {
     pub avec_defauts: Option<ModeDefauts>,
     /// `insert` (et `point`).
     pub insertion: Option<PositionInsertion>,
-    /// `filter` : expression XPath, à ne garder que pour les notifications et `GET` (J7 pour le flux).
-    pub filtre: Option<String>,
 }
 
 /// Décode la partie requête d'un URI (après `?`, sans le `?`), selon la méthode et le genre de
@@ -171,6 +169,8 @@ pub struct ParametresRequete {
 /// Règles : un paramètre inconnu, répété, ou non permis pour cette méthode / ce genre, une valeur
 /// hors domaine, un `point` sans `insert` ou un `insert` `before` / `after` sans `point` donnent
 /// `Protocole` (`invalid-value`, `400`, `RFC8040-4.8`). `exclude` et `fields` ensemble : permis.
+/// `filter` et `start-time` (flux d'événements) sont **refusés** en `400` avant J7. Les ressources de
+/// découverte (`GenreCible::Decouverte`) n'acceptent que `depth` et `fields`.
 /// Les valeurs sont décodées en pourcentage (UTF-8). Aucune entrée ne fait paniquer le lecteur.
 ///
 /// # Erreurs

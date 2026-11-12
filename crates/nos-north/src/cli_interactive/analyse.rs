@@ -28,12 +28,10 @@
 //!
 //! # fn exemple(schema: &nos_yang::contexte::ContexteYang) {
 //! let contexte = ContexteCli::nouveau();
-//! let commande = analyser_ligne("show configuration", &contexte, schema, &|_| None);
+//! let commande = analyser_ligne("show configuration", &contexte, schema, None);
 //! println!("{commande:?}");
 //! # }
 //! ```
-
-use std::sync::Arc;
 
 use nos_store::moteur::{IdEquipement, NumeroCommit};
 use nos_yang::contexte::ContexteYang;
@@ -132,7 +130,7 @@ pub enum SourceShow {
 ///
 /// assert_eq!(CommandeCli::Vide, CommandeCli::Vide);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CommandeCli {
     /// Ligne vide : rien.
     Vide,
@@ -188,6 +186,28 @@ pub enum CommandeCli {
     Aide,
 }
 
+impl std::fmt::Debug for CommandeCli {
+    /// Nom de la commande ; la valeur d'un `Definir` (qui peut être un secret : clé, mot de passe de
+    /// configuration) et les textes de `commit` ne sont jamais écrits.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CommandeCli::Vide => f.write_str("Vide"),
+            CommandeCli::Show { source, .. } => write!(f, "Show({source:?})"),
+            CommandeCli::Configurer => f.write_str("Configurer"),
+            CommandeCli::Definir { cible, .. } => write!(f, "Definir({cible:?}, valeur masquée)"),
+            CommandeCli::Supprimer { cible } => write!(f, "Supprimer({cible:?})"),
+            CommandeCli::Valider => f.write_str("Valider"),
+            CommandeCli::Commit { sans_effet, .. } => write!(f, "Commit(sans_effet={sans_effet})"),
+            CommandeCli::Abandonner => f.write_str("Abandonner"),
+            CommandeCli::Retour(version) => write!(f, "Retour({version:?})"),
+            CommandeCli::Racine => f.write_str("Racine"),
+            CommandeCli::Monter => f.write_str("Monter"),
+            CommandeCli::Sortir => f.write_str("Sortir"),
+            CommandeCli::Aide => f.write_str("Aide"),
+        }
+    }
+}
+
 /// Erreur d'analyse d'une ligne : où, quoi, et ce qui était attendu (pour afficher `^`).
 ///
 /// ```
@@ -207,10 +227,33 @@ pub struct ErreurAnalyse {
     pub attendus: Vec<String>,
 }
 
+/// **Première passe**, pure et sans schéma : l'équipement dans lequel la ligne (ou la position
+/// courante du `contexte`) entre, s'il y en a un. Sert à charger le bon schéma avant [`analyser_ligne`]
+/// ou [`completer`]. Corps : WP418.
+///
+/// # Erreurs
+///
+/// [`ErreurAnalyse`] : identifiant d'équipement mal écrit.
+///
+/// ```no_run
+/// use nos_north::cli_interactive::analyse::{equipement_vise, ContexteCli};
+///
+/// let id = equipement_vise("devices device r1 config", &ContexteCli::nouveau());
+/// assert!(id.is_ok());
+/// ```
+pub fn equipement_vise(
+    _ligne: &str,
+    _contexte: &ContexteCli,
+) -> Result<Option<IdEquipement>, ErreurAnalyse> {
+    unimplemented!("WP418")
+}
+
 /// Analyse une ligne. Fonction pure, sans panique sur une entrée quelconque. Les mots sont comparés
 /// par préfixe non ambigu (comme une CLI de style C) ; une ambiguïté est une erreur qui liste les mots
-/// possibles. Le chemin est résolu en deux temps (serveur, puis `schema_equipement` après
-/// `devices device <id> config`). Corps : WP418.
+/// possibles. Le chemin est résolu en **deux passes** : [`equipement_vise`] (pure, sans schéma) dit
+/// si la ligne entre dans `devices device <id> config` ; l'appelant charge alors le schéma de cet
+/// équipement (`Coeur::schema_equipement`) et le passe ici en `schema_equipement` (`None` si la ligne
+/// reste dans l'arbre du serveur). Corps : WP418.
 ///
 /// # Erreurs
 ///
@@ -220,7 +263,7 @@ pub struct ErreurAnalyse {
 /// use nos_north::cli_interactive::analyse::{analyser_ligne, CommandeCli, ContexteCli};
 ///
 /// # fn exemple(schema: &nos_yang::contexte::ContexteYang) {
-/// let c = analyser_ligne("", &ContexteCli::nouveau(), schema, &|_| None);
+/// let c = analyser_ligne("", &ContexteCli::nouveau(), schema, None);
 /// assert_eq!(c, Ok(CommandeCli::Vide));
 /// # }
 /// ```
@@ -228,7 +271,7 @@ pub fn analyser_ligne(
     _ligne: &str,
     _contexte: &ContexteCli,
     _schema_serveur: &ContexteYang,
-    _schema_equipement: &dyn Fn(&IdEquipement) -> Option<Arc<ContexteYang>>,
+    _schema_equipement: Option<&ContexteYang>,
 ) -> Result<CommandeCli, ErreurAnalyse> {
     unimplemented!("WP418")
 }
@@ -276,7 +319,7 @@ pub struct Proposition {
 /// use nos_north::cli_interactive::analyse::{completer, ContexteCli};
 ///
 /// # fn exemple(schema: &nos_yang::contexte::ContexteYang) {
-/// let propositions = completer("show conf", &ContexteCli::nouveau(), schema, &|_| None);
+/// let propositions = completer("show conf", &ContexteCli::nouveau(), schema, None);
 /// println!("{}", propositions.len());
 /// # }
 /// ```
@@ -284,7 +327,7 @@ pub fn completer(
     _ligne_avant_curseur: &str,
     _contexte: &ContexteCli,
     _schema_serveur: &ContexteYang,
-    _schema_equipement: &dyn Fn(&IdEquipement) -> Option<Arc<ContexteYang>>,
+    _schema_equipement: Option<&ContexteYang>,
 ) -> Vec<Proposition> {
     unimplemented!("WP418")
 }
