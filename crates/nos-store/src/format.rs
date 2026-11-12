@@ -104,7 +104,7 @@ impl FournisseurSchemas for Arc<ContexteYang> {
 
 /// Un changement tel qu'il est écrit dans le journal.
 ///
-/// Même contenu que [`ChangementEquipement`](crate::moteur::ChangementEquipement), mais le schéma
+/// Même contenu que [`crate::moteur::ChangementEquipement`], mais le schéma
 /// est remplacé par son empreinte.
 ///
 /// ```no_run
