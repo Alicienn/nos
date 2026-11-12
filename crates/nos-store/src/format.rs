@@ -60,6 +60,10 @@ pub const TABLE_META: &str = "meta";
 /// Nom de la table d'index des versions : (identifiant d'équipement, index du commit) → marque
 /// (voir la proposition, §4.4). Ajout à la liste de la spec, pour borner le coût de `lire_version`.
 pub const TABLE_VERSIONS: &str = "versions";
+/// Nom de la table des annexes courantes : clé → octets opaques.
+pub const TABLE_ANNEXES: &str = "annexes";
+/// Nom de la table du numéro du dernier commit qui a écrit chaque annexe présente.
+pub const TABLE_ANNEXES_VERSIONS: &str = "annexes_versions";
 /// Clé de `meta` : version de format, `u16` petit-boutiste (2 octets).
 pub const META_VERSION_FORMAT: &str = "version_format";
 /// Clé de `meta` : index du dernier commit appliqué, `u64` petit-boutiste (8 octets). Absente tant
@@ -100,7 +104,7 @@ impl FournisseurSchemas for Arc<ContexteYang> {
 
 /// Un changement tel qu'il est écrit dans le journal.
 ///
-/// Même contenu que [`ChangementEquipement`](crate::moteur::ChangementEquipement), mais le schéma
+/// Même contenu que [`crate::moteur::ChangementEquipement`], mais le schéma
 /// est remplacé par son empreinte.
 ///
 /// ```no_run
@@ -186,21 +190,25 @@ impl CommitEnregistre {
         let changements = commit
             .changements
             .iter()
-            .map(|c| match c {
+            .filter_map(|c| match c {
                 ChangementEquipement::Config {
                     equipement,
                     base,
                     difference,
-                } => ChangementEnregistre::Config {
+                } => Some(ChangementEnregistre::Config {
                     equipement: equipement.clone(),
                     base: *base,
                     empreinte_schema: difference.empreinte_schema(),
                     difference: difference.clone(),
-                },
-                ChangementEquipement::Fiche { equipement, fiche } => ChangementEnregistre::Fiche {
-                    equipement: equipement.clone(),
-                    fiche: fiche.clone(),
-                },
+                }),
+                ChangementEquipement::Fiche { equipement, fiche } => {
+                    Some(ChangementEnregistre::Fiche {
+                        equipement: equipement.clone(),
+                        fiche: fiche.clone(),
+                    })
+                }
+                // Les annexes ne sont pas des changements d'équipement : voir `AnnexeEnregistree`.
+                ChangementEquipement::Annexe { .. } => None,
             })
             .collect();
 
@@ -210,6 +218,56 @@ impl CommitEnregistre {
             horodatage: commit.horodatage,
             changements,
         }
+    }
+}
+
+/// Une annexe telle qu'elle est écrite dans le journal (WP325T) : même sens que
+/// [`crate::moteur::ChangementEquipement::Annexe`].
+///
+/// **Choix de forme** (écart avec la spec de WP325T, qui ajoutait une variante
+/// `ChangementEnregistre::Annexe`) : `ChangementEnregistre`, `CommitEnregistre`, `EntreeJournal` et
+/// `DetailCommit` sont construits par des tests verrouillés de J1 et par `nos-north`
+/// (`match` exhaustif, littéraux de structure) ; y ajouter une variante ou un champ casserait ces
+/// fichiers, qui ne sont pas à ce WP. Les annexes d'un commit forment donc une **liste à part**,
+/// dans l'ordre où elles figuraient dans le commit, écrite après les changements d'équipement
+/// (balise de fin de corps nouvelle, voir [`encoder_entree_avec_annexes`]). `VERSION_FORMAT` reste 1.
+///
+/// ```no_run
+/// # use nos_store::format::AnnexeEnregistree;
+/// let a = AnnexeEnregistree { cle: "service_memoire/a".to_owned(), octets: Some(vec![1]) };
+/// assert_eq!(a.octets, Some(vec![1]));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnexeEnregistree {
+    /// Clé de l'annexe.
+    pub cle: String,
+    /// Nouveaux octets, ou `None` pour un retrait.
+    pub octets: Option<Vec<u8>>,
+}
+
+impl AnnexeEnregistree {
+    /// Les annexes d'un commit à enregistrer, dans l'ordre du commit (les autres changements sont
+    /// ignorés).
+    ///
+    /// ```no_run
+    /// # use nos_store::format::AnnexeEnregistree;
+    /// # use nos_store::moteur::NouveauCommit;
+    /// # fn exemple(commit: &NouveauCommit) {
+    /// let _annexes = AnnexeEnregistree::depuis_commit(commit);
+    /// # }
+    /// ```
+    pub fn depuis_commit(commit: &NouveauCommit) -> Vec<AnnexeEnregistree> {
+        commit
+            .changements
+            .iter()
+            .filter_map(|changement| match changement {
+                ChangementEquipement::Annexe { cle, octets } => Some(AnnexeEnregistree {
+                    cle: cle.clone(),
+                    octets: octets.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -840,6 +898,13 @@ fn valider_encadrement<'a>(
 /// # Ok(()) }
 /// ```
 pub fn encoder_entree(entree: &EntreeJournal) -> Result<Vec<u8>, ErreurStockage> {
+    encoder_entree_interne(entree, &[])
+}
+
+fn encoder_entree_interne(
+    entree: &EntreeJournal,
+    annexes: &[AnnexeEnregistree],
+) -> Result<Vec<u8>, ErreurStockage> {
     if entree.terme != 0 {
         return Err(ErreurStockage::Corrompu {
             table: TABLE_JOURNAL.to_owned(),
@@ -991,6 +1056,27 @@ pub fn encoder_entree(entree: &EntreeJournal) -> Result<Vec<u8>, ErreurStockage>
         }
     }
 
+    if !annexes.is_empty() {
+        ecrire_u8(&mut corps, 0xA1);
+        if annexes.len() > u32::MAX as usize {
+            return Err(ErreurStockage::EspaceInsuffisant {
+                message: "liste des annexes dépassant u32::MAX éléments".to_owned(),
+            });
+        }
+        ecrire_u32(&mut corps, annexes.len() as u32);
+        for annexe in annexes {
+            crate::moteur::valider_cle_annexe(&annexe.cle)?;
+            ecrire_texte(&mut corps, &annexe.cle)?;
+            match &annexe.octets {
+                Some(octets) => {
+                    ecrire_u8(&mut corps, 1);
+                    ecrire_octets(&mut corps, octets)?;
+                }
+                None => ecrire_u8(&mut corps, 0),
+            }
+        }
+    }
+
     encadrer_corps(&corps)
 }
 
@@ -1021,6 +1107,14 @@ pub fn decoder_entree(
     octets: &[u8],
     schemas: &dyn FournisseurSchemas,
 ) -> Result<EntreeJournal, ErreurStockage> {
+    decoder_entree_interne(octets, schemas, false).map(|(entree, _)| entree)
+}
+
+fn decoder_entree_interne(
+    octets: &[u8],
+    schemas: &dyn FournisseurSchemas,
+    accepte_annexes: bool,
+) -> Result<(EntreeJournal, Vec<AnnexeEnregistree>), ErreurStockage> {
     let _ = decoder_changements_equipement;
     let corps = valider_encadrement(octets, TABLE_JOURNAL, "entree")?;
     let mut lecteur = Lecteur::nouveau(corps, TABLE_JOURNAL, "entree".to_owned());
@@ -1083,6 +1177,26 @@ pub fn decoder_entree(
         }
     }
 
+    let mut annexes = Vec::new();
+    if lecteur.restant() != 0 {
+        if !accepte_annexes || lecteur.lire_u8()? != 0xA1 {
+            return Err(lecteur.corrompu("octets résiduels en fin de corps"));
+        }
+        let nombre = lecteur.lire_u32()? as usize;
+        if nombre > lecteur.restant() / 5 {
+            return Err(lecteur.corrompu("nombre d'annexes supérieur aux octets restants"));
+        }
+        annexes.reserve(nombre);
+        for _ in 0..nombre {
+            let cle = lecteur.lire_texte()?.to_owned();
+            crate::moteur::valider_cle_annexe(&cle).map_err(|e| lecteur.corrompu(e.to_string()))?;
+            let octets = lecteur.lire_option(|l| Ok(l.lire_octets_empruntes()?.to_vec()))?;
+            annexes.push(AnnexeEnregistree { cle, octets });
+        }
+        if annexes.is_empty() {
+            return Err(lecteur.corrompu("balise d'annexes avec une liste vide"));
+        }
+    }
     if lecteur.restant() != 0 {
         return Err(lecteur.corrompu("octets résiduels en fin de corps"));
     }
@@ -1099,16 +1213,19 @@ pub fn decoder_entree(
         return Err(lecteur.corrompu("liste des équipements de l'en-tête incohérente"));
     }
 
-    Ok(EntreeJournal {
-        index,
-        terme,
-        commit: CommitEnregistre {
-            auteur,
-            message,
-            horodatage,
-            changements,
+    Ok((
+        EntreeJournal {
+            index,
+            terme,
+            commit: CommitEnregistre {
+                auteur,
+                message,
+                horodatage,
+                changements,
+            },
         },
-    })
+        annexes,
+    ))
 }
 
 /// Décode uniquement les changements d'un équipement donné depuis une entrée de journal
@@ -1207,6 +1324,20 @@ pub(crate) fn decoder_changements_equipement(
         }
     }
 
+    if lecteur.restant() != 0 {
+        if lecteur.lire_u8()? != 0xA1 {
+            return Err(lecteur.corrompu("octets résiduels en fin de corps"));
+        }
+        let n = lecteur.lire_u32()? as usize;
+        if n > lecteur.restant() / 5 {
+            return Err(lecteur.corrompu("nombre d'annexes supérieur aux octets restants"));
+        }
+        for _ in 0..n {
+            let cle = lecteur.lire_texte()?;
+            crate::moteur::valider_cle_annexe(cle).map_err(|e| lecteur.corrompu(e.to_string()))?;
+            lecteur.lire_option(|l| l.lire_octets_empruntes().map(|_| ()))?;
+        }
+    }
     if lecteur.restant() != 0 {
         return Err(lecteur.corrompu("octets résiduels en fin de corps"));
     }
@@ -1462,6 +1593,7 @@ pub fn decoder_config(
 pub struct EtatApplique {
     configs: BTreeMap<IdEquipement, ConfigStockee>,
     fiches: BTreeMap<IdEquipement, Vec<u8>>,
+    annexes: BTreeMap<String, Vec<u8>>,
     dernier_index: u64,
 }
 
@@ -1619,6 +1751,58 @@ impl EtatApplique {
         &self.fiches
     }
 
+    /// Comme [`EtatApplique::appliquer`], plus les annexes de l'entrée : écritures et retraits
+    /// s'appliquent dans l'ordre, en même temps que les changements d'équipement (atomique : en cas
+    /// d'erreur, l'état, annexes comprises, est inchangé). [`EtatApplique::appliquer`] seul
+    /// n'applique aucune annexe.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::{AnnexeEnregistree, EntreeJournal, EtatApplique, FournisseurSchemas};
+    /// # fn exemple(etat: &mut EtatApplique, e: &EntreeJournal, a: &[AnnexeEnregistree], s: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// etat.appliquer_avec_annexes(e, a, s)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn appliquer_avec_annexes(
+        &mut self,
+        entree: &EntreeJournal,
+        annexes: &[AnnexeEnregistree],
+        schemas: &dyn FournisseurSchemas,
+    ) -> Result<(), ErreurStockage> {
+        let mut suivant = self.clone();
+        suivant.appliquer(entree, schemas)?;
+        for annexe in annexes {
+            crate::moteur::valider_cle_annexe(&annexe.cle).map_err(|e| {
+                ErreurStockage::Corrompu {
+                    table: TABLE_JOURNAL.to_owned(),
+                    cle: entree.index.to_string(),
+                    raison: e.to_string(),
+                }
+            })?;
+            match &annexe.octets {
+                Some(octets) => {
+                    suivant.annexes.insert(annexe.cle.clone(), octets.clone());
+                }
+                None => {
+                    suivant.annexes.remove(&annexe.cle);
+                }
+            }
+        }
+        *self = suivant;
+        Ok(())
+    }
+
+    /// Les annexes courantes, par clé (vide tant qu'aucune entrée avec annexe n'a été appliquée).
+    ///
+    /// ```no_run
+    /// # use nos_store::format::EtatApplique;
+    /// # fn exemple(etat: &EtatApplique) {
+    /// let _n = etat.annexes().len();
+    /// # }
+    /// ```
+    pub fn annexes(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.annexes
+    }
+
     /// Index du dernier commit appliqué (0 si aucun).
     ///
     /// ```no_run
@@ -1632,7 +1816,112 @@ impl EtatApplique {
     }
 }
 
+/// Comme [`encoder_entree`], plus les annexes du commit.
+///
+/// Sans annexe (`annexes` vide), le résultat est **octet pour octet** celui de [`encoder_entree`]
+/// (une entrée de J1 garde ses octets). Avec annexes : une balise de fin de corps nouvelle (la
+/// suivante libre), le nombre d'annexes, puis pour chacune, dans l'ordre, sa clé et ses octets
+/// (retrait codé à part), avant la somme de contrôle. Un programme de J1 qui lirait ces octets les
+/// refuse ([`ErreurStockage::Corrompu`], octets résiduels en fin de corps). La liste `equipements`
+/// de l'en-tête ne compte pas les annexes.
+///
+/// # Erreurs
+///
+/// Celles de [`encoder_entree`], plus [`ErreurStockage::IdentifiantInvalide`] (clé refusée par
+/// `valider_cle_annexe`) et [`ErreurStockage::EspaceInsuffisant`] (annexe de plus de `u32::MAX`
+/// octets).
+///
+/// ```no_run
+/// # use nos_store::format::{encoder_entree_avec_annexes, AnnexeEnregistree, EntreeJournal};
+/// # fn exemple(e: &EntreeJournal, a: &[AnnexeEnregistree]) -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let octets = encoder_entree_avec_annexes(e, a)?;
+/// # let _ = octets;
+/// # Ok(()) }
+/// ```
+pub fn encoder_entree_avec_annexes(
+    entree: &EntreeJournal,
+    annexes: &[AnnexeEnregistree],
+) -> Result<Vec<u8>, ErreurStockage> {
+    encoder_entree_interne(entree, annexes)
+}
+
+/// Comme [`decoder_entree`], plus les annexes. Lit aussi une entrée de J1 (liste d'annexes vide).
+/// [`decoder_entree`] **refuse** (`Corrompu`) une entrée qui porte des annexes : tout lecteur de
+/// journal de ce crate (`detail_commit`, `journal`, `lire_version`...) doit passer par cette
+/// fonction, sans quoi un commit avec annexe deviendrait illisible.
+///
+/// # Erreurs
+///
+/// Celles de [`decoder_entree`] ; [`ErreurStockage::Corrompu`] pour une annexe tronquée, une clé
+/// refusée ou une balise inconnue.
+///
+/// ```no_run
+/// # use nos_store::format::{decoder_entree_avec_annexes, FournisseurSchemas};
+/// # fn exemple(octets: &[u8], schemas: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let (entree, annexes) = decoder_entree_avec_annexes(octets, schemas)?;
+/// # let _ = (entree, annexes);
+/// # Ok(()) }
+/// ```
+pub fn decoder_entree_avec_annexes(
+    octets: &[u8],
+    schemas: &dyn FournisseurSchemas,
+) -> Result<(EntreeJournal, Vec<AnnexeEnregistree>), ErreurStockage> {
+    decoder_entree_interne(octets, schemas, true)
+}
+
 impl Magasin {
+    /// Annexes écrites par le commit `numero`, dans l'ordre du commit (`None` si ce commit n'existe
+    /// pas ; liste vide si le commit n'a pas d'annexe). Les annexes n'apparaissent pas dans
+    /// `detail_commit` (voir [`AnnexeEnregistree`]).
+    ///
+    /// # Erreurs
+    ///
+    /// Celles de [`decoder_entree_avec_annexes`].
+    ///
+    /// ```no_run
+    /// # use nos_store::format::FournisseurSchemas;
+    /// # use nos_store::moteur::{Magasin, NumeroCommit};
+    /// # fn exemple(m: &Magasin, schemas: &dyn FournisseurSchemas) -> Result<(), nos_store::erreurs::ErreurStockage> {
+    /// let annexes = m.annexes_du_commit(NumeroCommit(3), schemas)?;
+    /// # let _ = annexes;
+    /// # Ok(()) }
+    /// ```
+    pub fn annexes_du_commit(
+        &self,
+        numero: NumeroCommit,
+        schemas: &dyn FournisseurSchemas,
+    ) -> Result<Option<Vec<AnnexeEnregistree>>, ErreurStockage> {
+        if numero.0 == 0 {
+            return Ok(None);
+        }
+        let vue = self.lecture()?;
+        let table = vue
+            .transaction_lecture()
+            .open_table(crate::moteur::TABLE_JOURNAL)
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: TABLE_JOURNAL.to_owned(),
+                cle: numero.to_string(),
+                raison: e.to_string(),
+            })?;
+        let Some(valeur) = table.get(numero.0).map_err(|e| ErreurStockage::Corrompu {
+            table: TABLE_JOURNAL.to_owned(),
+            cle: numero.to_string(),
+            raison: e.to_string(),
+        })?
+        else {
+            return Ok(None);
+        };
+        let (entree, annexes) = decoder_entree_avec_annexes(valeur.value(), schemas)?;
+        if entree.index != numero.0 {
+            return Err(ErreurStockage::Corrompu {
+                table: TABLE_JOURNAL.to_owned(),
+                cle: numero.to_string(),
+                raison: format!("index d'entrée {} incohérent", entree.index),
+            });
+        }
+        Ok(Some(annexes))
+    }
+
     /// Vérifie l'invariant **S1** : rejoue tout le journal depuis un état vide
     /// ([`EtatApplique`]) et compare le résultat à l'état stocké (tables `configs`, `fiches`,
     /// `versions`, `meta`). Lecture seule ; travaille sur un instantané ; sert aussi de base à la
@@ -2522,5 +2811,103 @@ mod tests {
         let mut lecteur_qos = Lecteur::nouveau(&octets_sa_qos, "test", "qos".to_owned());
         let sa_qos_relu = lecteur_qos.lire_sous_arbre(&ch_qos, &ctx).unwrap();
         assert_eq!(sa_qos_relu, sa_qos);
+    }
+
+    #[test]
+    fn annexe_format_vide_et_un_mebioctet() {
+        struct VideFournisseur;
+        impl FournisseurSchemas for VideFournisseur {
+            fn schema(&self, _: EmpreinteSchema) -> Option<Arc<ContexteYang>> {
+                None
+            }
+        }
+        let entree = EntreeJournal {
+            index: 1,
+            terme: 0,
+            commit: CommitEnregistre {
+                auteur: "alice".to_owned(),
+                message: "annexe".to_owned(),
+                horodatage: Horodatage(1),
+                changements: Vec::new(),
+            },
+        };
+        let sans = encoder_entree(&entree).expect("encodage historique");
+        assert_eq!(
+            encoder_entree_avec_annexes(&entree, &[]).expect("encodage sans annexe"),
+            sans
+        );
+
+        let annexes = vec![AnnexeEnregistree {
+            cle: "service_memoire/a".to_owned(),
+            octets: Some(vec![19; 1_048_576]),
+        }];
+        let octets = encoder_entree_avec_annexes(&entree, &annexes).expect("encodage annexe");
+        let (relue, annexes_relues) =
+            decoder_entree_avec_annexes(&octets, &VideFournisseur).expect("décodage annexe");
+        assert_eq!(relue, entree);
+        assert_eq!(annexes_relues, annexes);
+        assert!(decoder_entree(&octets, &VideFournisseur).is_err());
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn annexe_format_refuse_une_liste_vide_ou_un_compteur_impossible() {
+        struct VideFournisseur;
+        impl FournisseurSchemas for VideFournisseur {
+            fn schema(&self, _: EmpreinteSchema) -> Option<Arc<ContexteYang>> {
+                None
+            }
+        }
+
+        let entree = EntreeJournal {
+            index: 1,
+            terme: 0,
+            commit: CommitEnregistre {
+                auteur: "alice".to_owned(),
+                message: "annexe mal formée".to_owned(),
+                horodatage: Horodatage(1),
+                changements: Vec::new(),
+            },
+        };
+        let codee = encoder_entree(&entree).expect("entrée de départ");
+        let corps_initial = &codee[6..codee.len() - 4];
+
+        let mut corps_compteur_zero = corps_initial.to_vec();
+        ecrire_u8(&mut corps_compteur_zero, 0xA1);
+        ecrire_u32(&mut corps_compteur_zero, 0);
+        let compteur_zero = encadrer_corps(&corps_compteur_zero).expect("encadrer compteur zéro");
+        assert!(matches!(
+            decoder_entree_avec_annexes(&compteur_zero, &VideFournisseur),
+            Err(ErreurStockage::Corrompu { raison, .. })
+                if raison.contains("liste vide")
+        ));
+
+        let mut corps_compteur_impossible = corps_initial.to_vec();
+        ecrire_u8(&mut corps_compteur_impossible, 0xA1);
+        ecrire_u32(&mut corps_compteur_impossible, 1);
+        let compteur_impossible =
+            encadrer_corps(&corps_compteur_impossible).expect("encadrer compteur impossible");
+        assert!(matches!(
+            decoder_entree_avec_annexes(&compteur_impossible, &VideFournisseur),
+            Err(ErreurStockage::Corrompu { raison, .. })
+                if raison.contains("nombre d'annexes supérieur")
+        ));
+
+        let valide = encoder_entree_avec_annexes(
+            &entree,
+            &[AnnexeEnregistree {
+                cle: "service/a".to_owned(),
+                octets: Some(vec![1, 2, 3]),
+            }],
+        )
+        .expect("entrée avec annexe valide");
+        let mut corps_residuel = valide[6..valide.len() - 4].to_vec();
+        ecrire_u8(&mut corps_residuel, 0xFF);
+        let residuel = encadrer_corps(&corps_residuel).expect("encadrer octet résiduel");
+        assert!(matches!(
+            decoder_entree_avec_annexes(&residuel, &VideFournisseur),
+            Err(ErreurStockage::Corrompu { raison, .. })
+                if raison.contains("octets résiduels en fin de corps")
+        ));
     }
 }

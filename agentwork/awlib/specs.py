@@ -79,6 +79,17 @@ def normalize_rel(path: str) -> str:
     return p
 
 
+def _sans_guillemets(val: str) -> str:
+    """Retire une paire de guillemets qui encadre TOUTE la valeur (comme YAML), et rien d'autre.
+
+    NOS (2026-11-12) : l'ancien ``strip('"').strip("'")`` retirait aussi l'apostrophe finale d'une
+    commande comme ``… | grep -E 'pub '`` et rendait la ligne du done_when invalide pour bash.
+    """
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        return val[1:-1]
+    return val
+
+
 def parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
     """Parse YAML-like frontmatter and the markdown ``## Owns`` fallback (no deps)."""
     content = content.replace("\r\n", "\n")
@@ -94,7 +105,7 @@ def parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
                 continue
             list_item_match = re.match(r"^\s*-\s+(.*)$", line)
             if list_item_match and current_list_key:
-                val = list_item_match.group(1).strip().strip('"').strip("'")
+                val = _sans_guillemets(list_item_match.group(1).strip())
                 meta[current_list_key].append(val)
                 continue
             key_val_match = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
@@ -113,10 +124,10 @@ def parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
                     meta[key] = int(val)
                     current_list_key = None
                 elif val.startswith("[") and val.endswith("]"):
-                    meta[key] = [x.strip().strip('"').strip("'") for x in val[1:-1].split(",") if x.strip()]
+                    meta[key] = [_sans_guillemets(x.strip()) for x in val[1:-1].split(",") if x.strip()]
                     current_list_key = None
                 else:
-                    meta[key] = val.strip('"').strip("'")
+                    meta[key] = _sans_guillemets(val)
                     current_list_key = None
 
     for list_field in ("depends", "inputs", "outputs", "owns", "locked_tests", "done_when"):
