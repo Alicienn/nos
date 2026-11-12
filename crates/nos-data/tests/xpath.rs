@@ -62,6 +62,8 @@ module ex-xp {
 const EX_YP: &str = r#"
 module ex-yp {
   yang-version 1.1; namespace "urn:example:yp"; prefix yp;
+  import ex-xp { prefix xp; }
+  identity rapide { base xp:gigabit; }
   container interfaces {
     leaf z { type string; }
     list interface { key name; leaf name { type string; } }
@@ -1016,7 +1018,13 @@ fn xpath_string_conteneur() {
     assert_eq!(chaine(&c, "string(//xp:mtu)"), "1500");
     // Conteneur sans feuille descendante.
     assert_eq!(chaine(&c, "string(/yp:interfaces/yp:interface)"), "y1");
+}
+
+// exigence: RFC7950-6.4-MUST-1, NSO-TEMPLATE-FONCTION-01
+#[test]
+fn xpath_valeurs_chaine_types() {
     // Valeurs-chaînes des types (contrat WP201 § 2.2, règle 7).
+    let a = arbre_standard();
     let eth0 = ctx(&a, &e("eth0"));
     let eth1 = ctx(&a, &e("eth1"));
     assert_eq!(chaine(&eth0, "string(xp:kind)"), "xp:ethernet");
@@ -1034,6 +1042,13 @@ fn xpath_string_conteneur() {
     assert_eq!(chaine(&eth1, "string(xp:vitesse)"), "100");
     assert_eq!(chaine(&eth0, "string(xp:bouclee)"), "");
     assert_eq!(nombre(&eth0, "count(xp:bouclee)"), 1.0);
+    // Identityref : le préfixe est celui du module qui DÉFINIT l'identité (`ex-yp`), pas celui du
+    // module de la feuille (`ex-xp`).
+    let mut b = ArbreDonnees::nouveau(schema());
+    txt(&mut b, &format!("{}/kind", e("eth9")), "ex-yp:rapide");
+    let eth9 = ctx(&b, &e("eth9"));
+    assert_eq!(chaine(&eth9, "string(xp:kind)"), "yp:rapide");
+    assert!(booleen(&eth9, "derived-from(xp:kind, 'xp:gigabit')"));
 }
 
 // exigence: RFC7950-6.4-MUST-1
