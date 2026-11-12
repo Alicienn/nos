@@ -394,7 +394,7 @@ pub fn comparer(
 ///    sans lire l'équipement ;
 /// 3. réglages : ceux de la session (`session.reglages()`) priment ; `reglages` sert si la session
 ///    n'en a pas (`warn` sans contenu s'ils diffèrent) ; aucun des deux : [`ErreurEquipement::ProfilIncompatible`] ;
-/// 4. [`lire_config_equipement`](crate::synchro::lire_config_equipement) (racines du profil seulement :
+/// 4. [`crate::synchro::lire_config_equipement`] (racines du profil seulement :
 ///    un changement hors de ces racines n'est pas un écart) ;
 /// 5. [`comparer`] avec `reglages.mode_defauts` ; `EnPhase` si la différence est vide, sinon `Ecart`.
 ///
@@ -508,7 +508,7 @@ async fn verifier_ecarts_avec_copie<S: SessionEquipement>(
 ///    sans lire l'équipement ;
 /// 3. réglages : ceux de la session (`session.reglages()`) priment ; `reglages` sert si la session
 ///    n'en a pas (`warn` sans contenu s'ils diffèrent) ; aucun des deux : [`ErreurEquipement::ProfilIncompatible`] ;
-/// 4. [`lire_config_equipement`](crate::synchro::lire_config_equipement) (racines du profil seulement :
+/// 4. [`crate::synchro::lire_config_equipement`] (racines du profil seulement :
 ///    un changement hors de ces racines n'est pas un écart) ;
 /// 5. [`comparer`] avec `reglages.mode_defauts` ; `EnPhase` si la différence est vide, sinon `Ecart`.
 ///
@@ -995,7 +995,8 @@ mod tests {
         assert_eq!(formater_position(&pos5), "avant [k=\"a'b\"]");
     }
 
-    // exigence-na: contrat nos-data de comparaison entre schémas identiques uniquement
+    // Test unitaire interne : contrat nos-data de comparaison entre schémas identiques uniquement.
+    // exigence: BRIEF-TEST-1
     #[test]
     fn comparer_schemas_differents() {
         let ctx1 = contexte();
@@ -1119,7 +1120,8 @@ mod tests {
         ));
     }
 
-    // exigence-na: priorité aux réglages de la session en cas de discordance d'arguments
+    // Test unitaire interne : priorité aux réglages de la session en cas de discordance d'arguments.
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn verifier_ecarts_sur_session_reglages_differents_priorite_session() {
         let magasin = Magasin::en_memoire().expect("magasin");
@@ -1171,7 +1173,8 @@ mod tests {
         assert_eq!(rapport.etat, EtatSynchro::EnPhase);
     }
 
-    // exigence-na: non-régression robustesse à la fermeture de session
+    // Test unitaire interne : non-régression robustesse à la fermeture de session.
+    // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn verifier_ecarts_connecteur_fermeture_erreur_ne_bloque_pas() {
         let magasin = Magasin::en_memoire().expect("magasin");

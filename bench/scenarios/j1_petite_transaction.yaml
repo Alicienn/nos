@@ -1,0 +1,9 @@
+# Exercice de traitement pour J1. La mesure réelle du produit est le JSON
+# petite_transaction.json, chronométré autour de nos-server sur un équipement.
+# nos-bench ne sait mesurer ici que les opérations de son simulateur local.
+mesures:
+  - id: j1_traitement_edit_config_20
+    type: traitement_edit_config
+    parametres:
+      lignes: 200
+    repetitions: 20
