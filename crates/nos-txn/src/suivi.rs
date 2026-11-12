@@ -6,7 +6,7 @@
 //!   [`CHAMP_TRANSACTION_ID`], [`CHAMP_EQUIPEMENT`], [`CHAMP_EMPREINTE_PLAN`]) et, dedans, **une étendue
 //!   enfant par étape réellement exécutée**, nommée par l'une des constantes `ETENDUE_*` ci-dessous,
 //!   ouverte et fermée dans l'ordre d'exécution ;
-//! - une [`Chronologie`] rendue dans le [`RapportApplication`](crate::application::RapportApplication) :
+//! - une [`Chronologie`] rendue dans le [`crate::application::RapportApplication`] :
 //!   la même suite d'étapes, avec début, durée et résultat.
 //!
 //! # Étendues
@@ -26,7 +26,7 @@
 //! | [`ETENDUE_RELECTURE`] | `relecture` | `get-config` de vérification |
 //! | [`ETENDUE_ENREGISTREMENT`] | `enregistrement` | commit du magasin (M3), et marqueurs de début et de clôture |
 //!
-//! Le calcul du plan ([`calculer_plan`](crate::plan::calculer_plan)) est pur : il n'ouvre aucune étendue.
+//! Le calcul du plan ([`crate::plan::calculer_plan`]) est pur : il n'ouvre aucune étendue.
 //! La fermeture de la session (`close-session`) se fait dans l'étendue racine, sans étendue propre ;
 //! elle apparaît dans [`RapportApplication::envoye`](crate::application::RapportApplication::envoye).
 //!

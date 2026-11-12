@@ -24,7 +24,7 @@
 //! 7. `Inventaire::cible_ssh(eq)` (variable d'identifiants absente → `Equipement`) : local, sans
 //!    étendue propre, dans `controle_plan` ;
 //! 8. **marqueur de début** : commit du magasin **sans changement**, message
-//!    [`message_debut`], auteur et horodatage des options. Échec →
+//!    [`crate::suivi::message_debut`], auteur et horodatage des options. Échec →
 //!    `Stockage` (effet `Inchange`, rien n'a été envoyé) ;
 //!
 //! puis, avec connexion :
@@ -41,7 +41,7 @@
 //!       `ErreurConnexion::Donnees(source)` ; autre → `Equipement` ; toujours `Inchange` ;
 //!     - `Editer` envoie `plan.charge` tel quel avec `OptionsEdition { operation_defaut:
 //!       Some(plan.operation_defaut), test: None, erreur: None }` ;
-//! 11. **relecture** juste après l'étape du point d'effet ([`indice_point_effet`]) et **avant** tout
+//! 11. **relecture** juste après l'étape du point d'effet ([`crate::plan::indice_point_effet`]) et **avant** tout
 //!     `Deverrouiller` du plan : `lire_config_equipement` (mêmes arguments), puis
 //!     `comparer(&plan.voulue, &lue, plan.mode_defauts)`. Les étapes restantes (`Deverrouiller`)
 //!     suivent. Une erreur de la relecture, **y compris `ErreurDonnees`**, devient
@@ -57,7 +57,7 @@
 //!     ensemble par le magasin (M1). Succès → `Applique(numero)` ; ce commit clôt aussi le marqueur.
 //!     Échec → `CopieNonEnregistree`.
 //!
-//! Sur **chaque** échec après l'étape 8, un commit de clôture ([`message_echec`],
+//! Sur **chaque** échec après l'étape 8, un commit de clôture ([`crate::suivi::message_echec`],
 //! sans changement) est écrit **au mieux** (une erreur d'écriture est un `WARN`, elle ne remplace
 //! pas l'erreur d'origine). Un échec rendu à l'appelant est donc toujours enregistré avec son effet ;
 //! une transaction dont le début n'a aucune fin est inachevée (arrêt brutal ou futur abandonné). Une
@@ -87,14 +87,14 @@
 //! # Point d'effet et nettoyage
 //!
 //! Le **point d'effet** est l'envoi de `commit` (cible `candidate`) ou de `edit-config` (cible
-//! `running`) : [`indice_point_effet`]. Avant lui, un échec laisse `running` intact ; après lui,
+//! `running`) : [`crate::plan::indice_point_effet`]. Avant lui, un échec laisse `running` intact ; après lui,
 //! plus rien n'est annulé.
 //!
 //! - échec **avant** le point d'effet : [`nettoyage_apres_echec`] (`discard-changes` si `candidate`
 //!   a été touché, puis `unlock`), seulement si `session.est_utilisable()` ; sinon la fermeture rend
 //!   le verrou et, `candidate` étant toujours verrouillé, les changements non validés sont abandonnés
 //!   (RFC 6241 §8.3.5.2) ;
-//! - échec **du** point d'effet : voir [`pour_echec`](crate::erreurs::EffetSurEquipement::pour_echec) : `<rpc-error>` sur
+//! - échec **du** point d'effet : voir [`crate::erreurs::EffetSurEquipement::pour_echec`] : `<rpc-error>` sur
 //!   `commit` → `running` inchangé (`RFC6241-8.3.4.1-MUST-1`), nettoyage ; sinon `Incertain`,
 //!   aucun nettoyage possible (session inutilisable), session fermée ;
 //! - échec d'un `unlock` du plan **après** la relecture, ou d'un `unlock` / `discard-changes` de
@@ -2772,20 +2772,19 @@ mod tests {
     }
 
     // exigence: BRIEF-SIG-3
-    #[test]
-    fn application_futur_est_send() {
+    // Vérification faite à la compilation (pas un `#[test]` : rien à affirmer à l'exécution) :
+    // le futur rendu par `appliquer_plan` est `Send` pour tout connecteur. S'il cesse de l'être,
+    // le module de tests ne compile plus. (Nom en `_` : jamais appelée, sans avertissement.)
+    fn _application_futur_est_send<C: Connecteur>(
+        plan: &Plan,
+        connecteur: &C,
+        eq: &Equipement,
+        magasin: &Magasin,
+        options: &OptionsApplication,
+    ) {
         fn exige_send<T: Send>(_: &T) {}
-        #[allow(unreachable_code, unused_variables, dead_code)]
-        fn assert_send<C: Connecteur>(
-            plan: &Plan,
-            connecteur: &C,
-            eq: &Equipement,
-            magasin: &Magasin,
-            options: &OptionsApplication,
-        ) {
-            let fut = appliquer_plan(plan, connecteur, eq, magasin, options);
-            exige_send(&fut);
-        }
+        let fut = appliquer_plan(plan, connecteur, eq, magasin, options);
+        exige_send(&fut);
     }
 
     // exigence: BRIEF-SIG-1, NSO-TXN-ATOMIQUE-02
