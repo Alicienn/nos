@@ -993,6 +993,7 @@ impl<'m> Inventaire<'m> {
 mod tests {
     use super::*;
 
+    // exigence: NSO-DEVICE-ARBRE-02
     #[test]
     fn nom_equipement_bornes() {
         // Noms valides
@@ -1013,6 +1014,7 @@ mod tests {
         assert!(nom_equipement("é").is_err());
     }
 
+    // exigence: NSO-DEVICE-ARBRE-02
     #[test]
     fn validation_champs_equipement_bornes() {
         let source = SourceIdentifiants::Environnement {
@@ -1032,6 +1034,14 @@ mod tests {
         let mut eq_hote_vide = eq_hote_255.clone();
         eq_hote_vide.hote = String::new();
         assert!(eq_hote_vide.valider().is_err());
+
+        let mut eq_hote_espace = eq_hote_255.clone();
+        eq_hote_espace.hote = "a b".to_owned();
+        assert!(eq_hote_espace.valider().is_err());
+
+        let mut eq_hote_slash = eq_hote_255.clone();
+        eq_hote_slash.hote = "a/b".to_owned();
+        assert!(eq_hote_slash.valider().is_err());
 
         // Port aux bornes (différent de 0)
         assert!(eq_hote_255.clone().avec_port(0).valider().is_err());
@@ -1066,6 +1076,7 @@ mod tests {
         assert!(eq_cap_ok.valider().is_ok());
     }
 
+    // exigence: NSO-DEVICE-ARBRE-03
     #[test]
     fn encodage_decodage_fiche_et_cas_corrompus() {
         let source = SourceIdentifiants::Environnement {
