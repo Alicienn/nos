@@ -17,7 +17,7 @@ mesures:
     repetitions: 20
   - id: S4_recherche_temps_et_chemin
     type: recherche_historique
-    parametres: { versions: 100000, horodatage_unix_ms: true, recherche_version_a: true, historique_chemin: true, feuilles_par_equipement: 6 }
+    parametres: { versions: 100000, horodatage_unix_ms: true, selection_version: derniere_au_plus_tard, cle_exacte: false, historique_chemin_versions: toutes, feuilles_par_equipement: 6 }
     repetitions: 20
   - id: S5_ouverture_inventaire
     type: demarrage_magasin
