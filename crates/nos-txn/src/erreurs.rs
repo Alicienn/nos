@@ -42,12 +42,15 @@
 //! # Ok(()) }
 //! ```
 
+use std::time::Duration;
+
 use nos_connect::erreurs::ErreurConnexion;
+use nos_data::chemin::CheminDonnees;
 use nos_data::diff::Difference;
 use nos_data::erreurs::{ErreurDonnees, RapportValidation};
 use nos_devices::erreurs::ErreurEquipement;
 use nos_store::erreurs::ErreurStockage;
-use nos_store::moteur::{IdEquipement, NumeroCommit};
+use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
 use thiserror::Error;
 
 use crate::plan::{EmpreintePlan, EtapePlan};
@@ -89,7 +92,7 @@ impl EffetSurEquipement {
     }
 
     /// Effet d'un échec de l'étape d'indice `indice` de `etapes` avec l'erreur `source` (fonction
-    /// pure). Le **point d'effet** est [`indice_point_effet`](crate::plan::indice_point_effet) (`ValiderCandidat`, ou `Editer` sur
+    /// pure). Le **point d'effet** est [`crate::plan::indice_point_effet`] (`ValiderCandidat`, ou `Editer` sur
     /// `running`). Règle, dans cet ordre :
     ///
     /// 1. pas de point d'effet, ou `indice` hors de `etapes` : `Inchange` ;
@@ -328,6 +331,192 @@ pub enum ErreurTxn {
         /// Règle non respectée.
         raison: String,
     },
+
+    // ------------------------------------------------------------------------------------------
+    // Variantes ajoutées par le contrat J2 (WP203) : transactions sur plusieurs équipements,
+    // verrous fins, commit confirmé. Elles sont à la **fin** de l'énumération (J1 intact).
+    // ------------------------------------------------------------------------------------------
+    /// J2 : le verrou fin d'un équipement n'a pas été obtenu dans le délai
+    /// (`GestionnaireVerrous::acquerir`). Nomme l'équipement qui bloque, la transaction qui le
+    /// **détient** (s'il est tenu) et la transaction **devant** dans la file d'attente (si la demande
+    /// attend derrière une autre). Aucune connexion, aucun commit : `Inchange`. Remède : relancer plus
+    /// tard.
+    #[error(
+        "équipement {equipement} : verrou non obtenu en {} ms (détenteur : {}, devant dans la file : {}) ; rien n'a été envoyé, relancer plus tard",
+        .delai.as_millis(),
+        texte_transaction(.detenteur),
+        texte_transaction(.devant)
+    )]
+    VerrouNonObtenu {
+        /// Équipement dont le verrou est refusé (le premier, dans l'ordre des noms, qui bloque).
+        equipement: IdEquipement,
+        /// Transaction qui tient ce verrou, s'il est tenu.
+        detenteur: Option<IdTransaction>,
+        /// Première transaction en attente devant cette demande pour ce verrou, s'il y en a une.
+        devant: Option<IdTransaction>,
+        /// Délai attendu avant l'abandon (zéro : essai immédiat).
+        delai: Duration,
+    },
+
+    /// J2 : le propriétaire demande un verrou qu'il tient déjà. Les verrous ne sont pas ré-entrants
+    /// (une attente de soi-même serait un interblocage) : refus **immédiat**. Erreur de programmation
+    /// de l'appelant ; `Inchange`.
+    #[error(
+        "équipement {equipement} : la transaction {proprietaire} tient déjà ce verrou (les verrous ne sont pas ré-entrants)"
+    )]
+    VerrouDejaTenu {
+        /// Équipement dont le verrou est déjà tenu par le même propriétaire.
+        equipement: IdEquipement,
+        /// Propriétaire (la transaction qui redemande).
+        proprietaire: IdTransaction,
+    },
+
+    /// J2 : la version de la copie d'un équipement n'est plus celle sur laquelle le plan a été
+    /// calculé (une autre transaction a écrit entre-temps). Détecté **sous verrou, avant tout envoi**
+    /// (`NSO-TXN-CONCURRENCE-02`). `branches` nomme les chemins qui ont changé entre `base` et
+    /// `actuelle` (`branches_differentes` de M3, WP202) ; vide si la différence n'a pas pu être
+    /// calculée. Pas de nouvel essai automatique en J2. `Inchange`.
+    #[error(
+        "équipement {equipement} : conflit, la copie est passée de la version {base} à la version {} ({} branche(s) changée(s)) ; rien n'a été envoyé, recalculer le plan",
+        texte_version(.actuelle),
+        .branches.len()
+    )]
+    ConflitTransaction {
+        /// Équipement en conflit (le premier dans l'ordre des noms).
+        equipement: IdEquipement,
+        /// Version de base du plan.
+        base: NumeroCommit,
+        /// Version actuelle de la copie ; `None` si la copie n'existe plus.
+        actuelle: Option<NumeroCommit>,
+        /// Chemins qui ont changé entre les deux versions, triés.
+        branches: Vec<CheminDonnees>,
+    },
+
+    /// J2 : la transaction a échoué **et** le retour à l'état d'avant n'a pas pu être vérifié pour
+    /// certains équipements (reconnexion impossible, `cancel-commit` sans réponse, restauration
+    /// refusée). Seule exception à « tout ou rien » : ces équipements restent « à résoudre »
+    /// (marqueur de début ouvert) jusqu'à `transaction reprendre`, `equipement <id> sync-from` ou
+    /// `equipement <id> acquitter`. `cause` est l'erreur qui a déclenché l'abandon. Effet :
+    /// `Incertain`.
+    #[error(
+        "transaction {transaction} abandonnée, mais l'état de {} n'est pas sûr : lancer transaction reprendre ou equipement <id> sync-from (cause de l'abandon : {cause})",
+        texte_equipements(.equipements)
+    )]
+    AbandonIncomplet {
+        /// Transaction abandonnée.
+        transaction: IdTransaction,
+        /// Équipements dont l'état n'est pas sûr, triés.
+        equipements: Vec<IdEquipement>,
+        /// Erreur qui a provoqué l'abandon.
+        cause: Box<ErreurTxn>,
+    },
+
+    /// J2 : `--confirme` demandé pour des équipements qui ne savent pas garder un commit confirmé
+    /// **après la fin de la session** (`:confirmed-commit:1.1`, donc `persist`, absent : pas de
+    /// `candidate`, ou seulement `1.0`). Refusé **avant toute connexion**. `Inchange`.
+    #[error(
+        "équipement(s) {} : commit confirmé persistant (:confirmed-commit:1.1) non annoncé ; rien n'a été envoyé",
+        texte_equipements(.equipements)
+    )]
+    ConfirmationNonSupportee {
+        /// Équipements incapables, triés.
+        equipements: Vec<IdEquipement>,
+    },
+
+    /// J2 : aucune confirmation en attente ne porte cet identifiant (inconnue, déjà confirmée,
+    /// annulée ou déjà constatée expirée), ou aucune n'existe (`transaction` absent). Rien n'est
+    /// envoyé.
+    #[error("{}", texte_confirmation_inconnue(.transaction))]
+    ConfirmationInconnue {
+        /// Identifiant demandé, s'il a été donné.
+        transaction: Option<IdTransaction>,
+    },
+
+    /// J2 : plusieurs confirmations sont en attente et aucun identifiant n'a été donné. Rien n'est
+    /// envoyé.
+    #[error(
+        "plusieurs confirmations en attente ({}) : donner l'identifiant de la transaction",
+        texte_transactions(.en_attente)
+    )]
+    ConfirmationAmbigue {
+        /// Les transactions en attente, de la plus proche à la plus lointaine échéance.
+        en_attente: Vec<IdTransaction>,
+    },
+
+    /// J2 : l'échéance de la confirmation est passée ; les équipements sont revenus (ou vont
+    /// revenir) seuls (`RFC6241-8.4.1-MUST-1`). Rien n'est envoyé : lancer `transaction reprendre`
+    /// pour le constater et clore.
+    #[error(
+        "transaction {transaction} : la confirmation a expiré (échéance {jusqu_a} ms UTC) ; lancer transaction reprendre"
+    )]
+    ConfirmationExpiree {
+        /// Transaction concernée.
+        transaction: IdTransaction,
+        /// Échéance enregistrée, en millisecondes Unix UTC.
+        jusqu_a: Horodatage,
+    },
+
+    /// J2 : le jeton `persist` / `persist-id` est refusé : forme invalide (hors `[A-Za-z0-9._-]`, vide
+    /// ou de plus de 64 caractères) ou différent de celui de la transaction en attente. Le jeton n'est
+    /// **pas recopié** dans le message. Rien n'est envoyé ; l'attente reste valable.
+    #[error("jeton de confirmation refusé : {raison}")]
+    JetonInvalide {
+        /// Transaction visée, si elle est connue.
+        transaction: Option<IdTransaction>,
+        /// Règle non respectée, sans la valeur du jeton.
+        raison: String,
+    },
+
+    /// J2 : la même transaction contient deux modifications pour le même équipement
+    /// (`Transaction::modifier`). Rien n'est calculé.
+    #[error(
+        "équipement {equipement} : déjà modifié dans cette transaction (une seule modification par équipement)"
+    )]
+    EquipementDejaModifie {
+        /// Équipement donné deux fois.
+        equipement: IdEquipement,
+    },
+
+    /// J2 : la transaction ne contient aucune modification. Rien n'est calculé ni écrit.
+    #[error("transaction vide : aucune modification d'équipement")]
+    TransactionVide,
+
+    /// J2 : réglages de transaction incohérents (`ReglagesTransaction::verifier`). Rien n'est envoyé.
+    #[error("réglages de transaction invalides : {champ} : {raison}")]
+    ReglagesInvalides {
+        /// Champ fautif.
+        champ: String,
+        /// Règle non respectée.
+        raison: String,
+    },
+
+    /// J2 : la config voulue d'**un équipement d'une transaction** viole le modèle (`valider_complet`,
+    /// temps 1 de `planifier`). Contrairement à `ValidationRefusee` de J1 (variante à un champ, que des tests
+    /// verrouillés de J1 construisent et qu'on ne change donc pas), celle-ci **nomme l'équipement**.
+    /// Aucune connexion, aucun commit. Effet `Inchange` ; code 7.
+    #[error("équipement {equipement} : configuration voulue refusée : {rapport}")]
+    ValidationRefuseeEquipement {
+        /// Équipement dont la config voulue est refusée (le premier dans l'ordre des noms).
+        equipement: IdEquipement,
+        /// Toutes les violations de cet équipement.
+        rapport: RapportValidation,
+    },
+
+    /// J2 (reprise) : après le retour automatique, la config relue de l'équipement diffère **à la fois**
+    /// de la copie et de la cible de la transaction (hachage `cible` du marqueur de début) : un changement
+    /// **manuel** a eu lieu après l'arrêt. La reprise **refuse de l'écraser** sauf option explicite
+    /// (`--ecraser`). `difference` va de la copie vers la relecture ; le marqueur reste ouvert. Effet :
+    /// `Incertain`.
+    #[error(
+        "équipement {equipement} : changement manuel détecté après l'arrêt ({} changement(s) par rapport à la copie) ; rien n'a été écrasé, relancer transaction reprendre --ecraser pour revenir à la copie",
+        .difference.changements().len()
+    )]
+    ChangementManuelDetecte {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Écart entre la copie et la relecture.
+        difference: Difference,
+    },
 }
 
 impl std::fmt::Debug for ErreurTxn {
@@ -430,6 +619,103 @@ impl std::fmt::Debug for ErreurTxn {
                 .field("texte", texte)
                 .field("raison", raison)
                 .finish(),
+            ErreurTxn::VerrouNonObtenu {
+                equipement,
+                detenteur,
+                devant,
+                delai,
+            } => f
+                .debug_struct("VerrouNonObtenu")
+                .field("equipement", equipement)
+                .field("detenteur", detenteur)
+                .field("devant", devant)
+                .field("delai", delai)
+                .finish(),
+            ErreurTxn::VerrouDejaTenu {
+                equipement,
+                proprietaire,
+            } => f
+                .debug_struct("VerrouDejaTenu")
+                .field("equipement", equipement)
+                .field("proprietaire", proprietaire)
+                .finish(),
+            ErreurTxn::ConflitTransaction {
+                equipement,
+                base,
+                actuelle,
+                branches,
+            } => f
+                .debug_struct("ConflitTransaction")
+                .field("equipement", equipement)
+                .field("base", base)
+                .field("actuelle", actuelle)
+                .field("branches", &branches.len())
+                .finish(),
+            ErreurTxn::AbandonIncomplet {
+                transaction,
+                equipements,
+                cause,
+            } => f
+                .debug_struct("AbandonIncomplet")
+                .field("transaction", transaction)
+                .field("equipements", equipements)
+                .field("cause", cause)
+                .finish(),
+            ErreurTxn::ConfirmationNonSupportee { equipements } => f
+                .debug_struct("ConfirmationNonSupportee")
+                .field("equipements", equipements)
+                .finish(),
+            ErreurTxn::ConfirmationInconnue { transaction } => f
+                .debug_struct("ConfirmationInconnue")
+                .field("transaction", transaction)
+                .finish(),
+            ErreurTxn::ConfirmationAmbigue { en_attente } => f
+                .debug_struct("ConfirmationAmbigue")
+                .field("en_attente", en_attente)
+                .finish(),
+            ErreurTxn::ConfirmationExpiree {
+                transaction,
+                jusqu_a,
+            } => f
+                .debug_struct("ConfirmationExpiree")
+                .field("transaction", transaction)
+                .field("jusqu_a", jusqu_a)
+                .finish(),
+            // Le jeton n'est jamais écrit : seulement la transaction et la règle.
+            ErreurTxn::JetonInvalide {
+                transaction,
+                raison,
+            } => f
+                .debug_struct("JetonInvalide")
+                .field("transaction", transaction)
+                .field("raison", raison)
+                .finish(),
+            ErreurTxn::EquipementDejaModifie { equipement } => f
+                .debug_struct("EquipementDejaModifie")
+                .field("equipement", equipement)
+                .finish(),
+            ErreurTxn::TransactionVide => f.write_str("TransactionVide"),
+            ErreurTxn::ReglagesInvalides { champ, raison } => f
+                .debug_struct("ReglagesInvalides")
+                .field("champ", champ)
+                .field("raison", raison)
+                .finish(),
+            ErreurTxn::ValidationRefuseeEquipement {
+                equipement,
+                rapport,
+            } => f
+                .debug_struct("ValidationRefuseeEquipement")
+                .field("equipement", equipement)
+                .field("rapport", rapport)
+                .finish(),
+            ErreurTxn::ChangementManuelDetecte {
+                equipement,
+                difference,
+            } => f
+                .debug_struct("ChangementManuelDetecte")
+                .field("equipement", equipement)
+                .field("changements", &difference.changements().len())
+                .finish(),
         }
     }
 }
@@ -446,6 +732,34 @@ fn texte_version(v: &Option<NumeroCommit>) -> String {
     match v {
         Some(n) => n.to_string(),
         None => "aucune".to_owned(),
+    }
+}
+
+fn texte_transaction(t: &Option<IdTransaction>) -> String {
+    match t {
+        Some(id) => id.to_string(),
+        None => "aucun".to_owned(),
+    }
+}
+
+fn texte_transactions(ts: &[IdTransaction]) -> String {
+    ts.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn texte_equipements(es: &[IdEquipement]) -> String {
+    es.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn texte_confirmation_inconnue(t: &Option<IdTransaction>) -> String {
+    match t {
+        Some(id) => format!("transaction {id} : aucune confirmation en attente de cet identifiant"),
+        None => "aucune confirmation en attente".to_owned(),
     }
 }
 
@@ -482,7 +796,22 @@ impl ErreurTxn {
             | ErreurTxn::EquipementNonSynchronise { .. }
             | ErreurTxn::EquipementDifferent { .. }
             | ErreurTxn::EmpreinteInvalide { .. }
-            | ErreurTxn::IdentifiantInvalide { .. } => EffetSurEquipement::Inchange,
+            | ErreurTxn::IdentifiantInvalide { .. }
+            | ErreurTxn::VerrouNonObtenu { .. }
+            | ErreurTxn::VerrouDejaTenu { .. }
+            | ErreurTxn::ConflitTransaction { .. }
+            | ErreurTxn::ConfirmationNonSupportee { .. }
+            | ErreurTxn::ConfirmationInconnue { .. }
+            | ErreurTxn::ConfirmationAmbigue { .. }
+            | ErreurTxn::ConfirmationExpiree { .. }
+            | ErreurTxn::JetonInvalide { .. }
+            | ErreurTxn::EquipementDejaModifie { .. }
+            | ErreurTxn::TransactionVide
+            | ErreurTxn::ValidationRefuseeEquipement { .. }
+            | ErreurTxn::ReglagesInvalides { .. } => EffetSurEquipement::Inchange,
+            ErreurTxn::AbandonIncomplet { .. } | ErreurTxn::ChangementManuelDetecte { .. } => {
+                EffetSurEquipement::Incertain
+            }
             ErreurTxn::EchecEquipement { effet, .. } => *effet,
             ErreurTxn::VerificationEchouee { .. }
             | ErreurTxn::ApplicationNonVerifiee { .. }
