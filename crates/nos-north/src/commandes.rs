@@ -58,7 +58,7 @@
 //! ```
 
 use std::future::Future;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1555,6 +1555,51 @@ fn echec_transaction_j2<W: Write + ?Sized>(erreurs: &mut W, e: ErreurNord) -> Co
         }
     }
     echec(erreurs, e)
+}
+
+fn echec_service<W: Write + ?Sized>(erreurs: &mut W, e: ErreurNord) -> CodeSortie {
+    match e {
+        ErreurNord::Service(service) => match *service {
+            nos_services::erreurs::ErreurService::Transaction(transaction) => {
+                echec_transaction_j2(erreurs, ErreurNord::Transaction(transaction))
+            }
+            autre => echec(erreurs, ErreurNord::Service(Box::new(autre))),
+        },
+        autre => echec(erreurs, autre),
+    }
+}
+
+fn erreur_ecriture_sortie(source: std::io::Error) -> ErreurNord {
+    ErreurNord::Io {
+        chemin: PathBuf::from("<sortie standard>"),
+        message: source.to_string(),
+    }
+}
+
+fn lire_fichier_service(chemin: &std::path::Path) -> Result<String, ErreurNord> {
+    const LIMITE_OCTETS: u64 = 16 * 1024 * 1024;
+    let erreur_io = |source: std::io::Error| ErreurNord::Io {
+        chemin: chemin.to_path_buf(),
+        message: source.to_string(),
+    };
+    let fichier = std::fs::File::open(chemin).map_err(erreur_io)?;
+    let mut octets = Vec::new();
+    fichier
+        .take(LIMITE_OCTETS + 1)
+        .read_to_end(&mut octets)
+        .map_err(erreur_io)?;
+    if octets.len() as u64 > LIMITE_OCTETS {
+        return Err(ErreurNord::Io {
+            chemin: chemin.to_path_buf(),
+            message: "fichier supérieur à la limite de 16 Mio".to_owned(),
+        });
+    }
+    String::from_utf8(octets)
+        .map_err(|source| erreur_io(std::io::Error::new(std::io::ErrorKind::InvalidData, source)))
+}
+
+fn echapper_controles(texte: &str) -> String {
+    texte.chars().flat_map(char::escape_default).collect()
 }
 
 /// Écrit l'erreur sur le flux d'erreur en consultant la liste des transactions à résoudre.
@@ -4588,6 +4633,16 @@ pub enum CommandeService {
     },
 }
 
+struct OptionsExecutionService {
+    plan: bool,
+    format: nos_services::previsualisation::FormatPrevisualisation,
+    meta_donnees: bool,
+    empreinte: Option<EmpreintePlan>,
+    message: Option<String>,
+    auteur: Option<String>,
+    cle_affichee: Option<String>,
+}
+
 /// Ce que les commandes `service ...` demandent en plus de [`Moteur`] (supertrait : tout moteur de J1
 /// reste un moteur de J1). Mêmes règles que `Moteur` : futures `Send`, le moteur possède l'horloge,
 /// aucun secret dans les erreurs, erreurs rangées explicitement dans `ErreurNord` (`Service`,
@@ -4721,7 +4776,12 @@ pub fn analyser_arguments_services(args: &[String]) -> Result<CommandeService, E
         "lister" => 0,
         "creer" => 1,
         "modifier" | "supprimer" | "re-deploy" | "check-sync" | "get-modifications" => 2,
-        autre => return Err(usage(format!("sous-commande inconnue « {autre} »"))),
+        autre => {
+            return Err(usage(format!(
+                "sous-commande inconnue « {} »",
+                nom_option(autre)
+            )));
+        }
     };
     if reste.len() < 1 + positionnels {
         let nom = match (sous_commande, reste.len().saturating_sub(1)) {
@@ -4732,6 +4792,13 @@ pub fn analyser_arguments_services(args: &[String]) -> Result<CommandeService, E
         return Err(usage(format!(
             "l'argument {nom} est manquant pour service {sous_commande}"
         )));
+    }
+    for (offset, nom) in (1..=positionnels).zip(["<point>", "<cle>"]) {
+        if reste[offset].starts_with('-') {
+            return Err(usage(format!(
+                "l'argument {nom} est manquant pour service {sous_commande}"
+            )));
+        }
     }
     let point = (positionnels > 0).then(|| reste[1].clone());
     let cle = (positionnels > 1).then(|| reste[2].clone());
@@ -4768,7 +4835,8 @@ pub fn analyser_arguments_services(args: &[String]) -> Result<CommandeService, E
         };
         if !connue {
             return Err(usage(format!(
-                "option inconnue « {option} » pour la commande service {sous_commande}"
+                "option inconnue « {} » pour la commande service {sous_commande}",
+                nom_option(option)
             )));
         }
         if option == "--meta-donnees" || option == "--plan" || option == "--inverse" {
@@ -4836,6 +4904,9 @@ pub fn analyser_arguments_services(args: &[String]) -> Result<CommandeService, E
     }
     if vus.contains("--format") && commande_a_plan && !plan {
         return Err(usage("--format demande --plan"));
+    }
+    if plan && empreinte.is_some() {
+        return Err(usage("--empreinte est incompatible avec --plan"));
     }
     let (point, cle) = (point.unwrap_or_default(), cle.unwrap_or_default());
     Ok(match sous_commande {
@@ -4914,7 +4985,7 @@ pub async fn executer_services<M: MoteurServices, S: Write + ?Sized, E: Write + 
     sortie: &mut S,
     erreurs: &mut E,
 ) -> CodeSortie {
-    let (_globales, reste) = match separer_globales_j2(args) {
+    let (globales, reste) = match separer_globales_j2(args) {
         Ok(resultat) => resultat,
         Err(erreur) => return echec(erreurs, erreur),
     };
@@ -4928,13 +4999,27 @@ pub async fn executer_services<M: MoteurServices, S: Write + ?Sized, E: Write + 
     if reste.first().map(String::as_str) != Some("service") {
         return executer(reste, moteur, sortie, erreurs).await;
     }
+    if globales.delai_preparation.is_some()
+        || globales.delai_decision.is_some()
+        || globales.delai_confirmation.is_some()
+        || globales.delai_verrou.is_some()
+        || globales.parallelisme.is_some()
+        || globales.metriques_fichier.is_some()
+    {
+        return echec(
+            erreurs,
+            usage(
+                "les options globales J2 (--delai-*, --parallelisme, --metriques-fichier) ne sont pas prises en charge par les commandes service",
+            ),
+        );
+    }
     let commande = match analyser_arguments_services(reste) {
         Ok(commande) => commande,
         Err(erreur) => return echec(erreurs, erreur),
     };
     match commande {
         CommandeService::Lister => match moteur.lister_services().await {
-            Err(erreur) => echec(erreurs, erreur),
+            Err(erreur) => echec_service(erreurs, erreur),
             Ok(mut liste) => {
                 liste.points.sort_by(|a, b| a.point.cmp(&b.point));
                 for mut point in liste.points {
@@ -4962,7 +5047,7 @@ pub async fn executer_services<M: MoteurServices, S: Write + ?Sized, E: Write + 
             .verifier_synchro_service(&point, &cle)
             .await
         {
-            Err(erreur) => echec(erreurs, erreur),
+            Err(erreur) => echec_service(erreurs, erreur),
             Ok(nos_services::redeploiement::EtatSynchroService::Synchronise) => {
                 let _ = writeln!(sortie, "synchronise");
                 CodeSortie::Succes
@@ -4975,8 +5060,8 @@ pub async fn executer_services<M: MoteurServices, S: Write + ?Sized, E: Write + 
                 });
                 let _ = writeln!(sortie, "ecart");
                 for ecart in ecarts {
-                    let attendu = ecart.attendu.as_deref().unwrap_or("absent");
-                    let trouve = ecart.trouve.as_deref().unwrap_or("absent");
+                    let attendu = echapper_controles(ecart.attendu.as_deref().unwrap_or("absent"));
+                    let trouve = echapper_controles(ecart.trouve.as_deref().unwrap_or("absent"));
                     let _ = writeln!(
                         sortie,
                         "{}  {}  attendu {}  trouvé {}",
@@ -4999,149 +5084,129 @@ pub async fn executer_services<M: MoteurServices, S: Write + ?Sized, E: Write + 
                 let _ = write!(sortie, "{texte}");
                 CodeSortie::Succes
             }
-            Err(erreur) => echec(erreurs, erreur),
+            Err(erreur) => echec_service(erreurs, erreur),
         },
         commande => {
-            let (demande, plan, format, meta, empreinte, message, auteur, cle_affichee, fichier) =
-                match commande {
-                    CommandeService::Creer {
-                        point,
-                        fichier,
-                        plan,
-                        format,
-                        meta_donnees,
-                        empreinte,
-                        message,
-                        auteur,
-                    } => (
-                        None,
-                        plan,
-                        format,
-                        meta_donnees,
-                        empreinte,
-                        message,
-                        auteur,
-                        None,
-                        Some((point, None, fichier)),
-                    ),
-                    CommandeService::Modifier {
-                        point,
-                        cle,
-                        fichier,
-                        plan,
-                        format,
-                        meta_donnees,
-                        empreinte,
-                        message,
-                        auteur,
-                    } => (
-                        None,
-                        plan,
-                        format,
-                        meta_donnees,
-                        empreinte,
-                        message,
-                        auteur,
-                        Some(cle.clone()),
-                        Some((point, Some(cle), fichier)),
-                    ),
-                    CommandeService::Supprimer {
-                        point,
-                        cle,
-                        plan,
-                        format,
-                        meta_donnees,
-                        empreinte,
-                        message,
-                        auteur,
-                    } => (
-                        Some(DemandeService::Supprimer {
-                            point: point.clone(),
-                            cle: cle.clone(),
-                        }),
-                        plan,
-                        format,
-                        meta_donnees,
-                        empreinte,
-                        message,
-                        auteur,
-                        Some(cle),
-                        None,
-                    ),
-                    CommandeService::Redeployer {
-                        point,
-                        cle,
-                        plan,
-                        format,
-                        meta_donnees,
-                        message,
-                        auteur,
-                    } => (
-                        Some(DemandeService::Redeployer {
-                            point: point.clone(),
-                            cle: cle.clone(),
-                        }),
-                        plan,
-                        format,
-                        meta_donnees,
-                        None,
-                        message,
-                        auteur,
-                        Some(cle),
-                        None,
-                    ),
-                    _ => return CodeSortie::Usage,
-                };
-            let demande = if let Some((point, cle, chemin)) = fichier {
-                let donnees_xml = match std::fs::read_to_string(&chemin) {
-                    Ok(contenu) => contenu,
-                    Err(source) => {
-                        return echec(
-                            erreurs,
-                            ErreurNord::Io {
-                                chemin,
-                                message: source.to_string(),
-                            },
-                        );
-                    }
-                };
-                match cle {
-                    Some(cle) => DemandeService::Modifier {
+            let options = match &commande {
+                CommandeService::Creer {
+                    plan,
+                    format,
+                    meta_donnees,
+                    empreinte,
+                    message,
+                    auteur,
+                    ..
+                }
+                | CommandeService::Modifier {
+                    plan,
+                    format,
+                    meta_donnees,
+                    empreinte,
+                    message,
+                    auteur,
+                    ..
+                }
+                | CommandeService::Supprimer {
+                    plan,
+                    format,
+                    meta_donnees,
+                    empreinte,
+                    message,
+                    auteur,
+                    ..
+                } => OptionsExecutionService {
+                    plan: *plan,
+                    format: *format,
+                    meta_donnees: *meta_donnees,
+                    empreinte: *empreinte,
+                    message: message.clone(),
+                    auteur: auteur.clone(),
+                    cle_affichee: match &commande {
+                        CommandeService::Modifier { cle, .. }
+                        | CommandeService::Supprimer { cle, .. } => Some(cle.clone()),
+                        _ => None,
+                    },
+                },
+                CommandeService::Redeployer {
+                    plan,
+                    format,
+                    meta_donnees,
+                    message,
+                    auteur,
+                    cle,
+                    ..
+                } => OptionsExecutionService {
+                    plan: *plan,
+                    format: *format,
+                    meta_donnees: *meta_donnees,
+                    empreinte: None,
+                    message: message.clone(),
+                    auteur: auteur.clone(),
+                    cle_affichee: Some(cle.clone()),
+                },
+                _ => return echec(erreurs, usage("commande service invalide")),
+            };
+            let demande = match commande {
+                CommandeService::Creer { point, fichier, .. } => {
+                    let donnees_xml = match lire_fichier_service(&fichier) {
+                        Ok(contenu) => contenu,
+                        Err(erreur) => return echec(erreurs, erreur),
+                    };
+                    DemandeService::Creer { point, donnees_xml }
+                }
+                CommandeService::Modifier {
+                    point,
+                    cle,
+                    fichier,
+                    ..
+                } => {
+                    let donnees_xml = match lire_fichier_service(&fichier) {
+                        Ok(contenu) => contenu,
+                        Err(erreur) => return echec(erreurs, erreur),
+                    };
+                    DemandeService::Modifier {
                         point,
                         cle,
                         donnees_xml,
-                    },
-                    None => DemandeService::Creer { point, donnees_xml },
+                    }
                 }
-            } else if let Some(demande) = demande {
-                demande
-            } else {
-                return echec(erreurs, usage("commande service invalide"));
+                CommandeService::Supprimer { point, cle, .. } => {
+                    DemandeService::Supprimer { point, cle }
+                }
+                CommandeService::Redeployer { point, cle, .. } => {
+                    DemandeService::Redeployer { point, cle }
+                }
+                _ => return echec(erreurs, usage("commande service invalide")),
             };
-            let projet = match moteur.calculer_service(&demande, format, meta).await {
+            let projet = match moteur
+                .calculer_service(&demande, options.format, options.meta_donnees)
+                .await
+            {
                 Ok(projet) => projet,
-                Err(erreur) => return echec(erreurs, erreur),
+                Err(erreur) => return echec_service(erreurs, erreur),
             };
             if projet.vide && !projet.memoire_modifiee {
                 let _ = writeln!(sortie, "aucun changement : rien n'a été envoyé");
                 return CodeSortie::Succes;
             }
-            let _ = write!(sortie, "{}", projet.texte);
-            if plan {
+            if let Err(source) = sortie.write_all(projet.texte.as_bytes()) {
+                return echec(erreurs, erreur_ecriture_sortie(source));
+            }
+            if options.plan {
                 return CodeSortie::Succes;
             }
-            let auteur = auteur.unwrap_or_else(|| moteur.auteur_par_defaut());
+            let auteur = options.auteur.unwrap_or_else(|| moteur.auteur_par_defaut());
             let rapport = match moteur
                 .appliquer_service(
                     &demande,
-                    empreinte.or(projet.empreinte),
-                    message.as_deref().unwrap_or(""),
+                    options.empreinte.or(projet.empreinte),
+                    options.message.as_deref().unwrap_or(""),
                     &auteur,
                 )
                 .await
             {
                 Ok(rapport) => rapport,
-                Err(erreur) => return echec(erreurs, erreur),
+                Err(erreur) => return echec_service(erreurs, erreur),
             };
             let point = match &demande {
                 DemandeService::Creer { point, .. }
@@ -5149,7 +5214,7 @@ pub async fn executer_services<M: MoteurServices, S: Write + ?Sized, E: Write + 
                 | DemandeService::Supprimer { point, .. }
                 | DemandeService::Redeployer { point, .. } => point,
             };
-            let cle = cle_affichee.or_else(|| match &demande {
+            let cle = options.cle_affichee.or_else(|| match &demande {
                 DemandeService::Modifier { cle, .. }
                 | DemandeService::Supprimer { cle, .. }
                 | DemandeService::Redeployer { cle, .. } => Some(cle.clone()),
@@ -7102,5 +7167,102 @@ mod tests {
         let arguments = a(&["service", "check-sync", "p1", "c1", "--plan"]);
         let erreur = analyser_arguments_services(&arguments);
         assert!(matches!(erreur, Err(ErreurNord::Usage { message }) if message.contains("--plan")));
+    }
+
+    #[test]
+    fn j3_refuse_valeurs_dans_noms_inconnus_cles_optionnelles_et_empreinte_avec_plan() {
+        let erreur =
+            analyser_arguments_services(&a(&["service", "lister", "--message=mot-de-passe"]))
+                .expect_err("option inconnue attendue");
+        let texte = erreur.to_string();
+        assert!(texte.contains("--message"));
+        assert!(!texte.contains("mot-de-passe"));
+
+        let erreur = analyser_arguments_services(&a(&["service", "--message=mot-de-passe"]))
+            .expect_err("sous-commande inconnue attendue");
+        let texte = erreur.to_string();
+        assert!(texte.contains("--message"));
+        assert!(!texte.contains("mot-de-passe"));
+
+        let erreur = analyser_arguments_services(&a(&["service", "supprimer", "vpn", "--plan"]))
+            .expect_err("clé manquante attendue");
+        assert!(matches!(erreur, ErreurNord::Usage { message } if message.contains("<cle>")));
+
+        let empreinte = "0".repeat(64);
+        let erreur = analyser_arguments_services(&a(&[
+            "service",
+            "supprimer",
+            "vpn",
+            "instance",
+            "--plan",
+            "--empreinte",
+            &empreinte,
+        ]))
+        .expect_err("combinaison plan/empreinte refusée");
+        assert!(
+            matches!(erreur, ErreurNord::Usage { message } if message.contains("incompatible"))
+        );
+    }
+
+    #[test]
+    fn j3_erreur_transaction_service_garde_le_remede_j2() {
+        let equipement = IdEquipement::nouveau("r1").expect("identifiant valide");
+        let erreur =
+            ErreurNord::Service(Box::new(nos_services::erreurs::ErreurService::Transaction(
+                Box::new(ErreurTxn::CopieNonEnregistree {
+                    equipement: equipement.clone(),
+                    base: NumeroCommit(1),
+                    source: Box::new(ErreurStockage::BaseObsolete {
+                        equipement,
+                        attendue: Some(NumeroCommit(1)),
+                        actuelle: Some(NumeroCommit(2)),
+                    }),
+                }),
+            )));
+        let mut sortie = Vec::new();
+        let code = echec_service(&mut sortie, erreur);
+        let texte = String::from_utf8(sortie).expect("texte UTF-8");
+        assert_eq!(code, CodeSortie::Stockage);
+        assert!(texte.contains("remède : transaction reprendre"));
+    }
+
+    #[test]
+    fn j3_check_sync_echappe_les_controles_dans_les_valeurs() {
+        assert_eq!(
+            echapper_controles("ligne\n\u{1b}[31m"),
+            "ligne\\n\\u{1b}[31m"
+        );
+    }
+
+    #[test]
+    fn j3_lecture_fichier_service_bornee_a_16_mio() {
+        const LIMITE: usize = 16 * 1024 * 1024;
+        let chemin = PathBuf::from(format!(
+            "target/wp322-fichier-limite-{}.xml",
+            std::process::id()
+        ));
+        std::fs::create_dir_all("target").expect("dossier de build présent");
+        let mut fichier = std::fs::File::create(&chemin).expect("fichier de mesure créé");
+        fichier
+            .write_all(&vec![b'x'; LIMITE])
+            .expect("fixture de 16 Mio écrite");
+        drop(fichier);
+
+        let debut = std::time::Instant::now();
+        let contenu = lire_fichier_service(&chemin).expect("limite acceptée");
+        let duree = debut.elapsed();
+        eprintln!("WP322 lecture de 16 Mio en release : {duree:?}");
+        assert_eq!(contenu.len(), LIMITE);
+
+        let mut fichier = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&chemin)
+            .expect("fichier rouvert");
+        fichier.write_all(b"x").expect("octet surnuméraire écrit");
+        drop(fichier);
+        let erreur =
+            lire_fichier_service(&chemin).expect_err("fichier au-delà de la limite refusé");
+        assert!(erreur.to_string().contains("16 Mio"));
+        std::fs::remove_file(chemin).expect("fichier de test supprimé");
     }
 }
