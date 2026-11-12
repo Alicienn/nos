@@ -25,7 +25,12 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
+
+use quick_xml::Reader;
+use quick_xml::events::Event;
 
 use crate::erreurs::ErreurCompat;
 
@@ -355,8 +360,6 @@ impl Paquet {
     /// dossier), `NomPaquetInvalide`, `DescripteurInvalide` (absent, mal formé, sans `name`, racine
     /// autre que `ncs-package`, `DOCTYPE`, plus de 1 Mio), `LienHorsPaquet`, `Io`. Aucune écriture.
     ///
-    /// Corps : `unimplemented!("WP312")`.
-    ///
     /// ```no_run
     /// use std::path::Path;
     /// use nos_compat::chargeur::Paquet;
@@ -365,8 +368,101 @@ impl Paquet {
     /// println!("{} {:?}", p.nom(), p.version());
     /// # Ok(()) }
     /// ```
-    pub fn charger(_dossier: &Path) -> Result<Paquet, ErreurCompat> {
-        unimplemented!("WP312")
+    pub fn charger(dossier: &Path) -> Result<Paquet, ErreurCompat> {
+        let metadata = match fs::metadata(dossier) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ErreurCompat::PaquetIntrouvable {
+                    dossier: dossier.to_path_buf(),
+                });
+            }
+            Err(error) => return Err(erreur_io(dossier, error)),
+        };
+        if !metadata.is_dir() {
+            return Err(ErreurCompat::PaquetIntrouvable {
+                dossier: dossier.to_path_buf(),
+            });
+        }
+        let nom = dossier
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_owned();
+        if !nom_paquet_valide(&nom) {
+            return Err(ErreurCompat::NomPaquetInvalide { nom });
+        }
+
+        let racine = fs::canonicalize(dossier).map_err(|e| erreur_io(dossier, e))?;
+        let descripteur = dossier.join(FICHIER_DESCRIPTEUR);
+        let templates_dir = dossier.join(DOSSIER_TEMPLATES);
+        let source_dir = dossier.join("src");
+        let yang_dir = dossier.join(DOSSIER_YANG);
+
+        // Toutes les cibles sont contrôlées avant d'interpréter le descripteur : c'est l'ordre
+        // d'erreur fixé par WP301 §4.2.
+        verifier_lien(&racine, &descripteur)?;
+        verifier_arborescence(&racine, &templates_dir, true)?;
+        verifier_lien(&racine, &source_dir)?;
+        verifier_arborescence(&racine, &yang_dir, false)?;
+
+        let contenu = match fs::read(&descripteur) {
+            Ok(octets) => octets,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(erreur_descripteur(
+                    &descripteur,
+                    None,
+                    None,
+                    "fichier absent",
+                ));
+            }
+            Err(e) => return Err(erreur_io(&descripteur, e)),
+        };
+        if contenu.len() > 1024 * 1024 {
+            return Err(erreur_descripteur(
+                &descripteur,
+                None,
+                None,
+                "taille supérieure à 1 Mio",
+            ));
+        }
+        let texte = std::str::from_utf8(&contenu).map_err(|e| {
+            let (ligne, colonne) = position_texte(&contenu, e.valid_up_to());
+            erreur_descripteur(
+                &descripteur,
+                Some(ligne),
+                Some(colonne),
+                "texte qui n'est pas UTF-8",
+            )
+        })?;
+        let meta = analyser_descripteur(texte, &descripteur)?;
+        let modeles_yang = lister_fichiers(&yang_dir, false)?;
+        let templates = lister_fichiers(&templates_dir, true)?
+            .into_iter()
+            .filter_map(|fichier| {
+                let relatif = fichier.strip_prefix(&templates_dir).ok()?;
+                let texte = relatif.to_str()?;
+                let sans_extension = texte.strip_suffix(".xml")?;
+                if sans_extension.is_empty() {
+                    return None;
+                }
+                Some(TemplatePaquet::nouveau(
+                    &sans_extension.replace(std::path::MAIN_SEPARATOR, "/"),
+                    fichier,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let mut templates = templates;
+        templates.sort_by(|a, b| a.nom.as_bytes().cmp(b.nom.as_bytes()));
+
+        Ok(Paquet::nouveau(
+            &nom,
+            meta.version.as_deref(),
+            dossier.to_path_buf(),
+            meta.dependances,
+            modeles_yang,
+            templates,
+            meta.composants,
+        ))
     }
 }
 
@@ -376,8 +472,6 @@ impl Paquet {
 /// Erreurs : `PaquetIntrouvable` (le dossier n'existe pas), celles de [`Paquet::charger`], celles
 /// d'[`ordonner`].
 ///
-/// Corps : `unimplemented!("WP312")`.
-///
 /// ```no_run
 /// use std::path::Path;
 /// use nos_compat::chargeur::charger_dossier;
@@ -386,8 +480,13 @@ impl Paquet {
 /// println!("{} paquets", paquets.len());
 /// # Ok(()) }
 /// ```
-pub fn charger_dossier(_dossier: &Path) -> Result<Vec<Paquet>, ErreurCompat> {
-    unimplemented!("WP312")
+pub fn charger_dossier(dossier: &Path) -> Result<Vec<Paquet>, ErreurCompat> {
+    let entrees = sous_dossiers_paquets(dossier)?;
+    let mut paquets = Vec::with_capacity(entrees.len());
+    for entree in entrees {
+        paquets.push(Paquet::charger(&entree)?);
+    }
+    ordonner(paquets)
 }
 
 /// Résultat de [`charger_dossier_tolerant`] : les paquets sains et ceux qui ont été écartés.
@@ -412,8 +511,6 @@ pub struct ResultatChargement {
 /// retiré, sur `CycleDependances` tous les paquets du cycle sont retirés, puis `ordonner` est
 /// rappelé jusqu'au succès. Seule `PaquetIntrouvable` (le dossier lui-même) est une erreur.
 ///
-/// Corps : `unimplemented!("WP312")`.
-///
 /// ```no_run
 /// use std::path::Path;
 /// use nos_compat::chargeur::charger_dossier_tolerant;
@@ -424,16 +521,64 @@ pub struct ResultatChargement {
 /// }
 /// # Ok(()) }
 /// ```
-pub fn charger_dossier_tolerant(_dossier: &Path) -> Result<ResultatChargement, ErreurCompat> {
-    unimplemented!("WP312")
+pub fn charger_dossier_tolerant(dossier: &Path) -> Result<ResultatChargement, ErreurCompat> {
+    let entrees = sous_dossiers_paquets(dossier)?;
+    let mut paquets = Vec::new();
+    let mut ecartes = Vec::new();
+    for entree in entrees {
+        match Paquet::charger(&entree) {
+            Ok(paquet) => paquets.push(paquet),
+            Err(erreur) => ecartes.push((nom_chemin(&entree), erreur)),
+        }
+    }
+    loop {
+        match ordonner(paquets.clone()) {
+            Ok(ordonnes) => {
+                return Ok(ResultatChargement {
+                    paquets: ordonnes,
+                    ecartes,
+                });
+            }
+            Err(ErreurCompat::DependanceManquante { paquet, requis }) => {
+                if let Some(index) = paquets.iter().position(|p| p.nom == paquet) {
+                    let retire = paquets.remove(index);
+                    ecartes.push((
+                        retire.nom,
+                        ErreurCompat::DependanceManquante { paquet, requis },
+                    ));
+                } else {
+                    return Err(ErreurCompat::DependanceManquante {
+                        paquet,
+                        requis: String::new(),
+                    });
+                }
+            }
+            Err(ErreurCompat::CycleDependances { paquets: cycle }) => {
+                let set: HashSet<String> = cycle.iter().cloned().collect();
+                let mut gardes = Vec::new();
+                for paquet in paquets.drain(..) {
+                    if set.contains(&paquet.nom) {
+                        ecartes.push((
+                            paquet.nom.clone(),
+                            ErreurCompat::CycleDependances {
+                                paquets: cycle.clone(),
+                            },
+                        ));
+                    } else {
+                        gardes.push(paquet);
+                    }
+                }
+                paquets = gardes;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Ordonne les paquets : un paquet vient après tous ceux qu'il requiert ; à chaque pas, parmi les
 /// paquets prêts, le plus petit nom (ordre des octets) passe en premier.
 ///
 /// Erreurs, dans cet ordre : `PaquetEnDouble`, `DependanceManquante`, `CycleDependances`.
-///
-/// Corps : `unimplemented!("WP312")`.
 ///
 /// ```no_run
 /// use nos_compat::chargeur::{ordonner, Paquet};
@@ -442,16 +587,58 @@ pub fn charger_dossier_tolerant(_dossier: &Path) -> Result<ResultatChargement, E
 /// println!("{ordre:?}");
 /// # Ok(()) }
 /// ```
-pub fn ordonner(_paquets: Vec<Paquet>) -> Result<Vec<Paquet>, ErreurCompat> {
-    unimplemented!("WP312")
+pub fn ordonner(paquets: Vec<Paquet>) -> Result<Vec<Paquet>, ErreurCompat> {
+    let mut par_nom = BTreeMap::new();
+    for paquet in paquets {
+        if par_nom.contains_key(&paquet.nom) {
+            return Err(ErreurCompat::PaquetEnDouble { nom: paquet.nom });
+        }
+        par_nom.insert(paquet.nom.clone(), paquet);
+    }
+    for paquet in par_nom.values() {
+        for requis in &paquet.dependances {
+            if !par_nom.contains_key(requis) {
+                return Err(ErreurCompat::DependanceManquante {
+                    paquet: paquet.nom.clone(),
+                    requis: requis.clone(),
+                });
+            }
+        }
+    }
+    let mut restants: BTreeSet<String> = par_nom.keys().cloned().collect();
+    let mut places = HashSet::new();
+    let mut resultat = Vec::with_capacity(par_nom.len());
+    while !restants.is_empty() {
+        let pret = restants
+            .iter()
+            .find(|nom| {
+                par_nom
+                    .get(*nom)
+                    .is_some_and(|p| p.dependances.iter().all(|d| places.contains(d)))
+            })
+            .cloned();
+        match pret {
+            Some(nom) => {
+                restants.remove(&nom);
+                places.insert(nom.clone());
+                if let Some(paquet) = par_nom.remove(&nom) {
+                    resultat.push(paquet);
+                }
+            }
+            None => {
+                return Err(ErreurCompat::CycleDependances {
+                    paquets: trouver_cycle(&restants, &par_nom),
+                });
+            }
+        }
+    }
+    Ok(resultat)
 }
 
 /// Noms des templates de tous les paquets (`NSO-TEMPLATE-STRUCTURE-05`) : le nom simple (chemin
 /// sans `.xml`) quand un seul paquet le définit ; `<paquet>:<chemin>` pour **chacun** des paquets
 /// qui le définissent quand il y en a plusieurs (le nom simple disparaît). Dans le préfixe, `:` et
 /// `\` sont précédés de `\`.
-///
-/// Corps : `unimplemented!("WP312")`.
 ///
 /// ```no_run
 /// use nos_compat::chargeur::{resoudre_noms_templates, Paquet};
@@ -460,14 +647,34 @@ pub fn ordonner(_paquets: Vec<Paquet>) -> Result<Vec<Paquet>, ErreurCompat> {
 /// println!("{:?}", noms.keys().collect::<Vec<_>>());
 /// # }
 /// ```
-pub fn resoudre_noms_templates(_paquets: &[Paquet]) -> BTreeMap<String, TemplatePaquet> {
-    unimplemented!("WP312")
+pub fn resoudre_noms_templates(paquets: &[Paquet]) -> BTreeMap<String, TemplatePaquet> {
+    let mut definitions: BTreeMap<String, Vec<(&Paquet, &TemplatePaquet)>> = BTreeMap::new();
+    for paquet in paquets {
+        for template in &paquet.templates {
+            definitions
+                .entry(template.nom.clone())
+                .or_default()
+                .push((paquet, template));
+        }
+    }
+    let mut resultat = BTreeMap::new();
+    for (nom, templates) in definitions {
+        if templates.len() == 1 {
+            if let Some((_, template)) = templates.first() {
+                resultat.insert(nom, (*template).clone());
+            }
+        } else {
+            for (paquet, template) in templates {
+                let prefixe = paquet.nom.replace('\\', "\\\\").replace(':', "\\:");
+                resultat.insert(format!("{prefixe}:{nom}"), template.clone());
+            }
+        }
+    }
+    resultat
 }
 
 /// Lit le contenu d'un template (texte UTF-8). Erreur `Io` si le fichier est illisible ou n'est
 /// pas de l'UTF-8.
-///
-/// Corps : `unimplemented!("WP312")`.
 ///
 /// ```no_run
 /// use nos_compat::chargeur::{contenu_template, TemplatePaquet};
@@ -476,6 +683,556 @@ pub fn resoudre_noms_templates(_paquets: &[Paquet]) -> BTreeMap<String, Template
 /// assert!(xml.contains("<config-template"));
 /// # Ok(()) }
 /// ```
-pub fn contenu_template(_template: &TemplatePaquet) -> Result<String, ErreurCompat> {
-    unimplemented!("WP312")
+pub fn contenu_template(template: &TemplatePaquet) -> Result<String, ErreurCompat> {
+    fs::read_to_string(&template.fichier).map_err(|e| erreur_io(&template.fichier, e))
+}
+
+struct MetaDescripteur {
+    version: Option<String>,
+    dependances: Vec<String>,
+    composants: Vec<ComposantPaquet>,
+}
+
+fn erreur_io(chemin: &Path, erreur: std::io::Error) -> ErreurCompat {
+    ErreurCompat::Io {
+        chemin: chemin.to_path_buf(),
+        message: erreur.to_string(),
+    }
+}
+
+fn erreur_descripteur(
+    fichier: &Path,
+    ligne: Option<u32>,
+    colonne: Option<u32>,
+    raison: &str,
+) -> ErreurCompat {
+    ErreurCompat::DescripteurInvalide {
+        fichier: fichier.to_path_buf(),
+        ligne,
+        colonne,
+        raison: raison.to_owned(),
+    }
+}
+
+fn nom_paquet_valide(nom: &str) -> bool {
+    !nom.is_empty()
+        && nom
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && !nom
+            .as_bytes()
+            .windows(2)
+            .any(|w| (w[0] == b'_' || w[0] == b'-') && w[1].is_ascii_digit())
+}
+
+fn nom_chemin(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn sous_dossiers_paquets(dossier: &Path) -> Result<Vec<PathBuf>, ErreurCompat> {
+    let meta = fs::metadata(dossier).map_err(|_| ErreurCompat::PaquetIntrouvable {
+        dossier: dossier.to_path_buf(),
+    })?;
+    if !meta.is_dir() {
+        return Err(ErreurCompat::PaquetIntrouvable {
+            dossier: dossier.to_path_buf(),
+        });
+    }
+    let mut resultat = Vec::new();
+    for entree in fs::read_dir(dossier).map_err(|e| erreur_io(dossier, e))? {
+        let entree = entree.map_err(|e| erreur_io(dossier, e))?;
+        let chemin = entree.path();
+        if fs::metadata(&chemin).is_ok_and(|m| m.is_dir())
+            && chemin.join(FICHIER_DESCRIPTEUR).exists()
+        {
+            resultat.push(chemin);
+        }
+    }
+    resultat.sort_by(|a, b| {
+        a.file_name()
+            .unwrap_or_default()
+            .as_encoded_bytes()
+            .cmp(b.file_name().unwrap_or_default().as_encoded_bytes())
+    });
+    Ok(resultat)
+}
+
+fn verifier_lien(racine: &Path, chemin: &Path) -> Result<(), ErreurCompat> {
+    let metadata = match fs::symlink_metadata(chemin) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(erreur_io(chemin, e)),
+    };
+    if metadata.file_type().is_symlink() {
+        let cible = fs::canonicalize(chemin).map_err(|e| erreur_io(chemin, e))?;
+        if !cible.starts_with(racine) {
+            return Err(ErreurCompat::LienHorsPaquet {
+                chemin: chemin.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn verifier_arborescence(
+    racine: &Path,
+    dossier: &Path,
+    recursif: bool,
+) -> Result<(), ErreurCompat> {
+    verifier_lien(racine, dossier)?;
+    let metadata = match fs::metadata(dossier) {
+        Ok(m) if m.is_dir() => m,
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(erreur_io(dossier, e)),
+    };
+    let _ = metadata;
+    let mut entrees = fs::read_dir(dossier)
+        .map_err(|e| erreur_io(dossier, e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| erreur_io(dossier, e))?;
+    entrees.sort_by(|a, b| {
+        a.file_name()
+            .as_encoded_bytes()
+            .cmp(b.file_name().as_encoded_bytes())
+    });
+    for entree in entrees {
+        let chemin = entree.path();
+        verifier_lien(racine, &chemin)?;
+        let lien = fs::symlink_metadata(&chemin)
+            .map_err(|e| erreur_io(&chemin, e))?
+            .file_type()
+            .is_symlink();
+        if recursif && !lien && fs::metadata(&chemin).is_ok_and(|m| m.is_dir()) {
+            verifier_arborescence(racine, &chemin, recursif)?;
+        }
+    }
+    Ok(())
+}
+
+fn lister_fichiers(dossier: &Path, recursif: bool) -> Result<Vec<PathBuf>, ErreurCompat> {
+    let metadata = match fs::metadata(dossier) {
+        Ok(m) if m.is_dir() => m,
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(erreur_io(dossier, e)),
+    };
+    let _ = metadata;
+    let mut resultat = Vec::new();
+    let mut entrees = fs::read_dir(dossier)
+        .map_err(|e| erreur_io(dossier, e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| erreur_io(dossier, e))?;
+    entrees.sort_by(|a, b| {
+        a.file_name()
+            .as_encoded_bytes()
+            .cmp(b.file_name().as_encoded_bytes())
+    });
+    for entree in entrees {
+        let chemin = entree.path();
+        let sm = fs::symlink_metadata(&chemin).map_err(|e| erreur_io(&chemin, e))?;
+        let is_link = sm.file_type().is_symlink();
+        let m = fs::metadata(&chemin).map_err(|e| erreur_io(&chemin, e))?;
+        if recursif && m.is_dir() && !is_link {
+            resultat.extend(lister_fichiers(&chemin, true)?);
+        } else if m.is_file() {
+            resultat.push(chemin);
+        }
+    }
+    resultat.retain(|p| {
+        if recursif {
+            p.extension().is_some_and(|e| e == "xml") && p.file_name().is_some_and(|n| n != ".xml")
+        } else {
+            p.extension().is_some_and(|e| e == "yang")
+        }
+    });
+    resultat.sort_by(|a, b| {
+        a.file_name()
+            .unwrap_or_default()
+            .as_encoded_bytes()
+            .cmp(b.file_name().unwrap_or_default().as_encoded_bytes())
+    });
+    Ok(resultat)
+}
+
+fn position_texte(texte: &[u8], decalage: usize) -> (u32, u32) {
+    let prefixe = String::from_utf8_lossy(&texte[..decalage.min(texte.len())]);
+    let ligne = prefixe.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
+    let colonne = prefixe.rsplit('\n').next().unwrap_or("").chars().count() as u32 + 1;
+    (ligne, colonne)
+}
+
+fn position_fin_texte(texte: &str) -> (u32, u32) {
+    let (ligne, colonne_apres) = position_texte(texte.as_bytes(), texte.len());
+    (ligne, colonne_apres.saturating_sub(1).max(1))
+}
+
+fn analyser_descripteur(texte: &str, fichier: &Path) -> Result<MetaDescripteur, ErreurCompat> {
+    let mut lecteur = Reader::from_str(texte);
+    lecteur.config_mut().trim_text(false);
+    let mut pile: Vec<String> = Vec::new();
+    let mut nom_racine = None;
+    let mut name = false;
+    let mut version = None;
+    let mut dependances = Vec::new();
+    let mut composants: Vec<ComposantPaquet> = Vec::new();
+    let mut texte_actuel = String::new();
+    let mut cible_texte: Option<Vec<String>> = None;
+    loop {
+        let offset = lecteur.buffer_position() as usize;
+        let evenement = match lecteur.read_event() {
+            Ok(e) => e,
+            Err(e) => {
+                let (ligne, colonne) = if offset >= texte.len() {
+                    position_fin_texte(texte)
+                } else {
+                    position_texte(texte.as_bytes(), offset)
+                };
+                return Err(erreur_descripteur(
+                    fichier,
+                    Some(ligne),
+                    Some(colonne),
+                    &format!("XML mal formé : {e}"),
+                ));
+            }
+        };
+        let est_vide = matches!(&evenement, Event::Empty(_));
+        match evenement {
+            Event::Start(e) | Event::Empty(e) => {
+                let local = e.local_name();
+                let nom = local.as_ref().to_owned();
+                if pile.is_empty() {
+                    if nom_racine.is_some() || nom != "ncs-package" {
+                        return Err(erreur_descripteur(
+                            fichier,
+                            Some(1),
+                            Some(1),
+                            "racine attendue : ncs-package",
+                        ));
+                    }
+                    nom_racine = Some(nom.clone());
+                }
+                let mut chemin = pile.clone();
+                chemin.push(nom.clone());
+                if chemin == ["ncs-package", "name"] {
+                    name = true;
+                    cible_texte = Some(chemin.clone());
+                    texte_actuel.clear();
+                } else if chemin == ["ncs-package", "package-version"]
+                    || chemin == ["ncs-package", "required-package", "name"]
+                {
+                    cible_texte = Some(chemin.clone());
+                    texte_actuel.clear();
+                } else if chemin == ["ncs-package", "component"] {
+                    composants.push(ComposantPaquet::nouveau("", GenreComposant::Autre, None));
+                } else if chemin == ["ncs-package", "component", "name"]
+                    || chemin
+                        == [
+                            "ncs-package",
+                            "component",
+                            "application",
+                            "python-class-name",
+                        ]
+                {
+                    cible_texte = Some(chemin.clone());
+                    texte_actuel.clear();
+                }
+                if est_vide {
+                    terminer_texte(
+                        &chemin,
+                        &texte_actuel,
+                        &mut version,
+                        &mut dependances,
+                        &mut composants,
+                    );
+                } else {
+                    pile.push(nom);
+                }
+            }
+            Event::Text(e) => {
+                if cible_texte.is_some() {
+                    match quick_xml::escape::unescape(e.as_ref()) {
+                        Ok(valeur) => texte_actuel.push_str(&valeur),
+                        Err(err) => {
+                            let (ligne, colonne) =
+                                position_texte(texte.as_bytes(), offset.min(texte.len()));
+                            return Err(erreur_descripteur(
+                                fichier,
+                                Some(ligne),
+                                Some(colonne),
+                                &format!("texte XML invalide : {err}"),
+                            ));
+                        }
+                    }
+                }
+            }
+            Event::CData(e) => {
+                if cible_texte.is_some() {
+                    texte_actuel.push_str(e.as_ref());
+                }
+            }
+            Event::End(e) => {
+                let local = e.local_name().as_ref().to_owned();
+                let chemin = pile.clone();
+                if cible_texte.as_ref() == Some(&chemin) {
+                    terminer_texte(
+                        &chemin,
+                        &texte_actuel,
+                        &mut version,
+                        &mut dependances,
+                        &mut composants,
+                    );
+                    cible_texte = None;
+                    texte_actuel.clear();
+                }
+                if pile.pop().as_deref() != Some(local.as_str()) {
+                    let (ligne, colonne) =
+                        position_texte(texte.as_bytes(), offset.min(texte.len()));
+                    return Err(erreur_descripteur(
+                        fichier,
+                        Some(ligne),
+                        Some(colonne),
+                        "balises incohérentes",
+                    ));
+                }
+            }
+            Event::DocType(_) => {
+                return Err(erreur_descripteur(fichier, None, None, "DOCTYPE interdit"));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !pile.is_empty() {
+        let (ligne, colonne) = position_fin_texte(texte);
+        return Err(erreur_descripteur(
+            fichier,
+            Some(ligne),
+            Some(colonne),
+            "balise non fermée",
+        ));
+    }
+    if nom_racine.is_none() {
+        return Err(erreur_descripteur(
+            fichier,
+            Some(1),
+            Some(1),
+            "racine ncs-package absente",
+        ));
+    }
+    if !name {
+        return Err(erreur_descripteur(
+            fichier,
+            None,
+            None,
+            "élément name absent",
+        ));
+    }
+    composants.retain(|c| !c.nom.is_empty());
+    Ok(MetaDescripteur {
+        version,
+        dependances,
+        composants,
+    })
+}
+
+fn terminer_texte(
+    chemin: &[String],
+    contenu: &str,
+    version: &mut Option<String>,
+    dependances: &mut Vec<String>,
+    composants: &mut [ComposantPaquet],
+) {
+    let valeur = contenu.trim();
+    match chemin
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["ncs-package", "package-version"] => *version = Some(valeur.to_owned()),
+        ["ncs-package", "required-package", "name"] if !dependances.iter().any(|v| v == valeur) => {
+            dependances.push(valeur.to_owned())
+        }
+        ["ncs-package", "component", "name"] => {
+            if let Some(c) = composants.last_mut() {
+                c.nom = valeur.to_owned();
+            }
+        }
+        [
+            "ncs-package",
+            "component",
+            "application",
+            "python-class-name",
+        ] => {
+            if let Some(c) = composants.last_mut() {
+                c.genre = GenreComposant::Python;
+                c.classe_python = Some(valeur.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn trouver_cycle(restants: &BTreeSet<String>, paquets: &BTreeMap<String, Paquet>) -> Vec<String> {
+    fn visite(
+        nom: &str,
+        paquets: &BTreeMap<String, Paquet>,
+        etats: &mut HashMap<String, u8>,
+        chemin: &mut Vec<String>,
+    ) -> Option<Vec<String>> {
+        etats.insert(nom.to_owned(), 1);
+        chemin.push(nom.to_owned());
+        if let Some(paquet) = paquets.get(nom) {
+            for dep in &paquet.dependances {
+                if !paquets.contains_key(dep) {
+                    continue;
+                }
+                match etats.get(dep).copied().unwrap_or(0) {
+                    0 => {
+                        if let Some(cycle) = visite(dep, paquets, etats, chemin) {
+                            return Some(cycle);
+                        }
+                    }
+                    1 => {
+                        let index = chemin.iter().position(|n| n == dep).unwrap_or(0);
+                        let mut cycle = chemin[index..].to_vec();
+                        if let Some((i, _)) =
+                            cycle.iter().enumerate().min_by_key(|(_, n)| n.as_bytes())
+                        {
+                            cycle.rotate_left(i);
+                        }
+                        return Some(cycle);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        chemin.pop();
+        etats.insert(nom.to_owned(), 2);
+        None
+    }
+    let mut etats = HashMap::new();
+    let mut chemin = Vec::new();
+    for nom in restants {
+        if etats.get(nom).copied().unwrap_or(0) == 0
+            && let Some(cycle) = visite(nom, paquets, &mut etats, &mut chemin)
+        {
+            return cycle;
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COMPTEUR: AtomicUsize = AtomicUsize::new(0);
+
+    struct DossierTemp(PathBuf);
+
+    impl DossierTemp {
+        fn nouveau() -> Self {
+            let n = COMPTEUR.fetch_add(1, Ordering::Relaxed);
+            let instant = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("nos-wp312-{instant}-{n}"));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("création du dossier de test");
+            Self(path)
+        }
+    }
+
+    impl Drop for DossierTemp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn paquet(nom: &str, dependances: &[&str]) -> Paquet {
+        Paquet::nouveau(
+            nom,
+            None,
+            PathBuf::from(nom),
+            dependances.iter().map(|s| (*s).to_owned()).collect(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    // exigence: NSO-PKG-META-01
+    #[test]
+    fn descripteur_ignore_les_balises_inattendues() {
+        let xml = "<ncs-package><extra><name>faux</name></extra><name>paquet</name><package-version>2.0</package-version><ailleurs><package-version>3.0</package-version></ailleurs></ncs-package>";
+        let resultat = analyser_descripteur(xml, Path::new("package-meta-data.xml"));
+        assert!(matches!(resultat, Ok(MetaDescripteur { version: Some(v), .. }) if v == "2.0"));
+    }
+
+    // exigence: NSO-TEMPLATE-STRUCTURE-04, NSO-TEMPLATE-STRUCTURE-05
+    #[test]
+    fn templates_sont_trouves_dans_les_sous_dossiers_profonds() {
+        let temp = DossierTemp::nouveau();
+        let paquet_dir = temp.0.join("p1");
+        fs::create_dir_all(paquet_dir.join("templates/a/b")).expect("création des sous-dossiers");
+        fs::write(
+            paquet_dir.join(FICHIER_DESCRIPTEUR),
+            "<ncs-package><name>p1</name></ncs-package>",
+        )
+        .expect("écriture du descripteur");
+        fs::write(paquet_dir.join("templates/a/b/t.xml"), "<template/>")
+            .expect("écriture du template");
+        let resultat = Paquet::charger(&paquet_dir);
+        assert!(matches!(resultat, Ok(ref p) if p.templates().iter().any(|t| t.nom() == "a/b/t")));
+    }
+
+    // exigence: NSO-PKG-META-07
+    #[test]
+    fn dependances_en_diamant_sont_ordonnees_stablement() {
+        let ordre = ordonner(vec![
+            paquet("a", &["b", "c"]),
+            paquet("c", &["d"]),
+            paquet("b", &["d"]),
+            paquet("d", &[]),
+        ]);
+        assert!(
+            matches!(ordre, Ok(ref p) if p.iter().map(Paquet::nom).collect::<Vec<_>>() == ["d", "b", "c", "a"])
+        );
+    }
+
+    // exigence: NSO-TEMPLATE-STRUCTURE-05
+    #[test]
+    fn prefixe_de_template_echappe_deux_points_et_antislashs() {
+        let paquets = [
+            Paquet::nouveau(
+                "p:a\\x",
+                None,
+                PathBuf::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![TemplatePaquet::nouveau("t", PathBuf::from("1"))],
+                Vec::new(),
+            ),
+            Paquet::nouveau(
+                "p2",
+                None,
+                PathBuf::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![TemplatePaquet::nouveau("t", PathBuf::from("2"))],
+                Vec::new(),
+            ),
+        ];
+        let noms = resoudre_noms_templates(&paquets);
+        assert!(noms.contains_key("p\\:a\\\\x:t"));
+        assert!(noms.contains_key("p2:t"));
+        assert!(!noms.contains_key("t"));
+    }
 }
