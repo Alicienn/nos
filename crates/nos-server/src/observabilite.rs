@@ -3,11 +3,72 @@
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
-use prometheus::{Encoder, GaugeVec, Registry, TextEncoder};
+use prometheus::{
+    Encoder, GaugeVec, Histogram, HistogramOpts, IntCounterVec, Opts, Registry, TextEncoder,
+};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
+
+#[derive(Default)]
+struct MesuresJ2 {
+    transactions_succes: u64,
+    transactions_echec: u64,
+    durees_transactions: std::collections::VecDeque<f64>,
+    attentes_verrou: std::collections::VecDeque<f64>,
+    durees_etapes: std::collections::VecDeque<f64>,
+}
+
+const FENETRE_ECHANTILLONS: usize = 4096;
+
+fn ajouter_echantillon(echantillons: &mut std::collections::VecDeque<f64>, valeur: f64) {
+    if echantillons.len() == FENETRE_ECHANTILLONS {
+        echantillons.pop_front();
+    }
+    echantillons.push_back(valeur);
+}
+
+fn mesures_j2() -> &'static Mutex<MesuresJ2> {
+    static MESURES: OnceLock<Mutex<MesuresJ2>> = OnceLock::new();
+    MESURES.get_or_init(|| Mutex::new(MesuresJ2::default()))
+}
+
+/// Enregistre une transaction J2 exécutée et sa durée de bout en bout.
+pub fn observer_transaction_j2(succes: bool, duree: std::time::Duration) {
+    let mut mesures = mesures_j2()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if succes {
+        mesures.transactions_succes = mesures.transactions_succes.saturating_add(1);
+    } else {
+        mesures.transactions_echec = mesures.transactions_echec.saturating_add(1);
+    }
+    ajouter_echantillon(&mut mesures.durees_transactions, duree.as_secs_f64());
+}
+
+/// Enregistre le temps effectivement passé à attendre un verrou.
+pub fn observer_attente_verrou(duree: std::time::Duration) {
+    ajouter_echantillon(
+        &mut mesures_j2()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .attentes_verrou,
+        duree.as_secs_f64(),
+    );
+}
+
+/// Enregistre la durée d'une étape réelle de planification ou d'application J2.
+pub fn observer_etape_j2(duree: std::time::Duration) {
+    ajouter_echantillon(
+        &mut mesures_j2()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .durees_etapes,
+        duree.as_secs_f64(),
+    );
+}
 
 /// Émet un span pour une opération de service, sans enregistrer de données de configuration.
 pub fn span_service(operation: &str, point: &str) -> tracing::Span {
@@ -109,6 +170,47 @@ fn registre_metriques(
     instances_par_point: &std::collections::BTreeMap<String, f64>,
 ) -> Result<Registry> {
     let registre = Registry::new();
+    let mesures = mesures_j2()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let transactions = IntCounterVec::new(
+        Opts::new("nos_transactions_total", "Transactions J2 exécutées"),
+        &["resultat"],
+    )?;
+    transactions.with_label_values(&["succes"]);
+    transactions.with_label_values(&["echec"]);
+    let duree_transaction = Histogram::with_opts(HistogramOpts::new(
+        "nos_transaction_duree_secondes",
+        "Durée de bout en bout des commandes de transaction J2",
+    ))?;
+    let attente_verrou = Histogram::with_opts(HistogramOpts::new(
+        "nos_attente_verrou_secondes",
+        "Durée réellement passée à attendre un verrou",
+    ))?;
+    let duree_etape = Histogram::with_opts(HistogramOpts::new(
+        "nos_etape_duree_secondes",
+        "Durée observée des étapes de transaction J2",
+    ))?;
+    transactions
+        .with_label_values(&["succes"])
+        .inc_by(mesures.transactions_succes);
+    transactions
+        .with_label_values(&["echec"])
+        .inc_by(mesures.transactions_echec);
+    for duree in &mesures.durees_transactions {
+        duree_transaction.observe(*duree);
+    }
+    for duree in &mesures.attentes_verrou {
+        attente_verrou.observe(*duree);
+    }
+    for duree in &mesures.durees_etapes {
+        duree_etape.observe(*duree);
+    }
+    registre.register(Box::new(transactions))?;
+    registre.register(Box::new(duree_transaction))?;
+    registre.register(Box::new(duree_etape))?;
+    registre.register(Box::new(attente_verrou))?;
+    drop(mesures);
     if !instances_par_point.is_empty() {
         let actifs = GaugeVec::new(
             prometheus::Opts::new(
@@ -250,13 +352,33 @@ mod tests {
             .encode(&registre.gather(), &mut octets)
             .expect("encodage réussi");
         let texte = String::from_utf8(octets).expect("sortie UTF-8");
-        assert!(!texte.contains("nos_transaction_duree_secondes"));
-        assert!(!texte.contains("nos_attente_verrou_secondes"));
+        assert!(texte.contains("nos_transactions_total"));
+        assert!(texte.contains("nos_transaction_duree_secondes"));
+        assert!(texte.contains("nos_attente_verrou_secondes"));
+        assert!(texte.contains("nos_etape_duree_secondes"));
         assert!(!texte.contains("nos_services_instances_actives"));
         assert!(!texte.contains("nos_services_evaluation_template_secondes"));
         assert!(!texte.contains("nos_services_equipements_touches_total"));
         assert!(!texte.contains("point=\"\""));
         assert!(!texte.contains("equipement="));
+    }
+
+    #[test]
+    fn transactions_et_etapes_enregistrees_produisent_des_echantillons() {
+        observer_transaction_j2(true, std::time::Duration::from_millis(7));
+        observer_etape_j2(std::time::Duration::from_millis(3));
+        observer_attente_verrou(std::time::Duration::from_millis(1));
+        let registre =
+            registre_metriques(&std::collections::BTreeMap::new()).expect("registre créé");
+        let mut octets = Vec::new();
+        TextEncoder::new()
+            .encode(&registre.gather(), &mut octets)
+            .expect("encodage réussi");
+        let texte = String::from_utf8(octets).expect("sortie UTF-8");
+        assert!(texte.contains("nos_transactions_total{resultat=\"succes\"} 1"));
+        assert!(texte.contains("nos_transaction_duree_secondes_count 1"));
+        assert!(texte.contains("nos_etape_duree_secondes_count 1"));
+        assert!(texte.contains("nos_attente_verrou_secondes_count 1"));
     }
 
     #[test]
