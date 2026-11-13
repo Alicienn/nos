@@ -68,6 +68,10 @@
 //! # Ok(()) }
 //! ```
 //!
+//! [`ProfilEquipement::depuis_yaml`] does not limit the total size of the input string. The
+//! file-based [`ProfilEquipement::charger`] entry point limits profile files to 1 MiB; both paths
+//! enforce limits on the expanded YAML content.
+//!
 //! # Format étendu (J5, contrat WP501)
 //!
 //! Le format J1 ci-dessus reste **valide sans changement** (le profil Nokia SR OS n'est pas touché).
@@ -109,7 +113,7 @@
 //! `datastore_cible` ; `set-gnmi` exige un transport gNMI et refuse `datastore_cible`. Voir
 //! [`ProfilEquipement::valider_structure`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -1104,6 +1108,9 @@ impl RegistreProfils {
 impl ProfilEquipement {
     /// Lit un profil YAML.
     ///
+    /// Cette méthode ne plafonne pas la taille totale de `yaml`. [`Self::charger`] limite les
+    /// fichiers lus à 1 Mio ; les deux méthodes bornent le contenu YAML développé.
+    ///
     /// # Validation
     ///
     /// - Champs inconnus refusés ; champs obligatoires voir le module ; types vérifiés.
@@ -1125,7 +1132,7 @@ impl ProfilEquipement {
     /// ```
     pub fn depuis_yaml(yaml: &str) -> Result<ProfilEquipement, ErreurConnexion> {
         if let Err(erreur) = yaml_mesure_limites(yaml) {
-            let message = erreur.to_string();
+            let message = message_yaml_borne(erreur.to_string());
             if message.contains(YAML_LIMITE_DEPASSEE) {
                 return Err(invalide(
                     "(texte)",
@@ -1141,7 +1148,7 @@ impl ProfilEquipement {
         let brut: ProfilYaml = {
             let _compteur = RestaurationCompteurYaml::nouveau();
             yaml_serde::from_str(yaml).map_err(|e| {
-                let message = e.to_string();
+                let message = message_yaml_borne(e.to_string());
                 if message.contains(YAML_LIMITE_DEPASSEE) {
                     return invalide(
                         "(texte)",
@@ -2149,11 +2156,23 @@ fn champ_erreur_yaml(message: &str) -> Option<String> {
         })
 }
 
+fn message_yaml_borne(message: String) -> String {
+    const MAX_CARACTERES: usize = 256;
+    let mut caracteres = message.chars();
+    let prefixe: String = caracteres.by_ref().take(MAX_CARACTERES).collect();
+    if caracteres.next().is_some() {
+        format!("{prefixe}… [message tronqué]")
+    } else {
+        prefixe
+    }
+}
+
 // yaml_serde ne publie pas ses événements Alias/Anchor. On parcourt donc l'arbre produit par
 // son désérialiseur, sans le stocker, et on arrête dès que l'expansion dépasse les plafonds.
 const YAML_NOEUDS_MAX: usize = 1_000_000;
 const YAML_PROFONDEUR_MAX: usize = 256;
 const YAML_OCTETS_CHAINES_MAX: usize = 1024 * 1024;
+const YAML_COUT_SCALAIRE_TYPE: usize = 1024;
 const YAML_LIMITE_DEPASSEE: &str = "limite de contenu YAML développé dépassée";
 
 thread_local! {
@@ -2184,6 +2203,16 @@ fn compter_texte_yaml<E: serde::de::Error>(texte: &str) -> Result<(), E> {
         compteur.set(total);
         Ok(())
     })
+}
+
+fn compter_cout_scalaire_type<E: serde::de::Error>(limites: &mut LimitesYaml) -> Result<(), E> {
+    limites.octets_chaines = limites
+        .octets_chaines
+        .saturating_add(YAML_COUT_SCALAIRE_TYPE);
+    if limites.octets_chaines > YAML_OCTETS_CHAINES_MAX {
+        return Err(E::custom(YAML_LIMITE_DEPASSEE));
+    }
+    Ok(())
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -2368,37 +2397,37 @@ impl<'de> serde::de::Visitor<'de> for VisiteurYaml<'_> {
     where
         E: serde::de::Error,
     {
-        Ok(())
+        compter_cout_scalaire_type::<E>(self.0)
     }
     fn visit_i64<E>(self, _: i64) -> Result<(), E>
     where
         E: serde::de::Error,
     {
-        Ok(())
+        compter_cout_scalaire_type::<E>(self.0)
     }
     fn visit_u64<E>(self, _: u64) -> Result<(), E>
     where
         E: serde::de::Error,
     {
-        Ok(())
+        compter_cout_scalaire_type::<E>(self.0)
     }
     fn visit_f64<E>(self, _: f64) -> Result<(), E>
     where
         E: serde::de::Error,
     {
-        Ok(())
+        compter_cout_scalaire_type::<E>(self.0)
     }
     fn visit_unit<E>(self) -> Result<(), E>
     where
         E: serde::de::Error,
     {
-        Ok(())
+        compter_cout_scalaire_type::<E>(self.0)
     }
     fn visit_none<E>(self) -> Result<(), E>
     where
         E: serde::de::Error,
     {
-        Ok(())
+        compter_cout_scalaire_type::<E>(self.0)
     }
 
     fn visit_some<D>(self, deserializer: D) -> Result<(), D::Error>
@@ -2431,9 +2460,60 @@ impl<'de> serde::de::Visitor<'de> for VisiteurYaml<'_> {
     where
         A: serde::de::EnumAccess<'de>,
     {
-        use serde::de::VariantAccess;
+        use serde::de::{DeserializeSeed, VariantAccess};
 
-        let (_variant, contenu) = data.variant::<String>()?;
+        struct BaliseYaml<'a>(&'a mut LimitesYaml);
+
+        impl<'de> DeserializeSeed<'de> for BaliseYaml<'_> {
+            type Value = ();
+
+            fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct VisiteurBalise<'a>(&'a mut LimitesYaml);
+
+                impl serde::de::Visitor<'_> for VisiteurBalise<'_> {
+                    type Value = ();
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter<'_>,
+                    ) -> std::fmt::Result {
+                        formatter.write_str("une balise YAML")
+                    }
+
+                    fn visit_str<E>(self, valeur: &str) -> Result<(), E>
+                    where
+                        E: serde::de::Error,
+                    {
+                        self.0.octets_chaines = self.0.octets_chaines.saturating_add(valeur.len());
+                        if self.0.octets_chaines > YAML_OCTETS_CHAINES_MAX {
+                            return Err(E::custom(YAML_LIMITE_DEPASSEE));
+                        }
+                        Ok(())
+                    }
+
+                    fn visit_borrowed_str<E>(self, valeur: &'_ str) -> Result<(), E>
+                    where
+                        E: serde::de::Error,
+                    {
+                        self.visit_str(valeur)
+                    }
+
+                    fn visit_string<E>(self, valeur: String) -> Result<(), E>
+                    where
+                        E: serde::de::Error,
+                    {
+                        self.visit_str(&valeur)
+                    }
+                }
+
+                deserializer.deserialize_identifier(VisiteurBalise(self.0))
+            }
+        }
+
+        let (_variant, contenu) = data.variant_seed(BaliseYaml(self.0))?;
         contenu.newtype_variant_seed(NoeudYaml(self.0))
     }
 }
@@ -2442,7 +2522,96 @@ fn yaml_mesure_limites(yaml: &str) -> Result<(), yaml_serde::Error> {
     use serde::de::DeserializeSeed;
 
     let mut limites = LimitesYaml::default();
+    mesurer_cout_aliases_yaml::<yaml_serde::Error>(yaml, &mut limites)?;
     NoeudYaml(&mut limites).deserialize(yaml_serde::Deserializer::from_str(yaml))
+}
+
+fn mesurer_cout_aliases_yaml<E: serde::de::Error>(
+    yaml: &str,
+    limites: &mut LimitesYaml,
+) -> Result<(), E> {
+    let mut ancres = HashMap::<&str, usize>::new();
+    let mut quote = None;
+    for ligne in yaml.lines() {
+        let octets = ligne.as_bytes();
+        let mut index = 0;
+        while index < octets.len() {
+            let byte = octets[index];
+            if let Some(delimiteur) = quote {
+                if byte == delimiteur {
+                    if delimiteur == b'\'' && octets.get(index + 1) == Some(&b'\'') {
+                        index += 2;
+                        continue;
+                    }
+                    if delimiteur == b'"' && index > 0 && octets[index - 1] == b'\\' {
+                        index += 1;
+                        continue;
+                    }
+                    quote = None;
+                }
+                index += 1;
+                continue;
+            }
+            if byte == b'#' && (index == 0 || octets[index - 1].is_ascii_whitespace()) {
+                break;
+            }
+            if byte == b'\'' || byte == b'"' {
+                quote = Some(byte);
+                index += 1;
+                continue;
+            }
+            let frontiere = index == 0
+                || octets[index - 1].is_ascii_whitespace()
+                || matches!(octets[index - 1], b'[' | b'{' | b',' | b':' | b'?');
+            if frontiere && matches!(byte, b'&' | b'*') {
+                let debut_nom = index + 1;
+                let mut fin_nom = debut_nom;
+                while octets
+                    .get(fin_nom)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                {
+                    fin_nom += 1;
+                }
+                if fin_nom == debut_nom {
+                    index += 1;
+                    continue;
+                }
+                if fin_nom - debut_nom > YAML_OCTETS_CHAINES_MAX {
+                    return Err(E::custom(YAML_LIMITE_DEPASSEE));
+                }
+                let nom = std::str::from_utf8(&octets[debut_nom..fin_nom])
+                    .map_err(|_| E::custom(YAML_LIMITE_DEPASSEE))?;
+                if byte == b'&' {
+                    if ancres.len() >= YAML_NOEUDS_MAX {
+                        return Err(E::custom(YAML_LIMITE_DEPASSEE));
+                    }
+                    let mut debut_valeur = fin_nom;
+                    while octets
+                        .get(debut_valeur)
+                        .is_some_and(u8::is_ascii_whitespace)
+                    {
+                        debut_valeur += 1;
+                    }
+                    let fin_valeur = octets[debut_valeur..]
+                        .iter()
+                        .position(|b| *b == b'#')
+                        .map_or(octets.len(), |offset| debut_valeur + offset);
+                    let cout =
+                        (fin_valeur.saturating_sub(debut_valeur)).max(YAML_COUT_SCALAIRE_TYPE);
+                    ancres.insert(nom, cout);
+                } else if let Some(cout) = ancres.get(nom).copied() {
+                    limites.octets_chaines = limites.octets_chaines.saturating_add(cout);
+                    if limites.octets_chaines > YAML_OCTETS_CHAINES_MAX {
+                        return Err(E::custom(YAML_LIMITE_DEPASSEE));
+                    }
+                }
+                index = fin_nom;
+                continue;
+            }
+            index += 1;
+        }
+    }
+    Ok(())
 }
 
 fn url_contient_secret(url: &str) -> bool {
@@ -3148,6 +3317,70 @@ mod tests {
         );
     }
 
+    #[test]
+    fn chargement_refuse_rapidement_aliases_numeriques_et_balises_longues() {
+        let enorme_nombre = format!("0.{}1", "0".repeat(500_000));
+        let mut nombres = yaml("").replace("marque: x", &format!("marque: &c {enorme_nombre}"));
+        let mut filtres = String::from("filtres_lecture: [");
+        for index in 0..170_000 {
+            if index != 0 {
+                filtres.push(',');
+            }
+            filtres.push_str("*c");
+        }
+        filtres.push(']');
+        nombres = nombres.replace("filtres_lecture: ['<x/>']", &filtres);
+        let debut = std::time::Instant::now();
+        let erreur = ProfilEquipement::depuis_yaml(&nombres)
+            .expect_err("le coût des conversions numériques répétées doit être borné");
+        assert!(
+            erreur
+                .to_string()
+                .contains("limites de nœuds ou de chaînes"),
+            "le refus doit venir du budget de mesure : {erreur}"
+        );
+        assert!(
+            debut.elapsed() < Duration::from_secs(10),
+            "la bombe numérique doit être refusée rapidement, durée : {:?}",
+            debut.elapsed()
+        );
+
+        let balise = format!("tag:example.com,2020:{}", "x".repeat(500_000));
+        let mut texte = yaml("").replace("marque: x", &format!("marque: &c !<{balise}> valeur"));
+        texte = texte.replace("filtres_lecture: ['<x/>']", "filtres_lecture: [*c, *c, *c]");
+        let erreur = ProfilEquipement::depuis_yaml(&texte)
+            .expect_err("la longueur des balises répétées doit entrer dans le budget");
+        assert!(
+            erreur
+                .to_string()
+                .contains("limites de nœuds ou de chaînes"),
+            "le refus doit venir du budget de mesure : {erreur}"
+        );
+    }
+
+    #[test]
+    fn chargement_compte_les_cles_yaml_aliases_dans_fonctionnalites() {
+        let cle = "m".repeat(300_000);
+        let mut texte = yaml("").replace("marque: x", &format!("marque: &c {cle}"));
+        let mut fonctionnalites = String::from("fonctionnalites:\n");
+        for _ in 0..5 {
+            fonctionnalites.push_str("  *c: [x]\n");
+        }
+        texte = texte.replace(
+            "filtres_lecture: ['<x/>']",
+            &format!("{}filtres_lecture: ['<x/>']", fonctionnalites),
+        );
+
+        let erreur = ProfilEquipement::depuis_yaml(&texte)
+            .expect_err("les clés aliasées sont comptées dans le budget développé");
+        assert!(
+            erreur
+                .to_string()
+                .contains("limites de nœuds ou de chaînes"),
+            "le refus doit venir du budget de mesure : {erreur}"
+        );
+    }
+
     // exigence: BRIEF-TEST-7
     #[test]
     fn chargement_accepte_apostrophes_et_scalaires_bloc_yaml() {
@@ -3174,6 +3407,20 @@ mod tests {
             ),
             "l'erreur doit conserver la ligne donnée par yaml_serde : {erreur}"
         );
+    }
+
+    #[test]
+    fn erreur_yaml_ne_restitue_pas_un_scalaire_entier() {
+        let texte = format!("{}\n{}: x\n", yaml(""), "x".repeat(500_000));
+        let erreur =
+            ProfilEquipement::depuis_yaml(&texte).expect_err("un champ YAML inconnu est invalide");
+        let message = erreur.to_string();
+        assert!(
+            message.len() < 1024,
+            "message trop long : {} octets",
+            message.len()
+        );
+        assert!(!message.contains(&"x".repeat(1024)));
     }
 
     // exigence: BRIEF-TEST-7
