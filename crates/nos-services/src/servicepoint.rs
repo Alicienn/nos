@@ -198,3 +198,19 @@ impl RegistreServicePoint {
         Ok(point)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Implementation, RappelService, RegistreServicePoint};
+    use std::sync::Arc;
+
+    fn verifier<T: Send + Sync>() {}
+
+    #[test]
+    fn types_partages_sont_send_sync_et_registre_vide() {
+        verifier::<RegistreServicePoint>();
+        verifier::<Implementation>();
+        verifier::<Arc<dyn RappelService>>();
+        assert!(RegistreServicePoint::nouveau().points().is_empty());
+    }
+}
