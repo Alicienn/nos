@@ -1957,6 +1957,18 @@ fn noeud_xml_en_json(noeud: &crate::sim_store::NoeudXml) -> Value {
     Value::Object(objet)
 }
 
+fn donnees_reponse_netconf(reponse: &crate::client_netconf::ReponseRpc) -> Option<Value> {
+    if let Some(donnees) = &reponse.donnees {
+        return Some(noeud_xml_en_json(donnees));
+    }
+    let racine = crate::sim_store::NoeudXml::analyser(&reponse.brut).ok()?;
+    racine
+        .enfants
+        .iter()
+        .find(|enfant| enfant.nom == "data")
+        .map(noeud_xml_en_json)
+}
+
 /// Sonde NETCONF (sur `client_netconf`). Elle ne vise qu'une image ou un matériel dans ce contrat ;
 /// un simulateur NETCONF du testkit se pilotera par un constructeur `simulateur` que WP515 ajoutera
 /// au besoin (même règle : nature `SimulateurTestkit` fixée par la sonde).
@@ -2022,11 +2034,7 @@ impl SondeEquipement for SondeNetconf {
                 .map_err(|e| ErreurTestkit::Transport {
                     raison: format!("lecture NETCONF : {e}"),
                 })?;
-            let valeur = reponse
-                .donnees
-                .as_ref()
-                .map(noeud_xml_en_json)
-                .unwrap_or(Value::Null);
+            let valeur = donnees_reponse_netconf(&reponse).unwrap_or(Value::Null);
             let _ = session.close_session().await;
             Ok(valeur)
         })
@@ -2077,11 +2085,7 @@ impl SondeEquipement for SondeNetconf {
                 .map_err(|e| ErreurTestkit::Transport {
                     raison: format!("lecture with-defaults : {e}"),
                 })?;
-            let valeur = reponse
-                .donnees
-                .as_ref()
-                .map(noeud_xml_en_json)
-                .unwrap_or(Value::Null);
+            let valeur = donnees_reponse_netconf(&reponse).unwrap_or(Value::Null);
             let _ = session.close_session().await;
             Ok(valeur)
         })
@@ -2093,14 +2097,107 @@ impl SondeEquipement for SondeNetconf {
                     raison: "délai de commit confirmé nul".into(),
                 });
             }
-            let session = connecter_netconf(&self.acces).await?;
-            let annonce = session
-                .capacites_serveur()
-                .iter()
-                .any(|c| c.contains(":confirmed-commit"));
+            if delai_s > 60 {
+                return Err(ErreurTestkit::Configuration {
+                    raison: "délai de commit confirmé supérieur à la limite de 60 secondes".into(),
+                });
+            }
+            let mut session = connecter_netconf(&self.acces).await?;
+            let capacites = session.capacites_serveur().to_vec();
+            let annonce = capacites.iter().any(|c| c.contains(":confirmed-commit"));
+            if !annonce {
+                return Ok(ResultatCommitConfirme {
+                    annonce: false,
+                    defait_seul: false,
+                });
+            }
+            let candidate = capacites.iter().any(|c| c.contains(":candidate:"));
+            if !candidate {
+                return Ok(ResultatCommitConfirme {
+                    annonce: true,
+                    defait_seul: false,
+                });
+            }
+            let reponse_avant = session
+                .get_config(crate::sim_store::Datastore::Running, None)
+                .await
+                .map_err(|e| ErreurTestkit::Transport {
+                    raison: format!("lecture avant commit confirmé : {e}"),
+                })?;
+            let avant = donnees_reponse_netconf(&reponse_avant).ok_or_else(|| {
+                ErreurTestkit::Protocole {
+                    raison: "configuration absente avant commit confirmé".into(),
+                }
+            })?;
+            let Some(hostname) = avant
+                .pointer("/system/config/hostname")
+                .and_then(Value::as_str)
+            else {
+                return Ok(ResultatCommitConfirme {
+                    annonce: true,
+                    defait_seul: false,
+                });
+            };
+            let probe = format!("{hostname}-nos-kit-probe");
+            if probe.len() > 255 {
+                return Ok(ResultatCommitConfirme {
+                    annonce: true,
+                    defait_seul: false,
+                });
+            }
+            let copie = session
+                .copy_config(crate::sim_store::Datastore::Candidate, "<running/>")
+                .await;
+            if !copie.as_ref().is_ok_and(|r| r.ok) {
+                return Ok(ResultatCommitConfirme {
+                    annonce: true,
+                    defait_seul: false,
+                });
+            }
+            let echappe = probe
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;");
+            let edition = format!(
+                "<edit-config><target><candidate/></target><config><system xmlns=\"urn:ietf:params:xml:ns:yang:ietf-system\"><config><hostname>{echappe}</hostname></config></system></config></edit-config>"
+            );
+            let resultat_edition = session.rpc(&edition).await;
+            if !resultat_edition.as_ref().is_ok_and(|r| r.ok) {
+                let _ = session
+                    .copy_config(crate::sim_store::Datastore::Candidate, "<running/>")
+                    .await;
+                return Ok(ResultatCommitConfirme {
+                    annonce: true,
+                    defait_seul: false,
+                });
+            }
+            let commit = format!(
+                "<commit><confirmed/><confirm-timeout>{delai_s}</confirm-timeout></commit>"
+            );
+            let resultat_commit = session.rpc(&commit).await;
+            if !resultat_commit.as_ref().is_ok_and(|r| r.ok) {
+                let _ = session
+                    .copy_config(crate::sim_store::Datastore::Candidate, "<running/>")
+                    .await;
+                return Ok(ResultatCommitConfirme {
+                    annonce: true,
+                    defait_seul: false,
+                });
+            }
+            tokio::time::sleep(Duration::from_secs(u64::from(delai_s) + 1)).await;
+            let apres = match session
+                .get_config(crate::sim_store::Datastore::Running, None)
+                .await
+            {
+                Ok(r) => donnees_reponse_netconf(&r),
+                Err(_) => None,
+            };
+            let _ = session.close_session().await;
             Ok(ResultatCommitConfirme {
-                annonce,
-                defait_seul: false,
+                annonce: true,
+                defait_seul: apres.as_ref() == Some(&avant),
             })
         })
     }
@@ -2974,6 +3071,17 @@ pub async fn executer_controle(
                         "fragment sans attendu : aucune preuve de l'effet sur la cible".into(),
                     );
                 }
+                if matches!(
+                    controle,
+                    ControleKit::Kit06
+                        | ControleKit::Kit07
+                        | ControleKit::Kit08
+                        | ControleKit::Kit13
+                ) && cible.nature() != NatureCible::SimulateurTestkit
+                    && f.retour_a_vide.is_none()
+                {
+                    return no(RaisonNonApplicable::DonneeProfilAbsente);
+                }
                 if controle == ControleKit::Kit07 && f.retour_a_vide.is_none() {
                     return no(RaisonNonApplicable::DonneeProfilAbsente);
                 }
@@ -3387,19 +3495,42 @@ pub async fn executer_controle(
                 Ok(v) if !v.is_null() && v != serde_json::json!({}) => v,
                 _ => return fail("lecture with-defaults vide ou impossible".into()),
             };
-            fn default_enabled(v: &Value) -> bool {
-                match v {
-                    Value::Object(o) => o.iter().any(|(k, v)| {
-                        (k == "enabled" && v == &Value::Bool(true)) || default_enabled(v)
-                    }),
-                    Value::Array(a) => a.iter().any(default_enabled),
-                    _ => false,
+            let report_all = if matches!(mode, "report-all" | "report-all-tagged") {
+                rendu.clone()
+            } else {
+                match sonde.lire_avec_defauts("report-all").await {
+                    Ok(v) if !v.is_null() && v != serde_json::json!({}) => v,
+                    _ => return fail("lecture report-all vide ou impossible".into()),
+                }
+            };
+            let trim = if mode == "trim" {
+                rendu.clone()
+            } else {
+                match sonde.lire_avec_defauts("trim").await {
+                    Ok(v) if !v.is_null() && v != serde_json::json!({}) => v,
+                    _ => return fail("lecture trim vide ou impossible".into()),
+                }
+            };
+            fn contient_tout(complet: &Value, reduit: &Value) -> bool {
+                match (complet, reduit) {
+                    (Value::Object(a), Value::Object(b)) => b
+                        .iter()
+                        .all(|(k, v)| a.get(k).is_some_and(|x| contient_tout(x, v))),
+                    (Value::Array(a), Value::Array(b)) => {
+                        b.len() <= a.len() && b.iter().zip(a).all(|(x, y)| contient_tout(y, x))
+                    }
+                    (a, b) => a == b,
                 }
             }
-            let rendu_defaut = default_enabled(&rendu);
+            let defaults_exposes = report_all != trim && contient_tout(&report_all, &trim);
             let conforme = match mode {
-                "trim" | "explicit" => !rendu_defaut,
-                "report-all" | "report-all-tagged" => rendu_defaut,
+                "trim" => rendu == trim && defaults_exposes,
+                "report-all" | "report-all-tagged" => rendu == report_all && defaults_exposes,
+                "explicit" => {
+                    contient_tout(&rendu, &trim)
+                        && contient_tout(&report_all, &rendu)
+                        && defaults_exposes
+                }
                 _ => false,
             };
             if conforme {
@@ -3471,16 +3602,36 @@ fn contient_champ_secret(texte: &str) -> bool {
         "cle_privee",
         "api_key",
     ];
-    for ligne in texte.lines() {
-        let Some((cle, _)) = ligne.split_once(':').or_else(|| ligne.split_once('=')) else {
+    for morceau in texte.split(['\n', ',', '{', '}']) {
+        let morceau = morceau.trim().trim_start_matches('-').trim();
+        let Some((cle, _)) = morceau.split_once(':').or_else(|| morceau.split_once('=')) else {
             continue;
         };
-        let cle = cle.trim().trim_matches(['"', '\'', '{', '}', '-', ' ']);
-        let compacte = cle.replace(['-', '_'], "");
-        if secrets
-            .iter()
-            .any(|s| cle.split(['-', '_']).any(|part| part == *s))
+        let cle = cle.trim().trim_matches(['"', '\'', ' ']);
+        let compacte = cle
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>();
+        let mut tokens = Vec::new();
+        let mut token = String::new();
+        for (index, c) in cle.chars().enumerate() {
+            if (!c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && index > 0))
+                && !token.is_empty()
+            {
+                tokens.push(token.to_ascii_lowercase());
+                token.clear();
+            }
+            if c.is_ascii_alphanumeric() {
+                token.push(c);
+            }
+        }
+        if !token.is_empty() {
+            tokens.push(token.to_ascii_lowercase());
+        }
+        if secrets.iter().any(|s| tokens.iter().any(|part| part == s))
             || ["motdepasse", "cleprivee", "apikey"].contains(&compacte.as_str())
+            || compacte.starts_with("secret")
         {
             return true;
         }
@@ -3885,9 +4036,10 @@ pub fn mettre_a_jour_registre(
             Ok(())
         };
     }
-    if rapport.code_sortie() == 0
-        && rapport.niveau_atteint() == NiveauSupport::Certifie
-        && let Some(entry) = existing.as_ref()
+    if matches!(
+        rapport.niveau_atteint(),
+        NiveauSupport::Simulateur | NiveauSupport::Certifie
+    ) && let Some(entry) = existing.as_ref()
         && entry.get("niveau").and_then(Value::as_str) == Some("certifie")
         && entry.get("empreinte_profil").and_then(Value::as_str)
             == Some(&rapport.profil().empreinte_sha256)
@@ -3919,8 +4071,10 @@ pub fn mettre_a_jour_registre(
             .niveau_attribue()
             .unwrap_or(NiveauSupport::Communautaire);
         let mut entry = entree_registre_json(rapport, level, Some(rapport.vers_json()?));
-        if rapport.code_sortie() == 0
-            && let Some(old) = existing
+        if matches!(
+            rapport.niveau_atteint(),
+            NiveauSupport::Simulateur | NiveauSupport::Certifie
+        ) && let Some(old) = existing
             && old.get("niveau").and_then(Value::as_str) == Some("certifie")
             && old.get("empreinte_profil").and_then(Value::as_str)
                 == Some(&rapport.profil().empreinte_sha256)
@@ -4660,6 +4814,78 @@ fn entree_depuis_json(v: &Value) -> Result<EntreeRapport, ErreurTestkit> {
 mod tests {
     use super::*;
 
+    struct ServeurInerte;
+    struct SondeInerte;
+
+    fn erreur_inerte<'a, T: Send + 'a>() -> FuturKit<'a, T> {
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "opération non utilisée par KIT-02".into(),
+            })
+        })
+    }
+
+    impl PiloteServeur for ServeurInerte {
+        fn synchroniser_depuis<'a>(&'a self, _: &'a str) -> FuturKit<'a, ()> {
+            erreur_inerte()
+        }
+        fn afficher_plan<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a OperationsFragment,
+            _: Option<&'a str>,
+        ) -> FuturKit<'a, PlanAffiche> {
+            erreur_inerte()
+        }
+        fn appliquer<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a OperationsFragment,
+            _: Option<&'a str>,
+        ) -> FuturKit<'a, ResultatApplication> {
+            erreur_inerte()
+        }
+        fn lire_config<'a>(&'a self, _: &'a str) -> FuturKit<'a, Value> {
+            erreur_inerte()
+        }
+        fn verifier_synchro<'a>(&'a self, _: &'a str) -> FuturKit<'a, EtatSynchro> {
+            erreur_inerte()
+        }
+        fn disponible<'a>(&'a self) -> FuturKit<'a, bool> {
+            Box::pin(async { Ok(false) })
+        }
+    }
+
+    impl SondeEquipement for SondeInerte {
+        fn nature(&self) -> NatureCible {
+            NatureCible::ImageConstructeur
+        }
+        fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
+            erreur_inerte()
+        }
+        fn lire<'a>(&'a self, _: &'a [String]) -> FuturKit<'a, Value> {
+            erreur_inerte()
+        }
+        fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
+            erreur_inerte()
+        }
+        fn lire_avec_defauts<'a>(&'a self, _: &'a str) -> FuturKit<'a, Value> {
+            erreur_inerte()
+        }
+        fn commit_confirme<'a>(&'a self, _: u32) -> FuturKit<'a, ResultatCommitConfirme> {
+            erreur_inerte()
+        }
+        fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
+            erreur_inerte()
+        }
+        fn modifier_hors_bande<'a>(&'a self, _: &'a str, _: &'a Value) -> FuturKit<'a, ()> {
+            erreur_inerte()
+        }
+        fn rendre_muet<'a>(&'a self, _: bool) -> FuturKit<'a, ()> {
+            erreur_inerte()
+        }
+    }
+
     #[test]
     fn profil_rejette_nom_different_du_dossier() {
         let dossier = std::env::temp_dir().join(format!(
@@ -4760,12 +4986,269 @@ mod tests {
             "community: x",
             "token: x",
             "secret: x",
+            "{user: a, password: x}",
+            "{user: a, secretKey: x}",
         ] {
             assert!(
                 contient_champ_secret(&input.to_ascii_lowercase()),
                 "champ non détecté: {input}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn auditer_masque_un_secret_de_la_variable_environnement() {
+        const MARQUEUR: &str = "NOS_TESTKIT_AUDIT_SECRET_ENFANT";
+        const VARIABLE_SECRET: &str = "NOS_TESTKIT_AUDIT_SECRET";
+        const VALEUR_SECRET: &str = "Secret-env-2026-long";
+        if std::env::var_os(MARQUEUR).is_none() {
+            let sortie = std::process::Command::new(
+                std::env::current_exe().expect("binaire de test courant"),
+            )
+            .args([
+                "--exact",
+                "conformite::tests::auditer_masque_un_secret_de_la_variable_environnement",
+                "--nocapture",
+            ])
+            .env(MARQUEUR, "1")
+            .env(VARIABLE_SECRET, VALEUR_SECRET)
+            .output()
+            .expect("lancer le sous-processus de test isolé");
+            assert!(
+                sortie.status.success(),
+                "test enfant de masquage échoué: {}",
+                String::from_utf8_lossy(&sortie.stderr)
+            );
+            return;
+        }
+        let dossier = std::env::temp_dir().join(format!(
+            "nos-conformite-secret-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("horloge monotone")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dossier).expect("dossier profil");
+        let nom_profil = dossier
+            .file_name()
+            .and_then(|nom| nom.to_str())
+            .expect("nom de dossier UTF-8");
+        std::fs::write(
+            dossier.join("profil.yaml"),
+            format!("nom: {nom_profil}\nmarque: test\nmodele: test\nfamille: test\ntransport: {{ type: gnmi, encodage: json_ietf, chemins_lecture: [/interfaces] }}\n"),
+        )
+        .expect("profil minimal");
+        std::fs::write(
+            dossier.join("LISEZMOI.md"),
+            format!("secret temporaire: {VALEUR_SECRET}"),
+        )
+        .expect("fichier contenant le secret d'environnement");
+        let mut options = OptionsAudit::par_defaut();
+        options.controles = Some(vec![ControleKit::Kit02]);
+        let mut acces = AccesEquipement::nouveau("cible", TransportCible::Gnmi, "127.0.0.1:6030");
+        acces.variable_mot_de_passe = Some(VARIABLE_SECRET.into());
+        let cible = CibleVerification::ImageConstructeur {
+            image: "image-test".into(),
+            acces,
+        };
+        let rapport = auditer(
+            &CheminProfil::nouveau(&dossier),
+            &cible,
+            &SondeInerte,
+            &ServeurInerte,
+            &options,
+        )
+        .await
+        .expect("audit partiel KIT-02");
+        let kit02 = rapport
+            .controles()
+            .iter()
+            .find(|c| c.controle == ControleKit::Kit02)
+            .expect("résultat KIT-02");
+        assert_eq!(kit02.verdict, Verdict::Echoue);
+        assert!(!kit02.diagnostic.contains(VALEUR_SECRET));
+        std::fs::remove_dir_all(dossier).expect("nettoyage profil");
+    }
+
+    #[tokio::test]
+    async fn audit_image_refuse_les_fragments_sans_retour_ou_sans_attendu() {
+        let dossier = std::env::temp_dir().join(format!(
+            "nos-conformite-fragment-incomplet-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("horloge monotone")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dossier.join("fragments")).expect("dossier fragments");
+        let nom_profil = dossier
+            .file_name()
+            .and_then(|nom| nom.to_str())
+            .expect("nom de dossier UTF-8");
+        std::fs::write(
+            dossier.join("profil.yaml"),
+            format!(
+                "nom: {nom_profil}\nmarque: test\nmodele: test\nfamille: test\ntransport: {{ type: gnmi, encodage: json_ietf, chemins_lecture: [/interfaces] }}\nfonctions_openconfig: [interfaces]\nkit_conformite: {{ fragments: [fragments/interface.yaml] }}\n"
+            ),
+        )
+        .expect("profil nominal");
+        let fragment_base = "format: 1\nnom: interface-test\norigine: openconfig\nappliquer:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config\n      valeur: { name: Ethernet1, mtu: 9000 }\n";
+        let fragment_avec_attendu = format!(
+            "{fragment_base}attendu:\n  - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n    valeur: 9000\n"
+        );
+        let cible = CibleVerification::ImageConstructeur {
+            image: "image-test".into(),
+            acces: AccesEquipement::nouveau("cible", TransportCible::Gnmi, "127.0.0.1:6030"),
+        };
+        for controle in [
+            ControleKit::Kit06,
+            ControleKit::Kit07,
+            ControleKit::Kit08,
+            ControleKit::Kit13,
+        ] {
+            let chemin_fragment = dossier.join("fragments/interface.yaml");
+            std::fs::write(&chemin_fragment, &fragment_avec_attendu).expect("fragment sans retour");
+            let mut options = OptionsAudit::par_defaut();
+            options.controles = Some(vec![controle]);
+            let rapport = auditer(
+                &CheminProfil::nouveau(&dossier),
+                &cible,
+                &SondeInerte,
+                &ServeurInerte,
+                &options,
+            )
+            .await
+            .expect("audit fragment sans retour");
+            let resultat = rapport.controles().first().expect("résultat du contrôle");
+            assert_eq!(resultat.controle, controle);
+            assert_eq!(
+                resultat.verdict,
+                Verdict::NonApplicable,
+                "{controle:?}: {}",
+                resultat.diagnostic
+            );
+
+            if controle != ControleKit::Kit13 {
+                std::fs::write(&chemin_fragment, fragment_base).expect("fragment sans attendu");
+                let rapport = auditer(
+                    &CheminProfil::nouveau(&dossier),
+                    &cible,
+                    &SondeInerte,
+                    &ServeurInerte,
+                    &options,
+                )
+                .await
+                .expect("audit fragment sans attendu");
+                let resultat = rapport.controles().first().expect("résultat du contrôle");
+                assert_eq!(resultat.verdict, Verdict::Echoue, "{controle:?}");
+            }
+        }
+        std::fs::remove_dir_all(dossier).expect("nettoyage profil");
+    }
+
+    #[tokio::test]
+    async fn sonde_gnmi_externe_interroge_le_simulateur_reel() {
+        use crate::sim_gnmi::{
+            ConfigSimulateurGnmi, FixtureTls, OptionsFixtureTls, SimulateurGnmi,
+        };
+
+        let fixture =
+            FixtureTls::generer(&OptionsFixtureTls::par_defaut()).expect("fixture TLS générée");
+        let config = ConfigSimulateurGnmi::nouvelle("sonde-conformite", fixture.identite_serveur());
+        let sim = SimulateurGnmi::demarrer(config)
+            .await
+            .expect("simulateur gNMI");
+        let mut acces = AccesEquipement::nouveau(
+            "sonde-conformite",
+            TransportCible::Gnmi,
+            &sim.adresse().to_string(),
+        );
+        acces.verification_tls = Some(VerificationTlsControle::Empreinte(
+            sim.empreinte_certificat(),
+        ));
+        let sonde = SondeGnmi::externe(acces, NatureCible::ImageConstructeur, None)
+            .expect("sonde gNMI externe");
+        let caps = sonde.capacites().await.expect("Capabilities gNMI");
+        assert!(caps.capacites.iter().any(|c| c == "encodage:JSON_IETF"));
+        sim.arreter().await;
+    }
+
+    #[tokio::test]
+    async fn sonde_netconf_interroge_le_simulateur_reel() {
+        const ENFANT: &str = "NOS_TESTKIT_SONDE_NETCONF_ENFANT";
+        if std::env::var_os(ENFANT).is_none() {
+            let sortie = std::process::Command::new(
+                std::env::current_exe().expect("binaire de test courant"),
+            )
+            .args([
+                "--exact",
+                "conformite::tests::sonde_netconf_interroge_le_simulateur_reel",
+                "--nocapture",
+            ])
+            .env(ENFANT, "1")
+            .env("NOS_TESTKIT_SONDE_NETCONF_MDP", "mot-de-passe-test")
+            .output()
+            .expect("lancer le sous-processus de test isolé");
+            assert!(
+                sortie.status.success(),
+                "test enfant NETCONF échoué: {}",
+                String::from_utf8_lossy(&sortie.stderr)
+            );
+            return;
+        }
+        use crate::sim_netconf::{Authentification, ConfigSimulateur, ModuleYang, Simulateur};
+        use crate::sim_store::NoeudXml;
+
+        let mut config = ConfigSimulateur::nouvelle_j2(
+            "sonde-conformite-netconf",
+            Authentification::MotDePasse {
+                utilisateur: "testeur".into(),
+                mot_de_passe: "mot-de-passe-test".into(),
+            },
+        );
+        config.modules.push(ModuleYang {
+            nom: "ietf-system".into(),
+            revision: "2014-08-06".into(),
+            espace_noms: "urn:ietf:params:xml:ns:yang:ietf-system".into(),
+            texte: "module ietf-system { namespace \"urn:ietf:params:xml:ns:yang:ietf-system\"; prefix sys; }".into(),
+        });
+        config.config_initiale = Some(std::sync::Arc::new(
+            NoeudXml::analyser(
+                "<data xmlns=\"urn:ietf:params:netconf:base:1.0\"><system xmlns=\"urn:ietf:params:xml:ns:yang:ietf-system\"><config><hostname>test-router</hostname></config></system></data>",
+            )
+            .expect("configuration avec hostname"),
+        ));
+        let sim = Simulateur::demarrer(config)
+            .await
+            .expect("simulateur NETCONF");
+        let mut acces = AccesEquipement::nouveau(
+            "sonde-conformite-netconf",
+            TransportCible::Netconf,
+            &sim.adresse().to_string(),
+        );
+        acces.utilisateur = Some("testeur".into());
+        acces.variable_mot_de_passe = Some("NOS_TESTKIT_SONDE_NETCONF_MDP".into());
+        acces.empreinte_cle_hote = Some(sim.empreinte_cle_hote());
+        let sonde = SondeNetconf::nouvelle(acces, NatureCible::ImageConstructeur, None)
+            .expect("sonde NETCONF externe");
+        let caps = sonde.capacites().await.expect("hello NETCONF");
+        assert!(
+            caps.capacites
+                .iter()
+                .any(|c| c.contains(":confirmed-commit:1.1"))
+        );
+        let lue = sonde.lire(&[]).await.expect("lecture gNMI de contrôle");
+        assert_eq!(
+            lue.pointer("/system/config/hostname"),
+            Some(&serde_json::json!("test-router"))
+        );
+        let commit = sonde
+            .commit_confirme(1)
+            .await
+            .expect("sonde du commit confirmé");
+        assert!(commit.annonce && commit.defait_seul, "{commit:?}");
+        sim.arreter().await;
     }
 
     #[test]
