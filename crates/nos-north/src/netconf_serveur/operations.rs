@@ -116,16 +116,21 @@ impl std::fmt::Debug for TexteXml {
 struct NoeudXml {
     nom: String,
     prefixe_nom: Option<String>,
-    ns: String,
+    ns: std::sync::Arc<str>,
     texte: String,
-    attrs: Vec<(String, String)>,
-    declarations_ns: std::collections::HashMap<String, String>,
-    declarations_ancetres: Vec<(String, String)>,
+    attrs: Vec<(String, std::sync::Arc<str>)>,
+    declarations_ns: std::collections::HashMap<String, std::sync::Arc<str>>,
+    declarations_ancetres: Vec<(String, std::sync::Arc<str>)>,
     cles_instance: Vec<(String, String)>,
     enfants: Vec<NoeudXml>,
 }
 
-type ResultatLectureXml = (String, Vec<(String, String)>, Vec<NoeudXml>, String);
+type ResultatLectureXml = (
+    String,
+    Vec<(String, std::sync::Arc<str>)>,
+    Vec<NoeudXml>,
+    String,
+);
 
 fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
     let source = std::str::from_utf8(octets).map_err(|_| {
@@ -141,15 +146,6 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
     let mut pile: Vec<NoeudXml> = Vec::new();
     let mut racine = None;
     let mut heritage_config_effectue = false;
-    // Les espaces de noms hérités sont stockés dans `String` dans l'arbre. Leur copie cumulée
-    // reste bornée par la taille du message (plus la marge du sérialiseur), même si un URI géant
-    // est référencé par un grand nombre d'éléments.
-    let mut copies_espaces = 0usize;
-    let limite_copies_espaces = octets
-        .len()
-        .checked_mul(2)
-        .and_then(|taille| taille.checked_add(64 * 1024))
-        .unwrap_or(usize::MAX);
     loop {
         match r.read_event() {
             Ok(ev @ (Event::Start(_) | Event::Empty(_))) => {
@@ -185,7 +181,7 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                             )
                         })?
                         .into_owned();
-                    n.attrs.push((k, v));
+                    n.attrs.push((k, std::sync::Arc::from(v)));
                 }
                 for (key, value) in &n.attrs {
                     let prefix = if key == "xmlns" {
@@ -194,10 +190,8 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                         key.strip_prefix("xmlns:").map(str::to_owned)
                     };
                     if let Some(prefix) = prefix {
-                        n.declarations_ns.insert(
-                            prefix,
-                            copier_espace_borne(value, &mut copies_espaces, limite_copies_espaces)?,
-                        );
+                        n.declarations_ns
+                            .insert(prefix, std::sync::Arc::clone(value));
                     }
                 }
                 if n.nom == "config"
@@ -213,49 +207,38 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                             if prefixes_vus.insert(prefixe.clone())
                                 && !n.declarations_ns.contains_key(prefixe)
                             {
-                                n.declarations_ancetres.push((
-                                    prefixe.clone(),
-                                    copier_espace_borne(
-                                        espace,
-                                        &mut copies_espaces,
-                                        limite_copies_espaces,
-                                    )?,
-                                ));
+                                n.declarations_ancetres
+                                    .push((prefixe.clone(), std::sync::Arc::clone(espace)));
                             }
                         }
                     }
                 }
                 let prefix = name.split_once(':').map(|(p, _)| p);
                 let declaration = prefix.map(|p| format!("xmlns:{p}"));
-                let espace_element = if let Some(declaration) = declaration {
+                n.ns = if let Some(declaration) = declaration {
                     n.attrs
                         .iter()
                         .find(|(key, _)| key == &declaration)
-                        .map(|(_, value)| value.as_str())
+                        .map(|(_, value)| std::sync::Arc::clone(value))
                         .or_else(|| {
                             let prefix = declaration.strip_prefix("xmlns:").unwrap_or_default();
-                            pile.iter().rev().find_map(|parent| {
-                                parent.declarations_ns.get(prefix).map(String::as_str)
-                            })
+                            pile.iter()
+                                .rev()
+                                .find_map(|parent| parent.declarations_ns.get(prefix).cloned())
                         })
-                        .unwrap_or_default()
+                        .unwrap_or_else(|| std::sync::Arc::from(""))
                 } else {
                     n.attrs
                         .iter()
                         .find(|(key, _)| key == "xmlns")
-                        .map(|(_, value)| value.as_str())
+                        .map(|(_, value)| std::sync::Arc::clone(value))
                         .or_else(|| {
-                            pile.iter().rev().find_map(|parent| {
-                                parent.declarations_ns.get("").map(String::as_str)
-                            })
+                            pile.iter()
+                                .rev()
+                                .find_map(|parent| parent.declarations_ns.get("").cloned())
                         })
-                        .unwrap_or_default()
+                        .unwrap_or_else(|| std::sync::Arc::from(""))
                 };
-                n.ns = copier_espace_borne(
-                    espace_element,
-                    &mut copies_espaces,
-                    limite_copies_espaces,
-                )?;
                 // Ne conserve que les déclarations de préfixe utilisées sur cet élément.
                 // Les déclarations héritées sont résolues de l'ancêtre le plus proche et ajoutées
                 // seulement si un attribut préfixé doit être sérialisé avec cet élément.
@@ -278,10 +261,7 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                             .rev()
                             .find_map(|parent| parent.declarations_ns.get(&prefix))
                     {
-                        n.attrs.push((
-                            declaration,
-                            copier_espace_borne(value, &mut copies_espaces, limite_copies_espaces)?,
-                        ));
+                        n.attrs.push((declaration, std::sync::Arc::clone(value)));
                     }
                 }
                 if empty {
@@ -390,30 +370,6 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
         )
     })?;
     Ok((n.nom, n.attrs, n.enfants, n.texte))
-}
-
-fn copier_espace_borne(
-    valeur: &str,
-    copies: &mut usize,
-    limite: usize,
-) -> Result<String, ErreurNord> {
-    *copies = copies.checked_add(valeur.len()).ok_or_else(|| {
-        protocole(
-            EtiquetteErreur::TooBig,
-            "copie des espaces de noms trop volumineuse",
-            None,
-            vec![],
-        )
-    })?;
-    if *copies > limite {
-        return Err(protocole(
-            EtiquetteErreur::TooBig,
-            "copie des espaces de noms trop volumineuse",
-            None,
-            vec![],
-        ));
-    }
-    Ok(valeur.to_owned())
 }
 
 fn attributs_rpc_bruts(octets: &[u8]) -> Vec<(String, String)> {
@@ -618,7 +574,8 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
         ));
     }
     if !attributs_rpc.iter().any(|(k, v)| {
-        (k == "xmlns" || k.starts_with("xmlns:")) && v == "urn:ietf:params:xml:ns:netconf:base:1.0"
+        (k == "xmlns" || k.starts_with("xmlns:"))
+            && v.as_ref() == "urn:ietf:params:xml:ns:netconf:base:1.0"
     }) {
         return Err(protocole(
             EtiquetteErreur::UnknownNamespace,
@@ -652,120 +609,124 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
     let op_xml = serialiser_noeud_rpc_borne(op, octets.len())?;
     let champs = &op.enfants;
     let netconf = "urn:ietf:params:xml:ns:netconf:base:1.0";
-    let operation =
-        if nom == "get-schema" && op_ns == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring" {
-            let arg = |n: &str| {
-                op.enfants
-                    .iter()
-                    .find(|e| e.nom == n)
-                    .map(|e| e.texte.trim().to_owned())
-            };
-            OperationNetconf::GetSchema {
-                identifiant: arg("identifier").unwrap_or_default(),
-                version: arg("version"),
-                format: arg("format"),
-            }
-        } else if op_ns != netconf && !op_ns.is_empty() {
-            OperationNetconf::Yang {
-                xml: TexteXml(op_xml),
-            }
-        } else {
-            let arg = |n: &str| champs.iter().find(|e| e.nom == n).map(|e| e.texte.trim());
-            match nom.as_str() {
-                "get" => OperationNetconf::Get {
-                    filtre: parse_filtre(
-                        champs
-                            .iter()
-                            .find(|e| e.nom == "filter")
-                            .map(serialiser_noeud)
-                            .as_deref(),
-                    )?,
-                    avec_defauts: parse_defauts(arg("with-defaults"))?,
-                },
-                "get-config" => OperationNetconf::GetConfig {
-                    source: parse_store(op, "source")?,
-                    filtre: parse_filtre(
-                        champs
-                            .iter()
-                            .find(|e| e.nom == "filter")
-                            .map(serialiser_noeud)
-                            .as_deref(),
-                    )?,
-                    avec_defauts: parse_defauts(arg("with-defaults"))?,
-                },
-                "edit-config" => OperationNetconf::EditConfig {
-                    cible: parse_store(op, "target")?,
-                    config: TexteXml(match champs.iter().find(|e| e.nom == "config") {
-                        Some(config) => config_interieur(config, octets.len())?,
-                        None => String::new(),
-                    }),
-                    operation_par_defaut: arg("default-operation").unwrap_or("merge").to_owned(),
-                    option_test: arg("test-option").unwrap_or("test-then-set").to_owned(),
-                    option_erreur: arg("error-option")
-                        .unwrap_or("rollback-on-error")
-                        .to_owned(),
-                },
-                "copy-config" => OperationNetconf::CopyConfig {
-                    cible: parse_magasin(op, "target")?,
-                    source: parse_magasin(op, "source")?,
-                },
-                "delete-config" => OperationNetconf::DeleteConfig,
-                "lock" => OperationNetconf::Lock(parse_store(op, "target")?),
-                "unlock" => OperationNetconf::Unlock(parse_store(op, "target")?),
-                "commit" => OperationNetconf::Commit {
-                    confirme: champs.iter().any(|e| e.nom == "confirmed"),
-                    delai_secondes: arg("confirm-timeout")
-                        .map(|v| {
-                            v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
-                                protocole(
-                                    EtiquetteErreur::InvalidValue,
-                                    "confirm-timeout doit être un entier positif",
-                                    None,
-                                    vec![],
-                                )
-                            })
-                        })
-                        .transpose()?
-                        .unwrap_or(600),
-                    persist: arg("persist").map(str::to_owned),
-                    persist_id: arg("persist-id").map(str::to_owned),
-                },
-                "cancel-commit" => OperationNetconf::CancelCommit {
-                    persist_id: arg("persist-id").map(str::to_owned),
-                },
-                "discard-changes" => OperationNetconf::DiscardChanges,
-                "validate" => OperationNetconf::Validate(parse_magasin(op, "source")?),
-                "close-session" => OperationNetconf::CloseSession,
-                "kill-session" => OperationNetconf::KillSession(
-                    arg("session-id")
-                        .and_then(|v| v.parse().ok())
-                        .ok_or_else(|| {
+    let operation = if nom == "get-schema"
+        && op_ns.as_ref() == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
+    {
+        let arg = |n: &str| {
+            op.enfants
+                .iter()
+                .find(|e| e.nom == n)
+                .map(|e| e.texte.trim().to_owned())
+        };
+        OperationNetconf::GetSchema {
+            identifiant: arg("identifier").unwrap_or_default(),
+            version: arg("version"),
+            format: arg("format"),
+        }
+    } else if op_ns.as_ref() != netconf && !op_ns.is_empty() {
+        OperationNetconf::Yang {
+            xml: TexteXml(op_xml),
+        }
+    } else {
+        let arg = |n: &str| champs.iter().find(|e| e.nom == n).map(|e| e.texte.trim());
+        match nom.as_str() {
+            "get" => OperationNetconf::Get {
+                filtre: parse_filtre(
+                    champs
+                        .iter()
+                        .find(|e| e.nom == "filter")
+                        .map(serialiser_noeud)
+                        .as_deref(),
+                )?,
+                avec_defauts: parse_defauts(arg("with-defaults"))?,
+            },
+            "get-config" => OperationNetconf::GetConfig {
+                source: parse_store(op, "source")?,
+                filtre: parse_filtre(
+                    champs
+                        .iter()
+                        .find(|e| e.nom == "filter")
+                        .map(serialiser_noeud)
+                        .as_deref(),
+                )?,
+                avec_defauts: parse_defauts(arg("with-defaults"))?,
+            },
+            "edit-config" => OperationNetconf::EditConfig {
+                cible: parse_store(op, "target")?,
+                config: TexteXml(match champs.iter().find(|e| e.nom == "config") {
+                    Some(config) => config_interieur(config, octets.len())?,
+                    None => String::new(),
+                }),
+                operation_par_defaut: arg("default-operation").unwrap_or("merge").to_owned(),
+                option_test: arg("test-option").unwrap_or("test-then-set").to_owned(),
+                option_erreur: arg("error-option")
+                    .unwrap_or("rollback-on-error")
+                    .to_owned(),
+            },
+            "copy-config" => OperationNetconf::CopyConfig {
+                cible: parse_magasin(op, "target")?,
+                source: parse_magasin(op, "source")?,
+            },
+            "delete-config" => OperationNetconf::DeleteConfig,
+            "lock" => OperationNetconf::Lock(parse_store(op, "target")?),
+            "unlock" => OperationNetconf::Unlock(parse_store(op, "target")?),
+            "commit" => OperationNetconf::Commit {
+                confirme: champs.iter().any(|e| e.nom == "confirmed"),
+                delai_secondes: arg("confirm-timeout")
+                    .map(|v| {
+                        v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
                             protocole(
                                 EtiquetteErreur::InvalidValue,
-                                "session-id invalide",
+                                "confirm-timeout doit être un entier positif",
                                 None,
                                 vec![],
                             )
-                        })?,
-                ),
-                "get-schema" => OperationNetconf::GetSchema {
-                    identifiant: arg("identifier").unwrap_or("").to_owned(),
-                    version: arg("version").map(str::to_owned),
-                    format: arg("format").map(str::to_owned),
-                },
-                _ => {
-                    return Err(protocole(
-                        EtiquetteErreur::UnknownElement,
-                        "opération NETCONF inconnue",
-                        None,
-                        vec![],
-                    ));
-                }
+                        })
+                    })
+                    .transpose()?
+                    .unwrap_or(600),
+                persist: arg("persist").map(str::to_owned),
+                persist_id: arg("persist-id").map(str::to_owned),
+            },
+            "cancel-commit" => OperationNetconf::CancelCommit {
+                persist_id: arg("persist-id").map(str::to_owned),
+            },
+            "discard-changes" => OperationNetconf::DiscardChanges,
+            "validate" => OperationNetconf::Validate(parse_magasin(op, "source")?),
+            "close-session" => OperationNetconf::CloseSession,
+            "kill-session" => OperationNetconf::KillSession(
+                arg("session-id")
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| {
+                        protocole(
+                            EtiquetteErreur::InvalidValue,
+                            "session-id invalide",
+                            None,
+                            vec![],
+                        )
+                    })?,
+            ),
+            "get-schema" => OperationNetconf::GetSchema {
+                identifiant: arg("identifier").unwrap_or("").to_owned(),
+                version: arg("version").map(str::to_owned),
+                format: arg("format").map(str::to_owned),
+            },
+            _ => {
+                return Err(protocole(
+                    EtiquetteErreur::UnknownElement,
+                    "opération NETCONF inconnue",
+                    None,
+                    vec![],
+                ));
             }
-        };
+        }
+    };
     Ok(RequeteRpc {
-        id_message: id,
-        attributs: attributs_rpc,
+        id_message: id.to_string(),
+        attributs: attributs_rpc
+            .into_iter()
+            .map(|(k, v)| (k, v.to_string()))
+            .collect(),
         operation,
     })
 }
@@ -871,8 +832,10 @@ fn echapper(s: &str) -> String {
 
 fn config_interieur(config: &NoeudXml, taille_message: usize) -> Result<String, ErreurNord> {
     const MARGE_FIXE: usize = 64 * 1024;
+    // En détachant le contenu de `<config>`, une URI héritée doit être répétée sur les éléments
+    // frères qui la réutilisent. Cette expansion reste bornée par une constante du message.
     let limite = taille_message
-        .checked_mul(2)
+        .checked_mul(4)
         .and_then(|taille| taille.checked_add(MARGE_FIXE))
         .unwrap_or(usize::MAX);
     let mut declarations = std::collections::BTreeMap::<String, &str>::new();
@@ -990,7 +953,7 @@ fn serialiser_noeud_limite(
 ) -> Result<(), ErreurNord> {
     append_borne(sortie, "<", limite)?;
     append_borne(sortie, &n.nom, limite)?;
-    if n.ns != espace_parent {
+    if n.ns.as_ref() != espace_parent {
         append_borne(sortie, " xmlns=\"", limite)?;
         append_echappe_borne(sortie, &n.ns, limite)?;
         append_borne(sortie, "\"", limite)?;
@@ -1178,7 +1141,7 @@ fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
 }
 
 fn contient_monitoring(n: &NoeudXml) -> bool {
-    n.ns == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
+    n.ns.as_ref() == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
         && matches!(n.nom.as_str(), "netconf-state" | "get-schema")
         || n.enfants.iter().any(contient_monitoring)
 }
@@ -1284,7 +1247,7 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
     (!kept.is_empty()).then(|| xml_noeud(data, kept))
 }
 
-type CleFusionXPath = (String, String, Vec<(String, String)>);
+type CleFusionXPath = (std::sync::Arc<str>, String, Vec<(String, String)>);
 
 fn filtrer_xpath_xml(
     xml: &str,
@@ -1386,7 +1349,7 @@ fn selection_xpath(
         || etape
             .module
             .as_ref()
-            .is_some_and(|module| modules.get(module).is_some_and(|ns| n.ns != *ns))
+            .is_some_and(|module| modules.get(module).is_some_and(|ns| n.ns.as_ref() != ns))
     {
         return None;
     }
@@ -1433,13 +1396,14 @@ fn normaliser_config_defauts(
     for enfant in &enfants {
         let mut noeud = enfant.clone();
         if operation_par_defaut == "replace" && !has_operation(&noeud) {
-            noeud
-                .attrs
-                .push(("nc:operation".to_owned(), operation_par_defaut.to_owned()));
+            noeud.attrs.push((
+                "nc:operation".to_owned(),
+                std::sync::Arc::from(operation_par_defaut),
+            ));
             if !noeud.attrs.iter().any(|(k, _)| k == "xmlns:nc") {
                 noeud.attrs.push((
                     "xmlns:nc".to_owned(),
-                    "urn:ietf:params:xml:ns:netconf:base:1.0".to_owned(),
+                    std::sync::Arc::from("urn:ietf:params:xml:ns:netconf:base:1.0"),
                 ));
             }
         }
@@ -1514,9 +1478,9 @@ fn normaliser_noeud_defauts(
             .attrs
             .iter()
             .find(|(k, _)| k == "nc:operation")
-            .map(|(_, v)| v.as_str())
+            .map(|(_, v)| v.as_ref())
             .unwrap_or(operation_par_defaut);
-        if !matches!(lexical.as_str(), "true" | "1")
+        if !matches!(lexical.as_ref(), "true" | "1")
             || !matches!(operation, "create" | "merge" | "replace")
         {
             return Err(protocole(
@@ -1665,7 +1629,7 @@ fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
     let ty = attrs
         .iter()
         .find(|(k, _)| k == "type")
-        .map(|(_, v)| v.as_str())
+        .map(|(_, v)| v.as_ref())
         .unwrap_or("subtree");
     match ty {
         "subtree" => Ok(Some(Filtre::Sujet(format!(
@@ -1684,7 +1648,7 @@ fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
             attrs
                 .iter()
                 .find(|(k, _)| k == "select")
-                .map(|(_, v)| Ok(Some(Filtre::XPath(v.clone()))))
+                .map(|(_, v)| Ok(Some(Filtre::XPath(v.to_string()))))
                 .unwrap_or_else(|| {
                     Err(protocole(
                         EtiquetteErreur::MissingAttribute,
@@ -2121,7 +2085,7 @@ impl OperationsNetconf {
                             .attrs
                             .iter()
                             .find(|(k, _)| k.ends_with(":operation") || k == "operation")
-                            .map(|(_, v)| v.as_str());
+                            .map(|(_, v)| v.as_ref());
                         if matches!(operation, Some("delete" | "remove")) {
                             let name = device
                                 .enfants
@@ -2159,7 +2123,7 @@ impl OperationsNetconf {
                             let ns = attributs_config
                                 .iter()
                                 .find(|(k, _)| k == "xmlns")
-                                .map(|(_, v)| v.as_str())
+                                .map(|(_, v)| v.as_ref())
                                 .unwrap_or_default();
                             let payload = format!(
                                 "<devices xmlns=\"{}\">{}</devices>",
@@ -2589,7 +2553,7 @@ mod tests {
     fn lire_xml_resout_le_prefixe_redclare_par_l_ancetre_le_plus_proche() {
         let (_, _, roots, _) =
             lire_xml(br#"<a xmlns:p="X"><b xmlns:p="Y"><p:c/></b></a>"#).expect("XML correct");
-        assert_eq!(roots[0].enfants[0].ns, "Y");
+        assert_eq!(roots[0].enfants[0].ns.as_ref(), "Y");
     }
 
     #[test]
@@ -2671,6 +2635,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rpc_edit_config_accepte_beaucoup_de_noeuds_sous_uri_ietf_interfaces() {
+        const URI: &str = "urn:ietf:params:xml:ns:yang:ietf-interfaces";
+        for nombre in [1_000, 6_000] {
+            let (ops, session) = operations_rpc_test_avec_capture();
+            let mut rpc = format!(
+                r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><edit-config><target><candidate/></target><config xmlns="{URI}">"#
+            );
+            for index in 0..nombre {
+                rpc.push_str(&format!("<i><n>if{index}</n></i>"));
+            }
+            rpc.push_str("</config></edit-config></rpc>");
+            if nombre == 6_000 {
+                assert!(rpc.len() >= 105 * 1024 && rpc.len() <= 130 * 1024);
+            }
+            let debut = std::time::Instant::now();
+            let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+            println!(
+                "traiter_rpc {nombre} nœuds sous URI ietf-interfaces: {:?}",
+                debut.elapsed()
+            );
+            let text = String::from_utf8_lossy(&response.xml);
+            assert!(text.contains("<rpc-reply"), "réponse : {text}");
+            assert!(
+                text.contains("<ok") || text.contains("<ok />"),
+                "edit-config de {nombre} interfaces refusé : {text}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn rpc_traiter_rpc_borne_les_config_freres_et_hors_edit_config() {
         let (ops, session) = operations_rpc_test();
         let mut declarations = String::new();
@@ -2707,26 +2701,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rpc_traiter_rpc_refuse_config_interieur_trop_volumineux_sans_copier_les_uri() {
-        let (ops, session) = operations_rpc_test();
+    async fn rpc_traiter_rpc_partage_un_uri_geant_sur_cent_mille_elements_prefixes() {
         let uri = "u".repeat(8 * 1024 * 1024);
-        let mut rpc = format!(
-            r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:p0="{uri}" message-id="1"><edit-config><target><candidate/></target><config>"#
-        );
-        for _ in 0..100_000 {
-            rpc.push_str("<a>p0:x</a>");
+        for elements in ["<p0:a/>", "<a p0:x=\"1\"/>"] {
+            let (ops, session) = operations_rpc_test();
+            let mut rpc = format!(
+                r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:p0="{uri}" message-id="1"><get/>"#
+            );
+            for _ in 0..100_000 {
+                rpc.push_str(elements);
+            }
+            rpc.push_str("</rpc>");
+            let debut = std::time::Instant::now();
+            let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+            let duree = debut.elapsed();
+            println!("traiter_rpc 100 000 éléments {elements}: {duree:?}");
+            assert!(duree < std::time::Duration::from_secs(30));
+            assert!(rpc.len() < 11 * 1024 * 1024);
+            assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
+            let text = String::from_utf8_lossy(&response.xml);
+            assert!(
+                !text.contains("<error-tag>too-big</error-tag>"),
+                "l’URI partagé n’est pas plafonné comme une série de copies : {text}"
+            );
         }
-        rpc.push_str("</config></edit-config></rpc>");
-        let debut = std::time::Instant::now();
-        let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
-        let duree = debut.elapsed();
-        println!("traiter_rpc 100 000 racines et URI héritée de 8 Mio: {duree:?}");
-        assert!(duree < std::time::Duration::from_secs(30));
-        let text = String::from_utf8_lossy(&response.xml);
-        assert!(
-            text.contains("<error-tag>too-big</error-tag>"),
-            "réponse : {text}"
-        );
     }
 
     #[tokio::test]
@@ -2800,6 +2798,12 @@ mod tests {
                 )
                 .and_then(|builder| {
                     builder.ajouter_module_texte(
+                        "module ietf-interfaces { yang-version 1.1; namespace \"urn:ietf:params:xml:ns:yang:ietf-interfaces\"; prefix if; list i { key n; leaf n { type string; } } }",
+                        FormatSource::Yang,
+                    )
+                })
+                .and_then(|builder| {
+                    builder.ajouter_module_texte(
                         "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; import identity-base { prefix b; } list item { key name; leaf name { type string; } leaf type { type identityref { base b:hardware; } } } }",
                         FormatSource::Yang,
                     )
@@ -2845,13 +2849,13 @@ mod tests {
         let config = NoeudXml {
             nom: "config".to_owned(),
             attrs: vec![
-                ("xmlns".to_owned(), "urn:test".to_owned()),
-                ("xmlns:nc".to_owned(), "urn:operation".to_owned()),
+                ("xmlns".to_owned(), std::sync::Arc::from("urn:test")),
+                ("xmlns:nc".to_owned(), std::sync::Arc::from("urn:operation")),
             ],
             enfants: vec![NoeudXml {
                 nom: "top".to_owned(),
-                ns: "urn:test".to_owned(),
-                attrs: vec![("nc:operation".to_owned(), "delete".to_owned())],
+                ns: std::sync::Arc::from("urn:test"),
+                attrs: vec![("nc:operation".to_owned(), std::sync::Arc::from("delete"))],
                 ..NoeudXml::default()
             }],
             ..NoeudXml::default()
@@ -2869,10 +2873,10 @@ mod tests {
         let config = NoeudXml {
             enfants: vec![NoeudXml {
                 nom: "interface".to_owned(),
-                ns: "urn:test".to_owned(),
+                ns: std::sync::Arc::from("urn:test"),
                 enfants: vec![NoeudXml {
                     nom: "mtu".to_owned(),
-                    ns: "urn:test".to_owned(),
+                    ns: std::sync::Arc::from("urn:test"),
                     texte: "1".to_owned(),
                     ..NoeudXml::default()
                 }],
@@ -2903,13 +2907,18 @@ mod tests {
     fn config_interieur_trie_les_declarations_heritees_par_prefixe() {
         let declarations = ["j", "b", "h", "a", "z", "d", "f", "c", "i", "e"]
             .into_iter()
-            .map(|prefixe| (prefixe.to_owned(), format!("urn:{prefixe}")))
+            .map(|prefixe| {
+                (
+                    prefixe.to_owned(),
+                    std::sync::Arc::from(format!("urn:{prefixe}")),
+                )
+            })
             .collect();
         let config = NoeudXml {
             declarations_ancetres: declarations,
             enfants: vec![NoeudXml {
                 nom: "top".to_owned(),
-                ns: "urn:test".to_owned(),
+                ns: std::sync::Arc::from("urn:test"),
                 texte: "j:item /b:other /h:item /a:item /z:item /d:item /f:item /c:item /i:item /e:item".to_owned(),
                 ..NoeudXml::default()
             }],
