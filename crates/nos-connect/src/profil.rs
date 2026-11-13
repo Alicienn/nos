@@ -710,7 +710,12 @@ impl ProfilEquipement {
     /// # fn exemple(p: &nos_connect::profil::ProfilEquipement) -> &'static str { p.transport_principal().nom() }
     /// ```
     pub fn transport_principal(&self) -> &TransportProfil {
-        unimplemented!("WP512")
+        self.extensions.transports.first().unwrap_or_else(|| {
+            // Un profil construit en Rust peut violer l'invariant du parseur YAML.
+            // Le type public conserve la garantie documentée sans inventer de transport.
+            static DEFAUT: std::sync::OnceLock<TransportProfil> = std::sync::OnceLock::new();
+            DEFAUT.get_or_init(|| TransportProfil::Netconf(ParametresNetconf::par_defaut()))
+        })
     }
 
     /// Paramètres gNMI du profil, s'il déclare ce transport.
@@ -739,7 +744,23 @@ impl ProfilEquipement {
     /// # Ok(()) }
     /// ```
     pub fn strategie_ecriture_effective(&self) -> Result<StrategieEcriture, ErreurConnexion> {
-        unimplemented!("WP512")
+        if let Some(strategie) = &self.extensions.strategie_ecriture {
+            return Ok(strategie.clone());
+        }
+        Ok(match self.datastore_cible {
+            IdDatastore::Candidate => StrategieEcriture::CandidateCommit {
+                commit_confirme: None,
+            },
+            IdDatastore::Running => StrategieEcriture::RunningDirect,
+            _ => {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("datastore_cible"),
+                    "datastore non pris en charge par une stratégie NETCONF",
+                ));
+            }
+        })
     }
 
     /// Validation statique de la structure, **sans réseau** ni fichier ; appelée par `depuis_yaml`.
@@ -758,7 +779,196 @@ impl ProfilEquipement {
     /// # Ok(()) }
     /// ```
     pub fn valider_structure(&self) -> Result<(), ErreurConnexion> {
-        unimplemented!("WP512")
+        if self.extensions.transports.is_empty() {
+            return Err(invalide(
+                &self.nom,
+                None,
+                Some("transports"),
+                "la liste de transports ne peut pas être vide",
+            ));
+        }
+        let mut types = std::collections::BTreeSet::new();
+        for transport in &self.extensions.transports {
+            if !types.insert(transport.nom()) {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("transports"),
+                    format!("transport {} déclaré plusieurs fois", transport.nom()),
+                ));
+            }
+            match transport {
+                TransportProfil::Gnmi(p) => {
+                    if p.chemins_lecture.is_empty() {
+                        return Err(invalide(
+                            &self.nom,
+                            None,
+                            Some("transport.chemins_lecture"),
+                            "au moins un chemin gNMI est requis",
+                        ));
+                    }
+                    for chemin in &p.chemins_lecture {
+                        if !chemin.starts_with('/')
+                            || chemin.contains("//")
+                            || chemin.contains('*')
+                            || chemin.contains("..")
+                        {
+                            return Err(invalide(
+                                &self.nom,
+                                None,
+                                Some("transport.chemins_lecture"),
+                                format!("chemin gNMI invalide : {chemin}"),
+                            ));
+                        }
+                    }
+                }
+                TransportProfil::Cli(p) if p.plugin.trim().is_empty() => {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("transport.plugin"),
+                        "le nom du plugin ne peut pas être vide",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let strategie = self.strategie_ecriture_effective()?;
+        let a_gnmi = self
+            .extensions
+            .transports
+            .iter()
+            .any(|t| matches!(t, TransportProfil::Gnmi(_)));
+        match &strategie {
+            StrategieEcriture::CandidateCommit { commit_confirme } => {
+                if a_gnmi || self.datastore_cible != IdDatastore::Candidate {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("strategie_ecriture"),
+                        "candidate-commit exige un transport NETCONF et datastore_cible: candidate",
+                    ));
+                }
+                if let Some(c) = commit_confirme
+                    && !(1..=3600).contains(&c.delai.as_secs())
+                {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("strategie_ecriture.commit_confirme.delai_s"),
+                        "le délai doit être compris entre 1 et 3600 secondes",
+                    ));
+                }
+            }
+            StrategieEcriture::RunningDirect
+                if a_gnmi || self.datastore_cible != IdDatastore::Running =>
+            {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("strategie_ecriture"),
+                    "running-direct exige un transport NETCONF et datastore_cible: running",
+                ));
+            }
+            StrategieEcriture::SetGnmi if !a_gnmi => {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("strategie_ecriture"),
+                    "set-gnmi exige un transport gNMI",
+                ));
+            }
+            _ => {}
+        }
+        if (self.modules.source == SourceModeles::CapacitesGnmi) && !a_gnmi {
+            return Err(invalide(
+                &self.nom,
+                None,
+                Some("modules.source"),
+                "capacites-gnmi exige un transport gNMI",
+            ));
+        }
+        if self.modules.source == SourceModeles::DepotGit {
+            let d = self.extensions.depot_modeles.as_ref().ok_or_else(|| {
+                invalide(
+                    &self.nom,
+                    None,
+                    Some("modules.depot_git"),
+                    "configuration depot_git absente",
+                )
+            })?;
+            if !d.url.starts_with("https://")
+                || d.revision.len() != 40
+                || !d
+                    .revision
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || d.chemins_recherche.len() > 16
+                || d.chemins_recherche
+                    .iter()
+                    .any(|p| !chemin_relatif_valide(p))
+            {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("modules.depot_git"),
+                    "URL HTTPS, révision hexadécimale complète et chemins relatifs valides requis",
+                ));
+            }
+        } else if self.extensions.depot_modeles.is_some() {
+            return Err(invalide(
+                &self.nom,
+                None,
+                Some("modules.depot_git"),
+                "depot_git n'est permis qu'avec modules.source: depot-git",
+            ));
+        }
+        for chemin in self
+            .extensions
+            .kit_conformite
+            .iter()
+            .flat_map(|k| &k.fragments)
+        {
+            if !chemin_relatif_valide(chemin) {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("kit_conformite.fragments"),
+                    format!("chemin de fragment invalide : {chemin}"),
+                ));
+            }
+        }
+        if let Some(o) = &self.extensions.openconfig {
+            if o.modules.iter().any(|m| m.trim().is_empty()) {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("openconfig.modules"),
+                    "les noms de modules ne peuvent pas être vides",
+                ));
+            }
+            for d in &o.deviations {
+                if d.chemin.is_empty() || d.explication.trim().is_empty() {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("openconfig.deviations"),
+                        "chemin et explication non vides requis",
+                    ));
+                }
+                if let ActionDeviation::Restreindre { min, max } = d.action
+                    && min > max
+                {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("openconfig.deviations.action"),
+                        "min doit être inférieur ou égal à max",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Un profil gNMI reconnaît-il l'équipement d'après ses `Capabilities` ? Vrai si le profil a un
@@ -769,8 +979,9 @@ impl ProfilEquipement {
     /// # fn exemple(p: &nos_connect::profil::ProfilEquipement, c: &nos_connect::gnmi::CapacitesGnmi) -> bool { p.reconnait_gnmi(c) }
     /// ```
     pub fn reconnait_gnmi(&self, capacites: &CapacitesGnmi) -> bool {
-        let _ = capacites;
-        unimplemented!("WP512")
+        self.parametres_gnmi().is_some_and(|p| {
+            !p.reconnaissance.is_empty() && p.reconnaissance.iter().all(|m| capacites.a_modele(m))
+        })
     }
 
     /// Réglages gNMI : vérifie les capacités (encodage exigé, modèles requis) puis rend les réglages.
@@ -791,8 +1002,48 @@ impl ProfilEquipement {
         &self,
         capacites: &CapacitesGnmi,
     ) -> Result<ReglagesGnmi, ErreurConnexion> {
-        let _ = capacites;
-        unimplemented!("WP512")
+        let p = self
+            .parametres_gnmi()
+            .ok_or_else(|| ErreurConnexion::TransportNonSupporte {
+                transport: "gnmi".to_owned(),
+            })?;
+        let strategie = self.strategie_ecriture_effective()?;
+        if !matches!(strategie, StrategieEcriture::SetGnmi) {
+            return Err(invalide(
+                &self.nom,
+                None,
+                Some("strategie_ecriture"),
+                "le transport gNMI exige la stratégie set-gnmi",
+            ));
+        }
+        capacites.exiger_encodage(&self.nom, p.encodage)?;
+        capacites.exiger_modeles(&self.nom, &p.modeles_requis)?;
+        let chemins_lecture = p
+            .chemins_lecture
+            .iter()
+            .map(|c| {
+                CheminGnmi::analyser(c, p.origine.clone()).map_err(|e| {
+                    ErreurConnexion::CheminGnmiInvalide {
+                        chemin: c.clone(),
+                        raison: e.to_string(),
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ReglagesGnmi {
+            strategie,
+            encodage: p.encodage,
+            origine: p.origine.clone(),
+            chemins_lecture,
+            operations_non_supportees: self
+                .extensions
+                .particularites
+                .operations_non_supportees
+                .clone(),
+            cible: p.cible.clone(),
+            delais: self.delais,
+            motifs_sensibles: self.extensions.particularites.motifs_sensibles.clone(),
+        })
     }
 }
 
@@ -813,8 +1064,20 @@ impl RegistreProfils {
         &self,
         capacites: &CapacitesGnmi,
     ) -> Result<&ProfilEquipement, ErreurConnexion> {
-        let _ = capacites;
-        unimplemented!("WP512")
+        let reconnus: Vec<&ProfilEquipement> = self
+            .profils
+            .iter()
+            .filter(|p| p.reconnait_gnmi(capacites))
+            .collect();
+        match reconnus.as_slice() {
+            [p] => Ok(*p),
+            [] => Err(ErreurConnexion::AucunProfilReconnu {
+                essayes: self.noms().into_iter().map(str::to_owned).collect(),
+            }),
+            plusieurs => Err(ErreurConnexion::ProfilsAmbigus {
+                candidats: plusieurs.iter().map(|p| p.nom.clone()).collect(),
+            }),
+        }
     }
 }
 
@@ -896,8 +1159,8 @@ impl ProfilEquipement {
                 ));
             }
         };
-        let reconnaissance = requis(brut.reconnaissance, "reconnaissance")?;
-        if reconnaissance.is_empty() || reconnaissance.iter().any(String::is_empty) {
+        let reconnaissance = brut.reconnaissance.clone().unwrap_or_default();
+        if reconnaissance.iter().any(String::is_empty) {
             return Err(invalide(
                 "(texte)",
                 None,
@@ -909,12 +1172,16 @@ impl ProfilEquipement {
         let modules = SelectionModules {
             source: match modules_yaml.source.as_deref().unwrap_or("get-schema") {
                 "get-schema" => SourceModeles::GetSchema,
+                "depot-git" => SourceModeles::DepotGit,
+                "capacites-gnmi" => SourceModeles::CapacitesGnmi,
                 v => {
                     return Err(invalide(
                         "(texte)",
                         None,
                         Some("modules.source"),
-                        format!("valeur « {v} » invalide ; valeur permise : get-schema"),
+                        format!(
+                            "valeur « {v} » invalide ; valeurs permises : get-schema, depot-git, capacites-gnmi"
+                        ),
                     ));
                 }
             },
@@ -930,7 +1197,17 @@ impl ProfilEquipement {
                 "la liste doit contenir au moins un nom de module non vide",
             ));
         }
-        let datastore_cible = match requis(brut.datastore_cible, "datastore_cible")?.as_str() {
+        let datastore_brut = brut.datastore_cible.clone();
+        let cible_par_defaut = if brut
+            .strategie_ecriture
+            .as_ref()
+            .is_some_and(|s| s.genre == "running-direct")
+        {
+            "running"
+        } else {
+            "candidate"
+        };
+        let datastore_cible = match brut.datastore_cible.as_deref().unwrap_or(cible_par_defaut) {
             "running" => IdDatastore::Running,
             "candidate" => IdDatastore::Candidate,
             v => {
@@ -971,8 +1248,18 @@ impl ProfilEquipement {
             None => None,
             Some(v) => ModeDefauts::depuis_parametre(v).map(Some).ok_or_else(|| invalide("(texte)", None, Some("mode_defauts"), format!("valeur « {v} » invalide ; valeurs permises : report-all, trim, explicit, report-all-tagged")))?,
         };
-        let filtres_lecture = requis(brut.filtres_lecture, "filtres_lecture")?;
-        if filtres_lecture.is_empty() {
+        let filtres_lecture = brut.filtres_lecture.clone().unwrap_or_default();
+        if filtres_lecture.is_empty()
+            && (brut.transport.is_none() && brut.transports.is_none()
+                || brut
+                    .transport
+                    .as_ref()
+                    .is_some_and(|t| matches!(t, TransportYaml::Netconf { .. }))
+                || brut.transports.as_ref().is_some_and(|ts| {
+                    ts.iter()
+                        .any(|t| matches!(t, TransportYaml::Netconf { .. }))
+                }))
+        {
             return Err(invalide(
                 "(texte)",
                 None,
@@ -1007,7 +1294,101 @@ impl ProfilEquipement {
             }
         }
         let fonctionnalites = brut.fonctionnalites.unwrap_or_default();
-        Ok(ProfilEquipement {
+        let transport_yaml = match (brut.transport, brut.transports) {
+            (Some(_), Some(_)) => {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some("transport"),
+                    "transport et transports ne peuvent pas être déclarés ensemble",
+                ));
+            }
+            (Some(t), None) => vec![t],
+            (None, Some(ts)) => ts,
+            (None, None) => vec![TransportYaml::Netconf { port: Some(830) }],
+        };
+        let mut transports = Vec::new();
+        for t in transport_yaml {
+            transports.push(match t {
+                TransportYaml::Netconf { port } => TransportProfil::Netconf(ParametresNetconf {
+                    port: port.unwrap_or(830),
+                }),
+                TransportYaml::Cli { plugin, port } => TransportProfil::Cli(ParametresCliProfil {
+                    plugin,
+                    port: port.unwrap_or(22),
+                }),
+                TransportYaml::Gnmi {
+                    port,
+                    encodage,
+                    origine,
+                    chemins_lecture,
+                    modeles_requis,
+                    reconnaissance,
+                    cible,
+                } => {
+                    let encodage = match encodage.as_deref().unwrap_or("json_ietf") {
+                        "json_ietf" => EncodageGnmi::JsonIetf,
+                        v => {
+                            return Err(invalide(
+                                "(texte)",
+                                None,
+                                Some("transport.encodage"),
+                                format!("encodage non pris en charge : {v}"),
+                            ));
+                        }
+                    };
+                    let origine = match origine.as_deref().unwrap_or("openconfig") {
+                        "openconfig" => OrigineGnmi::Openconfig,
+                        "rfc7951" => OrigineGnmi::Rfc7951,
+                        "native" => OrigineGnmi::Native,
+                        v => OrigineGnmi::depuis_texte(v),
+                    };
+                    TransportProfil::Gnmi(ParametresGnmiProfil {
+                        port: port.unwrap_or(9339),
+                        encodage,
+                        origine,
+                        chemins_lecture,
+                        modeles_requis,
+                        reconnaissance,
+                        cible,
+                    })
+                }
+            });
+        }
+        let strategie_ecriture = brut
+            .strategie_ecriture
+            .map(|s| -> Result<StrategieEcriture, ErreurConnexion> {
+                match s.genre.as_str() {
+                    "candidate-commit" => Ok(StrategieEcriture::CandidateCommit {
+                        commit_confirme: s.commit_confirme.map(|c| CommitConfirmeProfil {
+                            delai: Duration::from_secs(c.delai_s),
+                            persist: c.persist,
+                        }),
+                    }),
+                    "running-direct" if s.commit_confirme.is_none() => {
+                        Ok(StrategieEcriture::RunningDirect)
+                    }
+                    "set-gnmi" if s.commit_confirme.is_none() => Ok(StrategieEcriture::SetGnmi),
+                    v => Err(invalide(
+                        "(texte)",
+                        None,
+                        Some("strategie_ecriture.type"),
+                        format!("stratégie invalide ou commit_confirme interdit : {v}"),
+                    )),
+                }
+            })
+            .transpose()?;
+        let depot_modeles = modules_yaml.depot_git.map(|d| DepotModeles {
+            url: d.url,
+            revision: d.revision,
+            chemins_recherche: d.chemins_recherche,
+        });
+        let particularites = convertir_particularites(brut.particularites)?;
+        let openconfig = convertir_openconfig(brut.openconfig)?;
+        let kit_conformite = brut.kit_conformite.map(|k| KitConformite {
+            fragments: k.fragments,
+        });
+        let profil = ProfilEquipement {
             nom,
             marque,
             modele,
@@ -1028,8 +1409,58 @@ impl ProfilEquipement {
                 connexion: Duration::from_secs(u64::from(connexion)),
                 reponse: Duration::from_secs(u64::from(reponse)),
             },
-            extensions: ExtensionsProfil::par_defaut_j1(),
-        })
+            extensions: ExtensionsProfil {
+                transports,
+                strategie_ecriture,
+                depot_modeles,
+                particularites,
+                openconfig,
+                kit_conformite,
+            },
+        };
+        profil.valider_structure()?;
+        let netconf = profil
+            .extensions
+            .transports
+            .iter()
+            .any(|t| matches!(t, TransportProfil::Netconf(_)));
+        if netconf && profil.reconnaissance.is_empty() {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("reconnaissance"),
+                "NETCONF exige au moins un motif",
+            ));
+        }
+        if netconf && profil.filtres_lecture.is_empty() {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("filtres_lecture"),
+                "NETCONF exige au moins un filtre XML",
+            ));
+        }
+        if netconf && datastore_brut.is_none() && profil.extensions.strategie_ecriture.is_none() {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("datastore_cible"),
+                "champ obligatoire absent : datastore_cible",
+            ));
+        }
+        if matches!(
+            profil.strategie_ecriture_effective()?,
+            StrategieEcriture::SetGnmi
+        ) && datastore_brut.is_some()
+        {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("datastore_cible"),
+                "set-gnmi refuse un datastore_cible explicite",
+            ));
+        }
+        Ok(profil)
     }
 
     /// Lit un profil dans un fichier, ou dans le fichier `profil.yaml` du dossier donné.
@@ -1074,7 +1505,7 @@ impl ProfilEquipement {
                 format!("le profil n'est pas un texte UTF-8 valide : {e}"),
             )
         })?;
-        Self::depuis_yaml(&contenu).map_err(|e| match e {
+        let mut profil = Self::depuis_yaml(&contenu).map_err(|e| match e {
             ErreurConnexion::ProfilInvalide {
                 ligne,
                 champ,
@@ -1082,7 +1513,59 @@ impl ProfilEquipement {
                 ..
             } => invalide(fichier.display().to_string(), ligne, champ, raison),
             autre => autre,
-        })
+        })?;
+        if let Some(kit) = profil.extensions.kit_conformite.as_mut() {
+            let racine = fichier
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .canonicalize()
+                .map_err(|e| ErreurConnexion::Io {
+                    chemin: fichier.clone(),
+                    message: e.to_string(),
+                })?;
+            for fragment in &mut kit.fragments {
+                let cible = racine.join(&*fragment);
+                let canonique = cible.canonicalize().map_err(|_| {
+                    invalide(
+                        fichier.display().to_string(),
+                        None,
+                        Some("kit_conformite.fragments"),
+                        format!("fragment absent : {fragment}"),
+                    )
+                })?;
+                let meta = fs::metadata(&canonique).map_err(|e| {
+                    invalide(
+                        fichier.display().to_string(),
+                        None,
+                        Some("kit_conformite.fragments"),
+                        format!("fragment illisible : {e}"),
+                    )
+                })?;
+                if !canonique.starts_with(&racine) || !meta.is_file() {
+                    return Err(invalide(
+                        fichier.display().to_string(),
+                        None,
+                        Some("kit_conformite.fragments"),
+                        format!(
+                            "le fragment sort du profil ou n'est pas un fichier ordinaire : {fragment}"
+                        ),
+                    ));
+                }
+                *fragment = canonique
+                    .strip_prefix(&racine)
+                    .map_err(|_| {
+                        invalide(
+                            fichier.display().to_string(),
+                            None,
+                            Some("kit_conformite.fragments"),
+                            "chemin canonique hors du profil",
+                        )
+                    })?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+            }
+        }
+        Ok(profil)
     }
 
     /// `true` si **chaque** motif de `reconnaissance` correspond (en entier, voir
@@ -1305,6 +1788,97 @@ struct ProfilYaml {
     mode_defauts: Option<String>,
     filtres_lecture: Option<Vec<String>>,
     delais: Option<DelaisYaml>,
+    transport: Option<TransportYaml>,
+    transports: Option<Vec<TransportYaml>>,
+    strategie_ecriture: Option<StrategieYaml>,
+    particularites: Option<ParticularitesYaml>,
+    openconfig: Option<OpenconfigYaml>,
+    kit_conformite: Option<KitYaml>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields, rename_all = "kebab-case")]
+enum TransportYaml {
+    Netconf {
+        port: Option<u16>,
+    },
+    Gnmi {
+        port: Option<u16>,
+        encodage: Option<String>,
+        origine: Option<String>,
+        chemins_lecture: Vec<String>,
+        #[serde(default)]
+        modeles_requis: Vec<String>,
+        #[serde(default)]
+        reconnaissance: Vec<String>,
+        cible: Option<String>,
+    },
+    Cli {
+        plugin: String,
+        port: Option<u16>,
+    },
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrategieYaml {
+    #[serde(rename = "type")]
+    genre: String,
+    commit_confirme: Option<CommitYaml>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitYaml {
+    delai_s: u64,
+    #[serde(default)]
+    persist: bool,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParticularitesYaml {
+    #[serde(default)]
+    espaces_de_noms: BTreeMap<String, String>,
+    #[serde(default)]
+    ordre_listes: Vec<OrdreYaml>,
+    #[serde(default)]
+    operations_non_supportees: Vec<String>,
+    #[serde(default)]
+    motifs_sensibles: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrdreYaml {
+    chemin: String,
+    ordre: String,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenconfigYaml {
+    #[serde(default)]
+    modules: Vec<String>,
+    #[serde(default)]
+    deviations: Vec<DeviationYaml>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviationYaml {
+    fonction: String,
+    chemin: String,
+    action: ActionYaml,
+    explication: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields, rename_all = "kebab-case")]
+enum ActionYaml {
+    Ignorer,
+    Deplacer { vers: String },
+    Fixer { valeur: String },
+    Restreindre { min: i64, max: i64 },
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KitYaml {
+    #[serde(default)]
+    fragments: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1314,6 +1888,117 @@ struct ModulesYaml {
     depart: Option<Vec<String>>,
     inclure: Option<Vec<String>>,
     exclure: Option<Vec<String>>,
+    depot_git: Option<DepotYaml>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DepotYaml {
+    url: String,
+    revision: String,
+    chemins_recherche: Vec<String>,
+}
+
+fn convertir_particularites(
+    yaml: Option<ParticularitesYaml>,
+) -> Result<Particularites, ErreurConnexion> {
+    let Some(yaml) = yaml else {
+        return Ok(Particularites::default());
+    };
+    let mut ordre_listes = Vec::new();
+    for r in yaml.ordre_listes {
+        let ordre = match r.ordre.as_str() {
+            "utilisateur" => OrdreListe::Utilisateur,
+            "systeme" => OrdreListe::Systeme,
+            v => {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some("particularites.ordre_listes.ordre"),
+                    format!("valeur invalide : {v}"),
+                ));
+            }
+        };
+        ordre_listes.push(RegleOrdreListe {
+            chemin: r.chemin,
+            ordre,
+        });
+    }
+    let mut operations_non_supportees = Vec::new();
+    for op in yaml.operations_non_supportees {
+        operations_non_supportees.push(match op.as_str() {
+            "remplacement" => OperationProfil::Remplacement,
+            "creation" => OperationProfil::Creation,
+            "retrait" => OperationProfil::Retrait,
+            "insertion" => OperationProfil::Insertion,
+            v => {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some("particularites.operations_non_supportees"),
+                    format!("opération inconnue : {v}"),
+                ));
+            }
+        });
+    }
+    if yaml
+        .espaces_de_noms
+        .iter()
+        .any(|(m, n)| m.trim().is_empty() || n.trim().is_empty())
+    {
+        return Err(invalide(
+            "(texte)",
+            None,
+            Some("particularites.espaces_de_noms"),
+            "module et espace de noms doivent être non vides",
+        ));
+    }
+    Ok(Particularites {
+        espaces_de_noms: yaml.espaces_de_noms,
+        ordre_listes,
+        operations_non_supportees,
+        motifs_sensibles: yaml.motifs_sensibles,
+    })
+}
+
+fn convertir_openconfig(
+    yaml: Option<OpenconfigYaml>,
+) -> Result<Option<ParametresOpenconfig>, ErreurConnexion> {
+    let Some(yaml) = yaml else { return Ok(None) };
+    let mut deviations = Vec::new();
+    for d in yaml.deviations {
+        let fonction = FonctionCourante::depuis_nom(&d.fonction).ok_or_else(|| {
+            invalide(
+                "(texte)",
+                None,
+                Some("openconfig.deviations.fonction"),
+                format!("fonction inconnue : {}", d.fonction),
+            )
+        })?;
+        let action = match d.action {
+            ActionYaml::Ignorer => ActionDeviation::Ignorer,
+            ActionYaml::Deplacer { vers } => ActionDeviation::Deplacer { vers },
+            ActionYaml::Fixer { valeur } => ActionDeviation::Fixer { valeur },
+            ActionYaml::Restreindre { min, max } => ActionDeviation::Restreindre { min, max },
+        };
+        deviations.push(DeviationOpenconfig {
+            fonction,
+            chemin: d.chemin,
+            action,
+            explication: d.explication,
+        });
+    }
+    Ok(Some(ParametresOpenconfig {
+        modules: yaml.modules,
+        deviations,
+    }))
+}
+
+fn chemin_relatif_valide(texte: &str) -> bool {
+    let p = Path::new(texte);
+    !texte.is_empty()
+        && !p.is_absolute()
+        && p.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1762,5 +2447,172 @@ mod tests {
                     .is_err_and(|e| e.to_string().contains(champ))
             );
         }
+    }
+
+    // exigence: BRIEF-PROD-3
+    #[test]
+    fn profil_gnmi_resout_capacites_et_chemins_de_lecture() {
+        let texte = "nom: profil-gnmi\nmarque: exemple\nmodele: routeur\nfamille: exemple\nniveau_support: communautaire\ntransport:\n  type: gnmi\n  chemins_lecture: [/interfaces]\n  reconnaissance: [openconfig-interfaces]\n  modeles_requis: [openconfig-interfaces]\nmodules:\n  source: capacites-gnmi\n  depart: [openconfig-interfaces]\nstrategie_ecriture:\n  type: set-gnmi\n";
+        let profil = ProfilEquipement::depuis_yaml(texte).expect("profil gNMI valide");
+        let capacites = CapacitesGnmi {
+            version_gnmi: "0.10.0".to_owned(),
+            encodages: vec![EncodageGnmi::JsonIetf],
+            modeles: vec![crate::gnmi::ModeleGnmi {
+                nom: "openconfig-interfaces".to_owned(),
+                organisation: String::new(),
+                version: "1.0".to_owned(),
+            }],
+        };
+        assert!(profil.reconnait_gnmi(&capacites));
+        assert!(!profil.reconnait_gnmi(&CapacitesGnmi::default()));
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn profil_refuse_depot_git_non_fige_et_chemin_absolu() {
+        let profil = yaml("").replace(
+            "modules:\n  depart: [x]",
+            "modules:\n  source: depot-git\n  depart: [x]\n  depot_git: { url: 'http://exemple.test/modeles', revision: branche, chemins_recherche: ['/tmp'] }",
+        );
+        let erreur = ProfilEquipement::depuis_yaml(&profil).expect_err("dépôt non figé refusé");
+        assert!(erreur.to_string().contains("depot_git"));
+    }
+
+    // exigence: BRIEF-PROD-3
+    #[test]
+    fn extensions_j5_valident_strategies_sources_et_deviations() {
+        let running = yaml("strategie_ecriture:\n  type: running-direct")
+            .replace("datastore_cible: candidate", "");
+        let running =
+            ProfilEquipement::depuis_yaml(&running).expect("running-direct infère running");
+        assert_eq!(running.datastore_cible, IdDatastore::Running);
+        assert_eq!(running.transport_principal().nom(), "netconf");
+        assert_eq!(
+            running.strategie_ecriture_effective().expect("stratégie"),
+            StrategieEcriture::RunningDirect
+        );
+
+        let depot = yaml("").replace(
+            "modules:\n  depart: [x]",
+            &format!("modules:\n  source: depot-git\n  depart: [x]\n  depot_git: {{ url: 'https://example.test/yang.git', revision: {}, chemins_recherche: [yang, extra] }}", "a".repeat(40)),
+        );
+        let depot = ProfilEquipement::depuis_yaml(&depot).expect("dépôt figé valide");
+        assert_eq!(
+            depot
+                .extensions
+                .depot_modeles
+                .as_ref()
+                .map(|d| d.chemins_recherche.len()),
+            Some(2)
+        );
+
+        let riche = format!(
+            "{}\nparticularites:\n  espaces_de_noms: {{ exemple: urn:exemple }}\n  ordre_listes: [{{ chemin: '/interfaces/*', ordre: utilisateur }}]\n  operations_non_supportees: [remplacement, creation, retrait, insertion]\n  motifs_sensibles: ['/system/*']\nopenconfig:\n  modules: [openconfig-interfaces]\n  deviations:\n    - {{ fonction: interfaces, chemin: /interfaces/interface, action: {{ type: ignorer }}, explication: test }}\n    - {{ fonction: bgp, chemin: /bgp, action: {{ type: deplacer, vers: /native/bgp }}, explication: test }}\n    - {{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '1' }}, explication: test }}\n    - {{ fonction: routage-statique, chemin: /routes, action: {{ type: restreindre, min: 1, max: 10 }}, explication: test }}",
+            yaml("")
+        );
+        let riche =
+            ProfilEquipement::depuis_yaml(&riche).expect("particularités et déviations valides");
+        let p = &riche.extensions.particularites;
+        assert_eq!(p.ordre_listes[0].ordre, OrdreListe::Utilisateur);
+        assert_eq!(p.operations_non_supportees.len(), 4);
+        assert_eq!(p.motifs_sensibles, vec!["/system/*"]);
+        assert_eq!(
+            riche
+                .extensions
+                .openconfig
+                .as_ref()
+                .map(|o| o.deviations.len()),
+            Some(4)
+        );
+
+        let mut sans_transport = riche.clone();
+        sans_transport.extensions.transports.clear();
+        assert!(sans_transport.valider_structure().is_err());
+        for ajout in [
+            "particularites:\n  ordre_listes: [{ chemin: /x, ordre: autre }]",
+            "particularites:\n  operations_non_supportees: [autre]",
+            "particularites:\n  espaces_de_noms: { '': urn:x }",
+            "openconfig:\n  modules: ['']",
+            "openconfig:\n  deviations: [{ fonction: autre, chemin: /x, action: { type: ignorer }, explication: test }]",
+            "openconfig:\n  deviations: [{ fonction: vlan, chemin: /x, action: { type: restreindre, min: 9, max: 1 }, explication: test }]",
+            "openconfig:\n  deviations: [{ fonction: vlan, chemin: '', action: { type: ignorer }, explication: test }]",
+        ] {
+            assert!(
+                ProfilEquipement::depuis_yaml(&yaml(ajout)).is_err(),
+                "{ajout}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn registre_gnmi_gere_succes_absence_et_ambiguite() {
+        let texte = "nom: profil-gnmi\nmarque: exemple\nmodele: routeur\nfamille: exemple\nniveau_support: communautaire\ntransport: { type: gnmi, chemins_lecture: [/interfaces], reconnaissance: [openconfig-*] }\nmodules: { source: capacites-gnmi, depart: [openconfig-interfaces] }\nstrategie_ecriture: { type: set-gnmi }\n";
+        let profil = ProfilEquipement::depuis_yaml(texte).expect("profil gNMI valide");
+        let caps = CapacitesGnmi {
+            version_gnmi: "0.10.0".into(),
+            encodages: vec![EncodageGnmi::JsonIetf],
+            modeles: vec![crate::gnmi::ModeleGnmi {
+                nom: "openconfig-interfaces".into(),
+                organisation: String::new(),
+                version: String::new(),
+            }],
+        };
+        let mut registre = RegistreProfils::nouveau();
+        registre.ajouter(profil.clone()).expect("ajout du profil");
+        assert_eq!(registre.noms(), vec!["profil-gnmi"]);
+        assert!(registre.obtenir("profil-gnmi").is_some());
+        assert_eq!(
+            registre
+                .reconnaitre_gnmi(&caps)
+                .expect("reconnaissance")
+                .nom,
+            "profil-gnmi"
+        );
+        assert!(
+            registre
+                .reconnaitre_gnmi(&CapacitesGnmi::default())
+                .is_err()
+        );
+        registre.ajouter(profil).expect_err("doublon refusé");
+        registre
+            .ajouter(
+                ProfilEquipement::depuis_yaml(&texte.replace("profil-gnmi", "second-gnmi"))
+                    .expect("second profil"),
+            )
+            .expect("second ajout");
+        assert!(registre.reconnaitre_gnmi(&caps).is_err());
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn registre_charge_un_repertoire_de_profils_declare() {
+        let racine = std::env::temp_dir().join(format!("registre-profils-{}", std::process::id()));
+        let dossier = racine.join("test");
+        let _ = fs::remove_dir_all(&racine);
+        fs::create_dir_all(&dossier).expect("création du dossier");
+        fs::write(dossier.join("profil.yaml"), yaml("")).expect("écriture du profil");
+        fs::write(racine.join("note.txt"), "entrée ignorée").expect("écriture de l'entrée annexe");
+        let registre = RegistreProfils::depuis_repertoire(&racine).expect("chargement du registre");
+        assert_eq!(registre.noms(), vec!["test"]);
+        assert!(registre.obtenir("test").is_some());
+        fs::remove_dir_all(racine).expect("suppression du dossier temporaire");
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn profil_j5_taille_maximale_est_parse() {
+        let mut texte = "nom: profil-max\nmarque: exemple\nmodele: routeur\nfamille: exemple\nniveau_support: communautaire\nreconnaissance: [urn:exemple:configuration]\nmodules: { depart: [exemple-conf] }\ndatastore_cible: candidate\nfiltres_lecture: ['<configuration/>']\ntransport: { type: netconf, port: 830 }\nstrategie_ecriture: { type: candidate-commit }\n".to_owned();
+        texte.push_str("\n#");
+        texte.extend(std::iter::repeat_n('x', 1024 * 1024 - texte.len()));
+        assert_eq!(texte.len(), 1024 * 1024);
+        let debut = std::time::Instant::now();
+        let resultat = ProfilEquipement::depuis_yaml(&texte);
+        let ecoule = debut.elapsed();
+        assert!(
+            resultat.is_ok(),
+            "le profil J5 de taille maximale doit être accepté"
+        );
+        eprintln!("WP512 parse YAML J5 de 1 Mio (release, en mémoire) : {ecoule:?}");
     }
 }
