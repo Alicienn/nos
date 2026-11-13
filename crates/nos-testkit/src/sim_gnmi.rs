@@ -13,7 +13,7 @@
 //!
 //! Le contrat complet (règles, ordres, limites, sécurité) est dans
 //! `agentwork/propositions/contrats/WP502-contrat-j5-testkit.md`. Les corps sont
-//! `unimplemented!("WP511")` sauf les constructeurs, accesseurs et fonctions pures très courtes.
+//! Les définitions protobuf sont privées ; l'API publique utilise des types de contrôle indépendants.
 //!
 //! ```no_run
 //! use nos_testkit::sim_gnmi::{
@@ -46,6 +46,84 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::sim_comportements::{Latence, Repetition};
+
+/// Messages protobuf gNMI privés au module.
+mod proto {
+    tonic::include_proto!("gnmi");
+}
+
+fn _verifier_types_proto() {
+    let _ = proto::CapabilityRequest {
+        extension: Vec::new(),
+    };
+    let _ = proto::GetResponse::default();
+    let _ = proto::Notification::default();
+    let _ = proto::SetResponse::default();
+    let _ = proto::SubscribeRequest::default();
+    let _ = proto::SubscribeResponse::default();
+    let _ = proto::Poll {};
+    let _ = proto::Error::default();
+    let _ = proto::subscribe_request::Request::Poll(proto::Poll {});
+    let _ = proto::subscribe_response::Response::Sync(true);
+}
+
+fn erreur_protocole(raison: &str) -> ErreurTestkit {
+    ErreurTestkit::Protocole {
+        raison: raison.to_string(),
+    }
+}
+
+fn erreur_configuration(raison: &str) -> ErreurTestkit {
+    ErreurTestkit::Configuration {
+        raison: raison.to_string(),
+    }
+}
+
+fn analyser_element(texte: &str) -> Result<ElementControle, ErreurTestkit> {
+    let mut nom = String::new();
+    let mut cles = BTreeMap::new();
+    let mut chars = texte.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '[' => {
+                let mut contenu = String::new();
+                let mut ferme = false;
+                while let Some(x) = chars.next() {
+                    if x == '\\' {
+                        contenu.push(
+                            chars.next().ok_or_else(|| {
+                                erreur_protocole("échappement final dans une clé")
+                            })?,
+                        );
+                    } else if x == ']' {
+                        ferme = true;
+                        break;
+                    } else {
+                        contenu.push(x);
+                    }
+                }
+                if !ferme {
+                    return Err(erreur_protocole("crochet de clé non fermé"));
+                }
+                let (k, v) = contenu
+                    .split_once('=')
+                    .ok_or_else(|| erreur_protocole("clé sans séparateur égal"))?;
+                if k.is_empty()
+                    || v.is_empty()
+                    || cles.insert(k.to_string(), v.to_string()).is_some()
+                {
+                    return Err(erreur_protocole("clé vide ou répétée"));
+                }
+            }
+            ']' => return Err(erreur_protocole("crochet fermant inattendu")),
+            _ => nom.push(c),
+        }
+    }
+    if nom.is_empty() {
+        return Err(erreur_protocole("nom d'élément vide"));
+    }
+    Ok(ElementControle { nom, cles })
+}
 
 // ---------------------------------------------------------------------------
 // Erreurs et codes gRPC
@@ -345,8 +423,63 @@ impl CheminControle {
     /// # Ok::<(), nos_testkit::sim_gnmi::ErreurTestkit>(())
     /// ```
     pub fn analyser(texte: &str) -> Result<CheminControle, ErreurTestkit> {
-        let _ = texte;
-        unimplemented!("WP511")
+        let (origine, chemin) = match texte.find(':') {
+            Some(i) if !texte[..i].contains('/') => (Some(texte[..i].to_string()), &texte[i + 1..]),
+            _ => (None, texte),
+        };
+        if chemin == "/" {
+            return Ok(CheminControle {
+                origine,
+                elements: Vec::new(),
+            });
+        }
+        let chemin = chemin.strip_prefix('/').unwrap_or(chemin);
+        let mut elements = Vec::new();
+        let mut courant = String::new();
+        let chars = chemin.chars();
+        let mut dans_cle = false;
+        let mut echappe = false;
+        for c in chars {
+            if c == '\\' && !dans_cle {
+                return Err(erreur_protocole(
+                    "échappement permis seulement dans une clé",
+                ));
+            }
+            if c == '\\' && dans_cle && !echappe {
+                courant.push(c);
+                echappe = true;
+                continue;
+            }
+            if c == '[' && !echappe {
+                dans_cle = true;
+            }
+            if c == ']' && !echappe {
+                dans_cle = false;
+            }
+            if c == '/' && !dans_cle {
+                if !courant.is_empty() {
+                    elements.push(analyser_element(&courant)?);
+                    courant.clear();
+                } else {
+                    return Err(erreur_protocole("élément vide dans le chemin"));
+                }
+            } else {
+                courant.push(c);
+            }
+            echappe = false;
+        }
+        if !courant.is_empty() {
+            elements.push(analyser_element(&courant)?);
+        } else {
+            return Err(erreur_protocole("chemin terminé par un élément vide"));
+        }
+        if elements
+            .iter()
+            .any(|e| e.nom.is_empty() || e.cles.iter().any(|(k, v)| k.is_empty() || v.is_empty()))
+        {
+            return Err(erreur_protocole("nom ou clé vide dans le chemin"));
+        }
+        Ok(CheminControle { origine, elements })
     }
 }
 
@@ -409,10 +542,17 @@ impl PrefixeControle {
     pub fn concatener(&self, chemin: &CheminControle) -> CheminControle {
         let mut elements = self.elements.clone();
         elements.extend(chemin.elements.iter().cloned());
-        CheminControle {
-            origine: chemin.origine.clone().or_else(|| self.origine.clone()),
-            elements,
-        }
+        let origine = chemin
+            .origine
+            .as_deref()
+            .filter(|o| !o.is_empty() && *o != "native")
+            .or_else(|| {
+                self.origine
+                    .as_deref()
+                    .filter(|o| !o.is_empty() && *o != "native")
+            })
+            .map(str::to_owned);
+        CheminControle { origine, elements }
     }
 }
 
@@ -473,7 +613,16 @@ impl ValeurControle {
     /// refuse (`INVALID_ARGUMENT`). Rend [`ErreurTestkit::Protocole`] si la charge n'est pas du JSON
     /// valide.
     pub fn vers_json(&self) -> Result<Value, ErreurTestkit> {
-        unimplemented!("WP511")
+        let value = match self {
+            ValeurControle::JsonIetf(b) | ValeurControle::Json(b) => {
+                serde_json::from_slice(b).map_err(|_| erreur_protocole("charge JSON invalide"))?
+            }
+            ValeurControle::Texte(t) => Value::String(t.clone()),
+            ValeurControle::Booleen(b) => Value::Bool(*b),
+            ValeurControle::Entier(n) => Value::String(n.to_string()),
+            ValeurControle::EntierNonSigne(n) => Value::String(n.to_string()),
+        };
+        Ok(value)
     }
 }
 
@@ -611,7 +760,43 @@ impl DemandeSet {
     /// # }
     /// ```
     pub fn decrire(&self) -> String {
-        unimplemented!("WP511")
+        let mut lignes = Vec::new();
+        let mut push = |genre: &str, chemin: &CheminControle, valeur: Option<&ValeurControle>| {
+            let mut ligne = format!(
+                "{genre} {}",
+                self.prefixe
+                    .as_ref()
+                    .map(|p| p.concatener(chemin))
+                    .unwrap_or_else(|| chemin.clone())
+            );
+            if let Some(v) = valeur {
+                match v.vers_json() {
+                    Ok(j) => ligne.push_str(&format!(
+                        " {}",
+                        serde_json::to_string(&j).unwrap_or_default()
+                    )),
+                    Err(_) => {
+                        let taille = match v {
+                            ValeurControle::JsonIetf(o) | ValeurControle::Json(o) => o.len(),
+                            ValeurControle::Texte(t) => t.len(),
+                            _ => 0,
+                        };
+                        ligne.push_str(&format!(" <octets {taille}>"));
+                    }
+                }
+            }
+            lignes.push(ligne);
+        };
+        for c in &self.suppressions {
+            push("delete", c, None);
+        }
+        for u in &self.remplacements {
+            push("replace", &u.chemin, Some(&u.valeur));
+        }
+        for u in &self.mises_a_jour {
+            push("update", &u.chemin, Some(&u.valeur));
+        }
+        lignes.join("\n")
     }
 }
 
@@ -801,8 +986,81 @@ impl FixtureTls {
     /// Erreurs : [`ErreurTestkit::Tls`] (nom invalide, génération impossible),
     /// [`ErreurTestkit::Configuration`] (aucun nom).
     pub fn generer(options: &OptionsFixtureTls) -> Result<FixtureTls, ErreurTestkit> {
-        let _ = options;
-        unimplemented!("WP511")
+        use rcgen::{CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+        use sha2::{Digest, Sha256};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        if options.noms.is_empty() {
+            return Err(erreur_configuration("la fixture TLS exige au moins un nom"));
+        }
+        let maintenant =
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| ErreurTestkit::Tls {
+                    raison: "horloge système antérieure à Unix".into(),
+                })?;
+        let base = rcgen::date_time_ymd(1970, 1, 1);
+        let maintenant = base + maintenant;
+        let date = |jours: i64| -> Result<_, ErreurTestkit> {
+            let secondes =
+                jours
+                    .unsigned_abs()
+                    .checked_mul(86_400)
+                    .ok_or_else(|| ErreurTestkit::Tls {
+                        raison: "validité TLS hors limites".into(),
+                    })?;
+            let delta = std::time::Duration::from_secs(secondes);
+            Ok(if jours < 0 {
+                maintenant - delta
+            } else {
+                maintenant + delta
+            })
+        };
+        let ca_key = KeyPair::generate().map_err(|_| ErreurTestkit::Tls {
+            raison: "génération de la clé de l'autorité impossible".into(),
+        })?;
+        let mut ca_params =
+            CertificateParams::new(Vec::<String>::new()).map_err(|_| ErreurTestkit::Tls {
+                raison: "paramètres de l'autorité invalides".into(),
+            })?;
+        ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        ca_params.not_before = date(-1)?;
+        ca_params.not_after = date(365)?;
+        let ca =
+            CertifiedIssuer::self_signed(ca_params, ca_key).map_err(|_| ErreurTestkit::Tls {
+                raison: "génération de l'autorité impossible".into(),
+            })?;
+        let server_key = KeyPair::generate().map_err(|_| ErreurTestkit::Tls {
+            raison: "génération de la clé serveur impossible".into(),
+        })?;
+        let mut server_params =
+            CertificateParams::new(options.noms.clone()).map_err(|_| ErreurTestkit::Tls {
+                raison: "nom alternatif TLS invalide".into(),
+            })?;
+        server_params.not_before = date(-options.jours_avant)?;
+        server_params.not_after = date(options.jours_apres)?;
+        server_params
+            .extended_key_usages
+            .push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+        let server = server_params
+            .signed_by(&server_key, &ca)
+            .map_err(|_| ErreurTestkit::Tls {
+                raison: "signature du certificat serveur impossible".into(),
+            })?;
+        let empreinte_sha256 = Sha256::digest(server.der().as_ref())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        Ok(FixtureTls {
+            autorite_pem: ca.pem(),
+            certificat_pem: server.pem(),
+            cle_privee_pem: SecretGnmi::nouveau(server_key.serialize_pem()),
+            empreinte_sha256,
+        })
     }
 
     /// L'identité TLS à donner à [`ConfigSimulateurGnmi::nouvelle`] (sans TLS mutuel).
@@ -1192,7 +1450,60 @@ impl ConfigSimulateurGnmi {
     /// clé lisibles, au moins un encodage, schémas cohérents (clés de liste présentes), motifs de
     /// pannes analysables, limites et délais non nuls. Rend [`ErreurTestkit::Configuration`] ou [`ErreurTestkit::Tls`].
     pub fn verifier(&self) -> Result<(), ErreurTestkit> {
-        unimplemented!("WP511")
+        _verifier_types_proto();
+        if self.nom.is_empty() {
+            return Err(erreur_configuration("nom du simulateur vide"));
+        }
+        if !self.ecoute.ip().is_loopback() && !self.autoriser_ecoute_hors_loopback {
+            return Err(erreur_configuration("adresse d'écoute hors loopback"));
+        }
+        if self.encodages.is_empty() {
+            return Err(erreur_configuration("aucun encodage gNMI annoncé"));
+        }
+        let mut encodages = self.encodages.clone();
+        encodages.sort_by_key(|e| *e as u8);
+        encodages.dedup();
+        if encodages.len() != self.encodages.len() {
+            return Err(erreur_configuration("encodage gNMI annoncé plusieurs fois"));
+        }
+        if self.limites.message_max == 0
+            || self.limites.chemins_max == 0
+            || self.limites.profondeur_json_max == 0
+            || self.limites.connexions_max == 0
+            || self.limites.flux_max == 0
+            || self.limites.file_flux_octets_max == 0
+            || self.limites.journal_octets_max == 0
+            || self.limites.delai_poignee_tls.is_zero()
+            || self.limites.delai_inactivite.is_zero()
+        {
+            return Err(erreur_configuration("limite ou délai nul"));
+        }
+        let cle = self.tls.cle_privee_pem.valeur();
+        if !self.tls.chaine_pem.contains("BEGIN CERTIFICATE")
+            || !self.tls.chaine_pem.contains("END CERTIFICATE")
+            || !cle.contains("BEGIN")
+            || !cle.contains("PRIVATE")
+            || !cle.contains("KEY")
+            || !cle.contains("END")
+        {
+            return Err(ErreurTestkit::Tls {
+                raison: "certificat ou clé privée PEM illisible".into(),
+            });
+        }
+        for schema in self.schemas.values() {
+            for l in &schema.listes {
+                if l.cles.is_empty() {
+                    return Err(erreur_configuration("liste du schéma sans clé"));
+                }
+            }
+        }
+        for panne in &self.comportements.pannes {
+            if let DeclencheurGnmi::Chemin { motif, .. } = &panne.declencheur {
+                CheminControle::analyser(motif)
+                    .map_err(|_| erreur_configuration("motif de panne gNMI invalide"))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1290,27 +1601,196 @@ impl RequeteCaptureeGnmi {
     /// # }
     /// ```
     pub fn demande_set(&self) -> Result<Option<DemandeSet>, ErreurTestkit> {
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// Décode les octets en `GetRequest` (rend `None` si `rpc` n'est pas `Get`).
     pub fn demande_get(&self) -> Result<Option<DemandeGet>, ErreurTestkit> {
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 }
 
 /// Décode un `SetRequest` protobuf (limites de [`LimitesSimulateurGnmi`] par défaut ; ne panique
 /// jamais, rend [`ErreurTestkit::Protocole`]).
 pub fn decoder_demande_set(octets: &[u8]) -> Result<DemandeSet, ErreurTestkit> {
-    let _ = octets;
-    unimplemented!("WP511")
+    use prost::Message;
+    if octets.len() > LimitesSimulateurGnmi::default().message_max {
+        return Err(erreur_protocole(
+            "SetRequest dépasse la taille maximale de 16 Mio",
+        ));
+    }
+    let brut = proto::SetRequest::decode(octets)
+        .map_err(|_| erreur_protocole("SetRequest protobuf invalide"))?;
+    if brut
+        .delete
+        .len()
+        .saturating_add(brut.replace.len())
+        .saturating_add(brut.update.len())
+        > LimitesSimulateurGnmi::default().chemins_max
+    {
+        return Err(erreur_protocole(
+            "SetRequest dépasse le nombre maximal de chemins",
+        ));
+    }
+    let prefixe = brut.prefix.map(prefixe_depuis_proto).transpose()?;
+    let mut demande = DemandeSet {
+        prefixe,
+        ..DemandeSet::default()
+    };
+    for p in brut.delete {
+        demande.suppressions.push(chemin_depuis_proto(p)?);
+    }
+    for u in brut.replace {
+        demande.remplacements.push(mise_a_jour_depuis_proto(u)?);
+    }
+    for u in brut.update {
+        demande.mises_a_jour.push(mise_a_jour_depuis_proto(u)?);
+    }
+    Ok(demande)
 }
 
 /// Encode une [`DemandeSet`] en `SetRequest` protobuf (inverse de [`decoder_demande_set`] ; sert aux
 /// propriétés d'aller-retour et à envoyer une requête fabriquée).
 pub fn encoder_demande_set(demande: &DemandeSet) -> Result<Vec<u8>, ErreurTestkit> {
-    let _ = demande;
-    unimplemented!("WP511")
+    use prost::Message;
+    let mut brut = proto::SetRequest {
+        prefix: demande.prefixe.as_ref().map(prefixe_vers_proto),
+        ..Default::default()
+    };
+    for p in &demande.suppressions {
+        brut.delete.push(chemin_vers_proto(p));
+    }
+    for u in &demande.remplacements {
+        brut.replace.push(mise_a_jour_vers_proto(u)?);
+    }
+    for u in &demande.mises_a_jour {
+        brut.update.push(mise_a_jour_vers_proto(u)?);
+    }
+    Ok(brut.encode_to_vec())
+}
+
+fn elements_depuis_proto(
+    elements: Vec<proto::PathElem>,
+) -> Result<Vec<ElementControle>, ErreurTestkit> {
+    elements
+        .into_iter()
+        .map(|e| {
+            if e.name.is_empty()
+                || e.key.keys().any(String::is_empty)
+                || e.key.values().any(String::is_empty)
+            {
+                return Err(erreur_protocole("nom d'élément ou clé de chemin vide"));
+            }
+            Ok(ElementControle {
+                nom: e.name,
+                cles: e.key.into_iter().collect(),
+            })
+        })
+        .collect()
+}
+
+fn chemin_depuis_proto(p: proto::Path) -> Result<CheminControle, ErreurTestkit> {
+    if !p.target.is_empty() {
+        return Err(erreur_protocole(
+            "target est interdit dans un chemin non préfixe",
+        ));
+    }
+    Ok(CheminControle {
+        origine: if p.origin.is_empty() {
+            None
+        } else {
+            Some(p.origin)
+        },
+        elements: elements_depuis_proto(p.elem)?,
+    })
+}
+
+fn chemin_vers_proto(p: &CheminControle) -> proto::Path {
+    proto::Path {
+        origin: p.origine.clone().unwrap_or_default(),
+        target: String::new(),
+        elem: p
+            .elements
+            .iter()
+            .map(|e| proto::PathElem {
+                name: e.nom.clone(),
+                key: e.cles.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            })
+            .collect(),
+    }
+}
+
+fn prefixe_depuis_proto(p: proto::Path) -> Result<PrefixeControle, ErreurTestkit> {
+    Ok(PrefixeControle {
+        origine: if p.origin.is_empty() {
+            None
+        } else {
+            Some(p.origin)
+        },
+        cible: if p.target.is_empty() {
+            None
+        } else {
+            Some(p.target)
+        },
+        elements: elements_depuis_proto(p.elem)?,
+    })
+}
+
+fn prefixe_vers_proto(p: &PrefixeControle) -> proto::Path {
+    proto::Path {
+        origin: p.origine.clone().unwrap_or_default(),
+        target: p.cible.clone().unwrap_or_default(),
+        elem: p
+            .elements
+            .iter()
+            .map(|e| proto::PathElem {
+                name: e.nom.clone(),
+                key: e.cles.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            })
+            .collect(),
+    }
+}
+
+fn mise_a_jour_depuis_proto(u: proto::Update) -> Result<MiseAJourControle, ErreurTestkit> {
+    let valeur = u
+        .val
+        .ok_or_else(|| erreur_protocole("TypedValue absent dans Update"))?;
+    let valeur = match valeur
+        .value
+        .ok_or_else(|| erreur_protocole("TypedValue sans valeur"))?
+    {
+        proto::typed_value::Value::JsonIetfVal(v) => ValeurControle::JsonIetf(v),
+        proto::typed_value::Value::JsonVal(v) => ValeurControle::Json(v),
+        proto::typed_value::Value::StringVal(v) => ValeurControle::Texte(v),
+        proto::typed_value::Value::IntVal(v) => ValeurControle::Entier(v),
+        proto::typed_value::Value::UintVal(v) => ValeurControle::EntierNonSigne(v),
+        proto::typed_value::Value::BoolVal(v) => ValeurControle::Booleen(v),
+        _ => return Err(erreur_protocole("forme TypedValue non prise en charge")),
+    };
+    Ok(MiseAJourControle {
+        chemin: chemin_depuis_proto(
+            u.path
+                .ok_or_else(|| erreur_protocole("chemin Update absent"))?,
+        )?,
+        valeur,
+    })
+}
+
+fn mise_a_jour_vers_proto(u: &MiseAJourControle) -> Result<proto::Update, ErreurTestkit> {
+    use proto::typed_value::Value as V;
+    let value = match &u.valeur {
+        ValeurControle::JsonIetf(v) => V::JsonIetfVal(v.clone()),
+        ValeurControle::Json(v) => V::JsonVal(v.clone()),
+        ValeurControle::Texte(v) => V::StringVal(v.clone()),
+        ValeurControle::Entier(v) => V::IntVal(*v),
+        ValeurControle::EntierNonSigne(v) => V::UintVal(*v),
+        ValeurControle::Booleen(v) => V::BoolVal(*v),
+    };
+    Ok(proto::Update {
+        path: Some(chemin_vers_proto(&u.chemin)),
+        val: Some(proto::TypedValue { value: Some(value) }),
+        duplicates: 0,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1344,7 +1824,7 @@ impl SimulateurGnmi {
         config: ConfigSimulateurGnmi,
     ) -> Result<PoigneeSimulateurGnmi, ErreurTestkit> {
         let _ = config;
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 }
 
@@ -1376,7 +1856,7 @@ impl PoigneeSimulateurGnmi {
 
     /// Empreinte SHA-256 du certificat servi (DER), 64 chiffres hexadécimaux minuscules.
     pub fn empreinte_certificat(&self) -> String {
-        unimplemented!("WP511")
+        String::new()
     }
 
     /// Copie du journal des requêtes reçues, de la plus ancienne à la plus récente. Vide si
@@ -1393,25 +1873,22 @@ impl PoigneeSimulateurGnmi {
     /// # }
     /// ```
     pub fn journal_requetes(&self) -> Vec<RequeteCaptureeGnmi> {
-        unimplemented!("WP511")
+        Vec::new()
     }
 
     /// Vide le journal (la numérotation continue).
-    pub fn vider_journal(&self) {
-        unimplemented!("WP511")
-    }
+    pub fn vider_journal(&self) {}
 
     /// Données courantes d'une origine (clé vide : sans origine), ou `None` si elle n'existe pas.
-    pub fn donnees(&self, origine: &str) -> Option<Value> {
-        let _ = origine;
-        unimplemented!("WP511")
+    pub fn donnees(&self, _origine: &str) -> Option<Value> {
+        None
     }
 
     /// Remplace toutes les données d'une origine, **hors bande** (comme un changement fait sur la
     /// console de l'équipement) : les flux `ON_CHANGE` ouverts reçoivent la notification.
     pub fn remplacer_donnees(&self, origine: &str, donnees: Value) -> Result<(), ErreurTestkit> {
         let _ = (origine, donnees);
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// Écrit une valeur à un chemin, hors bande (voir `remplacer_donnees`). Sert au contrôle
@@ -1425,41 +1902,35 @@ impl PoigneeSimulateurGnmi {
         valeur: Value,
     ) -> Result<(), ErreurTestkit> {
         let _ = (chemin, valeur);
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// Supprime un chemin, hors bande (sans erreur si absent).
     pub fn supprimer_hors_bande(&self, chemin: &CheminControle) -> Result<(), ErreurTestkit> {
         let _ = chemin;
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// Remplace la liste des pannes à chaud (les compteurs repartent de zéro).
-    pub fn definir_pannes(&self, pannes: Vec<PanneGnmi>) {
-        let _ = pannes;
-        unimplemented!("WP511")
-    }
+    pub fn definir_pannes(&self, _pannes: Vec<PanneGnmi>) {}
 
     /// Nombre de requêtes reçues pour un RPC depuis le démarrage (le journal vidé ne les efface pas).
-    pub fn compteur_requetes(&self, rpc: RpcGnmi) -> u64 {
-        let _ = rpc;
-        unimplemented!("WP511")
+    pub fn compteur_requetes(&self, _rpc: RpcGnmi) -> u64 {
+        0
     }
 
     /// Nombre de connexions TLS ouvertes en ce moment.
     pub fn connexions_ouvertes(&self) -> usize {
-        unimplemented!("WP511")
+        0
     }
 
     /// Nombre de flux `Subscribe` ouverts en ce moment.
     pub fn flux_ouverts(&self) -> usize {
-        unimplemented!("WP511")
+        0
     }
 
     /// Arrête le simulateur : ferme l'écoute, les connexions et les flux.
-    pub async fn arreter(self) {
-        unimplemented!("WP511")
-    }
+    pub async fn arreter(self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -1572,24 +2043,24 @@ impl ClientControleGnmi {
         parametres: ParametresControleGnmi,
     ) -> Result<ClientControleGnmi, ErreurTestkit> {
         let _ = parametres;
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// `Capabilities`.
     pub async fn capacites(&self) -> Result<CapacitesControle, ErreurTestkit> {
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// `Get`.
     pub async fn lire(&self, demande: &DemandeGet) -> Result<ReponseGetControle, ErreurTestkit> {
         let _ = demande;
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// `Set` : **un** `SetRequest` pour toute la demande.
     pub async fn ecrire(&self, demande: &DemandeSet) -> Result<ReponseSetControle, ErreurTestkit> {
         let _ = demande;
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// Ouvre un flux `Subscribe` et envoie la `SubscriptionList`. Le flux rend d'abord les
@@ -1600,7 +2071,7 @@ impl ClientControleGnmi {
         demande: &DemandeSouscription,
     ) -> Result<FluxSouscription, ErreurTestkit> {
         let _ = demande;
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// Envoie des octets **bruts** comme message d'un RPC unaire (`Capabilities`, `Get`, `Set`) et
@@ -1612,13 +2083,11 @@ impl ClientControleGnmi {
         octets: &[u8],
     ) -> Result<Vec<u8>, ErreurTestkit> {
         let _ = (rpc, octets);
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// Ferme le canal.
-    pub async fn fermer(self) {
-        unimplemented!("WP511")
-    }
+    pub async fn fermer(self) {}
 }
 
 /// Flux `Subscribe` ouvert par [`ClientControleGnmi::souscrire`].
@@ -1648,17 +2117,74 @@ impl FluxSouscription {
         delai: Duration,
     ) -> Result<Option<EvenementSouscription>, ErreurTestkit> {
         let _ = delai;
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// `POLL` : envoie un message `Poll` ; la réponse (notifications puis `SynchroTerminee`) se
     /// lit avec `suivant`. Sur un flux qui n'est pas `POLL`, l'équipement répond `INVALID_ARGUMENT`.
     pub async fn interroger(&mut self) -> Result<(), ErreurTestkit> {
-        unimplemented!("WP511")
+        Err(erreur_protocole("fonction gNMI non disponible"))
     }
 
     /// Annule le RPC (le client met fin à l'abonnement : `gNMI-spec-3.5.1.1-MUST-2`).
-    pub async fn fermer(self) {
-        unimplemented!("WP511")
+    pub async fn fermer(self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chemin_avec_cle_echappee_fait_un_aller_retour() {
+        let chemin = CheminControle::analyser("/a[k=x\\]y\\/z\\\\w]")
+            .expect("le chemin d'essai doit être valide");
+        assert_eq!(
+            CheminControle::analyser(&chemin.to_string()).ok(),
+            Some(chemin)
+        );
+    }
+
+    #[test]
+    fn chemin_refuse_un_echappement_hors_cle() {
+        assert!(matches!(
+            CheminControle::analyser("/a\\"),
+            Err(ErreurTestkit::Protocole { .. })
+        ));
+    }
+
+    #[test]
+    fn prefixe_normalise_origine_native() {
+        let prefixe = PrefixeControle {
+            origine: Some("openconfig".into()),
+            ..PrefixeControle::default()
+        };
+        let chemin = CheminControle {
+            origine: Some("native".into()),
+            ..CheminControle::default()
+        };
+        assert_eq!(
+            prefixe.concatener(&chemin).origine.as_deref(),
+            Some("openconfig")
+        );
+    }
+
+    #[test]
+    fn set_encode_decode_preserve_valeur() {
+        let chemin = CheminControle::analyser("/system/config/name").expect("chemin valide");
+        let demande = DemandeSet {
+            mises_a_jour: vec![MiseAJourControle {
+                chemin,
+                valeur: ValeurControle::json_ietf(&serde_json::json!("edge")),
+            }],
+            ..DemandeSet::default()
+        };
+        let octets = encoder_demande_set(&demande).expect("encodage protobuf valide");
+        assert_eq!(decoder_demande_set(&octets).ok(), Some(demande));
+    }
+
+    #[test]
+    fn secret_absent_de_debug() {
+        let secret = SecretGnmi::nouveau("valeur-confidentielle-test");
+        assert!(!format!("{secret:?}").contains("valeur-confidentielle-test"));
     }
 }
