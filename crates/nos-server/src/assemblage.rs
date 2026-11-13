@@ -220,6 +220,13 @@ impl Serveur {
         })
     }
 
+    /// Résout les transactions inachevées avant l'ouverture des portes J4.
+    pub async fn reprendre_au_demarrage(&self) -> Result<nos_txn::transaction::RapportReprise> {
+        self.reprendre_transactions("systeme", false)
+            .await
+            .map_err(|e| anyhow::anyhow!("reprise des transactions inachevées au démarrage : {e}"))
+    }
+
     fn verrou_schemas(&self) -> MutexGuard<'_, EtatSchemas> {
         self.schemas.lock().unwrap_or_else(PoisonError::into_inner)
     }

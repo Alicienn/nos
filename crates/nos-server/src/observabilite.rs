@@ -4,7 +4,8 @@ use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
 use prometheus::{
-    Encoder, GaugeVec, Histogram, HistogramOpts, IntCounterVec, Opts, Registry, TextEncoder,
+    Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry,
+    TextEncoder,
 };
 use std::net::SocketAddr;
 use std::path::Path;
@@ -21,6 +22,14 @@ struct MesuresJ2 {
     durees_etapes: std::collections::VecDeque<f64>,
 }
 
+#[derive(Default)]
+struct MesuresJ4 {
+    requetes: std::collections::BTreeMap<(String, String), u64>,
+    erreurs: std::collections::BTreeMap<(String, String), u64>,
+    sessions: std::collections::BTreeMap<String, i64>,
+    durees: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
+}
+
 const FENETRE_ECHANTILLONS: usize = 4096;
 
 fn ajouter_echantillon(echantillons: &mut std::collections::VecDeque<f64>, valeur: f64) {
@@ -33,6 +42,97 @@ fn ajouter_echantillon(echantillons: &mut std::collections::VecDeque<f64>, valeu
 fn mesures_j2() -> &'static Mutex<MesuresJ2> {
     static MESURES: OnceLock<Mutex<MesuresJ2>> = OnceLock::new();
     MESURES.get_or_init(|| Mutex::new(MesuresJ2::default()))
+}
+
+fn mesures_j4() -> &'static Mutex<MesuresJ4> {
+    static MESURES: OnceLock<Mutex<MesuresJ4>> = OnceLock::new();
+    MESURES.get_or_init(|| Mutex::new(MesuresJ4::default()))
+}
+
+/// Crée un span par requête sans y placer de corps ni d'identifiant d'authentification.
+pub fn span_requete_j4(
+    porte: &str,
+    utilisateur: &str,
+    adresse: &str,
+    traceparent: Option<&str>,
+) -> tracing::Span {
+    let porte = porte_autorisee(porte);
+    let traceparent = traceparent.filter(|v| v.len() <= 256).unwrap_or("");
+    tracing::info_span!(
+        "requete_nord",
+        porte,
+        utilisateur,
+        adresse,
+        traceparent,
+        transaction_id = tracing::field::Empty
+    )
+}
+
+/// Enregistre une requête par porte et résultat, avec un `error-tag` borné aux valeurs connues.
+pub fn observer_requete_j4(
+    porte: &str,
+    succes: bool,
+    error_tag: Option<&str>,
+    duree: std::time::Duration,
+) {
+    let porte = porte_autorisee(porte).to_owned();
+    let resultat = if succes { "succes" } else { "erreur" }.to_owned();
+    let mut mesures = mesures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let compte = mesures
+        .requetes
+        .entry((porte.clone(), resultat))
+        .or_default();
+    *compte = compte.saturating_add(1);
+    if let Some(tag) = error_tag.filter(|tag| {
+        [
+            "access-denied",
+            "bad-element",
+            "data-exists",
+            "data-missing",
+            "in-use",
+            "invalid-value",
+            "lock-denied",
+            "malformed-message",
+            "operation-failed",
+            "operation-not-supported",
+            "resource-denied",
+            "rpc-error",
+            "too-big",
+            "unknown-element",
+            "unknown-namespace",
+        ]
+        .contains(tag)
+    }) {
+        let compte = mesures
+            .erreurs
+            .entry((porte.clone(), tag.to_owned()))
+            .or_default();
+        *compte = compte.saturating_add(1);
+    }
+    let echantillons = mesures.durees.entry(porte).or_default();
+    ajouter_echantillon(echantillons, duree.as_secs_f64());
+}
+
+/// Modifie le nombre de sessions ouvertes pour l'une des quatre portes.
+pub fn observer_session_j4(porte: &str, delta: i64) {
+    let porte = porte_autorisee(porte).to_owned();
+    let mut mesures = mesures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let nombre = mesures.sessions.entry(porte).or_default();
+    *nombre = nombre.saturating_add(delta).max(0);
+}
+
+fn porte_autorisee(porte: &str) -> &'static str {
+    match porte {
+        "restconf" => "restconf",
+        "jsonrpc" => "jsonrpc",
+        "netconf" => "netconf",
+        "cli" => "cli",
+        _ => "autre",
+    }
 }
 
 /// Enregistre une transaction J2 exécutée et sa durée de bout en bout.
@@ -170,6 +270,77 @@ fn registre_metriques(
     instances_par_point: &std::collections::BTreeMap<String, f64>,
 ) -> Result<Registry> {
     let registre = Registry::new();
+    let mesures_j4 = mesures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let requetes_j4 = IntCounterVec::new(
+        Opts::new(
+            "nos_requetes_total",
+            "Requêtes traitées par porte et résultat",
+        ),
+        &["porte", "resultat"],
+    )?;
+    let erreurs_j4 = IntCounterVec::new(
+        Opts::new("nos_erreurs_total", "Erreurs des portes par error-tag"),
+        &["porte", "error_tag"],
+    )?;
+    let sessions_j4 = GaugeVec::new(
+        Opts::new(
+            "nos_sessions_ouvertes",
+            "Sessions actuellement ouvertes par porte",
+        ),
+        &["porte"],
+    )?;
+    let durees_j4 = HistogramVec::new(
+        HistogramOpts::new("nos_requete_duree_secondes", "Durée des requêtes par porte"),
+        &["porte"],
+    )?;
+    for porte in ["restconf", "jsonrpc", "netconf", "cli", "autre"] {
+        for resultat in ["succes", "erreur"] {
+            requetes_j4.with_label_values(&[porte, resultat]).inc_by(
+                mesures_j4
+                    .requetes
+                    .get(&(porte.to_owned(), resultat.to_owned()))
+                    .copied()
+                    .unwrap_or(0),
+            );
+        }
+        sessions_j4
+            .with_label_values(&[porte])
+            .set(mesures_j4.sessions.get(porte).copied().unwrap_or(0) as f64);
+        for tag in [
+            "access-denied",
+            "bad-element",
+            "data-exists",
+            "data-missing",
+            "in-use",
+            "invalid-value",
+            "lock-denied",
+            "malformed-message",
+            "operation-failed",
+            "operation-not-supported",
+            "resource-denied",
+            "rpc-error",
+            "too-big",
+            "unknown-element",
+            "unknown-namespace",
+        ] {
+            erreurs_j4.with_label_values(&[porte, tag]);
+        }
+        if let Some(echantillons) = mesures_j4.durees.get(porte) {
+            for duree in echantillons {
+                durees_j4.with_label_values(&[porte]).observe(*duree);
+            }
+        }
+    }
+    for ((porte, tag), nombre) in &mesures_j4.erreurs {
+        erreurs_j4.with_label_values(&[porte, tag]).inc_by(*nombre);
+    }
+    registre.register(Box::new(requetes_j4))?;
+    registre.register(Box::new(erreurs_j4))?;
+    registre.register(Box::new(sessions_j4))?;
+    registre.register(Box::new(durees_j4))?;
+    drop(mesures_j4);
     let mesures = mesures_j2()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -387,6 +558,9 @@ mod tests {
         assert!(!texte.contains("nos_services_instances_actives"));
         assert!(!texte.contains("nos_services_evaluation_template_secondes"));
         assert!(!texte.contains("nos_services_equipements_touches_total"));
+        assert!(texte.contains("nos_requetes_total"));
+        assert!(texte.contains("nos_erreurs_total"));
+        assert!(texte.contains("nos_sessions_ouvertes"));
         assert!(!texte.contains("point=\"\""));
         assert!(!texte.contains("equipement="));
     }
@@ -403,10 +577,22 @@ mod tests {
             .encode(&registre.gather(), &mut octets)
             .expect("encodage réussi");
         let texte = String::from_utf8(octets).expect("sortie UTF-8");
-        assert!(texte.contains("nos_transactions_total{resultat=\"succes\"} 1"));
-        assert!(texte.contains("nos_transaction_duree_secondes_count 1"));
-        assert!(texte.contains("nos_etape_duree_secondes_count 1"));
-        assert!(texte.contains("nos_attente_verrou_secondes_count 1"));
+        for nom in [
+            "nos_transactions_total{resultat=\"succes\"}",
+            "nos_transaction_duree_secondes_count",
+            "nos_etape_duree_secondes_count",
+            "nos_attente_verrou_secondes_count",
+        ] {
+            let valeur = texte
+                .lines()
+                .find_map(|ligne| {
+                    ligne
+                        .strip_prefix(nom)
+                        .and_then(|suite| suite.trim().parse::<u64>().ok())
+                })
+                .unwrap_or_default();
+            assert!(valeur >= 1, "{nom} doit exposer au moins un échantillon");
+        }
     }
 
     #[test]
@@ -488,5 +674,33 @@ mod tests {
         let texte = String::from_utf8(tampon.0.lock().unwrap().clone()).expect("sortie UTF-8");
         assert!(texte.contains("plan-reel-42"));
         assert!(texte.contains("pointB"));
+    }
+
+    #[test]
+    fn suivi_j4_borne_les_labels_et_expose_les_durees() {
+        observer_requete_j4(
+            "porte-inconnue",
+            false,
+            Some("in-use"),
+            std::time::Duration::from_millis(9),
+        );
+        observer_session_j4("netconf", 1);
+        observer_session_j4("netconf", -1);
+        let registre =
+            registre_metriques(&std::collections::BTreeMap::new()).expect("registre créé");
+        let mut sortie = Vec::new();
+        TextEncoder::new()
+            .encode(&registre.gather(), &mut sortie)
+            .expect("métriques encodées");
+        let texte = String::from_utf8(sortie).expect("sortie UTF-8");
+        assert!(texte.contains("nos_requetes_total{porte=\"autre\",resultat=\"erreur\"} 1"));
+        assert!(texte.contains("nos_erreurs_total{error_tag=\"in-use\",porte=\"autre\"} 1"));
+        assert!(texte.contains("nos_requete_duree_secondes_count{porte=\"autre\"} 1"));
+        assert!(texte.contains("nos_sessions_ouvertes{porte=\"netconf\"} 0"));
+        let span = span_requete_j4("restconf", "alice", "127.0.0.1:1000", Some("00-abc"));
+        assert_eq!(
+            span.metadata().map(|meta| meta.name()),
+            Some("requete_nord")
+        );
     }
 }

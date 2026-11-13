@@ -1,12 +1,439 @@
 //! Options de démarrage et chemins utilisés par le serveur J1.
 
 use std::env;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use nos_north::commandes::{OptionsGlobalesJ2, separer_globales_j2};
+
+/// Configuration des portes J4, distincte des options historiques des commandes J1 à J3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigurationJ4 {
+    /// Configuration historique du magasin et des transactions.
+    pub base: Configuration,
+    /// Section RESTCONF et JSON-RPC HTTPS.
+    pub restconf: Option<RestconfJ4>,
+    /// Section NETCONF SSH.
+    pub netconf: Option<SshJ4>,
+    /// Section CLI SSH.
+    pub cli: Option<SshJ4>,
+    /// Limites exposées aux portes.
+    pub limites: LimitesJ4,
+    /// Durée du cache d'authentification en secondes.
+    pub duree_cache_s: u64,
+    /// Configuration facultative de l'exporteur Prometheus.
+    pub metriques_j4: Option<MetriquesJ4>,
+}
+
+/// Réglages TLS du point HTTPS commun à RESTCONF et JSON-RPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestconfJ4 {
+    /// Adresse d'écoute.
+    pub adresse: SocketAddr,
+    /// Certificat X.509 du serveur.
+    pub certificat: PathBuf,
+    /// Clé privée TLS.
+    pub cle: PathBuf,
+    /// Port HTTPS.
+    pub port: u16,
+    /// Autorité des certificats clients facultative.
+    pub autorite_clients: Option<PathBuf>,
+    /// Mode d'authentification par certificat client.
+    pub certificat_client: String,
+    /// Règles ordonnées qui associent un certificat client à un utilisateur.
+    pub regles_certificat: Vec<nos_north::tls::RegleNomCertificat>,
+}
+
+/// Réglages d'une porte SSH J4.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshJ4 {
+    /// Adresse d'écoute.
+    pub adresse: SocketAddr,
+    /// Port SSH.
+    pub port: u16,
+    /// Clé privée d'hôte SSH.
+    pub cle_hote: PathBuf,
+}
+
+/// Limites configurables du serveur J4.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitesJ4 {
+    /// Taille maximale d'un message, en Mio.
+    pub taille_max_mio: usize,
+    /// Nombre maximal de sessions authentifiées.
+    pub sessions_max: usize,
+    /// Nombre maximal de requêtes par session JSON-RPC.
+    pub requetes_par_session_jsonrpc: u64,
+}
+
+impl Default for LimitesJ4 {
+    fn default() -> Self {
+        Self {
+            taille_max_mio: 16,
+            sessions_max: 1_000,
+            requetes_par_session_jsonrpc: 10_000,
+        }
+    }
+}
+
+/// Configuration facultative du point de collecte Prometheus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetriquesJ4 {
+    /// Adresse d'écoute.
+    pub adresse: SocketAddr,
+    /// TLS est exigé hors boucle locale.
+    pub tls: bool,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DocumentJ4 {
+    #[serde(default)]
+    version: u8,
+    #[serde(default)]
+    portes: PortesYaml,
+    #[serde(default)]
+    limites: LimitesYaml,
+    #[serde(default)]
+    authentification: AuthYaml,
+    #[serde(default)]
+    metriques: Option<MetriquesYaml>,
+    #[serde(default)]
+    donnees: Option<PathBuf>,
+    #[serde(default)]
+    cache_schemas: Option<PathBuf>,
+    #[serde(default)]
+    profils: Option<PathBuf>,
+}
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PortesYaml {
+    #[serde(default)]
+    restconf: Option<RestconfYaml>,
+    #[serde(default)]
+    netconf: Option<SshYaml>,
+    #[serde(default)]
+    cli: Option<CliYaml>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestconfYaml {
+    adresse: String,
+    #[serde(default = "port_https")]
+    port: u16,
+    certificat: Option<String>,
+    cle: Option<String>,
+    #[serde(default)]
+    autorite_clients: Option<String>,
+    #[serde(default = "certificat_client_defaut")]
+    certificat_client: String,
+    #[serde(default)]
+    regles_certificat: Vec<RegleCertificatYaml>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegleCertificatYaml {
+    #[serde(default)]
+    empreinte: Option<String>,
+    #[serde(default)]
+    utilisateur: Option<String>,
+    #[serde(default)]
+    nom_commun: Option<bool>,
+    #[serde(default)]
+    san: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SshYaml {
+    adresse: String,
+    #[serde(default = "port_netconf")]
+    port: u16,
+    cle_hote: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CliYaml {
+    adresse: String,
+    #[serde(default = "port_cli")]
+    port: u16,
+    cle_hote: Option<String>,
+    #[serde(default)]
+    #[serde(rename = "nom_hote")]
+    _nom_hote: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitesYaml {
+    #[serde(default = "taille_defaut")]
+    taille_max_mio: usize,
+    #[serde(default = "sessions_defaut")]
+    sessions_max: usize,
+    #[serde(default = "requetes_defaut")]
+    requetes_par_session_jsonrpc: u64,
+}
+impl Default for LimitesYaml {
+    fn default() -> Self {
+        Self {
+            taille_max_mio: taille_defaut(),
+            sessions_max: sessions_defaut(),
+            requetes_par_session_jsonrpc: requetes_defaut(),
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthYaml {
+    #[serde(default = "cache_defaut")]
+    duree_cache_s: u64,
+}
+impl Default for AuthYaml {
+    fn default() -> Self {
+        Self {
+            duree_cache_s: cache_defaut(),
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetriquesYaml {
+    adresse: String,
+    #[serde(default)]
+    tls: bool,
+}
+fn port_https() -> u16 {
+    8888
+}
+fn port_netconf() -> u16 {
+    830
+}
+fn port_cli() -> u16 {
+    2024
+}
+fn taille_defaut() -> usize {
+    16
+}
+fn sessions_defaut() -> usize {
+    1_000
+}
+fn requetes_defaut() -> u64 {
+    10_000
+}
+fn cache_defaut() -> u64 {
+    300
+}
+fn certificat_client_defaut() -> String {
+    "non".to_owned()
+}
+
+/// Lit une configuration YAML J4 bornée, développe `${VARIABLE}` et refuse les clés inconnues.
+pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
+    let fichier = std::fs::File::open(chemin)
+        .with_context(|| format!("ouverture de la configuration {}", chemin.display()))?;
+    if fichier
+        .metadata()
+        .with_context(|| format!("taille de la configuration {}", chemin.display()))?
+        .len()
+        > 1_048_576
+    {
+        bail!(
+            "configuration {} trop volumineuse (maximum 1 Mio)",
+            chemin.display()
+        );
+    }
+    let mut contenu = Vec::new();
+    fichier
+        .take(1_048_577)
+        .read_to_end(&mut contenu)
+        .with_context(|| format!("lecture de la configuration {}", chemin.display()))?;
+    if contenu.len() > 1_048_576 {
+        bail!(
+            "configuration {} trop volumineuse (maximum 1 Mio)",
+            chemin.display()
+        );
+    }
+    let texte = std::str::from_utf8(&contenu).context("configuration non UTF-8")?;
+    let texte = developper_variables(texte)?;
+    let brut: DocumentJ4 = yaml_serde::from_str(&texte)
+        .with_context(|| format!("analyse YAML de {}", chemin.display()))?;
+    if brut.version != 1 {
+        bail!("configuration {} : version doit être 1", chemin.display());
+    }
+    let parse_adresse = |texte: &str, porte: &str| -> Result<SocketAddr> {
+        let ip = texte
+            .parse::<std::net::IpAddr>()
+            .with_context(|| format!("{porte}.adresse doit être une adresse IP"))?;
+        Ok(SocketAddr::new(ip, 0))
+    };
+    let restconf = brut.portes.restconf.map(|c| -> Result<RestconfJ4> {
+        let adresse = parse_adresse(&c.adresse, "portes.restconf")?;
+        let cert = c.certificat.ok_or_else(|| anyhow::anyhow!("portes.restconf.certificat est obligatoire : HTTPS ne peut pas démarrer en clair"))?;
+        let cle = c.cle.ok_or_else(|| anyhow::anyhow!("portes.restconf.cle est obligatoire : HTTPS ne peut pas démarrer en clair"))?;
+        if !["exiger", "accepter", "non"].contains(&c.certificat_client.as_str()) { bail!("portes.restconf.certificat_client doit valoir exiger, accepter ou non"); }
+        let regles_certificat = c
+            .regles_certificat
+            .into_iter()
+            .map(|regle| match (regle.empreinte, regle.utilisateur, regle.nom_commun, regle.san) {
+                (Some(empreinte), Some(nom), None, None) if empreinte.starts_with("SHA256:") => {
+                    let empreinte_hex = empreinte.trim_start_matches("SHA256:").replace(':', "");
+                    if empreinte_hex.len() != 64
+                        || !empreinte_hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        || nom.is_empty()
+                    {
+                        bail!("règle de certificat : empreinte SHA256 ou utilisateur invalide");
+                    }
+                    Ok(nos_north::tls::RegleNomCertificat::Empreinte { empreinte_hex, nom })
+                }
+                (None, None, Some(true), None) => Ok(nos_north::tls::RegleNomCertificat::NomCommun),
+                (None, None, None, Some(san)) => {
+                    let genre = match san.as_str() {
+                        "rfc822Name" => nos_north::tls::GenreSan::Rfc822,
+                        "dNSName" => nos_north::tls::GenreSan::Dns,
+                        "iPAddress" => nos_north::tls::GenreSan::Ip,
+                        _ => bail!("regles_certificat.san doit être rfc822Name, dNSName ou iPAddress"),
+                    };
+                    Ok(nos_north::tls::RegleNomCertificat::PremierSan(genre))
+                }
+                _ => bail!("chaque regle_certificat doit définir exactement une règle reconnue"),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if c.certificat_client != "non" && c.autorite_clients.is_none() {
+            bail!("portes.restconf.autorite_clients est obligatoire si les certificats clients sont activés");
+        }
+        if c.autorite_clients.is_some() && regles_certificat.is_empty() {
+            bail!("portes.restconf.regles_certificat est obligatoire avec une autorité cliente");
+        }
+        Ok(RestconfJ4 {
+            adresse: SocketAddr::new(adresse.ip(), c.port),
+            port: c.port,
+            certificat: cert.into(),
+            cle: cle.into(),
+            autorite_clients: c.autorite_clients.map(Into::into),
+            certificat_client: c.certificat_client,
+            regles_certificat,
+        })
+    }).transpose()?;
+    let netconf = brut
+        .portes
+        .netconf
+        .map(|c| -> Result<SshJ4> {
+            let adresse = parse_adresse(&c.adresse, "portes.netconf")?;
+            let cle_hote = c.cle_hote.ok_or_else(|| {
+                anyhow::anyhow!("portes.netconf.cle_hote est obligatoire pour SSH")
+            })?;
+            Ok(SshJ4 {
+                adresse: SocketAddr::new(adresse.ip(), c.port),
+                port: c.port,
+                cle_hote: cle_hote.into(),
+            })
+        })
+        .transpose()?;
+    let cli = brut
+        .portes
+        .cli
+        .map(|c| -> Result<SshJ4> {
+            let adresse = parse_adresse(&c.adresse, "portes.cli")?;
+            let cle_hote = c
+                .cle_hote
+                .ok_or_else(|| anyhow::anyhow!("portes.cli.cle_hote est obligatoire pour SSH"))?;
+            Ok(SshJ4 {
+                adresse: SocketAddr::new(adresse.ip(), c.port),
+                port: c.port,
+                cle_hote: cle_hote.into(),
+            })
+        })
+        .transpose()?;
+    if brut.limites.taille_max_mio == 0
+        || brut.limites.taille_max_mio > 1024
+        || brut.limites.sessions_max == 0
+        || brut.limites.sessions_max > 1_000_000
+        || brut.limites.requetes_par_session_jsonrpc == 0
+    {
+        bail!(
+            "limites : valeurs hors bornes (taille 1..1024 Mio, sessions 1..1000000, requêtes > 0)"
+        );
+    }
+    let metriques_j4 = brut
+        .metriques
+        .map(|m| -> Result<MetriquesJ4> {
+            let adresse = m
+                .adresse
+                .parse::<SocketAddr>()
+                .context("metriques.adresse doit être adresse IP:port")?;
+            if !adresse.ip().is_loopback() && !m.tls {
+                bail!("metriques.tls doit être true hors boucle locale");
+            }
+            Ok(MetriquesJ4 {
+                adresse,
+                tls: m.tls,
+            })
+        })
+        .transpose()?;
+    let mut base = Configuration::default();
+    base.donnees = brut
+        .donnees
+        .or_else(|| env::var_os("NOS_DONNEES").map(PathBuf::from))
+        .unwrap_or(base.donnees);
+    base.profils = brut
+        .profils
+        .or_else(|| env::var_os("NOS_PROFILS").map(PathBuf::from))
+        .unwrap_or(base.profils);
+    base.cache_schemas = brut
+        .cache_schemas
+        .or_else(|| env::var_os("NOS_CACHE_SCHEMAS").map(PathBuf::from))
+        .unwrap_or(cache_par_defaut(&mut |nom| env::var_os(nom))?);
+    verifier_cache_hors_depot(&base.cache_schemas)?;
+    base.transactions = ReglagesServeur::default();
+    Ok(ConfigurationJ4 {
+        base,
+        restconf,
+        netconf,
+        cli,
+        limites: LimitesJ4 {
+            taille_max_mio: brut.limites.taille_max_mio,
+            sessions_max: brut.limites.sessions_max,
+            requetes_par_session_jsonrpc: brut.limites.requetes_par_session_jsonrpc,
+        },
+        duree_cache_s: brut.authentification.duree_cache_s,
+        metriques_j4,
+    })
+}
+
+fn developper_variables(texte: &str) -> Result<String> {
+    let mut resultat = String::with_capacity(texte.len());
+    let mut restant = texte;
+    while let Some(debut) = restant.find("${") {
+        resultat.push_str(&restant[..debut]);
+        let apres = &restant[debut + 2..];
+        let fin = apres.find('}').ok_or_else(|| {
+            anyhow::anyhow!("variable ${{...}} non terminée dans la configuration")
+        })?;
+        let nom = &apres[..fin];
+        if nom.is_empty()
+            || nom.len() > 128
+            || !nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            bail!("nom de variable d'environnement invalide dans la configuration");
+        }
+        let valeur = env::var(nom)
+            .with_context(|| format!("variable d'environnement {nom} absente ou non UTF-8"))?;
+        if resultat.len().saturating_add(valeur.len()) > 4_194_304 {
+            bail!("configuration développée supérieure à 4 Mio");
+        }
+        resultat.push_str(&valeur);
+        if resultat.len() > 4_194_304 {
+            bail!("configuration développée supérieure à 4 Mio");
+        }
+        restant = &apres[fin + 1..];
+    }
+    resultat.push_str(restant);
+    if resultat.len() > 4_194_304 {
+        bail!("configuration développée supérieure à 4 Mio");
+    }
+    Ok(resultat)
+}
 
 /// Chemins effectifs du serveur après application des options et variables d'environnement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,7 +798,8 @@ where
     bail!("impossible de choisir le cache des schémas : XDG_CACHE_HOME et HOME ne sont pas définis")
 }
 
-fn verifier_cache_hors_depot(chemin: &Path) -> Result<()> {
+/// Refuse un cache de schémas situé dans le dépôt courant.
+pub fn verifier_cache_hors_depot(chemin: &Path) -> Result<()> {
     let absolu = if chemin.is_absolute() {
         chemin.to_path_buf()
     } else {
@@ -664,5 +1092,36 @@ mod tests {
         assert_eq!(reste, &["service".to_owned(), "lister".to_owned()]);
         assert!(charger(&["--delai-verrou".to_owned(), "invalide".to_owned()]).is_err());
         let _ = std::fs::remove_dir_all(racine);
+    }
+
+    #[test]
+    fn yaml_j4_applique_les_ports_par_defaut_et_developpe_les_variables() {
+        let chemin = env::temp_dir().join(format!("nos-j4-config-{}.yaml", std::process::id()));
+        let yaml = "version: 1\nportes:\n  restconf:\n    adresse: 127.0.0.1\n    certificat: ${HOME}/serveur.pem\n    cle: ${HOME}/serveur.cle\n  netconf:\n    adresse: 127.0.0.1\n    cle_hote: ${HOME}/hote.cle\n  cli:\n    adresse: 127.0.0.1\n    cle_hote: ${HOME}/hote.cle\n";
+        std::fs::write(&chemin, yaml).expect("configuration temporaire écrite");
+        let configuration = charger_j4(&chemin).expect("configuration J4 valide");
+        assert_eq!(configuration.restconf.as_ref().map(|p| p.port), Some(8888));
+        assert_eq!(configuration.netconf.as_ref().map(|p| p.port), Some(830));
+        assert_eq!(configuration.cli.as_ref().map(|p| p.port), Some(2024));
+        assert_eq!(
+            configuration.restconf.unwrap().certificat,
+            PathBuf::from(env::var("HOME").expect("HOME présent")).join("serveur.pem")
+        );
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    #[test]
+    fn yaml_j4_refuse_portes_non_chiffrees_cles_inconnues_et_metriques_exposees() {
+        let chemin = env::temp_dir().join(format!("nos-j4-invalide-{}.yaml", std::process::id()));
+        for yaml in [
+            "version: 1\nportes:\n  restconf: {adresse: 127.0.0.1, port: 8888}\n",
+            "version: 1\nportes:\n  netconf: {adresse: 127.0.0.1, port: 830, cle_hote: /tmp/host}\n    http: true\n",
+            "version: 1\nmetriques: {adresse: 0.0.0.0:9464, tls: false}\n",
+        ] {
+            std::fs::write(&chemin, yaml).expect("configuration temporaire écrite");
+            assert!(charger_j4(&chemin).is_err());
+        }
+        let _ = std::fs::remove_file(chemin);
+        assert!(developper_variables("${NOS_WP423_VARIABLE_ABSENTE}").is_err());
     }
 }
