@@ -79,7 +79,7 @@
 //! transport:                       # un transport ; ou `transports:` = liste par priorité
 //!   type: gnmi                     # netconf | gnmi | cli
 //!   port: 6030
-//!   encodage: json_ietf            # json_ietf (défaut) | json
+//!   encodage: json_ietf            # seule valeur acceptée en J5
 //!   origine: openconfig            # openconfig (défaut) | rfc7951 | native | <texte>
 //!   chemins_lecture: ["/interfaces", "/network-instances"]   # obligatoire pour gnmi
 //!   modeles_requis: ["openconfig-interfaces"]
@@ -87,11 +87,12 @@
 //! modules:
 //!   source: capacites-gnmi         # ou depot-git (avec `depot_git`) ou get-schema
 //!   depart: ["openconfig-interfaces"]
-//!   depot_git: { url: "https://exemple.test/modeles.git", revision: "<40 chiffres hexa>", sous_dossier: "yang" }
+//!   depot_git: { url: "https://exemple.test/modeles.git", revision: "<40 chiffres hexa>", chemins_recherche: ["yang", "yang/extra"] }
 //! strategie_ecriture:
 //!   type: set-gnmi                 # candidate-commit | running-direct | set-gnmi
 //!   commit_confirme: { delai_s: 60, persist: false }   # candidate-commit seulement
 //! particularites:
+//!   motifs_sensibles: ["/system/aaa/*"]        # valeurs masquées dans les plans et les journaux
 //!   espaces_de_noms: { "mon-module": "urn:exemple:mon-module" }
 //!   ordre_listes: [{ chemin: "/interfaces/interface", ordre: systeme }]   # utilisateur | systeme
 //!   operations_non_supportees: [creation]      # remplacement | creation | retrait | insertion
@@ -369,7 +370,7 @@ impl ParametresNetconf {
 pub struct ParametresGnmiProfil {
     /// Port gRPC (6030 pour Arista EOS ; 9339 par défaut).
     pub port: u16,
-    /// Encodage exigé à la connexion : `json_ietf` (défaut) ou `json`.
+    /// Encodage exigé à la connexion : `json_ietf` seulement en J5 (`json` est refusé par la validation).
     pub encodage: EncodageGnmi,
     /// Origine écrite dans chaque chemin : `openconfig` (défaut), `rfc7951`, `native` ou un autre
     /// texte.
@@ -440,7 +441,7 @@ pub enum StrategieEcriture {
 ///
 /// ```
 /// use nos_connect::profil::DepotModeles;
-/// let d = DepotModeles { url: "https://exemple.test/modeles.git".to_owned(), revision: "0".repeat(40), sous_dossier: None };
+/// let d = DepotModeles { url: "https://exemple.test/modeles.git".to_owned(), revision: "0".repeat(40), chemins_recherche: Vec::new() };
 /// assert_eq!(d.revision.len(), 40);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -450,8 +451,10 @@ pub struct DepotModeles {
     /// Empreinte de commit complète : 40 chiffres hexadécimaux en minuscules (pas de branche ni
     /// d'étiquette : une révision figée).
     pub revision: String,
-    /// Dossier des modèles dans le dépôt, chemin relatif sans `..`.
-    pub sous_dossier: Option<String>,
+    /// Dossiers de recherche des modèles dans le dépôt, **dans l'ordre** (le premier module trouvé
+    /// gagne) ; chemins relatifs sans `..`, sans lien symbolique qui sorte du dépôt. Plusieurs : les
+    /// modèles OpenConfig sont dispersés (`release/models/...`, `third_party/...`).
+    pub chemins_recherche: Vec<String>,
 }
 
 /// Ordre des entrées d'une liste.
@@ -517,6 +520,10 @@ pub struct Particularites {
     pub ordre_listes: Vec<RegleOrdreListe>,
     /// Opérations non supportées.
     pub operations_non_supportees: Vec<OperationProfil>,
+    /// Motifs de chemin dont la valeur est sensible (`*` = toute suite de caractères) : masquée dans
+    /// le plan affiché, les journaux et les rapports (`MasqueValeurs`). S'ajoutent au masquage par
+    /// type YANG.
+    pub motifs_sensibles: Vec<String>,
 }
 
 /// Action d'une déviation OpenConfig.
@@ -596,8 +603,10 @@ pub struct ParametresOpenconfig {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KitConformite {
-    /// Chemins de fichiers **relatifs au dossier du profil**, sans `..` ni chemin absolu ; `charger`
-    /// vérifie qu'ils existent.
+    /// Chemins de fichiers **relatifs au dossier du profil**, sans `..` ni chemin absolu. `charger` les
+    /// **canonicalise** et refuse tout fichier dont le chemin réel sort du dossier du profil (lien
+    /// symbolique, jonction Windows), qui n'existe pas ou n'est pas un fichier ordinaire. Le **format**
+    /// d'un fragment (YAML de configuration de test) est fixé par le contrat du kit (WP502), pas ici.
     pub fragments: Vec<String>,
 }
 
@@ -675,6 +684,8 @@ pub struct ReglagesGnmi {
     pub cible: Option<String>,
     /// Délais du profil.
     pub delais: DelaisTransport,
+    /// Motifs de chemin sensibles (`particularites.motifs_sensibles`).
+    pub motifs_sensibles: Vec<String>,
 }
 
 impl ProfilEquipement {
@@ -687,10 +698,13 @@ impl ProfilEquipement {
         &self.extensions.transports
     }
 
-    /// Transport principal : le premier. Règle de repli (appliquée par l'appelant, jamais en
-    /// silence) : on passe au suivant seulement après `Reseau`, `DelaiDepasse` ou
+    /// Transport principal : le premier, **le seul employé en J5** (un seul schéma de modèles actif
+    /// par profil ; plusieurs transports peuvent être déclarés, sans repli automatique). Règle de
+    /// repli future (appliquée par l'appelant, jamais en silence), **avant toute écriture
+    /// seulement** (connexion, `Capabilities`, lecture) : après `Reseau`, `DelaiDepasse` ou
     /// `TransportNonSupporte` ; **jamais** après `CertificatInvalide`, `CleHoteRefusee` ou
-    /// `AuthentificationRefusee`.
+    /// `AuthentificationRefusee`, **jamais après l'envoi d'un `Set` ou d'un commit** (alors on relit,
+    /// on n'écrit pas par l'autre transport).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::profil::ProfilEquipement) -> &'static str { p.transport_principal().nom() }

@@ -327,7 +327,8 @@ pub enum ErreurConnexion {
     GnmiStatut {
         /// Code gRPC canonique (`UNAUTHENTICATED` = 16, `NOT_FOUND` = 5, `ABORTED` = 10...).
         code: i32,
-        /// Message de l'équipement (ou du canal).
+        /// Message de l'équipement (ou du canal), nettoyé et borné à 512 caractères
+        /// ([`borner_message`]) : un équipement distant n'est pas fiable.
         message: String,
         /// Contexte ajouté par le client ; vide s'il n'y en a pas.
         details: String,
@@ -422,6 +423,26 @@ pub enum ErreurConnexion {
         plugin: String,
     },
 
+    /// Réponse à un `Set` inexploitable : nombre de résultats différent du nombre d'opérations,
+    /// ordre incohérent, protobuf illisible. La requête **est partie** : l'effet est
+    /// [`EffetEcriture::Incertain`].
+    #[error("réponse gNMI à un Set inexploitable : {raison}")]
+    ReponseSetInvalide {
+        /// Explication précise (par exemple « 3 résultats pour 5 opérations »).
+        raison: String,
+    },
+
+    /// Écriture CLI qui a échoué **puis** a été défaite par le retour arrière du plugin : la
+    /// configuration est celle d'avant. `cause` est l'échec d'origine (souvent
+    /// `CommandeCliRefusee`). Effet : [`EffetEcriture::Inchange`].
+    #[error("plugin CLI {plugin} : écriture annulée par retour arrière : {cause}")]
+    ApplicationCliAnnulee {
+        /// Nom du plugin.
+        plugin: String,
+        /// Échec d'origine.
+        cause: Box<ErreurConnexion>,
+    },
+
     /// L'équipement CLI a refusé une commande ; les suivantes n'ont pas été envoyées.
     #[error("plugin CLI {plugin} : commande {numero} refusée : {ligne} : {reponse}")]
     CommandeCliRefusee {
@@ -431,7 +452,8 @@ pub enum ErreurConnexion {
         numero: usize,
         /// Commande, **après** `masquer_ligne` (valeurs secrètes remplacées par `***`).
         ligne: String,
-        /// Réponse de l'équipement, tronquée à 512 caractères.
+        /// Réponse de l'équipement : nettoyée ([`borner_message`]), **masquée** par `masquer_ligne`
+        /// (une réponse peut répéter la commande) et bornée à 512 caractères.
         reponse: String,
     },
 
@@ -477,6 +499,102 @@ impl ErreurConnexion {
             autre => autre,
         }
     }
+}
+
+/// Ce que devient la configuration en service quand une **écriture** échoue ou réussit : la décision de
+/// M4 (`EffetSurEquipement::pour_echec`) se prend sur ce type, jamais sur un texte.
+///
+/// ```
+/// use nos_connect::erreurs::{EffetEcriture, ErreurConnexion};
+/// let e = ErreurConnexion::DelaiDepasse { operation: "set".to_owned(), duree: std::time::Duration::from_secs(5) };
+/// assert_eq!(e.effet_ecriture(), EffetEcriture::Incertain);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffetEcriture {
+    /// Rien n'a changé : refus avant l'envoi, ou refus définitif d'une transaction atomique.
+    Inchange,
+    /// Une requête qui modifie a pu partir sans réponse exploitable : l'équipement a pu changer ou non.
+    /// L'appelant relit avant toute autre écriture.
+    Incertain,
+    /// L'équipement a confirmé la modification. Une **erreur** ne rend jamais `Modifie` (M4 le déduit
+    /// de l'étape qui échoue, après le point d'effet) ; les **résultats** de succès le rendent
+    /// ([`crate::gnmi::SetResultat::effet`]).
+    Modifie,
+}
+
+impl ErreurConnexion {
+    /// Effet sur l'équipement d'une erreur rendue **par une écriture** (gNMI `Set`, CLI), table fixée par
+    /// le contrat WP501 (section 3). Pure, sans réseau ; M4 s'en sert pour `EffetSurEquipement`.
+    ///
+    /// | Erreur (après `cause()`) | Effet |
+    /// |---|---|
+    /// | `GnmiStatut` de code 3, 5, 6, 7, 9, 10, 11, 12, 16 (refus définitif d'une transaction atomique, `gNMI-spec-3.4.3-MUST-1`) | `Inchange` |
+    /// | `GnmiStatut` de tout autre code (1, 2, 4, 8, 13, 14, 15, inconnu) | `Incertain` |
+    /// | `DelaiDepasse` avec `operation` = `set` ou `cli` | `Incertain` |
+    /// | `DelaiDepasse` avec une autre opération (`connexion`, `capabilities`, `get`) | `Inchange` |
+    /// | `ReponseSetInvalide`, `EquipementDesynchronise`, `CommandeCliRefusee` nue | `Incertain` |
+    /// | `ApplicationCliAnnulee` | `Inchange` |
+    /// | `ErreurPluginCli`, `PluginCliInconnu` (avant tout envoi) | `Inchange` |
+    /// | `CertificatInvalide`, `Reseau`, `OperationRefusee`, `FonctionNonSupportee`, `CheminGnmiInvalide`, `ReponseGnmiInvalide`, `SessionFermee` et toute autre variante | `Inchange` |
+    ///
+    /// Le `Set` ne rend `ReponseGnmiInvalide` que **avant** l'envoi ; après l'envoi, une réponse
+    /// illisible est `ReponseSetInvalide`. Après l'envoi, le moteur CLI ne rend que
+    /// `EquipementDesynchronise` ou `ApplicationCliAnnulee`.
+    ///
+    /// ```
+    /// use nos_connect::erreurs::{EffetEcriture, ErreurConnexion};
+    /// let e = ErreurConnexion::GnmiStatut { code: 3, message: "valeur".to_owned(), details: String::new() };
+    /// assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
+    /// let e = ErreurConnexion::GnmiStatut { code: 14, message: "coupure".to_owned(), details: String::new() };
+    /// assert_eq!(e.effet_ecriture(), EffetEcriture::Incertain);
+    /// ```
+    pub fn effet_ecriture(&self) -> EffetEcriture {
+        match self.cause() {
+            ErreurConnexion::GnmiStatut { code, .. } => match code {
+                3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16 => EffetEcriture::Inchange,
+                _ => EffetEcriture::Incertain,
+            },
+            ErreurConnexion::DelaiDepasse { operation, .. } => {
+                if operation == "set" || operation == "cli" {
+                    EffetEcriture::Incertain
+                } else {
+                    EffetEcriture::Inchange
+                }
+            }
+            ErreurConnexion::ReponseSetInvalide { .. }
+            | ErreurConnexion::EquipementDesynchronise { .. }
+            | ErreurConnexion::CommandeCliRefusee { .. } => EffetEcriture::Incertain,
+            _ => EffetEcriture::Inchange,
+        }
+    }
+}
+
+/// Longueur maximale d'un message d'équipement dans une erreur, en caractères.
+///
+/// ```
+/// assert_eq!(nos_connect::erreurs::LONGUEUR_MESSAGE_MAX, 512);
+/// ```
+pub const LONGUEUR_MESSAGE_MAX: usize = 512;
+
+/// Nettoie et borne un texte venu d'un équipement avant de le mettre dans une erreur ou une trace :
+/// caractères de contrôle (dont `\n`, `\r`, ESC) remplacés par une espace, au plus
+/// [`LONGUEUR_MESSAGE_MAX`] caractères, `…` ajouté si coupé. Ne panique jamais.
+///
+/// ```
+/// use nos_connect::erreurs::borner_message;
+/// assert_eq!(borner_message("a\x1b[31mb\n"), "a [31mb ");
+/// assert!(borner_message(&"x".repeat(2000)).chars().count() <= 513);
+/// ```
+pub fn borner_message(texte: &str) -> String {
+    let mut sortie: String = texte
+        .chars()
+        .take(LONGUEUR_MESSAGE_MAX)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if texte.chars().count() > LONGUEUR_MESSAGE_MAX {
+        sortie.push('…');
+    }
+    sortie
 }
 
 /// Codes gRPC canoniques (spécification gNMI 2.5 : toute erreur gNMI est un code gRPC).

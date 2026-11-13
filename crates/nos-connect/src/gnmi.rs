@@ -25,8 +25,23 @@
 //!   (`gNMI-spec-3.1-MUST-3`), seulement sur le canal TLS établi. Le mot de passe est un
 //!   [`Secret`] ; il n'apparaît dans aucun `Debug`, `Display`, message d'erreur ni événement
 //!   `tracing` (les tests de WP510T capturent les traces).
-//! - Un message reçu est **toujours** refusé s'il dépasse [`LimitesGnmi`] ; aucune entrée ne fait
-//!   paniquer le décodeur (`BRIEF-TEST-7`, fuzzing de WP517).
+//! - Les métadonnées d'authentification sont marquées **sensibles** (`MetadataValue::set_sensitive`) :
+//!   `tonic` et `hyper` ne les affichent pas dans leurs traces. Aucun intercepteur du client ne les
+//!   journalise ; l'observateur ne les reçoit jamais.
+//! - Mode `Empreinte` : l'empreinte du certificat feuille est comparée **d'abord** ; la vérification
+//!   des **signatures** de la poignée de main est déléguée au fournisseur cryptographique de `rustls`
+//!   (`aws-lc-rs`) ; les **dates** de validité sont vérifiées (`x509-parser`). **Pas de CRL ni d'OCSP en
+//!   J5** : un certificat révoqué mais valide en date et de la bonne empreinte est accepté ; le dire
+//!   dans la documentation utilisateur.
+//! - Certificat client (TLS mutuel) : **facultatif**, choix à valider par l'humain.
+//! - Limites **avant allocation** : [`LimitesGnmi::message_recu_max`] est donné à `tonic`
+//!   (`max_decoding_message_size`) et la taille envoyée à `max_encoding_message_size` ; la **compression
+//!   gRPC est désactivée** (aucun encodage annoncé : pas de bombe de décompression). Après le
+//!   décodage : éléments par chemin, longueur des noms et des clés, nombre de chemins, de
+//!   notifications et de nœuds JSON sont bornés par [`LimitesGnmi`]. Un message refusé ne modifie
+//!   rien. Aucune entrée ne fait paniquer le décodeur (`BRIEF-TEST-7`, fuzzing de WP517).
+//! - Tout texte rendu par un équipement dans une erreur passe par
+//!   [`crate::erreurs::borner_message`] (nettoyé et borné à 512 caractères).
 //!
 //! # Erreurs (spécification 2.5)
 //!
@@ -52,10 +67,12 @@
 //!
 //! # Valeurs et encodages (`gNMI-spec-2.3.1-MUST-2`, `-MUST-4`)
 //!
-//! La spécification n'impose que `JSON` ; le client **exige `JSON_IETF`** (RFC 7951) par défaut, donc
-//! il le vérifie dans `Capabilities` à la connexion ([`ParametresGnmi::encodage_requis`]) : absent,
-//! la connexion échoue avec [`ErreurConnexion::FonctionNonSupportee`]. Il ne mélange jamais `JSON`
-//! et `JSON_IETF` dans une même requête (`2.3.1-MUST-3`). Une réponse peut porter des valeurs
+//! La spécification n'impose que `JSON` (`2.3.1-MUST-4`) ; **écart voulu** : le client **exige
+//! `JSON_IETF`** (RFC 7951), seul encodage écrit et lu en J5, et le vérifie dans `Capabilities` à la
+//! connexion : absent, la connexion échoue avec [`ErreurConnexion::FonctionNonSupportee`]. `Json` et
+//! `JsonIetf` sont **deux encodages distincts** : le client ne bascule jamais de l'un à l'autre, ne
+//! les mélange pas (`2.3.1-MUST-3`) et refuse une valeur `Json` reçue (`ReponseGnmiInvalide`). Choix à
+//! valider par l'humain. Une réponse peut porter des valeurs
 //! scalaires typées ([`ScalaireGnmi`]) : le client les convertit en JSON RFC 7951 avant de les passer
 //! au codec de M2 (`int64`, `uint64`, `decimal64` en chaîne).
 //!
@@ -226,14 +243,16 @@ impl ElementCheminGnmi {
 /// `2.2.2-MUST-2` : toujours absolu). La liste vide est la racine.
 ///
 /// `Display` donne la forme texte des conventions gNMI : `/interfaces/interface[name=Ethernet1]/config`
-/// (`\` protège `\`, `]` et `/` dans une valeur) ; l'origine n'y figure pas.
+/// (`\` protège `\`, `]` et `/` dans une valeur), **précédée de l'origine** quand elle n'est pas
+/// `Native` (`openconfig:/interfaces/...`) : deux chemins d'origines différentes ne s'affichent jamais
+/// pareil, donc le plan affiché ne ment pas.
 ///
 /// ```
 /// use nos_connect::gnmi::{CheminGnmi, ElementCheminGnmi, OrigineGnmi};
 /// let c = CheminGnmi::racine(OrigineGnmi::Openconfig)
 ///     .joindre(ElementCheminGnmi::nouveau("interfaces"))
 ///     .joindre(ElementCheminGnmi::nouveau("interface").avec_cle("name", "Ethernet1"));
-/// assert_eq!(c.to_string(), "/interfaces/interface[name=Ethernet1]");
+/// assert_eq!(c.to_string(), "openconfig:/interfaces/interface[name=Ethernet1]");
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CheminGnmi {
@@ -282,10 +301,13 @@ impl CheminGnmi {
             .any(|e| e.nom == "*" || e.nom == "..." || e.cles.values().any(|valeur| valeur == "*"))
     }
 
-    /// Lit un chemin en texte (`/a/b[k=v][k2=v2]/c`), avec l'origine donnée.
+    /// Lit un chemin en texte (`[origine:]/a/b[k=v][k2=v2]/c`), avec l'origine donnée. Si le texte
+    /// commence par `origine:` (forme de `Display`), cette origine doit être celle donnée, sinon refus.
     ///
-    /// Règles : commence par `/` ; `/` seul est la racine ; pas de `//` ; nom non vide ; valeur de clé
-    /// protégée par `\` ; clé en double : refus ; texte de plus de 4096 octets : refus.
+    /// Règles : commence par `/` (après l'origine éventuelle) ; `/` seul est la racine ; pas de `//` ;
+    /// nom non vide ; valeur de clé protégée par `\` ; clé en double : refus ; texte de plus de 4096
+    /// octets, plus de 64 éléments, nom de plus de 256 octets ou valeur de clé de plus de 1 024 octets :
+    /// refus (bornes de [`LimitesGnmi`]).
     ///
     /// # Erreurs
     ///
@@ -323,7 +345,7 @@ impl CheminGnmi {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let m2 = CheminDonnees::analyser("/ex-reseau:reseau/interface[nom='eth0']/mtu")?;
     /// let g = CheminGnmi::depuis_chemin_donnees(&m2, OrigineGnmi::Openconfig)?;
-    /// assert_eq!(g.to_string(), "/reseau/interface[nom=eth0]/mtu");
+    /// assert_eq!(g.to_string(), "openconfig:/reseau/interface[nom=eth0]/mtu");
     /// # Ok(()) }
     /// ```
     pub fn depuis_chemin_donnees(
@@ -370,8 +392,11 @@ fn ecrire_valeur_protegee(f: &mut fmt::Formatter<'_>, valeur: &str) -> fmt::Resu
 }
 
 impl fmt::Display for CheminGnmi {
-    /// Forme texte `/a/b[k=v]` ; la racine s'écrit `/`.
+    /// Forme texte `[origine:]/a/b[k=v]` ; la racine s'écrit `/`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.origine != OrigineGnmi::Native {
+            write!(f, "{}:", self.origine.comme_texte())?;
+        }
         if self.elements.is_empty() {
             return write!(f, "/");
         }
@@ -417,7 +442,8 @@ pub struct PrefixeGnmi {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EncodageGnmi {
     /// `JSON` (0) : JSON valide, sans les règles de la RFC 7951 ; seul encodage imposé par la
-    /// spécification (`gNMI-spec-2.3.1-MUST-4`).
+    /// spécification (`gNMI-spec-2.3.1-MUST-4`). **Non pris en charge par le client en J5** (écart
+    /// voulu : il exige `JSON_IETF`) ; reconnu seulement dans `Capabilities`.
     Json,
     /// `BYTES` (1) : reconnu dans `Capabilities`, pas utilisé par le client.
     Octets,
@@ -497,7 +523,10 @@ pub enum ScalaireGnmi {
     EntierNonSigne(u64),
     /// `bool_val`.
     Booleen(bool),
-    /// `float_val` (nombre flottant).
+    /// `float_val`. **`NaN` et les infinis sont refusés au décodage** (`ReponseGnmiInvalide`) : sans
+    /// cela `PartialEq` ne serait pas réflexive et les propriétés d'aller-retour de WP510T seraient
+    /// fausses (`NaN != NaN`). `-0.0` et `0.0` sont distingués par leurs bits dans la comparaison de
+    /// WP510T.
     Flottant(f64),
     /// `bytes_val`.
     Octets(Vec<u8>),
@@ -805,7 +834,7 @@ pub enum GenreOperationSet {
 pub struct OptionsProjection {
     /// Origine écrite dans chaque chemin (du profil : `openconfig` pour Arista).
     pub origine: OrigineGnmi,
-    /// Encodage des valeurs : `JsonIetf` (défaut) ou `Json`. Un autre encodage est refusé par
+    /// Encodage des valeurs : `JsonIetf` seulement en J5. Tout autre encodage est refusé par
     /// `depuis_edition` (`FonctionNonSupportee`).
     pub encodage: EncodageGnmi,
     /// `target` du préfixe, ou `None` (défaut).
@@ -884,15 +913,26 @@ impl PlanSet {
     /// 2. `Effacement` et `Retrait` donnent un `delete` du chemin du nœud (les enfants sont ignorés).
     /// 3. `Remplacement` donne un `replace` du nœud avec tout son sous-arbre en valeur.
     /// 4. `Creation` et `Fusion` donnent un `update`. On descend tant que le nœud est sans valeur, sans
-    ///    opération propre et n'a qu'un seul enfant : le chemin de l'`update` est alors le plus profond
-    ///    possible. Un nœud qui porte une valeur (feuille) ou plusieurs enfants est écrit **entier**.
+    ///    opération propre et n'a qu'**un** enfant **hors clés** : les feuilles clés d'une entrée de liste
+    ///    sont déjà dans les prédicats du chemin, elles ne comptent pas comme enfants. Une entrée de
+    ///    liste **créée** (`Creation`) n'est jamais descendue : elle est écrite entière, clés comprises,
+    ///    pour qu'elle existe au complet. Un nœud qui porte une valeur (feuille) ou plusieurs enfants
+    ///    est écrit **entier**.
     /// 5. Les valeurs sont encodées par le codec JSON de M2 (RFC 7951) ; une feuille s'écrit en valeur
     ///    nue (`gNMI-spec-2.3.1-MUST-1`).
     /// 6. Refus : une entrée `ordered-by user` avec position (`insertion`) n'a pas d'équivalent gNMI :
     ///    [`ErreurConnexion::FonctionNonSupportee`] (`fonction` : `insertion ordered-by user`).
     ///
-    /// Aucun chemin n'est cité deux fois dans une même liste : sinon l'édition est incohérente et la
-    /// fonction refuse avec [`ErreurConnexion::OperationRefusee`].
+    /// 7. **Chevauchement refusé** : un chemin qui est ancêtre ou descendant d'un autre chemin du plan,
+    ///    qu'ils soient dans la même liste ou dans deux listes différentes (`delete /a` avec
+    ///    `update /a/b`, `replace /a` avec `update /a/b`) : [`ErreurConnexion::OperationRefusee`].
+    ///    Un chemin cité deux fois est refusé de la même façon. Le résultat serait indépendant de
+    ///    l'ordre canonique seulement si les chemins sont disjoints.
+    /// 8. **Origine** : toutes les opérations ont la même origine, sinon `OperationRefusee`. Si
+    ///    `options.cible` est donnée, l'origine est écrite **dans le préfixe** (avec `target`) et dans
+    ///    aucun chemin (`gNMI-spec-2.7-MUST-2`) ; en mémoire, les chemins du `PlanSet` gardent
+    ///    leur `origine` (l'encodeur la remonte dans le préfixe, le décodeur la redescend : l'aller-retour
+    ///    est égal). Sans cible, l'origine est dans chaque chemin et il n'y a pas de préfixe.
     ///
     /// ```no_run
     /// use nos_connect::gnmi::{OptionsProjection, OrigineGnmi, PlanSet};
@@ -910,16 +950,71 @@ impl PlanSet {
     }
 
     /// Texte du plan pour l'affichage : une ligne par opération, dans l'ordre d'envoi
-    /// (`delete <chemin>`, `replace <chemin> <JSON>`, `update <chemin> <JSON>`). **Contient les
-    /// valeurs** : à ne jamais journaliser.
+    /// (`delete <chemin>`, `replace <chemin> <JSON>`, `update <chemin> <JSON>`).
+    ///
+    /// Les valeurs **sensibles** sont remplacées par `***` : feuille dont le type YANG est
+    /// `crypt-hash` (RFC 7317) ou dont l'extension `nacm:default-deny-all` est posée (le schéma de
+    /// `contexte` le dit ; sans `contexte`, seuls les motifs jouent), et tout nœud dont le chemin
+    /// correspond à un motif de [`MasqueValeurs`] (motifs du profil, `particularites.motifs_sensibles`).
+    /// Le texte reste malgré cela à traiter comme de la configuration : jamais dans un journal.
     ///
     /// ```no_run
+    /// use nos_connect::gnmi::MasqueValeurs;
     /// # fn exemple(plan: &nos_connect::gnmi::PlanSet) {
-    /// println!("{}", plan.decrire());
+    /// println!("{}", plan.decrire(None, &MasqueValeurs::par_defaut()));
     /// # }
     /// ```
-    pub fn decrire(&self) -> String {
+    pub fn decrire(&self, contexte: Option<&ContexteYang>, masque: &MasqueValeurs) -> String {
+        let _ = (contexte, masque);
         unimplemented!("WP510")
+    }
+}
+
+/// Motifs qui désignent des valeurs sensibles, pour l'affichage d'un plan.
+///
+/// ```
+/// use nos_connect::gnmi::MasqueValeurs;
+/// let m = MasqueValeurs::par_defaut();
+/// assert!(m.motifs_chemins.is_empty());
+/// assert!(m.mots_cles.iter().any(|mot| mot == "password"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MasqueValeurs {
+    /// Motifs de chemin (`*` = toute suite de caractères, sur le texte `Display` sans l'origine) :
+    /// la valeur du nœud est masquée. Vient du profil (`particularites.motifs_sensibles`).
+    pub motifs_chemins: Vec<String>,
+    /// Mots (insensibles à la casse) qui, dans un **nom de nœud**, rendent la valeur sensible.
+    pub mots_cles: Vec<String>,
+}
+
+impl MasqueValeurs {
+    /// Masque par défaut : aucun motif de chemin, mots `password`, `secret`, `key`, `community`,
+    /// `token`.
+    ///
+    /// ```
+    /// use nos_connect::gnmi::MasqueValeurs;
+    /// assert_eq!(MasqueValeurs::par_defaut().mots_cles.len(), 5);
+    /// ```
+    pub fn par_defaut() -> MasqueValeurs {
+        MasqueValeurs {
+            motifs_chemins: Vec::new(),
+            mots_cles: ["password", "secret", "key", "community", "token"]
+                .iter()
+                .map(|m| (*m).to_owned())
+                .collect(),
+        }
+    }
+
+    /// Ajoute des motifs de chemin (ceux du profil).
+    ///
+    /// ```
+    /// use nos_connect::gnmi::MasqueValeurs;
+    /// let m = MasqueValeurs::par_defaut().avec_motifs(&["/system/*/auth".to_owned()]);
+    /// assert_eq!(m.motifs_chemins.len(), 1);
+    /// ```
+    pub fn avec_motifs(mut self, motifs: &[String]) -> MasqueValeurs {
+        self.motifs_chemins.extend(motifs.iter().cloned());
+        self
     }
 }
 
@@ -962,6 +1057,21 @@ impl SetResultat {
     pub fn vide() -> SetResultat {
         SetResultat::default()
     }
+
+    /// Effet du succès : `Inchange` pour un plan vide (rien n'est parti), `Modifie` sinon.
+    ///
+    /// ```
+    /// use nos_connect::erreurs::EffetEcriture;
+    /// use nos_connect::gnmi::SetResultat;
+    /// assert_eq!(SetResultat::vide().effet(), EffetEcriture::Inchange);
+    /// ```
+    pub fn effet(&self) -> crate::erreurs::EffetEcriture {
+        if self.operations.is_empty() {
+            crate::erreurs::EffetEcriture::Inchange
+        } else {
+            crate::erreurs::EffetEcriture::Modifie
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -972,14 +1082,14 @@ impl SetResultat {
 /// `RFC7951-6.10`).
 ///
 /// `JsonIetf` : RFC 7951 (`int64`, `uint64`, `decimal64` en chaîne ; `empty` en `[null]` ;
-/// `identityref` qualifié par le **nom du module** ; union selon le type retenu). `Json` : même
-/// texte (le codec de M2 n'a qu'une forme) ; il sert aux équipements sans `JSON_IETF`. Une feuille
-/// s'écrit en valeur nue, un conteneur ou une entrée de liste en objet, une liste en tableau.
+/// `identityref` qualifié par le **nom du module** ; union selon le type retenu). `Json` n'est **pas**
+/// pris en charge en J5 : [`ErreurConnexion::FonctionNonSupportee`]. Une feuille s'écrit en valeur
+/// nue, un conteneur ou une entrée de liste en objet, une liste en tableau.
 ///
 /// # Erreurs
 ///
 /// [`ErreurConnexion::Donnees`] (chemin absent de l'arbre) ; [`ErreurConnexion::FonctionNonSupportee`]
-/// pour tout encodage autre que `Json` et `JsonIetf`.
+/// pour tout encodage autre que `JsonIetf`.
 ///
 /// ```no_run
 /// use nos_connect::gnmi::{encoder_valeur_gnmi, EncodageGnmi};
@@ -1003,8 +1113,9 @@ pub fn encoder_valeur_gnmi(
 /// ancêtres et les clés sont tirés du chemin, comme `ContexteDecodageJson::Ressource`).
 ///
 /// Une feuille en valeur nue est enveloppée sous le nom qualifié du nœud avant d'appeler le codec de M2.
-/// Les scalaires typés sont d'abord convertis en JSON RFC 7951. Le décodage est **strict** (membre
-/// inconnu refusé) et borné par [`LimitesGnmi`] (taille et profondeur). Rien n'est modifié si une
+/// Les scalaires typés sont d'abord convertis en JSON RFC 7951 ; une valeur `Json` est refusée. Le
+/// décodage est **strict** (membre inconnu refusé) et borné par [`LimitesGnmi`] (taille, profondeur,
+/// nombre de nœuds, avant d'allouer l'arbre). Rien n'est modifié si une
 /// erreur est rendue.
 ///
 /// # Erreurs
@@ -1239,6 +1350,15 @@ pub struct LimitesGnmi {
     pub notifications_max: usize,
     /// Profondeur JSON maximale (256, valeur de M2).
     pub profondeur_json_max: usize,
+    /// Nombre maximal de nœuds JSON dans une valeur (1 000 000) ; au-delà : `ReponseGnmiInvalide`
+    /// (contrôlé en flux, avant d'allouer l'arbre).
+    pub noeuds_json_max: usize,
+    /// Nombre maximal d'éléments dans un chemin (64).
+    pub elements_par_chemin_max: usize,
+    /// Longueur maximale d'un nom d'élément, en octets (256).
+    pub nom_max: usize,
+    /// Longueur maximale d'une valeur de clé, en octets (1 024), et nombre maximal de clés par élément (16).
+    pub cle_max: usize,
 }
 
 impl LimitesGnmi {
@@ -1255,6 +1375,10 @@ impl LimitesGnmi {
             chemins_max: 1024,
             notifications_max: 100_000,
             profondeur_json_max: 256,
+            noeuds_json_max: 1_000_000,
+            elements_par_chemin_max: 64,
+            nom_max: 256,
+            cle_max: 1024,
         }
     }
 }
@@ -1298,8 +1422,8 @@ pub struct ParametresGnmi {
     pub delais: DelaisTransport,
     /// Limites de taille.
     pub limites: LimitesGnmi,
-    /// Encodage que l'équipement doit annoncer à la connexion ; `JsonIetf` par défaut. Un profil qui
-    /// admet seulement `Json` le dit ici.
+    /// Encodage que l'équipement doit annoncer à la connexion : `JsonIetf` (seule valeur acceptée par
+    /// `verifier` en J5 ; écart voulu à `gNMI-spec-2.3.1-MUST-4`, à valider par l'humain).
     pub encodage_requis: EncodageGnmi,
 }
 
@@ -1379,7 +1503,7 @@ impl ParametresGnmi {
 
     /// Contrôle statique, **sans réseau** : hôte et nom TLS non vides, port non nul, délais de 1 ms
     /// à 1 heure, limites non nulles, empreinte bien formée (64 chiffres hexadécimaux),
-    /// encodage exigé `Json` ou `JsonIetf`. [`ClientGnmi::connecter`] l'appelle d'abord.
+    /// encodage exigé `JsonIetf`. [`ClientGnmi::connecter`] l'appelle d'abord.
     ///
     /// # Erreurs
     ///
@@ -1646,7 +1770,12 @@ impl ClientGnmi {
     ///   erreur : aucune partie n'est appliquée (transaction, `gNMI-spec-3.4.3-MUST-1`) et l'erreur est
     ///   un [`ErreurConnexion::GnmiStatut`] **de l'opération fautive** : la première dont le code n'est
     ///   ni `OK` (0) ni `ABORTED` (10) ; sinon celui du statut global ; `details` donne le rang et le
-    ///   chemin (`opération 2/5 : update /interfaces/...`) (`s03`, `3.4.7-MUST-2` et `-MUST-3`).
+    ///   chemin (`opération 2/5 : update /interfaces/...`) **quand les résultats les portent**, sinon
+    ///   seulement ce qui est connu (jamais un rang inventé) (`s03`, `3.4.7-MUST-2` et `-MUST-3`).
+    ///   Un nombre de résultats différent du nombre d'opérations, un ordre incohérent ou un protobuf
+    ///   illisible : [`ErreurConnexion::ReponseSetInvalide`] (effet incertain).
+    /// - **Effet** de toute erreur : [`ErreurConnexion::effet_ecriture`] (table du contrat, section 3) ;
+    ///   un succès : [`SetResultat::effet`].
     /// - Coupure, délai ou statut `UNAVAILABLE` / `UNKNOWN` / `DEADLINE_EXCEEDED` après l'envoi :
     ///   résultat **incertain** : `details` contient `résultat incertain`, la session devient
     ///   inutilisable, **aucun nouvel essai** (`f02`). Un délai écoulé côté client est

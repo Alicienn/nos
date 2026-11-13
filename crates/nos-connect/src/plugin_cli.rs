@@ -4,28 +4,59 @@
 //! CLI** : un petit module Rust qui sait lire la configuration en texte et la réécrire en commandes.
 //! Aucun plugin réel n'est livré en J5 (`BRIEF-PROD-2`, pas de NED).
 //!
-//! # Bac à sable (`BRIEF-SEC-1`)
+//! # Ce qu'est un plugin, et ce que le cœur garantit
 //!
-//! - Le plugin ne voit **jamais** de socket, de mot de passe, de clé ni de jeton : il n'a que
-//!   [`SessionCli`], qui envoie une ligne et lit une réponse. Le cœur ouvre la session et
-//!   authentifie.
-//! - Le cœur appelle le plugin dans un fil bloquant (`spawn_blocking`) et intercepte les paniques
-//!   (`catch_unwind`) : une panique devient [`ErreurConnexion::ErreurPluginCli`], jamais un arrêt du
-//!   processus. Le plugin est chargé **statiquement** (registre) : pas de bibliothèque dynamique.
-//! - Une commande peut contenir un secret (valeur de configuration) : toute erreur et toute trace
-//!   n'emploient que [`masquer_ligne`].
+//! **Un plugin est du code Rust compilé avec le cœur, dans le même processus et avec les mêmes
+//! droits.** Ce n'est **pas** une isolation : un plugin malveillant pourrait ouvrir un socket ou lire
+//! l'environnement. La séparation est une **convention d'interface** (et une revue de code) :
+//!
+//! - le plugin ne reçoit que [`SessionCli`], qui envoie une ligne et lit une réponse, sans méthode qui
+//!   donne un secret, un socket ou un transport. Le cœur ouvre la session et authentifie ;
+//! - le cœur **contraint la session** : [`SessionCliSupervisee`] refuse toute ligne qui contient `\n`,
+//!   `\r`, `\0`, ESC ou un autre caractère de contrôle, plafonne la longueur d'une ligne
+//!   ([`ReglesSessionCli::ligne_max`]), le nombre de lignes d'un plan
+//!   ([`ReglesSessionCli::lignes_max_par_plan`]) et la durée totale d'une écriture
+//!   ([`ReglesSessionCli::echeance_ecriture`]) ;
+//! - le cœur **impose le plan** : toute ligne envoyée doit être la **ligne suivante** du plan affiché
+//!   ou une ligne de préambule déclarée par les capacités (`entrer_config`, `valider`,
+//!   `sortir_config`) ; il tient un **journal** des lignes réellement parties
+//!   ([`SessionCliSupervisee::journal`]) et le montre à un [`ObservateurCli`] (tests de `BRIEF-SIG-1`) ;
+//! - le cœur appelle le plugin dans un fil bloquant (`spawn_blocking`) et intercepte les paniques
+//!   (`catch_unwind(AssertUnwindSafe(..))`) : une panique devient
+//!   [`ErreurConnexion::ErreurPluginCli`] au lieu d'arrêter le processus. `AssertUnwindSafe` est un
+//!   choix assumé : le plugin n'a pas d'état de session, mais un état partagé (verrou empoisonné)
+//!   peut rester incohérent ; après une panique, le cœur n'emploie plus cette session et la
+//!   `SessionCliSupervisee` devient inutilisable ;
+//! - le plugin est enregistré **statiquement** (pas de bibliothèque dynamique) ;
+//! - toute erreur et trace n'emploie que des lignes masquées ([`masquer_ligne`]).
 //!
 //! # Cycle d'une écriture ([`appliquer_avec_retour`])
 //!
-//! 1. `calculer_commandes(diff)` : le **plan** = la liste de lignes. Plan vide : **aucune** commande,
-//!    la session n'est pas touchée (`w02`).
-//! 2. `appliquer` envoie les lignes dans l'ordre, une à une, jusqu'à la première erreur
-//!    ([`ErreurConnexion::CommandeCliRefusee`], `w03`) : les suivantes ne partent pas.
-//! 3. Succès : pour `CommitNatif`, `valider_natif` ; puis rapport.
-//! 4. Échec : retour arrière selon [`CapacitesRetourArriere`] : `CommitNatif` : `abandonner_natif` ;
-//!    `CommandesInverses` : `commandes_inverses(diff)` appliquées **dans l'ordre inverse** de ce qui a
-//!    été appliqué (`r02`) ; `Aucun` : [`ErreurConnexion::EquipementDesynchronise`] (`r03`), **sans
-//!    nouvel essai**. Un retour arrière qui échoue donne aussi `EquipementDesynchronise`.
+//! 1. [`construire_plan_cli`] : le **plan affiché** est `entrer_config`, les commandes de
+//!    `calculer_commandes(diff)`, `valider`, `sortir_config` : **préambule et validation compris**, tels
+//!    qu'ils partiront (`BRIEF-SIG-1`). Plan sans commande (différence vide) : **aucune** ligne
+//!    n'est envoyée, la session n'est pas touchée (`w02`).
+//! 2. La session reçoit le plan ([`SessionCliSupervisee::imposer_plan`]) ; `appliquer` envoie les
+//!    lignes dans l'ordre, une à une, jusqu'à la première erreur ([`ErreurConnexion::CommandeCliRefusee`],
+//!    `w03`) : les suivantes ne partent pas. Le cœur **compte les lignes vraiment parties** ; ce
+//!    n'est pas le plugin qui les compte.
+//! 3. Succès : pour `CommitNatif`, [`PluginCli::valider_natif`] ; puis rapport.
+//! 4. Échec : retour arrière selon [`CapacitesRetourArriere`], avec la liste des lignes **réellement
+//!    parties** :
+//!    - `CommitNatif` : [`PluginCli::abandonner_natif`] (rien n'a pris effet avant la validation). Si
+//!      `valider_natif` **échoue** : `abandonner_natif` ; s'il **expire** (`DelaiDepasse`), l'effet est
+//!      inconnu et **aucun abandon à l'aveugle** n'est envoyé : [`ErreurConnexion::EquipementDesynchronise`] ;
+//!    - `CommandesInverses` : [`PluginCli::commandes_inverses`]`(diff, lignes_parties)` rend les
+//!      commandes de défaite **dans l'ordre où elles doivent partir** ; le cœur les autorise une à
+//!      une dans le journal et les envoie ; ce sont les inverses des seules lignes parties ;
+//!    - `Aucun` : [`ErreurConnexion::EquipementDesynchronise`], **sans nouvel essai** (`r03`).
+//!
+//!    Retour arrière réussi : [`ErreurConnexion::ApplicationCliAnnulee`] (effet `Inchange`) ; retour
+//!    arrière raté : `EquipementDesynchronise` (effet `Incertain`).
+//! 5. **Après toute erreur, la session CLI est inutilisable** ([`SessionCliSupervisee::est_utilisable`]
+//!    vaut `false`), sauf pour envoyer les lignes de retour arrière autorisées au point 4.
+//! 6. Un drapeau d'**annulation** ([`AnnulationCli`]) est vérifié à **chaque** `envoyer_ligne` : une
+//!    annulation (arrêt du serveur, échéance globale) interrompt l'envoi et déclenche le point 4.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -40,6 +71,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nos_data::arbre::ArbreDonnees;
@@ -47,6 +79,13 @@ use nos_data::diff::Difference;
 use nos_yang::contexte::ContexteYang;
 
 use crate::erreurs::ErreurConnexion;
+
+/// Plafond du cœur sur `CapacitesPluginCli::delai_commande` : 300 s.
+///
+/// ```
+/// assert_eq!(nos_connect::plugin_cli::DELAI_COMMANDE_PLAFOND.as_secs(), 300);
+/// ```
+pub const DELAI_COMMANDE_PLAFOND: Duration = Duration::from_secs(300);
 
 /// Module YANG fourni par un plugin : le plugin amène **son propre** modèle (pas de modèle
 /// constructeur copié dans le dépôt).
@@ -77,19 +116,29 @@ pub enum CapacitesRetourArriere {
     /// L'équipement a un commit natif : `appliquer` prépare, `valider_natif` valide,
     /// `abandonner_natif` annule.
     CommitNatif,
-    /// Le plugin sait écrire les commandes inverses (`commandes_inverses`).
+    /// Le plugin sait écrire les commandes inverses des lignes parties (`commandes_inverses`).
     CommandesInverses,
     /// Aucun moyen : un échec laisse l'équipement dans un état inconnu.
     Aucun,
 }
 
-/// Capacités déclarées par un plugin.
+/// Capacités déclarées par un plugin. Le cœur **borne** les valeurs
+/// ([`ReglesSessionCli::avec_capacites`]) : un plugin ne peut ni dépasser les plafonds du cœur ni
+/// les relever.
 ///
 /// ```
 /// use std::time::Duration;
 /// use nos_connect::plugin_cli::{CapacitesPluginCli, CapacitesRetourArriere};
-/// let c = CapacitesPluginCli { retour_arriere: CapacitesRetourArriere::Aucun, invite_pagination: Some("--More--".to_owned()), delai_commande: Duration::from_secs(30) };
-/// assert_eq!(c.delai_commande.as_secs(), 30);
+/// let c = CapacitesPluginCli {
+///     retour_arriere: CapacitesRetourArriere::Aucun,
+///     invite_pagination: Some("--More--".to_owned()),
+///     delai_commande: Duration::from_secs(30),
+///     entrer_config: vec!["configure terminal".to_owned()],
+///     valider: Vec::new(),
+///     sortir_config: vec!["end".to_owned()],
+///     motifs_secrets: vec!["enable".to_owned()],
+/// };
+/// assert_eq!(c.entrer_config.len(), 1);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapacitesPluginCli {
@@ -97,8 +146,60 @@ pub struct CapacitesPluginCli {
     pub retour_arriere: CapacitesRetourArriere,
     /// Texte de l'invite de pagination (`--More--`), ou `None`. Le cœur y répond seul (`l03`).
     pub invite_pagination: Option<String>,
-    /// Délai maximal d'attente d'une réponse, par commande.
+    /// Délai maximal d'attente d'une réponse, par commande ; borné à [`DELAI_COMMANDE_PLAFOND`].
     pub delai_commande: Duration,
+    /// Lignes de **préambule** envoyées avant les commandes (`configure terminal`). Elles font partie du
+    /// plan affiché.
+    pub entrer_config: Vec<String>,
+    /// Lignes de **validation** envoyées après les commandes (`commit`). Elles font partie du plan
+    /// affiché.
+    pub valider: Vec<String>,
+    /// Lignes de **sortie** du mode de configuration (`end`). Elles font partie du plan affiché.
+    pub sortir_config: Vec<String>,
+    /// Mots-clés **supplémentaires** après lesquels une valeur est secrète (`masquer_ligne`), en plus
+    /// des mots par défaut.
+    pub motifs_secrets: Vec<String>,
+}
+
+/// Une écriture CLI, telle qu'elle est **affichée** et telle qu'elle partira.
+///
+/// ```
+/// use nos_connect::plugin_cli::PlanCli;
+/// let p = PlanCli { entrer: vec!["conf t".to_owned()], commandes: vec!["hostname r1".to_owned()], valider: Vec::new(), sortir: vec!["end".to_owned()] };
+/// assert_eq!(p.lignes(), vec!["conf t", "hostname r1", "end"]);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanCli {
+    /// Préambule (`entrer_config`).
+    pub entrer: Vec<String>,
+    /// Commandes calculées par le plugin.
+    pub commandes: Vec<String>,
+    /// Validation (`valider`).
+    pub valider: Vec<String>,
+    /// Sortie (`sortir_config`).
+    pub sortir: Vec<String>,
+}
+
+impl PlanCli {
+    /// Toutes les lignes, dans l'ordre d'envoi. **Vide** quand `commandes` est vide : un plan sans
+    /// commande n'envoie rien (le préambule seul n'a pas de sens).
+    ///
+    /// ```
+    /// use nos_connect::plugin_cli::PlanCli;
+    /// assert!(PlanCli::default().lignes().is_empty());
+    /// ```
+    pub fn lignes(&self) -> Vec<&str> {
+        if self.commandes.is_empty() {
+            return Vec::new();
+        }
+        self.entrer
+            .iter()
+            .chain(self.commandes.iter())
+            .chain(self.valider.iter())
+            .chain(self.sortir.iter())
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 /// Session CLI **fournie par le cœur**. Méthodes **synchrones** : le plugin tourne dans un fil
@@ -116,14 +217,20 @@ pub struct CapacitesPluginCli {
 /// let _s: &mut dyn SessionCli = &mut Muette;
 /// ```
 pub trait SessionCli {
-    /// Envoie une ligne (le cœur ajoute la fin de ligne), puis lit jusqu'à la prochaine invite
-    /// d'équipement. Rend la sortie **nettoyée** : UTF-8 (remplacement des octets invalides),
-    /// séquences d'échappement ANSI et caractères de contrôle retirés (sauf `\n` et `\t`), écho de la
-    /// ligne retiré, pagination déjà traitée. Délais : voir [`ReglesSessionCli`] ; échec :
-    /// [`ErreurConnexion::DelaiDepasse`] (`operation` = `cli`) ou `SessionFermee`.
+    /// Envoie **une** ligne (le cœur ajoute la fin de ligne), puis lit jusqu'à la prochaine invite
+    /// d'équipement. Rend la sortie **nettoyée** (UTF-8 avec remplacement, ANSI et caractères de
+    /// contrôle retirés sauf `\n` et `\t`, écho retiré, pagination déjà traitée) et **bornée**.
+    ///
+    /// Refus **avant** l'envoi (`OperationRefusee`, rien n'est parti) : ligne contenant `\n`, `\r`,
+    /// `\0`, ESC ou un autre caractère de contrôle (sauf la tabulation) ; ligne plus longue que
+    /// `ligne_max` ; plus de `lignes_max_par_plan` lignes ; ligne **hors plan** (ni la suivante du
+    /// plan, ni une ligne de retour arrière autorisée) ; annulation demandée ; session inutilisable ;
+    /// échéance globale passée. Échec de lecture : `DelaiDepasse` (`operation` = `cli`) ou
+    /// `SessionFermee`.
     fn envoyer_ligne(&mut self, ligne: &str) -> Result<String, ErreurConnexion>;
 
-    /// Attend que `invite` apparaisse en fin de sortie, au plus `timeout`.
+    /// Attend que `invite` apparaisse **sur la dernière ligne complète** de la sortie (ancrage en fin
+    /// de ligne, jamais au milieu d'un texte), au plus `timeout`.
     fn attendre_invite(
         &mut self,
         invite: &str,
@@ -133,7 +240,8 @@ pub trait SessionCli {
 
 /// Plugin CLI. `Send + Sync` : un plugin est partagé entre les tâches (`Arc`), sans état de session.
 ///
-/// Toute méthode peut paniquer sans conséquence pour le processus (le cœur l'intercepte).
+/// Toute méthode peut paniquer sans conséquence pour le processus (le cœur l'intercepte), mais voir la
+/// documentation du module : **ce n'est pas une isolation**.
 ///
 /// ```
 /// use std::time::Duration;
@@ -151,7 +259,15 @@ pub trait SessionCli {
 ///     fn calculer_commandes(&self, _d: &Difference) -> Result<Vec<String>, ErreurConnexion> { Ok(Vec::new()) }
 ///     fn appliquer(&self, _s: &mut dyn SessionCli, _c: &[String]) -> Result<(), ErreurConnexion> { Ok(()) }
 ///     fn capacites(&self) -> CapacitesPluginCli {
-///         CapacitesPluginCli { retour_arriere: CapacitesRetourArriere::Aucun, invite_pagination: None, delai_commande: Duration::from_secs(30) }
+///         CapacitesPluginCli {
+///             retour_arriere: CapacitesRetourArriere::Aucun,
+///             invite_pagination: None,
+///             delai_commande: Duration::from_secs(30),
+///             entrer_config: Vec::new(),
+///             valider: Vec::new(),
+///             sortir_config: Vec::new(),
+///             motifs_secrets: Vec::new(),
+///         }
 ///     }
 /// }
 /// assert_eq!(Exemple.nom(), "exemple-cli");
@@ -177,14 +293,15 @@ pub trait PluginCli: Send + Sync {
         contexte: &Arc<ContexteYang>,
     ) -> Result<ArbreDonnees, ErreurConnexion>;
 
-    /// Traduit une différence M2 en lignes de configuration : le **plan**, affiché tel quel par M4 et
-    /// envoyé tel quel (`BRIEF-SIG-1`, `w01`). Fonction **pure** (pas de session) et déterministe.
-    /// Différence vide : liste vide.
+    /// Traduit une différence M2 en lignes de configuration (**sans** préambule ni validation, qui
+    /// viennent des capacités) : le cœur en fait le plan affiché (`BRIEF-SIG-1`, `w01`). Fonction
+    /// **pure** (pas de session) et déterministe. Différence vide : liste vide. Les lignes respectent
+    /// les limites de la session (pas de caractère de contrôle, longueur bornée).
     fn calculer_commandes(&self, diff: &Difference) -> Result<Vec<String>, ErreurConnexion>;
 
     /// Envoie les commandes dans l'ordre, avec `session`. S'arrête à la première erreur
-    /// ([`ErreurConnexion::CommandeCliRefusee`]). Pour `CommitNatif`, ne valide pas (voir
-    /// [`PluginCli::valider_natif`]).
+    /// ([`ErreurConnexion::CommandeCliRefusee`]). Ne valide pas : la validation est une ligne du plan
+    /// (`valider`) ou [`PluginCli::valider_natif`].
     fn appliquer(
         &self,
         session: &mut dyn SessionCli,
@@ -194,9 +311,15 @@ pub trait PluginCli: Send + Sync {
     /// Capacités du plugin.
     fn capacites(&self) -> CapacitesPluginCli;
 
-    /// Commandes inverses de `diff` (retour arrière `CommandesInverses`). Défaut : erreur
+    /// Commandes de défaite des lignes **réellement parties** (`appliquees`, comptées par le cœur), dans
+    /// l'ordre où elles doivent partir (en général l'ordre inverse). Le plugin n'a droit qu'aux
+    /// inverses de ces lignes : toute autre ligne est refusée par la session. Défaut : erreur
     /// `ErreurPluginCli` (« pas de commandes inverses »).
-    fn commandes_inverses(&self, _diff: &Difference) -> Result<Vec<String>, ErreurConnexion> {
+    fn commandes_inverses(
+        &self,
+        _diff: &Difference,
+        _appliquees: &[String],
+    ) -> Result<Vec<String>, ErreurConnexion> {
         Err(ErreurConnexion::ErreurPluginCli {
             plugin: self.nom().to_owned(),
             message: "pas de commandes inverses".to_owned(),
@@ -315,22 +438,31 @@ pub trait TransportCli: Send {
 /// let r = ReglesSessionCli::par_defaut("#");
 /// assert_eq!(r.invite, "#");
 /// assert_eq!(r.taille_sortie_max, 16 * 1024 * 1024);
+/// assert_eq!(r.ligne_max, 1024);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReglesSessionCli {
-    /// Fin de l'invite de l'équipement (`#`, `>`...) : la réponse est finie quand elle y arrive.
+    /// Fin de l'invite de l'équipement (`#`, `>`...) : la réponse est finie quand la **dernière ligne
+    /// complète** de la sortie se termine par elle (ancrage en fin de ligne).
     pub invite: String,
     /// Texte de l'invite de pagination, ou `None`.
     pub pagination: Option<String>,
     /// Texte envoyé pour passer une page (espace par défaut).
     pub reponse_pagination: String,
-    /// Délai d'attente par commande (30 s par défaut).
+    /// Délai d'attente par commande (30 s par défaut) ; au plus [`DELAI_COMMANDE_PLAFOND`].
     pub delai_commande: Duration,
-    /// Taille maximale de la sortie d'une commande (16 Mio) ; au-delà : `ReponseGnmiInvalide` n'est
-    /// pas employé, c'est `ErreurPluginCli` (« sortie trop grande »).
+    /// Taille maximale de la sortie d'une commande (16 Mio) ; au-delà : `ErreurPluginCli`
+    /// (« sortie trop grande »).
     pub taille_sortie_max: usize,
     /// Nombre maximal de pages d'une commande (10 000) ; évite une pagination sans fin.
     pub pages_max: usize,
+    /// Longueur maximale d'une ligne envoyée, en octets (1 024).
+    pub ligne_max: usize,
+    /// Nombre maximal de lignes d'un plan, préambule compris (10 000).
+    pub lignes_max_par_plan: usize,
+    /// Durée totale maximale d'une écriture, de la première ligne à la dernière (10 min) ; passée,
+    /// toute `envoyer_ligne` est refusée.
+    pub echeance_ecriture: Duration,
 }
 
 impl ReglesSessionCli {
@@ -348,26 +480,133 @@ impl ReglesSessionCli {
             delai_commande: Duration::from_secs(30),
             taille_sortie_max: 16 * 1024 * 1024,
             pages_max: 10_000,
+            ligne_max: 1024,
+            lignes_max_par_plan: 10_000,
+            echeance_ecriture: Duration::from_secs(600),
         }
+    }
+
+    /// Reprend les capacités d'un plugin **en les bornant** : `delai_commande` = le plus petit de la
+    /// demande du plugin et de [`DELAI_COMMANDE_PLAFOND`] (et jamais plus que la valeur actuelle si
+    /// celle-ci est plus petite) ; `pagination` = celle du plugin. Les autres plafonds
+    /// (`ligne_max`, `lignes_max_par_plan`, `echeance_ecriture`, `taille_sortie_max`, `pages_max`) ne
+    /// sont **pas** réglables par un plugin.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use nos_connect::plugin_cli::{CapacitesPluginCli, CapacitesRetourArriere, ReglesSessionCli};
+    /// let c = CapacitesPluginCli {
+    ///     retour_arriere: CapacitesRetourArriere::Aucun,
+    ///     invite_pagination: None,
+    ///     delai_commande: Duration::from_secs(86_400),
+    ///     entrer_config: Vec::new(),
+    ///     valider: Vec::new(),
+    ///     sortir_config: Vec::new(),
+    ///     motifs_secrets: Vec::new(),
+    /// };
+    /// let r = ReglesSessionCli::par_defaut("#").avec_capacites(&c);
+    /// assert_eq!(r.delai_commande, Duration::from_secs(30));
+    /// ```
+    pub fn avec_capacites(mut self, capacites: &CapacitesPluginCli) -> ReglesSessionCli {
+        self.delai_commande = self
+            .delai_commande
+            .min(capacites.delai_commande)
+            .min(DELAI_COMMANDE_PLAFOND);
+        self.pagination = capacites.invite_pagination.clone();
+        self
     }
 }
 
+/// Drapeau d'annulation partagé : le serveur (arrêt, échéance) le lève, la session le **vérifie à
+/// chaque `envoyer_ligne`**.
+///
+/// ```
+/// use nos_connect::plugin_cli::AnnulationCli;
+/// let a = AnnulationCli::nouvelle();
+/// let b = a.clone();
+/// assert!(!b.est_annulee());
+/// a.annuler();
+/// assert!(b.est_annulee());
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct AnnulationCli {
+    drapeau: Arc<AtomicBool>,
+}
+
+impl AnnulationCli {
+    /// Drapeau baissé.
+    ///
+    /// ```
+    /// assert!(!nos_connect::plugin_cli::AnnulationCli::nouvelle().est_annulee());
+    /// ```
+    pub fn nouvelle() -> AnnulationCli {
+        AnnulationCli::default()
+    }
+
+    /// Lève le drapeau (irréversible).
+    ///
+    /// ```
+    /// let a = nos_connect::plugin_cli::AnnulationCli::nouvelle();
+    /// a.annuler();
+    /// assert!(a.est_annulee());
+    /// ```
+    pub fn annuler(&self) {
+        self.drapeau.store(true, Ordering::SeqCst);
+    }
+
+    /// Le drapeau est-il levé ?
+    ///
+    /// ```
+    /// assert!(!nos_connect::plugin_cli::AnnulationCli::nouvelle().est_annulee());
+    /// ```
+    pub fn est_annulee(&self) -> bool {
+        self.drapeau.load(Ordering::SeqCst)
+    }
+}
+
+/// Observe les lignes **réellement envoyées** par la session (preuve de `BRIEF-SIG-1` : le test
+/// compare ce qui part au plan affiché). Reçoit la ligne **exacte**, donc éventuellement un secret :
+/// un observateur ne doit pas la journaliser.
+///
+/// ```
+/// use nos_connect::plugin_cli::ObservateurCli;
+/// struct Rien;
+/// impl ObservateurCli for Rien {
+///     fn envoyee(&self, _ligne: &str) {}
+///     fn recue(&self, _taille: usize) {}
+/// }
+/// let _o: &dyn ObservateurCli = &Rien;
+/// ```
+pub trait ObservateurCli: Send + Sync {
+    /// Une ligne vient d'être écrite vers l'équipement (après toutes les vérifications).
+    fn envoyee(&self, ligne: &str);
+    /// Une sortie de `taille` octets (nettoyée) vient d'être lue.
+    fn recue(&self, taille: usize);
+}
+
 /// Session CLI supervisée par le cœur : implémente [`SessionCli`] au-dessus d'un [`TransportCli`].
-/// Ne panique jamais, quelles que soient les octets reçus (`s04`).
+/// Ne panique jamais, quelles que soient les octets reçus (`s04`). `Debug` n'affiche que des
+/// compteurs.
 ///
 /// ```no_run
 /// use nos_connect::plugin_cli::{ReglesSessionCli, SessionCliSupervisee, TransportCli};
 /// # fn exemple(t: Box<dyn TransportCli>) {
-/// let _s = SessionCliSupervisee::nouvelle(t, ReglesSessionCli::par_defaut("#"));
+/// let s = SessionCliSupervisee::nouvelle(t, ReglesSessionCli::par_defaut("#"));
+/// assert!(s.est_utilisable());
 /// # }
 /// ```
 pub struct SessionCliSupervisee {
     transport: Box<dyn TransportCli>,
     regles: ReglesSessionCli,
+    utilisable: bool,
+    annulation: AnnulationCli,
+    journal: Vec<String>,
+    plan_impose: Option<PlanCli>,
+    observateur: Option<Arc<dyn ObservateurCli>>,
 }
 
 impl SessionCliSupervisee {
-    /// Crée la session.
+    /// Crée la session (utilisable, sans plan imposé, drapeau d'annulation baissé).
     ///
     /// ```no_run
     /// # fn exemple(t: Box<dyn nos_connect::plugin_cli::TransportCli>) {
@@ -378,7 +617,40 @@ impl SessionCliSupervisee {
         transport: Box<dyn TransportCli>,
         regles: ReglesSessionCli,
     ) -> SessionCliSupervisee {
-        SessionCliSupervisee { transport, regles }
+        SessionCliSupervisee {
+            transport,
+            regles,
+            utilisable: true,
+            annulation: AnnulationCli::nouvelle(),
+            journal: Vec::new(),
+            plan_impose: None,
+            observateur: None,
+        }
+    }
+
+    /// Joint un observateur des lignes envoyées.
+    ///
+    /// ```no_run
+    /// # fn exemple(s: nos_connect::plugin_cli::SessionCliSupervisee, o: std::sync::Arc<dyn nos_connect::plugin_cli::ObservateurCli>) {
+    /// let s = s.avec_observateur(o);
+    /// assert!(s.observateur().is_some());
+    /// # }
+    /// ```
+    pub fn avec_observateur(
+        mut self,
+        observateur: Arc<dyn ObservateurCli>,
+    ) -> SessionCliSupervisee {
+        self.observateur = Some(observateur);
+        self
+    }
+
+    /// Observateur joint, s'il y en a un.
+    ///
+    /// ```no_run
+    /// # fn exemple(s: &nos_connect::plugin_cli::SessionCliSupervisee) -> bool { s.observateur().is_some() }
+    /// ```
+    pub fn observateur(&self) -> Option<&Arc<dyn ObservateurCli>> {
+        self.observateur.as_ref()
     }
 
     /// Règles en vigueur.
@@ -389,13 +661,102 @@ impl SessionCliSupervisee {
     pub fn regles(&self) -> &ReglesSessionCli {
         &self.regles
     }
+
+    /// `false` après toute erreur (sauf pour envoyer les lignes de retour arrière autorisées) et après
+    /// une annulation.
+    ///
+    /// ```no_run
+    /// # fn exemple(s: &nos_connect::plugin_cli::SessionCliSupervisee) -> bool { s.est_utilisable() }
+    /// ```
+    pub fn est_utilisable(&self) -> bool {
+        self.utilisable
+    }
+
+    /// Poignée du drapeau d'annulation de cette session.
+    ///
+    /// ```no_run
+    /// # fn exemple(s: &nos_connect::plugin_cli::SessionCliSupervisee) { s.annulation().annuler(); }
+    /// ```
+    pub fn annulation(&self) -> &AnnulationCli {
+        &self.annulation
+    }
+
+    /// Journal des lignes **réellement parties**, dans l'ordre, lignes exactes (donc à ne jamais
+    /// journaliser ni afficher sans [`masquer_ligne`]).
+    ///
+    /// ```no_run
+    /// # fn exemple(s: &nos_connect::plugin_cli::SessionCliSupervisee) -> usize { s.journal().len() }
+    /// ```
+    pub fn journal(&self) -> &[String] {
+        &self.journal
+    }
+
+    /// Plan actuellement imposé, s'il y en a un.
+    ///
+    /// ```no_run
+    /// # fn exemple(s: &nos_connect::plugin_cli::SessionCliSupervisee) -> bool { s.plan_impose().is_some() }
+    /// ```
+    pub fn plan_impose(&self) -> Option<&PlanCli> {
+        self.plan_impose.as_ref()
+    }
+
+    /// Impose le plan : à partir de maintenant, chaque ligne envoyée doit être la **suivante** du plan
+    /// (`plan.lignes()`). Refus (`OperationRefusee`) si un plan est déjà en cours ou si le plan
+    /// dépasse `lignes_max_par_plan`.
+    ///
+    /// ```no_run
+    /// # fn exemple(s: &mut nos_connect::plugin_cli::SessionCliSupervisee, p: nos_connect::plugin_cli::PlanCli) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// s.imposer_plan(p)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn imposer_plan(&mut self, plan: PlanCli) -> Result<(), ErreurConnexion> {
+        let _ = plan;
+        unimplemented!("WP516")
+    }
+
+    /// Autorise des lignes de **retour arrière** (les seules, dans cet ordre) après un échec. Refus si
+    /// elles dépassent les limites de la session.
+    ///
+    /// ```no_run
+    /// # fn exemple(s: &mut nos_connect::plugin_cli::SessionCliSupervisee) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// s.autoriser_retour_arriere(vec!["no hostname r1".to_owned()])?;
+    /// # Ok(()) }
+    /// ```
+    pub fn autoriser_retour_arriere(&mut self, lignes: Vec<String>) -> Result<(), ErreurConnexion> {
+        let _ = lignes;
+        unimplemented!("WP516")
+    }
+
+    /// **Resynchronise** après une sortie incohérente (invite perdue, sortie tronquée) : envoie une
+    /// ligne vide, lit jusqu'à une invite ancrée, jette tout ce qui précède. Échec : la session devient
+    /// inutilisable.
+    ///
+    /// ```no_run
+    /// # fn exemple(s: &mut nos_connect::plugin_cli::SessionCliSupervisee) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// s.resynchroniser()?;
+    /// # Ok(()) }
+    /// ```
+    pub fn resynchroniser(&mut self) -> Result<(), ErreurConnexion> {
+        let _ = &mut self.transport;
+        unimplemented!("WP516")
+    }
+}
+
+impl std::fmt::Debug for SessionCliSupervisee {
+    /// Compteurs seulement : jamais une ligne ni une sortie.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionCliSupervisee")
+            .field("utilisable", &self.utilisable)
+            .field("lignes_envoyees", &self.journal.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SessionCli for SessionCliSupervisee {
-    /// Voir [`SessionCli::envoyer_ligne`] : nettoyage, pagination, délais, limites de
-    /// [`ReglesSessionCli`].
+    /// Voir [`SessionCli::envoyer_ligne`] : vérifications (caractères, longueur, plan, annulation,
+    /// échéance), envoi, journal, observateur, nettoyage, pagination, invite ancrée, limites.
     fn envoyer_ligne(&mut self, ligne: &str) -> Result<String, ErreurConnexion> {
-        let _ = (ligne, &mut self.transport, &self.regles);
+        let _ = ligne;
         unimplemented!("WP516")
     }
 
@@ -422,47 +783,64 @@ pub fn nettoyer_sortie(octets: &[u8]) -> String {
     unimplemented!("WP516")
 }
 
-/// Masque les valeurs secrètes d'une commande avant journal ou erreur : le mot qui suit un mot-clé de
-/// `password`, `secret`, `key`, `community`, `token` (insensible à la casse) devient `***`.
+/// Mots-clés par défaut après lesquels une valeur est secrète.
+///
+/// ```
+/// assert!(nos_connect::plugin_cli::MOTS_SECRETS_PAR_DEFAUT.contains(&"password"));
+/// ```
+pub const MOTS_SECRETS_PAR_DEFAUT: [&str; 5] = ["password", "secret", "key", "community", "token"];
+
+/// Masque les valeurs secrètes d'une commande avant journal ou erreur : **tout ce qui suit** un mot-clé
+/// (`MOTS_SECRETS_PAR_DEFAUT` et `motifs_supplementaires`, sans tenir compte de la casse), **jusqu'à la
+/// fin de la ligne**, devient `***` (un secret peut compter plusieurs mots : `password 7 0822455D0A16`).
 ///
 /// ```no_run
 /// use nos_connect::plugin_cli::masquer_ligne;
-/// assert_eq!(masquer_ligne("username admin password hunter2"), "username admin password ***");
+/// assert_eq!(masquer_ligne("username admin password 7 0822455D0A16", &[]), "username admin password ***");
+/// assert_eq!(masquer_ligne("enable use-vrf x", &["enable".to_owned()]), "enable ***");
 /// ```
-pub fn masquer_ligne(ligne: &str) -> String {
-    let _ = ligne;
+pub fn masquer_ligne(ligne: &str, motifs_supplementaires: &[String]) -> String {
+    let _ = (ligne, motifs_supplementaires);
     unimplemented!("WP516")
 }
 
-/// Ce qui s'est passé pendant une écriture CLI.
+/// Ce qui s'est passé pendant une écriture CLI réussie.
 ///
 /// ```
 /// use nos_connect::plugin_cli::RapportApplicationCli;
 /// let r = RapportApplicationCli::default();
-/// assert!(r.commandes.is_empty());
+/// assert!(r.plan.commandes.is_empty());
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RapportApplicationCli {
-    /// Le plan : toutes les commandes calculées, dans l'ordre.
-    pub commandes: Vec<String>,
-    /// Nombre de commandes envoyées avec succès.
-    pub appliquees: usize,
+    /// Le plan affiché, préambule et validation compris.
+    pub plan: PlanCli,
+    /// Nombre de lignes **réellement parties** (compté par la session, pas par le plugin).
+    pub parties: usize,
 }
 
-/// Calcule le plan d'un plugin en isolant ses paniques : une panique devient
-/// [`ErreurConnexion::ErreurPluginCli`].
+/// Construit le plan affiché d'un plugin (isolation des paniques) : `entrer_config`, commandes,
+/// `valider`, `sortir_config`. Contrôle chaque ligne (pas de caractère de contrôle, longueur et nombre
+/// bornés par `regles`).
+///
+/// # Erreurs
+///
+/// [`ErreurConnexion::ErreurPluginCli`] (panique, ligne interdite, trop de lignes) : rien n'est
+/// parti, effet `Inchange`.
 ///
 /// ```no_run
 /// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, d: &nos_data::diff::Difference) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
-/// let lignes = nos_connect::plugin_cli::calculer_commandes_isole(p, d)?;
-/// println!("{}", lignes.len());
+/// let regles = nos_connect::plugin_cli::ReglesSessionCli::par_defaut("#");
+/// let plan = nos_connect::plugin_cli::construire_plan_cli(p, d, &regles)?;
+/// println!("{} ligne(s)", plan.lignes().len());
 /// # Ok(()) }
 /// ```
-pub fn calculer_commandes_isole(
+pub fn construire_plan_cli(
     plugin: &dyn PluginCli,
     diff: &Difference,
-) -> Result<Vec<String>, ErreurConnexion> {
-    let _ = (plugin, diff);
+    regles: &ReglesSessionCli,
+) -> Result<PlanCli, ErreurConnexion> {
+    let _ = (plugin, diff, regles);
     unimplemented!("WP516")
 }
 
@@ -470,32 +848,37 @@ pub fn calculer_commandes_isole(
 /// (`l01`, `l02`, `s02`).
 ///
 /// ```no_run
-/// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut dyn nos_connect::plugin_cli::SessionCli, c: &std::sync::Arc<nos_yang::contexte::ContexteYang>) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+/// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut nos_connect::plugin_cli::SessionCliSupervisee, c: &std::sync::Arc<nos_yang::contexte::ContexteYang>) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
 /// let arbre = nos_connect::plugin_cli::lire_config_isole(p, s, c)?;
 /// println!("{}", arbre.taille());
 /// # Ok(()) }
 /// ```
 pub fn lire_config_isole(
     plugin: &dyn PluginCli,
-    session: &mut dyn SessionCli,
+    session: &mut SessionCliSupervisee,
     contexte: &Arc<ContexteYang>,
 ) -> Result<ArbreDonnees, ErreurConnexion> {
     let _ = (plugin, session, contexte);
     unimplemented!("WP516")
 }
 
-/// Applique `diff` par le plugin : cycle décrit dans la documentation du module (plan, envoi,
-/// validation, retour arrière). `equipement` sert aux erreurs.
+/// Applique `diff` par le plugin : cycle décrit dans la documentation du module (plan imposé, envoi,
+/// validation, retour arrière avec les lignes réellement parties). `equipement` sert aux erreurs.
+///
+/// Erreurs et effets : plan refusé avant l'envoi : `ErreurPluginCli` (`Inchange`) ; échec puis
+/// retour arrière réussi : `ApplicationCliAnnulee` (`Inchange`) ; échec sans retour arrière ou
+/// retour arrière raté : `EquipementDesynchronise` (`Incertain`). `CommandeCliRefusee.reponse` est
+/// masquée par [`masquer_ligne`] et bornée.
 ///
 /// ```no_run
-/// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut dyn nos_connect::plugin_cli::SessionCli, d: &nos_data::diff::Difference) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+/// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut nos_connect::plugin_cli::SessionCliSupervisee, d: &nos_data::diff::Difference) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
 /// let rapport = nos_connect::plugin_cli::appliquer_avec_retour(p, s, d, "sw1")?;
-/// println!("{} commande(s)", rapport.appliquees);
+/// println!("{} ligne(s) parties", rapport.parties);
 /// # Ok(()) }
 /// ```
 pub fn appliquer_avec_retour(
     plugin: &dyn PluginCli,
-    session: &mut dyn SessionCli,
+    session: &mut SessionCliSupervisee,
     diff: &Difference,
     equipement: &str,
 ) -> Result<RapportApplicationCli, ErreurConnexion> {

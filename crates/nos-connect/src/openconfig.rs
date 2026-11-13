@@ -17,6 +17,34 @@
 //!   refusée avant toute construction ([`ErreurConnexion::IntentionInvalide`]).
 //! - Fonctions pures et déterministes ; aucune entrée-sortie.
 //!
+//! # Valeurs implicites des fragments (fixées ici, pas laissées à l'implémenteur)
+//!
+//! - **Instance de réseau** : `network-instance` de nom `DEFAULT`, `type` `DEFAULT_INSTANCE` (BGP et
+//!   routes statiques y vivent).
+//! - **Protocoles** : BGP : `protocol` d'`identifier` `BGP` et de `name` `BGP` ; routes statiques :
+//!   `identifier` `STATIC` et `name` `STATIC`. Un autre nom d'instance est une déviation du profil.
+//! - **Sous-interface** : `index` `0` quand l'intention n'en donne pas ; l'adresse IPv4 va dans
+//!   `subinterfaces/subinterface[index]/openconfig-if-ip:ipv4/addresses`. `enabled` est toujours écrit.
+//! - **BGP** : `global/config` : `as` et `router-id` ; chaque voisin : `neighbor-address`, `peer-as`,
+//!   et un `afi-safi` `IPV4_UNICAST` (voisin IPv4) ou `IPV6_UNICAST` (voisin IPv6) **activé**
+//!   (`enabled: true`).
+//! - **Sémantique des voisins** : le fragment dit les voisins **voulus** ; il n'en retire aucun. Un
+//!   voisin qui disparaît de l'intention disparaît de la configuration par la différence de M4 sur la
+//!   configuration voulue complète, pas par la couche OpenConfig. Même règle pour les ports d'un VLAN
+//!   et les sous-interfaces.
+//! - **Routes statiques** : `static-route` de clé `prefix` (`a.b.c.d/n`), un `next-hop` d'`index` `0`
+//!   avec `next-hop` = adresse du saut.
+//! - **VLAN** : `vlan` de clé `vlan-id` ; l'affectation d'un port d'accès passe par
+//!   `openconfig-vlan` sous l'interface (`switched-vlan`, `interface-mode` `ACCESS`,
+//!   `access-vlan`).
+//!
+//! # Déviations et lecture
+//!
+//! Une déviation s'applique à l'**écriture** (`appliquer_deviations`) **et** se défait à la
+//! **relecture** (`inverser_deviations`) : sinon la différence de M4 verrait un écart permanent. `Deplacer`
+//! se remet à sa place ; `Fixer` : la valeur fixée relue est retirée ; `Ignorer` : le nœud n'existe pas
+//! côté équipement, il est réintroduit absent (rien à faire) ; `Restreindre` : sans inverse.
+//!
 //! ```no_run
 //! use nos_connect::openconfig::{construire_fragment, Intention, IntentionVlan};
 //! # fn exemple(ctx: &std::sync::Arc<nos_yang::contexte::ContexteYang>, profil: &nos_connect::profil::ProfilEquipement) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
@@ -499,6 +527,31 @@ pub fn construire_fragment(
     intention: &Intention,
 ) -> Result<ArbreDonnees, ErreurConnexion> {
     let _ = (contexte, profil, intention);
+    unimplemented!("WP514")
+}
+
+/// Défait les déviations d'un profil sur une configuration **relue** de l'équipement, pour retrouver la
+/// forme OpenConfig standard que M4 compare à la configuration voulue (inverse de
+/// [`appliquer_deviations`], règles dans la documentation du module). Appliquer puis inverser un
+/// fragment donne le fragment de départ, sauf pour `Ignorer` et `Restreindre` (propriété `p03` à
+/// ajouter par WP514T).
+///
+/// # Erreurs
+///
+/// [`ErreurConnexion::Donnees`] si une déviation désigne un chemin absent du schéma.
+///
+/// ```no_run
+/// # fn exemple(profil: &nos_connect::profil::ProfilEquipement, relu: nos_data::arbre::ArbreDonnees) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+/// let standard = nos_connect::openconfig::inverser_deviations(profil, nos_connect::openconfig::FonctionCourante::Vlan, relu)?;
+/// println!("{}", standard.taille());
+/// # Ok(()) }
+/// ```
+pub fn inverser_deviations(
+    profil: &ProfilEquipement,
+    fonction: FonctionCourante,
+    relu: ArbreDonnees,
+) -> Result<ArbreDonnees, ErreurConnexion> {
+    let _ = (profil, fonction, relu);
     unimplemented!("WP514")
 }
 
