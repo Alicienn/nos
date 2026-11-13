@@ -1053,10 +1053,17 @@ pub trait FabriqueSessionCli: Send + Sync {
     fn ouvrir(&self, info: InfoSession, terminal: ParametresTerminal) -> Box<dyn SessionOctets>;
 
     /// Libère les verrous et commits confirmés à la fermeture de la session CLI.
+    ///
+    /// Méthode ajoutée au contrat WP402 avec une version par défaut qui ne fait rien : une fabrique
+    /// qui ne garde ni verrou ni commit confirmé (les fabriques de test, par exemple) n'a pas à
+    /// l'écrire. La fabrique réelle de la CLI (WP419) la redéfinit.
     fn session_fermee<'a>(
         &'a self,
         session: &'a InfoSession,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        let _ = session;
+        Box::pin(async {})
+    }
 }
 
 struct NettoyageFabriqueCli(Arc<dyn FabriqueSessionCli>);
