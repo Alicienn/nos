@@ -119,6 +119,7 @@ struct NoeudXml {
     texte: String,
     attrs: Vec<(String, String)>,
     declarations_ns: std::collections::HashMap<String, String>,
+    declarations_ancetres: Vec<(String, String)>,
     cles_instance: Vec<(String, String)>,
     enfants: Vec<NoeudXml>,
 }
@@ -186,6 +187,19 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                         }?;
                         Some((prefix, value.clone()))
                     }));
+                if n.nom == "config" {
+                    let mut prefixes_vus = std::collections::HashSet::new();
+                    for parent in pile.iter().rev() {
+                        for (prefixe, espace) in &parent.declarations_ns {
+                            if prefixes_vus.insert(prefixe.clone())
+                                && !n.declarations_ns.contains_key(prefixe)
+                            {
+                                n.declarations_ancetres
+                                    .push((prefixe.clone(), espace.clone()));
+                            }
+                        }
+                    }
+                }
                 let prefix = name.split_once(':').map(|(p, _)| p);
                 let declaration = prefix.map(|p| format!("xmlns:{p}"));
                 n.ns = if let Some(declaration) = declaration {
@@ -796,19 +810,37 @@ fn echapper(s: &str) -> String {
 }
 
 fn config_interieur(config: &NoeudXml) -> String {
-    let declarations: Vec<_> = config
-        .attrs
+    let declarations: Vec<(String, String)> = config
+        .declarations_ancetres
         .iter()
-        .filter(|(k, _)| k == "xmlns" || k.starts_with("xmlns:"))
+        .map(|(prefixe, espace)| {
+            let nom = if prefixe.is_empty() {
+                "xmlns".to_owned()
+            } else {
+                format!("xmlns:{prefixe}")
+            };
+            (nom, espace.clone())
+        })
+        .chain(
+            config
+                .attrs
+                .iter()
+                .filter(|(k, _)| k == "xmlns" || k.starts_with("xmlns:"))
+                .map(|(k, v)| (k.clone(), v.clone())),
+        )
         .collect();
     let mut result = String::new();
     for child in &config.enfants {
         let mut xml = serialiser_noeud(child);
         if let Some(pos) = xml.find('>') {
             let head = &xml[..pos];
+            let declarations_locales: std::collections::HashSet<&str> = head
+                .split_whitespace()
+                .filter_map(|attribut| attribut.split_once('=').map(|(nom, _)| nom))
+                .collect();
             let additions = declarations
                 .iter()
-                .filter(|(k, _)| !head.contains(&format!("{k}=\"")))
+                .filter(|(k, _)| !declarations_locales.contains(k.as_str()))
                 .map(|(k, v)| format!(" {k}=\"{}\"", echapper(v)))
                 .collect::<String>();
             let insertion = if pos > 0 && xml.as_bytes().get(pos - 1) == Some(&b'/') {
@@ -2384,6 +2416,69 @@ mod tests {
         assert!(lire_xml(inner.as_bytes()).is_ok());
     }
 
+    #[tokio::test]
+    async fn rpc_edit_config_transmet_au_coeur_le_prefixe_identityref_herite_du_rpc() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module identity-base { yang-version 1.1; namespace \"urn:base\"; prefix b; identity hardware; identity ethernet { base hardware; } }",
+                    FormatSource::Yang,
+                )
+                .and_then(|builder| {
+                    builder.ajouter_module_texte(
+                        "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; import identity-base { prefix b; } container top { leaf type { type identityref { base b:hardware; } } } }",
+                        FormatSource::Yang,
+                    )
+                })
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let modifications_recues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: ArbreDonnees::nouveau(schema),
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: Some(Arc::clone(&modifications_recues)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:x="urn:base" message-id="1"><edit-config><target><candidate/></target><config><top xmlns="urn:test"><type>x:ethernet</type></top></config></edit-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(text.contains("<ok"), "réponse RPC : {text}");
+        let rpc_redclare = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:x="urn:wrong" message-id="2"><edit-config xmlns:x="urn:base"><target><candidate/></target><config><top xmlns="urn:test"><type>x:ethernet</type></top></config></edit-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc_redclare, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(text.contains("<ok"), "préfixe redéclaré dans RPC : {text}");
+        let recues = modifications_recues.lock().expect("verrou test");
+        assert_eq!(
+            recues.as_slice(),
+            ["identity-base:ethernet", "identity-base:ethernet"]
+        );
+    }
+
     #[test]
     fn serialisation_profonde_avec_texte_partage_un_tampon() {
         let text: String = (0..16_384)
@@ -2422,6 +2517,7 @@ mod tests {
         confirmation_en_cours: bool,
         confirmations: Arc<AtomicUsize>,
         preparations_candidate: Arc<AtomicUsize>,
+        modifications_recues: Option<Arc<std::sync::Mutex<Vec<String>>>>,
     }
 
     fn erreur_non_utilisee() -> ErreurNord {
@@ -2517,8 +2613,24 @@ mod tests {
         fn modifier_candidate(
             &self,
             _: &Identite,
-            _: Vec<crate::tls::ModificationNord>,
+            modifications: Vec<crate::tls::ModificationNord>,
         ) -> FuturCoeur<'_, ()> {
+            if let Some(recues) = &self.modifications_recues
+                && let Ok(mut recues) = recues.lock()
+            {
+                for modification in modifications {
+                    if let nos_txn::plan::CibleModification::Edition(edition) = modification.cible {
+                        for racine in edition.racines {
+                            for enfant in racine.enfants {
+                                if let Some(valeur) = enfant.valeur {
+                                    recues.push(valeur.canonique());
+                                }
+                            }
+                        }
+                    }
+                }
+                return Box::pin(std::future::ready(Ok(())));
+            }
             Box::pin(std::future::ready(Err(erreur_non_utilisee())))
         }
 
@@ -2674,6 +2786,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2727,6 +2840,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2780,6 +2894,7 @@ mod tests {
             confirmation_en_cours: true,
             confirmations: Arc::clone(&confirmations),
             preparations_candidate: Arc::clone(&preparations_candidate),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2854,6 +2969,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2924,6 +3040,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2996,6 +3113,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -3071,6 +3189,7 @@ mod tests {
                 confirmation_en_cours: false,
                 confirmations: Arc::new(AtomicUsize::new(0)),
                 preparations_candidate: Arc::new(AtomicUsize::new(0)),
+                modifications_recues: None,
             });
             let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
                 coeur,
@@ -3100,6 +3219,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -3139,6 +3259,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
