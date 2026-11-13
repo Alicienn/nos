@@ -34,7 +34,7 @@
 //!
 //! # async fn exemple(contexte: Arc<ContextePortes>, info: InfoSession) {
 //! let mut session = SessionCli::nouvelle(contexte, info, ParametresTerminal::par_defaut());
-//! let sortie = session.recevoir_octets(b"show configuration\r").await;
+//! let sortie = session.recevoir_octets(b"show running-config\r").await;
 //! println!("{}", sortie.octets.len());
 //! # }
 //! ```
@@ -45,6 +45,7 @@ use std::sync::Arc;
 
 use super::analyse::{
     CommandeCli, ContexteCli, FiltreSortie, ModeCli, SourceShow, analyser_ligne, completer,
+    equipement_vise,
 };
 use crate::netconf_serveur::session::{
     FabriqueSessionCli, ParametresTerminal, SessionOctets, SortieSession,
@@ -326,66 +327,72 @@ impl SessionCli {
                     // ESC seul ne consomme pas l'octet suivant : il est traité normalement.
                 }
                 if !self.sequence_terminal.is_empty() {
-                    i += 1;
-                    let prefix = self.sequence_terminal[1];
-                    if prefix == b'O' {
-                        if self.sequence_terminal.len() == 3 {
-                            let navigation = matches!(self.sequence_terminal[2], b'A' | b'B');
-                            match self.sequence_terminal[2] {
-                                b'A' => self.rappeler_historique(true),
-                                b'B' => self.rappeler_historique(false),
-                                b'C' => {
-                                    self.curseur = self.suivant_caractere(self.curseur);
-                                    out.extend_from_slice(b"\x1b[C");
+                    if b < 0x20 {
+                        self.sequence_terminal.clear();
+                    } else {
+                        i += 1;
+                        let prefix = self.sequence_terminal[1];
+                        if prefix == b'O' {
+                            if self.sequence_terminal.len() == 3 {
+                                let navigation = matches!(self.sequence_terminal[2], b'A' | b'B');
+                                match self.sequence_terminal[2] {
+                                    b'A' => self.rappeler_historique(true),
+                                    b'B' => self.rappeler_historique(false),
+                                    b'C' => {
+                                        self.curseur = self.suivant_caractere(self.curseur);
+                                        out.extend_from_slice(b"\x1b[C");
+                                    }
+                                    b'D' => {
+                                        self.curseur = self.precedent_caractere(self.curseur);
+                                        out.extend_from_slice(b"\x1b[D");
+                                    }
+                                    _ => {}
                                 }
-                                b'D' => {
-                                    self.curseur = self.precedent_caractere(self.curseur);
-                                    out.extend_from_slice(b"\x1b[D");
+                                if navigation {
+                                    out.extend_from_slice(self.ligne.as_bytes());
                                 }
-                                _ => {}
+                                self.sequence_terminal.clear();
                             }
-                            if navigation {
-                                out.extend_from_slice(self.ligne.as_bytes());
-                            }
-                            self.sequence_terminal.clear();
+                            continue;
                         }
-                        continue;
-                    }
-                    if prefix == b'[' {
-                        let dernier = *self.sequence_terminal.last().unwrap_or(&0);
-                        if (0x40..=0x7e).contains(&dernier) {
-                            let navigation =
-                                matches!(self.sequence_terminal.as_slice(), b"\x1b[A" | b"\x1b[B");
-                            if self.sequence_terminal == b"\x1b[200~" {
-                                self.collage_en_cours = true;
-                                self.collage_debut = Some(std::time::Instant::now());
-                                self.collage_octets = 0;
-                            } else if self.sequence_terminal == b"\x1b[201~" {
-                                self.collage_en_cours = false;
-                                self.collage_debut = None;
-                                self.collage_octets = 0;
-                            }
-                            match self.sequence_terminal.as_slice() {
-                                b"\x1b[D" => {
-                                    self.curseur = self.precedent_caractere(self.curseur);
-                                    out.extend_from_slice(b"\x1b[D");
+                        if prefix == b'[' {
+                            let dernier = *self.sequence_terminal.last().unwrap_or(&0);
+                            if (0x40..=0x7e).contains(&dernier) {
+                                let navigation = matches!(
+                                    self.sequence_terminal.as_slice(),
+                                    b"\x1b[A" | b"\x1b[B"
+                                );
+                                if self.sequence_terminal == b"\x1b[200~" {
+                                    self.collage_en_cours = true;
+                                    self.collage_debut = Some(std::time::Instant::now());
+                                    self.collage_octets = 0;
+                                } else if self.sequence_terminal == b"\x1b[201~" {
+                                    self.collage_en_cours = false;
+                                    self.collage_debut = None;
+                                    self.collage_octets = 0;
                                 }
-                                b"\x1b[C" => {
-                                    self.curseur = self.suivant_caractere(self.curseur);
-                                    out.extend_from_slice(b"\x1b[C");
+                                match self.sequence_terminal.as_slice() {
+                                    b"\x1b[D" => {
+                                        self.curseur = self.precedent_caractere(self.curseur);
+                                        out.extend_from_slice(b"\x1b[D");
+                                    }
+                                    b"\x1b[C" => {
+                                        self.curseur = self.suivant_caractere(self.curseur);
+                                        out.extend_from_slice(b"\x1b[C");
+                                    }
+                                    b"\x1b[A" => self.rappeler_historique(true),
+                                    b"\x1b[B" => self.rappeler_historique(false),
+                                    _ => {}
                                 }
-                                b"\x1b[A" => self.rappeler_historique(true),
-                                b"\x1b[B" => self.rappeler_historique(false),
-                                _ => {}
+                                if navigation {
+                                    out.extend_from_slice(self.ligne.as_bytes());
+                                }
+                                self.sequence_terminal.clear();
+                            } else if self.sequence_terminal.len() >= ESCAPE_MAX {
+                                self.sequence_terminal.clear();
                             }
-                            if navigation {
-                                out.extend_from_slice(self.ligne.as_bytes());
-                            }
-                            self.sequence_terminal.clear();
-                        } else if self.sequence_terminal.len() >= ESCAPE_MAX {
-                            self.sequence_terminal.clear();
+                            continue;
                         }
-                        continue;
                     }
                 }
             }
@@ -468,7 +475,9 @@ impl SessionCli {
                         };
                         if !ignorer_historique && !contient_secret {
                             let memoire = if ligne.len() > HISTORIQUE_LIGNE_MAX {
-                                let fin = (0..=HISTORIQUE_LIGNE_MAX)
+                                let max_prefixe =
+                                    HISTORIQUE_LIGNE_MAX.saturating_sub('…'.len_utf8());
+                                let fin = (0..=max_prefixe)
                                     .rev()
                                     .find(|i| ligne.is_char_boundary(*i))
                                     .unwrap_or(0);
@@ -524,6 +533,7 @@ impl SessionCli {
                 0x15 => {
                     self.ligne.clear();
                     self.curseur = 0;
+                    self.index_historique = None;
                 }
                 0x17 => {
                     let fin_mot = self.curseur;
@@ -590,7 +600,7 @@ impl SessionCli {
                         );
                         self.ligne.clear();
                         self.curseur = 0;
-                    } else if b.is_ascii() {
+                    } else {
                         let c = char::from(b);
                         self.inserer(&c.to_string());
                     }
@@ -633,15 +643,15 @@ impl SessionCli {
         let index = match (self.index_historique, precedent) {
             (None, true) => historique.len() - 1,
             (None, false) => return,
-            (Some(0), false) => return,
-            (Some(n), true) => n.saturating_add(1).min(historique.len() - 1),
+            (Some(0), true) => return,
+            (Some(n), true) => n - 1,
             (Some(n), false) if n >= historique.len() - 1 => {
                 self.index_historique = Some(historique.len());
                 self.ligne.clear();
                 self.curseur = 0;
                 return;
             }
-            (Some(n), false) => n - 1,
+            (Some(n), false) => n + 1,
         };
         self.index_historique = Some(index);
         self.ligne = historique[index].clone();
@@ -874,7 +884,7 @@ impl SessionCli {
                 commentaire,
                 etiquette,
                 sans_effet,
-            }) = self.analyser(ligne)
+            }) = self.analyser(ligne).await
         {
             return self
                 .commit(confirme, commentaire, etiquette, sans_effet)
@@ -902,7 +912,7 @@ impl SessionCli {
             self.contexte.mode = ModeCli::Operationnel;
             return (String::new(), false);
         }
-        let parsed = self.analyser(ligne);
+        let parsed = self.analyser(ligne).await;
         match parsed {
             Ok(CommandeCli::Configurer) => {
                 self.contexte.mode = ModeCli::Configuration;
@@ -929,14 +939,17 @@ impl SessionCli {
                 self.contexte.position = None;
                 (String::new(), false)
             }
-            Ok(CommandeCli::Definir {
-                cible,
-                valeur: None,
-            }) if self.contexte.mode == ModeCli::Configuration => {
-                self.positions_precedentes
-                    .push(self.contexte.position.clone());
-                self.contexte.position = Some(cible);
-                (String::new(), false)
+            Ok(CommandeCli::Definir { cible, valeur })
+                if self.contexte.mode == ModeCli::Configuration =>
+            {
+                if valeur.is_none() && !self.est_liste_feuilles(&cible).await {
+                    self.positions_precedentes
+                        .push(self.contexte.position.clone());
+                    self.contexte.position = Some(cible);
+                    (String::new(), false)
+                } else {
+                    self.modifier(cible, valeur, false).await
+                }
             }
             Ok(CommandeCli::Definir { cible, valeur }) => self.modifier(cible, valeur, false).await,
             Ok(CommandeCli::Supprimer { cible }) => self.modifier(cible, None, true).await,
@@ -999,8 +1012,42 @@ impl SessionCli {
         }
     }
 
-    fn analyser(&self, ligne: &str) -> Result<CommandeCli, super::analyse::ErreurAnalyse> {
+    async fn est_liste_feuilles(&self, cible: &crate::tls::CibleNord) -> bool {
+        let schema = if let Some(id) = cible.equipement() {
+            match self.contexte_portes.coeur.schema_equipement(id).await {
+                Ok(schema) => schema,
+                Err(_) => return false,
+            }
+        } else {
+            self.contexte_portes.coeur.schema_serveur()
+        };
+        let mut etapes = cible.chemin().etapes().to_vec();
+        if let Some(dernier) = etapes.last_mut() {
+            dernier.predicat = nos_data::chemin::Predicat::Aucun;
+        }
+        let chemin = nos_data::chemin::CheminDonnees::depuis_etapes(etapes);
+        schema
+            .noeud(&chemin.to_string())
+            .is_ok_and(|noeud| noeud.genre() == GenreNoeud::ListeFeuilles)
+    }
+
+    async fn analyser(&self, ligne: &str) -> Result<CommandeCli, super::analyse::ErreurAnalyse> {
         let schema = self.contexte_portes.coeur.schema_serveur();
+        let identifiant = equipement_vise(ligne, &self.contexte)?;
+        let schema_equipement = match identifiant {
+            Some(id) => Some(
+                self.contexte_portes
+                    .coeur
+                    .schema_equipement(&id)
+                    .await
+                    .map_err(|e| super::analyse::ErreurAnalyse {
+                        position: 0,
+                        message: rendu_erreur(&e),
+                        attendus: Vec::new(),
+                    })?,
+            ),
+            None => None,
+        };
         let normalise = if ligne.eq_ignore_ascii_case("commit confirmed") {
             "commit confirmed 600".to_owned()
         } else {
@@ -1010,7 +1057,7 @@ impl SessionCli {
         if ligne.starts_with("ex ") {
             contexte.position = None;
         }
-        analyser_ligne(&normalise, &contexte, &schema, None)
+        analyser_ligne(&normalise, &contexte, &schema, schema_equipement.as_deref())
     }
 
     async fn modifier(
@@ -1049,10 +1096,29 @@ impl SessionCli {
             Ok(None) => {
                 nos_data::arbre::ArbreDonnees::nouveau(self.contexte_portes.coeur.schema_serveur())
             }
-            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+            Err(e) => return (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
         };
+        let mut chemin_schema = cible.chemin().etapes().to_vec();
+        if let Some(dernier) = chemin_schema.last_mut() {
+            dernier.predicat = nos_data::chemin::Predicat::Aucun;
+        }
+        let schema_chemin = nos_data::chemin::CheminDonnees::depuis_etapes(chemin_schema);
+        let est_liste_feuilles = arbre
+            .schema()
+            .noeud(&schema_chemin.to_string())
+            .is_ok_and(|noeud| noeud.genre() == GenreNoeud::ListeFeuilles);
         let resultat = if suppression {
-            arbre.supprimer(cible.chemin()).map(|_| ())
+            match arbre.supprimer(cible.chemin()) {
+                Ok(true) => Ok(()),
+                Ok(false) => return (String::new(), false),
+                Err(e) => Err(e),
+            }
+        } else if est_liste_feuilles && valeur.is_none() {
+            match arbre.creer(cible.chemin()) {
+                Ok(true) => Ok(()),
+                Ok(false) => return (String::new(), false),
+                Err(e) => Err(e),
+            }
         } else {
             match valeur {
                 Some(v) => arbre.definir_texte(cible.chemin(), &v),
@@ -1064,6 +1130,8 @@ impl SessionCli {
         }
         let operation = if suppression {
             GenreOperation::Effacement
+        } else if est_liste_feuilles {
+            GenreOperation::Creation
         } else {
             GenreOperation::Remplacement
         };
@@ -1094,7 +1162,7 @@ impl SessionCli {
                     .store(true, std::sync::atomic::Ordering::Release);
                 (String::new(), false)
             }
-            Err(e) => (format!("Erreur : {e}\r\n"), false),
+            Err(e) => (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
         }
     }
 
@@ -1153,12 +1221,12 @@ impl SessionCli {
                     .store(true, std::sync::atomic::Ordering::Release);
                 (String::new(), false)
             }
-            Err(e) => (format!("Erreur : {e}\r\n"), false),
+            Err(e) => (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
         }
     }
 
-    fn cible_analysee(&self, chemin: &str) -> Result<crate::tls::CibleNord, String> {
-        match self.analyser(&format!("show {}", chemin)) {
+    async fn cible_analysee(&self, chemin: &str) -> Result<crate::tls::CibleNord, String> {
+        match self.analyser(&format!("show {}", chemin)).await {
             Ok(CommandeCli::Show {
                 cible: Some(cible), ..
             }) => Ok(cible),
@@ -1168,7 +1236,7 @@ impl SessionCli {
     }
 
     async fn revert_chemin(&self, texte: &str) -> (String, bool) {
-        let cible = match self.cible_analysee(texte) {
+        let cible = match self.cible_analysee(texte).await {
             Ok(c) => c,
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
         };
@@ -1247,7 +1315,7 @@ impl SessionCli {
             _ => (&mots[..], ""),
         };
         let path = path_words.join(" ");
-        let cible = match self.cible_analysee(&path) {
+        let cible = match self.cible_analysee(&path).await {
             Ok(c) => c,
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
         };
@@ -1257,11 +1325,11 @@ impl SessionCli {
         };
         let avant = arbre.clone();
         match action {
-            "delete" => {
-                if let Err(e) = arbre.supprimer(cible.chemin()) {
-                    return (format!("Erreur : {e}\r\n"), false);
-                }
-            }
+            "delete" => match arbre.supprimer(cible.chemin()) {
+                Ok(true) => {}
+                Ok(false) => return (String::new(), false),
+                Err(e) => return (format!("Erreur : {e}\r\n"), false),
+            },
             "insert" => {
                 if let Err(e) = arbre.creer(cible.chemin()) {
                     return (format!("Erreur : {e}\r\n"), false);
@@ -1375,7 +1443,7 @@ impl SessionCli {
                 .await
             {
                 Ok(()) => ("Commit confirmé.\r\n".to_owned(), false),
-                Err(e) => (format!("Erreur : {e}\r\n"), false),
+                Err(e) => (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
             };
         }
         let plan = match self
@@ -1385,7 +1453,7 @@ impl SessionCli {
             .await
         {
             Ok(p) => p,
-            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+            Err(e) => return (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
         };
         let mut options = OptionsCommitNord::nouvelles("cli commit");
         options.commentaire = commentaire;
@@ -1407,13 +1475,13 @@ impl SessionCli {
                     .store(false, std::sync::atomic::Ordering::Release);
                 ("Commit terminé.\r\n".to_owned(), false)
             }
-            Err(e) => (format!("Erreur : {e}\r\n"), false),
+            Err(e) => (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
         }
     }
 
     async fn afficher(&mut self, ligne: &str) -> (String, bool) {
         let lower = ligne.to_ascii_lowercase();
-        let commande = self.analyser(ligne);
+        let commande = self.analyser(ligne).await;
         let (source, cible, filtres) = match &commande {
             Ok(CommandeCli::Show {
                 source,
@@ -1461,7 +1529,7 @@ impl SessionCli {
         } {
             Ok(Some(a)) => a,
             Ok(None) => return (String::new(), false),
-            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+            Err(e) => return (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
         };
         let mut texte = if lower.contains("display xml") {
             encoder_xml(
@@ -1640,7 +1708,6 @@ impl Drop for SessionCli {
 mod tests {
     use super::*;
     use crate::erreurs::{EtiquetteErreur, TypeErreur};
-
     #[test]
     fn historique_detecte_mots_secrets_separes_et_composes() {
         for ligne in [
@@ -1678,5 +1745,798 @@ mod tests {
     fn commande_commit_and_quit_est_bloquee_hors_configuration() {
         assert!(commande_reservee_configuration("commit and-quit"));
         assert!(!commande_reservee_configuration("commit"));
+    }
+
+    mod session_reelle {
+        use super::*;
+        use crate::erreurs::ErreurNord;
+        use crate::tls::{
+            ActionAcces, Authentificateur, CibleNord, Coeur, EtatConfirmationNord, FuturCoeur,
+            Identite, LimitesPortes, Methode, PlanNord, Porte, ResultatCommitNord,
+        };
+        use nos_data::arbre::ArbreDonnees;
+        use nos_data::codec_json::ArbreOperation;
+        use nos_data::fusion::{OperationParDefaut, appliquer_edition};
+        use nos_store::historique::ResumeCommit;
+        use nos_store::moteur::{Horodatage, IdEquipement};
+        use nos_txn::plan::CibleModification;
+        use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+        use std::net::IpAddr;
+        use std::sync::{Mutex, OnceLock};
+
+        const YANG: &str = r#"
+module ex-cli {
+  yang-version 1.1;
+  namespace "urn:nos:test:ex-cli";
+  prefix exc;
+  container ex { container top {
+    leaf name { type string; }
+    leaf description { type string; }
+    leaf mtu { type uint16; }
+    leaf-list tags { type string; }
+    list item { key "id"; ordered-by user; leaf id { type string; } leaf mtu { type uint16; } }
+    list slot { key "num"; leaf num { type uint32; } leaf mtu { type uint16; } }
+  } }
+}
+"#;
+
+        fn schema() -> Arc<ContexteYang> {
+            static SCHEMA: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+            SCHEMA
+                .get_or_init(|| {
+                    Arc::new(
+                        ConstructeurContexte::nouveau()
+                            .ajouter_module_texte(YANG, FormatSource::Yang)
+                            .and_then(ConstructeurContexte::compiler)
+                            .unwrap_or_else(|e| panic!("schéma de test invalide : {e}")),
+                    )
+                })
+                .clone()
+        }
+
+        fn arbre() -> ArbreDonnees {
+            let mut a = ArbreDonnees::nouveau(schema());
+            a.definir_texte(
+                &nos_data::chemin::CheminDonnees::analyser("/ex-cli:ex/top/name").unwrap(),
+                "R1",
+            )
+            .unwrap();
+            let item =
+                nos_data::chemin::CheminDonnees::analyser("/ex-cli:ex/top/item[id='a']").unwrap();
+            a.creer(&item).unwrap();
+            a.definir_texte(
+                &nos_data::chemin::CheminDonnees::analyser("/ex-cli:ex/top/item[id='a']/mtu")
+                    .unwrap(),
+                "1400",
+            )
+            .unwrap();
+            for num in ["1", "2"] {
+                let ligne = format!("/ex-cli:ex/top/slot[num='{num}']");
+                a.creer(&nos_data::chemin::CheminDonnees::analyser(&ligne).unwrap())
+                    .unwrap();
+            }
+            a
+        }
+
+        fn erreur<'a, T: Send + 'a>() -> FuturCoeur<'a, T> {
+            Box::pin(std::future::ready(Err(ErreurNord::Usage {
+                message: "refus test".to_owned(),
+            })))
+        }
+
+        #[derive(Default)]
+        struct EtatSpy {
+            candidate: Option<ArbreDonnees>,
+            running: Option<ArbreDonnees>,
+            appels: Vec<&'static str>,
+            modifications: Vec<ModificationNord>,
+            refuser: bool,
+            echec_validation: bool,
+            echec_lecture: bool,
+            concurrent: bool,
+            refuser_troisieme: bool,
+            annulations: usize,
+            terminees: usize,
+        }
+
+        struct CoeurSpy {
+            etat: Mutex<EtatSpy>,
+        }
+        impl CoeurSpy {
+            fn nouveau() -> Arc<Self> {
+                Arc::new(Self {
+                    etat: Mutex::new(EtatSpy {
+                        candidate: Some(arbre()),
+                        running: Some(arbre()),
+                        ..EtatSpy::default()
+                    }),
+                })
+            }
+            fn g(&self) -> std::sync::MutexGuard<'_, EtatSpy> {
+                self.etat
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            }
+            fn valeur(&self, chemin: &str) -> Option<String> {
+                let e = self.g();
+                let c = nos_data::chemin::CheminDonnees::analyser(chemin).ok()?;
+                e.candidate
+                    .as_ref()?
+                    .obtenir(&c)?
+                    .valeur()
+                    .map(|v| v.canonique())
+            }
+            fn valeur_running(&self, chemin: &str) -> Option<String> {
+                let e = self.g();
+                let c = nos_data::chemin::CheminDonnees::analyser(chemin).ok()?;
+                e.running
+                    .as_ref()?
+                    .obtenir(&c)?
+                    .valeur()
+                    .map(|v| v.canonique())
+            }
+            fn erreur_chemin() -> ErreurNord {
+                ErreurNord::Protocole {
+                    type_erreur: crate::erreurs::TypeErreur::Application,
+                    etiquette: crate::erreurs::EtiquetteErreur::InvalidValue,
+                    chemin: Some("/ex-cli:ex/top/name".to_owned()),
+                    message: "valeur invalide".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                }
+            }
+            fn valeurs(&self, prefixe: &str) -> Vec<String> {
+                self.g()
+                    .candidate
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|a| a.parcourir())
+                    .filter_map(|(c, v)| {
+                        c.to_string()
+                            .starts_with(prefixe)
+                            .then(|| v.valeur().map(|valeur| valeur.canonique()))
+                            .flatten()
+                    })
+                    .collect()
+            }
+        }
+
+        struct AuthSpy;
+        impl Authentificateur for AuthSpy {
+            fn verifier_mot_de_passe(
+                &self,
+                _: &str,
+                _: &str,
+                _: IpAddr,
+                _: Porte,
+            ) -> Result<Identite, ErreurNord> {
+                Err(ErreurNord::Usage {
+                    message: "inutilisé".into(),
+                })
+            }
+            fn verifier_cle_publique(
+                &self,
+                _: &str,
+                _: &str,
+                _: IpAddr,
+                _: Porte,
+            ) -> Result<Identite, ErreurNord> {
+                Err(ErreurNord::Usage {
+                    message: "inutilisé".into(),
+                })
+            }
+            fn identite_depuis_certificat(
+                &self,
+                _: &[u8],
+                _: IpAddr,
+                _: Porte,
+            ) -> Result<Identite, ErreurNord> {
+                Err(ErreurNord::Usage {
+                    message: "inutilisé".into(),
+                })
+            }
+        }
+
+        impl Coeur for CoeurSpy {
+            fn schema_serveur(&self) -> Arc<ContexteYang> {
+                schema()
+            }
+            fn schema_equipement(&self, _: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
+                Box::pin(std::future::ready(Ok(schema())))
+            }
+            fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+                Box::pin(std::future::ready(Ok(Vec::new())))
+            }
+            fn lire_config(
+                &self,
+                _: &Identite,
+                _: Datastore,
+                _: &CibleNord,
+                _: VersionLue,
+            ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+                let mut e = self.g();
+                e.appels.push("lire_config");
+                if e.echec_lecture {
+                    return Box::pin(std::future::ready(Err(Self::erreur_chemin())));
+                }
+                Box::pin(std::future::ready(Ok(e.candidate.clone())))
+            }
+            fn lire_etat(
+                &self,
+                _: &Identite,
+                _: &CibleNord,
+            ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+            fn preparer_plan(
+                &self,
+                _: &Identite,
+                _: Vec<ModificationNord>,
+            ) -> FuturCoeur<'_, PlanNord> {
+                self.g().appels.push("preparer_plan");
+                erreur()
+            }
+            fn preparer_plan_candidate(&self, _: &Identite) -> FuturCoeur<'_, PlanNord> {
+                self.g().appels.push("preparer_plan_candidate");
+                Box::pin(std::future::ready(Err(Self::erreur_chemin())))
+            }
+            fn appliquer_plan(
+                &self,
+                _: &Identite,
+                _: &PlanNord,
+                _: &OptionsCommitNord,
+            ) -> FuturCoeur<'_, ResultatCommitNord> {
+                self.g().appels.push("appliquer_plan");
+                erreur()
+            }
+            fn modifier_candidate(
+                &self,
+                _: &Identite,
+                modifications: Vec<ModificationNord>,
+            ) -> FuturCoeur<'_, ()> {
+                let mut e = self.g();
+                e.appels.push("modifier_candidate");
+                if e.refuser {
+                    return Box::pin(std::future::ready(Err(Self::erreur_chemin())));
+                }
+                if e.concurrent {
+                    if let Some(arbre) = e.candidate.as_mut() {
+                        let chemin =
+                            nos_data::chemin::CheminDonnees::analyser("/ex-cli:ex/top/description")
+                                .expect("chemin de changement concurrent");
+                        let _ = arbre.definir_texte(&chemin, "concurrent");
+                    }
+                    e.concurrent = false;
+                }
+                if e.refuser_troisieme
+                    && e.appels
+                        .iter()
+                        .filter(|appel| **appel == "modifier_candidate")
+                        .count()
+                        == 3
+                {
+                    return erreur();
+                }
+                if let Some(arbre) = e.candidate.as_mut() {
+                    for m in &modifications {
+                        if let CibleModification::Edition(ed) = &m.cible
+                            && let Err(err) =
+                                appliquer_edition(arbre, ed, OperationParDefaut::Fusion)
+                        {
+                            return Box::pin(std::future::ready(Err(ErreurNord::Donnees(
+                                Box::new(err),
+                            ))));
+                        }
+                    }
+                }
+                e.modifications.extend(modifications);
+                Box::pin(std::future::ready(Ok(())))
+            }
+            fn valider(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+                self.g().appels.push("valider");
+                if self.g().echec_validation {
+                    Box::pin(std::future::ready(Err(ErreurNord::Protocole {
+                        type_erreur: crate::erreurs::TypeErreur::Application,
+                        etiquette: crate::erreurs::EtiquetteErreur::InvalidValue,
+                        chemin: Some("/ex-cli:ex/top/name".to_owned()),
+                        message: "valeur invalide".to_owned(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    })))
+                } else {
+                    Box::pin(std::future::ready(Ok(())))
+                }
+            }
+            fn annuler_candidate(&self, _: &Identite) -> FuturCoeur<'_, ()> {
+                self.g().annulations += 1;
+                Box::pin(std::future::ready(Ok(())))
+            }
+            fn poser_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+            fn liberer_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+            fn session_terminee(&self, _: u32) -> FuturCoeur<'_, ()> {
+                self.g().terminees += 1;
+                Box::pin(std::future::ready(Ok(())))
+            }
+            fn tenant_verrou(
+                &self,
+                _: Datastore,
+            ) -> FuturCoeur<'_, Option<crate::tls::VerrouNord>> {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+            fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+            fn confirmer(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+            fn annuler_confirmation(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+            fn executer_operation(
+                &self,
+                _: &Identite,
+                _: Option<&IdEquipement>,
+                _: ArbreOperation,
+            ) -> FuturCoeur<'_, Option<ArbreOperation>> {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+            fn source_module(&self, _: &str, _: Option<&str>) -> FuturCoeur<'_, String> {
+                Box::pin(std::future::ready(Ok(String::new())))
+            }
+            fn historique(&self, _: &Identite, _: usize) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+                Box::pin(std::future::ready(Ok(Vec::new())))
+            }
+            fn autoriser(
+                &self,
+                _: &Identite,
+                _: ActionAcces,
+                _: &CibleNord,
+            ) -> Result<(), ErreurNord> {
+                Ok(())
+            }
+        }
+
+        fn session() -> (SessionCli, Arc<CoeurSpy>) {
+            session_avec_lignes(24)
+        }
+
+        fn session_avec_lignes(lignes: u16) -> (SessionCli, Arc<CoeurSpy>) {
+            let coeur = CoeurSpy::nouveau();
+            let contexte = Arc::new(ContextePortes::nouveau(
+                coeur.clone(),
+                Arc::new(AuthSpy),
+                LimitesPortes::default(),
+            ));
+            let identite = Identite::nouvelle(
+                "alice",
+                Methode::MotDePasse,
+                IpAddr::from([127, 0, 0, 1]),
+                Porte::Cli,
+            )
+            .avec_session(1);
+            let info = InfoSession {
+                id: 1,
+                identite,
+                ouverte_le: Horodatage(0),
+                rpc_recus: 0,
+                rpc_en_erreur: 0,
+            };
+            let terminal = ParametresTerminal {
+                lignes,
+                ..ParametresTerminal::par_defaut()
+            };
+            (SessionCli::nouvelle(contexte, info, terminal), coeur)
+        }
+
+        async fn envoyer(s: &mut SessionCli, b: &[u8]) -> String {
+            String::from_utf8_lossy(&s.recevoir_octets(b).await.octets).into_owned()
+        }
+
+        #[tokio::test]
+        async fn commit_and_quit_operational_est_refuse_par_la_session() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\rex top name R2\r\x1a").await;
+            let out = envoyer(&mut s, b"commit and-quit\r").await;
+            assert!(out.contains("commande réservée au mode configuration"));
+            assert_eq!(
+                c.g()
+                    .appels
+                    .iter()
+                    .filter(|a| a.starts_with("preparer"))
+                    .count(),
+                0
+            );
+            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            assert_eq!(
+                c.valeur_running("/ex-cli:ex/top/name").as_deref(),
+                Some("R1")
+            );
+        }
+
+        #[tokio::test]
+        async fn commit_and_quit_garde_configuration_apres_refus_du_coeur() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\rex top name R2\r").await;
+            let out = envoyer(&mut s, b"commit and-quit\r").await;
+            assert!(out.contains("Erreur : valeur invalide (/ex-cli:ex/top/name)"));
+            assert_eq!(s.invite(), "nos(config)# ");
+            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+        }
+
+        #[tokio::test]
+        async fn logout_termine_sans_annuler_candidate() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\rex top name R2\r").await;
+            let out = envoyer(&mut s, b"logout\r").await;
+            assert!(out.contains("Des changements non commités restent dans candidate."));
+            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            assert_eq!(c.g().annulations, 0);
+            assert_eq!(c.g().terminees, 1);
+            let (mut sans_changement, _) = session();
+            let out = envoyer(&mut sans_changement, b"logout\r").await;
+            assert!(!out.contains("Des changements non commités"));
+        }
+
+        #[tokio::test]
+        async fn commandes_configuration_sont_refusees_en_mode_operationnel() {
+            let (mut s, c) = session();
+            for cmd in [
+                "delete ex top name",
+                "copy ex top name R3",
+                "rename ex top name R3",
+                "insert ex top item first",
+                "move ex top item first",
+                "revert",
+                "revert ex top name",
+                "top",
+                "validate",
+                "commit check",
+                "abort",
+            ] {
+                let out = envoyer(&mut s, format!("{cmd}\r").as_bytes()).await;
+                assert!(
+                    out.contains("réservée au mode configuration"),
+                    "{cmd}: {out}"
+                );
+            }
+            assert_eq!(c.g().appels.len(), 0);
+        }
+
+        #[tokio::test]
+        async fn sequence_csi_incomplete_traite_entree() {
+            let (mut s, _) = session();
+            envoyer(&mut s, b"configure\x1b[").await;
+            envoyer(&mut s, b"\r").await;
+            assert_eq!(s.invite(), "nos(config)# ");
+        }
+
+        #[tokio::test]
+        async fn ss3_et_csi_inconnus_ne_sont_pas_inseres() {
+            let (mut s, _) = session();
+            envoyer(&mut s, b"abc").await;
+            let a = envoyer(&mut s, b"\x1b[D").await;
+            let (mut ss3, _) = session();
+            envoyer(&mut ss3, b"abc").await;
+            let b = envoyer(&mut ss3, b"\x1bOD").await;
+            assert_eq!(a.as_bytes(), b"\x1b[D");
+            assert_eq!(b.as_bytes(), b"\x1b[D");
+            let (mut del, _) = session();
+            envoyer(&mut del, b"\x1b[3~configure\r").await;
+            assert_eq!(del.invite(), "nos(config)# ");
+            assert!(!del.ligne.contains("3~"));
+        }
+
+        #[tokio::test]
+        async fn touche_esc_puis_entree_est_retraitee() {
+            let (mut s, _) = session();
+            envoyer(&mut s, b"configure\x1b").await;
+            envoyer(&mut s, b"\r").await;
+            assert_eq!(s.invite(), "nos(config)# ");
+            let (mut combinée, _) = session();
+            envoyer(&mut combinée, b"configure\x1b\r").await;
+            assert_eq!(combinée.invite(), "nos(config)# ");
+        }
+
+        #[tokio::test]
+        async fn utf8_incomplet_est_signale_et_entree_continue() {
+            let (mut s, _) = session();
+            let out = envoyer(&mut s, b"configure\xc3\r").await;
+            assert!(out.contains("séquence UTF-8 incomplète"));
+            assert_eq!(s.invite(), "nos(config)# ");
+            let (mut multioctet, c) = session();
+            envoyer(&mut multioctet, b"configure\r").await;
+            envoyer(&mut multioctet, b"ex top description \xc3").await;
+            envoyer(&mut multioctet, b"\xa9\r").await;
+            assert_eq!(c.valeur("/ex-cli:ex/top/description").as_deref(), Some("é"));
+            let (mut emoji, c_emoji) = session();
+            envoyer(&mut emoji, "configure\rex top description 😀\r".as_bytes()).await;
+            assert_eq!(
+                c_emoji.valeur("/ex-cli:ex/top/description").as_deref(),
+                Some("😀")
+            );
+            let invalid = envoyer(&mut emoji, b"\xff").await;
+            assert!(invalid.contains("invalide"));
+        }
+
+        #[tokio::test]
+        async fn collage_bracketed_applique_la_commande() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\r").await;
+            envoyer(&mut s, b"\x1b[200~ex top name R9\x1b[201~\r").await;
+            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R9"));
+        }
+
+        #[tokio::test]
+        async fn collage_sans_marqueur_fin_peut_suivre_commande() {
+            let (mut s, _) = session();
+            envoyer(&mut s, b"\x1b[200~").await;
+            envoyer(&mut s, b"configure\r").await;
+            assert_eq!(s.invite(), "nos(config)# ");
+            let (mut annule, _) = session();
+            envoyer(&mut annule, b"\x1b[200~abc\x03configure\r").await;
+            assert_eq!(annule.invite(), "nos(config)# ");
+            let (mut gros, _) = session();
+            envoyer(&mut gros, b"\x1b[200~").await;
+            let payload = vec![b'a'; 1_048_577];
+            let debut = std::time::Instant::now();
+            let out = gros.recevoir_octets(&payload).await;
+            let duree = debut.elapsed();
+            eprintln!(
+                "mesure collage 1 048 577 octets: {:.3} ms",
+                duree.as_secs_f64() * 1_000.0
+            );
+            assert!(String::from_utf8_lossy(&out.octets).contains("collage trop volumineux"));
+            assert!(!out.fermer);
+            envoyer(&mut gros, b"configure\r").await;
+            assert_eq!(gros.invite(), "nos(config)# ");
+        }
+
+        #[tokio::test]
+        async fn pagination_q_efface_pages_sans_inserer_q_et_autres_touches_sinsere() {
+            let (mut s, c) = session_avec_lignes(6);
+            {
+                let mut g = c.g();
+                let arbre = g.candidate.as_mut().expect("candidate préparée");
+                for n in 3..20 {
+                    let chemin = format!("/ex-cli:ex/top/slot[num='{n}']");
+                    arbre
+                        .creer(&nos_data::chemin::CheminDonnees::analyser(&chemin).unwrap())
+                        .unwrap();
+                }
+            }
+            let out = envoyer(&mut s, b"show running-config\r").await;
+            assert!(out.contains("--More--"));
+            envoyer(&mut s, b"q").await;
+            assert!(s.pages_suivantes.is_empty());
+            assert!(s.ligne.is_empty());
+            envoyer(&mut s, b"configure\r").await;
+            assert_eq!(s.invite(), "nos(config)# ");
+
+            let (mut x, c) = session_avec_lignes(6);
+            {
+                let mut g = c.g();
+                let arbre = g.candidate.as_mut().expect("candidate préparée");
+                for n in 3..20 {
+                    let chemin = format!("/ex-cli:ex/top/slot[num='{n}']");
+                    arbre
+                        .creer(&nos_data::chemin::CheminDonnees::analyser(&chemin).unwrap())
+                        .unwrap();
+                }
+            }
+            envoyer(&mut x, b"show running-config\r").await;
+            assert!(!x.pages_suivantes.is_empty());
+            envoyer(&mut x, b"x").await;
+            assert!(x.pages_suivantes.is_empty());
+            assert_eq!(x.ligne, "x");
+        }
+
+        #[tokio::test]
+        async fn historique_remonte_vers_les_commandes_anciennes() {
+            let (mut s, _) = session();
+            envoyer(&mut s, b"foo1\rfoo2\r").await;
+            envoyer(&mut s, b"\x1b[A").await;
+            envoyer(&mut s, b"\x1b[A").await;
+            assert_eq!(s.ligne, "foo1");
+            envoyer(&mut s, b"\x1b[B").await;
+            assert_eq!(s.ligne, "foo2");
+        }
+
+        #[tokio::test]
+        async fn historique_borne_les_lignes_et_omet_les_secrets() {
+            let (mut s, _) = session();
+            for n in 0..150 {
+                envoyer(&mut s, format!("cmd{n}\r").as_bytes()).await;
+            }
+            assert_eq!(s.historique_operationnel.len(), HISTORIQUE_MAX);
+            let longue = format!("{}\r", "a".repeat(5_000));
+            envoyer(&mut s, longue.as_bytes()).await;
+            envoyer(
+                &mut s,
+                b"foo password hunter2\rfoo enable-password x\rfoo api_key x\r",
+            )
+            .await;
+            let historique = s.historique_operationnel.join("\n");
+            assert!(!historique.contains("hunter2"));
+            assert!(!historique.contains("enable-password"));
+            assert!(!historique.contains("api_key"));
+            envoyer(&mut s, b"\x1b[A").await;
+            assert_eq!(s.ligne.len(), HISTORIQUE_LIGNE_MAX);
+            assert!(s.ligne.ends_with('…'));
+        }
+
+        #[tokio::test]
+        async fn commit_check_erreur_affiche_display_et_chemin() {
+            let (mut s, c) = session();
+            c.g().echec_validation = true;
+            envoyer(&mut s, b"configure\r").await;
+            let out = envoyer(&mut s, b"commit check\r").await;
+            assert!(out.contains("valeur invalide"));
+            assert!(out.contains("/ex-cli:ex/top/name"));
+            assert!(!out.contains("Protocole"));
+        }
+
+        #[tokio::test]
+        async fn erreurs_modifier_commit_et_show_affichent_le_chemin() {
+            let (mut modifier, c_modifier) = session();
+            c_modifier.g().refuser = true;
+            envoyer(&mut modifier, b"configure\r").await;
+            let sortie_modifier = envoyer(&mut modifier, b"ex top name R2\r").await;
+            assert!(sortie_modifier.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(!sortie_modifier.contains("Protocole"));
+
+            let (mut commit, _) = session();
+            envoyer(&mut commit, b"configure\r").await;
+            let sortie_commit = envoyer(&mut commit, b"commit\r").await;
+            assert!(sortie_commit.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(!sortie_commit.contains("Protocole"));
+
+            let (mut show, c_show) = session();
+            c_show.g().echec_lecture = true;
+            let sortie_show = envoyer(&mut show, b"show running-config\r").await;
+            assert!(sortie_show.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(!sortie_show.contains("Protocole"));
+        }
+
+        #[tokio::test]
+        async fn entree_vide_apres_suppression_absente_ne_modifie_pas_candidate() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\r").await;
+            let out = envoyer(&mut s, b"delete ex top description\r").await;
+            assert!(
+                c.g().modifications.is_empty(),
+                "sortie={out:?}, appels={:?}",
+                c.g().appels
+            );
+        }
+
+        #[tokio::test]
+        async fn feuille_simple_remplacement_garde_la_valeur() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\rex top name R2\r").await;
+            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            assert!(matches!(
+                c.g().modifications[0].cible,
+                CibleModification::Edition(_)
+            ));
+        }
+
+        #[tokio::test]
+        async fn feuille_liste_garde_deux_valeurs_successives() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\r").await;
+            envoyer(&mut s, b"ex top\r").await;
+            envoyer(&mut s, b"tags premier\r").await;
+            let out = envoyer(&mut s, b"tags second\r").await;
+            assert_eq!(
+                c.valeurs("/ex-cli:ex/top/tags"),
+                vec!["premier", "second"],
+                "sortie={out:?}, appels={:?}",
+                c.g().appels
+            );
+            assert!(
+                c.g()
+                    .modifications
+                    .iter()
+                    .all(|m| matches!(m.cible, CibleModification::Edition(_)))
+            );
+        }
+
+        #[tokio::test]
+        async fn equipement_cible_modifie_avec_edition_et_preserve_concurrence() {
+            let (mut s, c) = session();
+            c.g().concurrent = true;
+            envoyer(&mut s, b"configure\r").await;
+            let out = envoyer(&mut s, b"devices device sim-r1 config ex top name R2\r").await;
+            assert!(!out.contains("Erreur :"), "{out}");
+            let id = IdEquipement::nouveau("sim-r1").expect("id de test");
+            let g = c.g();
+            assert_eq!(g.modifications.len(), 1);
+            assert_eq!(g.modifications[0].equipement.as_ref(), Some(&id));
+            assert!(matches!(
+                g.modifications[0].cible,
+                CibleModification::Edition(_)
+            ));
+            drop(g);
+            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            assert_eq!(
+                c.valeur("/ex-cli:ex/top/description").as_deref(),
+                Some("concurrent")
+            );
+        }
+
+        #[tokio::test]
+        async fn cibles_multiples_continuent_apres_refus_dune_cible() {
+            let (mut s, c) = session();
+            c.g().refuser_troisieme = true;
+            envoyer(&mut s, b"configure\r").await;
+            let analyse = s.analyser("ex top slot 1,2,99 mtu 1400").await;
+            assert!(
+                matches!(analyse, Ok(CommandeCli::CiblesMultiples { .. })),
+                "{analyse:?}"
+            );
+            let out = envoyer(&mut s, b"ex top slot 1,2,99 mtu 1400\r").await;
+            assert!(out.contains("Erreur : refus test"), "{out}");
+            assert_eq!(
+                c.valeur("/ex-cli:ex/top/slot[num='1']/mtu").as_deref(),
+                Some("1400")
+            );
+            assert_eq!(
+                c.valeur("/ex-cli:ex/top/slot[num='2']/mtu").as_deref(),
+                Some("1400")
+            );
+            assert_eq!(c.g().modifications.len(), 2);
+        }
+
+        #[tokio::test]
+        async fn actions_equipement_sont_rendues_en_editions() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\r").await;
+            let id = IdEquipement::nouveau("sim-r1").expect("id de test");
+            for commande in [
+                "copy devices device sim-r1 config ex top item a b",
+                "rename devices device sim-r1 config ex top item a c",
+                "insert devices device sim-r1 config ex top item a first",
+                "move devices device sim-r1 config ex top item a last",
+                "delete devices device sim-r1 config ex top item a",
+                "revert devices device sim-r1 config ex top name",
+            ] {
+                let avant = c.g().modifications.len();
+                let out = envoyer(&mut s, format!("{commande}\r").as_bytes()).await;
+                assert!(!out.contains("Erreur :"), "{commande}: {out}");
+                let g = c.g();
+                assert_eq!(g.modifications.len(), avant + 1, "{commande}");
+                let modification = &g.modifications[avant];
+                assert_eq!(modification.equipement.as_ref(), Some(&id));
+                assert!(matches!(modification.cible, CibleModification::Edition(_)));
+            }
+        }
+
+        #[tokio::test]
+        async fn actions_de_modification_gardent_la_cible_equipement() {
+            let (mut s, c) = session();
+            envoyer(&mut s, b"configure\r").await;
+            let id = IdEquipement::nouveau("sim-r1").expect("id de test");
+            for commande in [
+                "copy devices device sim-r1 config ex top item a b",
+                "rename devices device sim-r1 config ex top item a c",
+                "insert devices device sim-r1 config ex top item e first",
+                "move devices device sim-r1 config ex top item a last",
+                "delete devices device sim-r1 config ex top item a",
+                "revert devices device sim-r1 config ex top name",
+            ] {
+                let avant = c.g().modifications.len();
+                let out = envoyer(&mut s, format!("{commande}\r").as_bytes()).await;
+                assert!(!out.contains("Erreur :"), "{commande}: {out}");
+                let g = c.g();
+                assert_eq!(g.modifications.len(), avant + 1, "{commande}: {out}");
+                let modification = &g.modifications[avant];
+                assert_eq!(modification.equipement.as_ref(), Some(&id));
+                assert!(matches!(modification.cible, CibleModification::Edition(_)));
+            }
+        }
     }
 }
