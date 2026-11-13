@@ -526,8 +526,39 @@ pub fn statut_http(etiquette: EtiquetteErreur, situation: SituationHttp) -> u16 
 /// let (type_erreur, etiquette) = etiquette_de(&e);
 /// println!("{} {}", type_erreur.texte(), etiquette.texte());
 /// ```
-pub fn etiquette_de(_erreur: &ErreurNord) -> (TypeErreur, EtiquetteErreur) {
-    unimplemented!("WP411")
+pub fn etiquette_de(erreur: &ErreurNord) -> (TypeErreur, EtiquetteErreur) {
+    match erreur {
+        ErreurNord::Usage { .. }
+        | ErreurNord::NomUtilisateurInvalide { .. }
+        | ErreurNord::UtilisateurExistant { .. } => {
+            (TypeErreur::Application, EtiquetteErreur::InvalidValue)
+        }
+        ErreurNord::UtilisateurInconnu { .. } => {
+            (TypeErreur::Application, EtiquetteErreur::DataMissing)
+        }
+        ErreurNord::Equipement(_)
+        | ErreurNord::Transaction(_)
+        | ErreurNord::Stockage(_)
+        | ErreurNord::Service(_)
+        | ErreurNord::Io { .. }
+        | ErreurNord::ConfigServeur { .. }
+        | ErreurNord::Tls { .. } => (TypeErreur::Application, EtiquetteErreur::OperationFailed),
+        ErreurNord::Donnees(e) => (
+            TypeErreur::Application,
+            EtiquetteErreur::depuis_texte(e.etiquette_netconf())
+                .unwrap_or(EtiquetteErreur::OperationFailed),
+        ),
+        ErreurNord::Modeles(_) => (TypeErreur::Application, EtiquetteErreur::OperationFailed),
+        ErreurNord::Authentification { .. } => {
+            (TypeErreur::Protocol, EtiquetteErreur::AccessDenied)
+        }
+        ErreurNord::Protocole {
+            type_erreur,
+            etiquette,
+            ..
+        } => (*type_erreur, *etiquette),
+        ErreurNord::Limite { .. } => (TypeErreur::Protocol, EtiquetteErreur::TooBig),
+    }
 }
 
 /// Code de sortie d'une [`ErreurTxn`] : la table complète des 30 variantes (17 de J1, §6 de la
@@ -718,5 +749,16 @@ mod tests {
             instance: nos_services::memoire::IdInstance::depuis_chemin(&chemin),
         }));
         assert_eq!(erreur.code_sortie(), CodeSortie::EquipementInconnu);
+    }
+
+    #[test]
+    fn erreur_authentification_est_access_denied() {
+        let erreur = ErreurNord::Authentification {
+            raison: "refus".to_owned(),
+        };
+        assert_eq!(
+            etiquette_de(&erreur),
+            (TypeErreur::Protocol, EtiquetteErreur::AccessDenied)
+        );
     }
 }
