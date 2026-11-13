@@ -3747,7 +3747,11 @@ mod tests {
         let r = rpc_ssh(&mut a, &edit_top("running", "", "<nom>par-alice</nom>")).await;
         assert!(r.est_ok(), "{}", r.brut);
         // Le nom d'utilisateur SSH est celui que reçoivent les couches NETCONF et le cœur.
-        assert_eq!(auteurs_des_commits(&ssh).await, vec!["alice".to_owned()]);
+        // Le premier commit est celui de la configuration initiale du banc (`systeme`).
+        assert_eq!(
+            auteurs_des_commits(&ssh).await,
+            vec!["systeme".to_owned(), "alice".to_owned()]
+        );
         ssh.arreter().await;
     }
 
@@ -3772,7 +3776,8 @@ mod tests {
         }
         assert_eq!(
             auteurs_des_commits(&ssh).await,
-            vec!["alice", "bob", "alice", "bob"]
+            // Le premier commit est celui de la configuration initiale du banc (`systeme`).
+            vec!["systeme", "alice", "bob", "alice", "bob"]
         );
         ssh.arreter().await;
     }
