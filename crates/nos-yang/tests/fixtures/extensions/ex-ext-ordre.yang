@@ -1,0 +1,39 @@
+module ex-ext-ordre {
+  yang-version 1.1;
+  namespace "urn:nos-test:ext-ordre";
+  prefix ord;
+
+  import ex-ext-def {
+    prefix def;
+  }
+
+  description "Extensions dispersées, dans un ordre qui n'est pas alphabétique (inventé).";
+
+  container zeta {
+    def:etiquette;
+    leaf z1 {
+      type string;
+      def:etiquette;
+    }
+  }
+
+  container alpha {
+    list mu {
+      key "k";
+      def:etiquette;
+      leaf k {
+        type string;
+      }
+      container beta {
+        def:etiquette;
+        leaf b {
+          type string;
+        }
+      }
+    }
+    leaf aa {
+      type string;
+      def:etiquette;
+    }
+  }
+}
