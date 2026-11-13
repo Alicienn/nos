@@ -2230,6 +2230,10 @@ impl<'a> ParseurJsonGnmi<'a> {
             .octets
             .get(self.position..self.position.saturating_add(4))
             .ok_or_else(|| invalide("échappement Unicode incomplet"))?;
+        // `from_str_radix` accepterait un `+` en tête (`\u+041`) : exactement 4 chiffres hexadécimaux.
+        if !bytes.iter().all(u8::is_ascii_hexdigit) {
+            return Err(invalide("échappement Unicode invalide"));
+        }
         let text =
             std::str::from_utf8(bytes).map_err(|_| invalide("échappement Unicode invalide"))?;
         let value =
@@ -3889,7 +3893,11 @@ impl ClientGnmi {
             envelopper(
                 &self.nom,
                 "capabilities",
-                statut(tonic::Status::unknown(e.to_string()), &self.params),
+                // `ready()` échoue avant tout envoi : erreur réseau, jamais « résultat incertain ».
+                ErreurConnexion::Reseau {
+                    hote: format!("{}:{}", self.params.hote, self.params.port),
+                    message: crate::erreurs::borner_message(&e.to_string()),
+                },
             )
         })?;
         let response: tonic::Response<protocole::CapabilityResponse> = tokio::time::timeout(
@@ -4012,7 +4020,11 @@ impl ClientGnmi {
             envelopper(
                 &self.nom,
                 "get",
-                statut(tonic::Status::unknown(e.to_string()), &self.params),
+                // `ready()` échoue avant tout envoi : erreur réseau, jamais « résultat incertain ».
+                ErreurConnexion::Reseau {
+                    hote: format!("{}:{}", self.params.hote, self.params.port),
+                    message: crate::erreurs::borner_message(&e.to_string()),
+                },
             )
         })?;
         if let Some(o) = &self.observateur {
@@ -4141,7 +4153,11 @@ impl ClientGnmi {
             envelopper(
                 &self.nom,
                 "set",
-                statut(tonic::Status::unknown(e.to_string()), &self.params),
+                // `ready()` échoue avant tout envoi : erreur réseau, jamais « résultat incertain ».
+                ErreurConnexion::Reseau {
+                    hote: format!("{}:{}", self.params.hote, self.params.port),
+                    message: crate::erreurs::borner_message(&e.to_string()),
+                },
             )
         })?;
         let attempt = tokio::time::timeout(
@@ -5075,6 +5091,17 @@ mod tests {
         let mut parser =
             ParseurJsonGnmi::nouveau(b"\x0cnull", LimitesGnmi::par_defaut()).expect("UTF-8 valide");
         assert!(parser.valeur(0).is_err());
+    }
+
+    #[test]
+    fn echappement_unicode_refuse_un_signe() {
+        // Retouche de l'orchestrateur : `from_str_radix` acceptait `\u+041` comme « A ».
+        let mut avec_signe = ParseurJsonGnmi::nouveau(br#""\u+041""#, LimitesGnmi::par_defaut())
+            .expect("UTF-8 valide");
+        assert!(avec_signe.valeur(0).is_err());
+        let mut normal = ParseurJsonGnmi::nouveau(br#""\u0041""#, LimitesGnmi::par_defaut())
+            .expect("UTF-8 valide");
+        assert!(normal.valeur(0).is_ok());
     }
 
     #[tokio::test]
