@@ -2094,7 +2094,9 @@ struct FluxTcp {
     socket: tokio::net::TcpStream,
     _garde: ConnexionActive,
     dernier_echange: Instant,
+    delai_poignee_tls: Duration,
     inactivite: Duration,
+    echange_commence: bool,
     temporisateur: Pin<Box<tokio::time::Sleep>>,
 }
 
@@ -2102,18 +2104,24 @@ impl FluxTcp {
     fn nouveau(
         socket: tokio::net::TcpStream,
         compteur: Arc<AtomicUsize>,
+        delai_poignee_tls: Duration,
         inactivite: Duration,
     ) -> FluxTcp {
         FluxTcp {
             socket,
             _garde: ConnexionActive(compteur),
             dernier_echange: Instant::now(),
+            delai_poignee_tls,
             inactivite,
-            temporisateur: Box::pin(tokio::time::sleep(inactivite)),
+            echange_commence: false,
+            temporisateur: Box::pin(tokio::time::sleep(delai_poignee_tls)),
         }
     }
     fn reinitialiser(&mut self) {
         self.dernier_echange = Instant::now();
+        if !self.echange_commence {
+            self.echange_commence = true;
+        }
         self.temporisateur
             .as_mut()
             .reset(tokio::time::Instant::now() + self.inactivite);
@@ -2126,7 +2134,12 @@ impl AsyncRead for FluxTcp {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        if self.dernier_echange.elapsed() >= self.inactivite {
+        let limite = if self.echange_commence {
+            self.inactivite
+        } else {
+            self.delai_poignee_tls
+        };
+        if self.dernier_echange.elapsed() >= limite {
             return Poll::Ready(Ok(()));
         }
         match Pin::new(&mut self.socket).poll_read(cx, buf) {
@@ -3885,7 +3898,8 @@ impl SimulateurGnmi {
                         Some(Ok::<FluxTcp, std::io::Error>(FluxTcp::nouveau(
                             socket,
                             compte,
-                            delai_tls.min(delai_inactivite),
+                            delai_tls,
+                            delai_inactivite,
                         )))
                     }
                 })
