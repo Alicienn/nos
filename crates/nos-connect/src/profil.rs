@@ -799,6 +799,14 @@ impl ProfilEquipement {
             }
             match transport {
                 TransportProfil::Gnmi(p) => {
+                    if p.cible.as_deref().is_some_and(url_contient_secret) {
+                        return Err(invalide(
+                            &self.nom,
+                            None,
+                            Some("transport.cible"),
+                            "la cible gNMI ne peut contenir d'identifiants, de requête ni de fragment",
+                        ));
+                    }
                     if p.chemins_lecture.is_empty() {
                         return Err(invalide(
                             &self.nom,
@@ -898,6 +906,7 @@ impl ProfilEquipement {
                 )
             })?;
             if !d.url.starts_with("https://")
+                || url_contient_secret(&d.url)
                 || d.revision.len() != 40
                 || !d
                     .revision
@@ -948,6 +957,17 @@ impl ProfilEquipement {
                 ));
             }
             for d in &o.deviations {
+                if let ActionDeviation::Fixer { valeur } = &d.action
+                    && (valeur.contains(':') && valeur.contains('@')
+                        || valeur_fixe_mot_secret(valeur))
+                {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("openconfig.deviations.action.valeur"),
+                        "la valeur fixe contient une forme de secret interdite",
+                    ));
+                }
                 if d.chemin.is_empty() || d.explication.trim().is_empty() {
                     return Err(invalide(
                         &self.nom,
@@ -1104,6 +1124,14 @@ impl ProfilEquipement {
     /// # let _ = p; Ok(()) }
     /// ```
     pub fn depuis_yaml(yaml: &str) -> Result<ProfilEquipement, ErreurConnexion> {
+        if yaml_contient_ancre_ou_alias(yaml) {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("fichier"),
+                "les ancres et alias YAML sont interdits",
+            ));
+        }
         let brut: ProfilYaml = yaml_serde::from_str(yaml).map_err(|e| {
             let ligne = e.location().map(|l| l.line() as u32);
             let message = e.to_string();
@@ -1515,14 +1543,18 @@ impl ProfilEquipement {
             autre => autre,
         })?;
         if let Some(kit) = profil.extensions.kit_conformite.as_mut() {
-            let racine = fichier
+            let fichier_canonique = fichier.canonicalize().map_err(|e| ErreurConnexion::Io {
+                chemin: fichier.clone(),
+                message: e.to_string(),
+            })?;
+            let parent = fichier_canonique
                 .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .canonicalize()
-                .map_err(|e| ErreurConnexion::Io {
-                    chemin: fichier.clone(),
-                    message: e.to_string(),
-                })?;
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let racine = parent.canonicalize().map_err(|e| ErreurConnexion::Io {
+                chemin: fichier.clone(),
+                message: e.to_string(),
+            })?;
             for fragment in &mut kit.fragments {
                 let cible = racine.join(&*fragment);
                 let canonique = cible.canonicalize().map_err(|_| {
@@ -1616,6 +1648,18 @@ impl ProfilEquipement {
         &self,
         capacites: &Capacites,
     ) -> Result<ReglagesEffectifs, ErreurConnexion> {
+        if matches!(
+            self.strategie_ecriture_effective()?,
+            StrategieEcriture::CandidateCommit {
+                commit_confirme: Some(_)
+            }
+        ) && !capacites.confirmed_commit
+        {
+            return Err(ErreurConnexion::ProfilIncompatible {
+                profil: self.nom.clone(),
+                raison: "le commit confirmé est requis, mais la capacité :confirmed-commit est absente du <hello>".to_owned(),
+            });
+        }
         let cible = match self.datastore_cible {
             IdDatastore::Candidate if !capacites.candidate => return Err(ErreurConnexion::ProfilIncompatible { profil: self.nom.clone(), raison: "la cible candidate est configurée, mais la capacité :candidate est absente du <hello>".to_owned() }),
             IdDatastore::Running if !capacites.writable_running => return Err(ErreurConnexion::ProfilIncompatible { profil: self.nom.clone(), raison: "la cible running est configurée, mais la capacité :writable-running est absente du <hello>".to_owned() }),
@@ -2043,6 +2087,77 @@ fn champ_erreur_yaml(message: &str) -> Option<String> {
         })
 }
 
+// Le contrôle lexical est linéaire et ignore les marqueurs présents dans les chaînes et les
+// commentaires. Il s'exécute avant Serde afin qu'un alias ne puisse développer des collections.
+fn yaml_contient_ancre_ou_alias(yaml: &str) -> bool {
+    let bytes = yaml.as_bytes();
+    let mut quote = 0u8;
+    let mut commentaire = false;
+    let mut echappe = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if commentaire {
+            if b == b'\n' {
+                commentaire = false;
+            }
+            continue;
+        }
+        if quote == b'"' {
+            if echappe {
+                echappe = false;
+            } else if b == b'\\' {
+                echappe = true;
+            } else if b == b'"' {
+                quote = 0;
+            }
+            continue;
+        }
+        if quote == b'\'' {
+            if b == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
+                continue;
+            }
+            if b == b'\'' {
+                quote = 0;
+            }
+            continue;
+        }
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            commentaire = true;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = b;
+            continue;
+        }
+        if (b == b'&' || b == b'*')
+            && (i == 0
+                || bytes[i - 1].is_ascii_whitespace()
+                || matches!(bytes[i - 1], b'[' | b'{' | b',' | b':' | b'-'))
+            && bytes.get(i + 1).is_some_and(|c| {
+                !c.is_ascii_whitespace() && !matches!(c, b'[' | b']' | b'{' | b'}' | b',' | b':')
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn url_contient_secret(url: &str) -> bool {
+    if url.contains('?') || url.contains('#') {
+        return true;
+    }
+    let reste = url.find("://").map_or(url, |debut| &url[debut + 3..]);
+    let fin_autorite = reste.find('/').unwrap_or(reste.len());
+    reste[..fin_autorite].contains('@')
+}
+
+fn valeur_fixe_mot_secret(valeur: &str) -> bool {
+    let minuscule = valeur.to_ascii_lowercase();
+    crate::plugin_cli::MOTS_SECRETS_PAR_DEFAUT
+        .iter()
+        .any(|mot| minuscule.contains(mot))
+}
+
 fn valider_filtre(xml: &str) -> Result<(), String> {
     let mut lecteur = quick_xml::Reader::from_str(xml);
     lecteur.config_mut().trim_text(true);
@@ -2465,6 +2580,16 @@ mod tests {
         };
         assert!(profil.reconnait_gnmi(&capacites));
         assert!(!profil.reconnait_gnmi(&CapacitesGnmi::default()));
+        assert!(matches!(
+            profil.reglages_gnmi(&CapacitesGnmi::default()),
+            Err(ErreurConnexion::FonctionNonSupportee { .. })
+        ));
+        assert!(matches!(
+            ProfilEquipement::depuis_yaml(&yaml(""))
+                .expect("profil NETCONF")
+                .reglages_gnmi(&capacites),
+            Err(ErreurConnexion::TransportNonSupporte { .. })
+        ));
     }
 
     // exigence: BRIEF-PROD-4
@@ -2614,5 +2739,157 @@ mod tests {
             "le profil J5 de taille maximale doit être accepté"
         );
         eprintln!("WP512 parse YAML J5 de 1 Mio (release, en mémoire) : {ecoule:?}");
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn chargement_refuse_alias_yaml_avant_deserialisation() {
+        let enorme = "z".repeat(500_000);
+        let mut texte = yaml("");
+        texte.push_str(&format!(
+            "\n# charge\ncharge: &charge '{enorme}'\nvaleurs: ["
+        ));
+        for i in 0..50_000 {
+            if i != 0 {
+                texte.push(',');
+            }
+            texte.push_str("*charge");
+        }
+        texte.push_str("]\n");
+        let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err("alias YAML refusé");
+        assert!(erreur.to_string().contains("ancres et alias"));
+        assert!(!erreur.to_string().contains(&enorme[..32]));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn chargement_refuse_secrets_dans_url_et_valeur_fixe() {
+        let revision = "a".repeat(40);
+        for url in [
+            "https://ci:ghp_secret@git.exemple.org/modeles.git",
+            "https://git.exemple.org/modeles.git?token=secret",
+            "https://git.exemple.org/modeles.git#secret",
+        ] {
+            let texte = yaml("").replace(
+                "modules:\n  depart: [x]",
+                &format!("modules:\n  source: depot-git\n  depart: [x]\n  depot_git: {{ url: '{url}', revision: {revision}, chemins_recherche: [yang] }}"),
+            );
+            let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err("URL sensible refusée");
+            assert!(erreur.to_string().contains("depot_git"));
+            assert!(!erreur.to_string().contains("ghp_secret"));
+        }
+        for cible in [
+            "https://ci:secret@host/path",
+            "host?token=secret",
+            "host#secret",
+            "ci:secret@host",
+        ] {
+            let gnmi = yaml(&format!(
+                "transport: {{ type: gnmi, chemins_lecture: [/interfaces], cible: '{cible}' }}\nstrategie_ecriture: {{ type: set-gnmi }}"
+            ))
+            .replace(
+                "modules:\n  depart: [x]",
+                "modules: { source: capacites-gnmi, depart: [x] }",
+            )
+            .replace("datastore_cible: candidate\n", "");
+            let erreur =
+                ProfilEquipement::depuis_yaml(&gnmi).expect_err("cible gNMI sensible refusée");
+            assert!(erreur.to_string().contains("transport.cible"));
+        }
+        for valeur in ["username:password@host", "token abc123", "password secret"] {
+            let texte = yaml(&format!(
+                "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '{valeur}' }}, explication: test }}]"
+            ));
+            assert!(ProfilEquipement::depuis_yaml(&texte).is_err(), "{valeur}");
+        }
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn chargement_kit_conformite_depuis_chemin_relatif_racine_et_lien_symbolique() {
+        use std::sync::Mutex;
+        static CWD_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = CWD_LOCK.lock().expect("verrou du cwd");
+        let base = std::env::temp_dir().join(format!("wp512-chemins-{}", std::process::id()));
+        let cible = base.join("cible");
+        let lien = base.join("lien");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(cible.join("fragments")).expect("création du dossier cible");
+        fs::create_dir_all(&lien).expect("création du dossier lien");
+        fs::write(cible.join("fragments/interface.yaml"), "interface: {}").expect("fragment");
+        let contenu = yaml("kit_conformite:\n  fragments: [fragments/interface.yaml]");
+        fs::write(cible.join("profil.yaml"), &contenu).expect("profil cible");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(cible.join("profil.yaml"), lien.join("profil.yaml"))
+            .expect("lien symbolique");
+
+        let ancien_cwd = std::env::current_dir().expect("cwd actuel");
+        std::env::set_current_dir(&cible).expect("changement de cwd");
+        let relatif = ProfilEquipement::charger(Path::new("profil.yaml"))
+            .expect("kit relatif chargé depuis le cwd");
+        assert_eq!(
+            relatif.extensions.kit_conformite.unwrap().fragments,
+            ["fragments/interface.yaml"]
+        );
+        std::env::set_current_dir(&ancien_cwd).expect("restauration du cwd");
+
+        #[cfg(unix)]
+        {
+            let via_lien = ProfilEquipement::charger(&lien.join("profil.yaml"))
+                .expect("racine dérivée de la cible canonique");
+            assert_eq!(
+                via_lien.extensions.kit_conformite.unwrap().fragments,
+                ["fragments/interface.yaml"]
+            );
+        }
+        fs::remove_dir_all(base).expect("nettoyage");
+    }
+
+    // exigence: RFC6241-8.4.1-MUST-1
+    #[test]
+    fn commit_confirme_exige_capacite_avant_application() {
+        let texte = yaml(
+            "strategie_ecriture:\n  type: candidate-commit\n  commit_confirme: { delai_s: 30 }",
+        );
+        let profil = ProfilEquipement::depuis_yaml(&texte).expect("profil valide");
+        let capacites =
+            Capacites::depuis_uris(&[CAP_CANDIDATE.to_owned()]).expect("capacité candidate");
+        let erreur = profil
+            .reglages_effectifs(&capacites)
+            .expect_err("capacité absente");
+        assert!(matches!(erreur, ErreurConnexion::ProfilIncompatible { .. }));
+    }
+
+    // exigence: BRIEF-PROD-3
+    #[test]
+    fn chargement_couvre_refus_de_structure_j5() {
+        let valides = yaml("");
+        let depot = format!(
+            "modules:\n  source: depot-git\n  depart: [x]\n  depot_git: {{ url: 'https://git.example.org/modeles', revision: {}, chemins_recherche: [yang] }}",
+            "b".repeat(40)
+        );
+        for ajout in [
+            "transports: []\ndatastore_cible: candidate\nmodules: { depart: [x] }",
+            "transport: { type: gnmi, chemins_lecture: [] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+            "transport: { type: gnmi, chemins_lecture: [interfaces] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+            "transport: { type: cli, plugin: ' ' }\nstrategie_ecriture: { type: running-direct }\ndatastore_cible: running\nmodules: { depart: [x] }",
+            "transport: { type: gnmi, chemins_lecture: [/interfaces] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: candidate-commit }",
+            "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: candidate-commit, commit_confirme: { delai_s: 3601 } }",
+            "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: running-direct }",
+            "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+            "datastore_cible: candidate\nmodules: { source: capacites-gnmi, depart: [x] }",
+            "kit_conformite: { fragments: [/tmp/fragment.yaml] }",
+            "openconfig: { modules: [''] }",
+            "openconfig: { deviations: [{ fonction: vlan, chemin: '', action: { type: ignorer }, explication: test }] }",
+        ] {
+            let prefixe = valides
+                .replace("modules:\n  depart: [x]\n", "")
+                .replace("datastore_cible: candidate\n", "");
+            let texte = format!("{prefixe}\n{ajout}");
+            assert!(ProfilEquipement::depuis_yaml(&texte).is_err(), "{ajout}");
+        }
+        let erreur =
+            ProfilEquipement::depuis_yaml(&valides.replace("modules:\n  depart: [x]", &depot));
+        assert!(erreur.is_ok(), "dépôt valide accepté");
     }
 }
