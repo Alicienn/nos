@@ -18,8 +18,7 @@
 //!   ([`ReglesSessionCli::lignes_max_par_plan`]) et la durée totale d'une écriture
 //!   ([`ReglesSessionCli::echeance_ecriture`]) ;
 //! - le cœur **impose le plan** : toute ligne envoyée doit être la **ligne suivante** du plan affiché
-//!   ou une ligne de préambule déclarée par les capacités (`entrer_config`, `valider`,
-//!   `sortir_config`) ; il tient un **journal** des lignes réellement parties
+//!   (`PlanCli` contient déjà le préambule, la validation et la sortie) ; il tient un **journal** des lignes réellement parties
 //!   ([`SessionCliSupervisee::journal`]) et le montre à un [`ObservateurCli`] (tests de `BRIEF-SIG-1`) ;
 //! - le cœur appelle le plugin dans un fil bloquant (`spawn_blocking`) et intercepte les paniques
 //!   (`catch_unwind(AssertUnwindSafe(..))`) : une panique devient
@@ -42,7 +41,17 @@
 //!    n'est pas le plugin qui les compte.
 //! 3. Succès : pour `CommitNatif`, [`PluginCli::valider_natif`] ; puis rapport.
 //! 4. Échec : retour arrière selon [`CapacitesRetourArriere`], avec la liste des lignes **réellement
-//!    parties** :
+//!    parties**. Règles tranchées :
+//!    - la ligne **en cours** au moment d'un délai ou d'un refus compte comme **partie** (prudent : on
+//!      défait ce qui a pu avoir un effet) ;
+//!    - le **préambule** (`entrer_config`) n'est pas donné à `commandes_inverses` : seules les
+//!      lignes de `commandes` parties le sont ;
+//!    - les lignes de retour arrière **échappent à l'annulation** (`AnnulationCli`) et à
+//!      `echeance_ecriture` : elles ont **leur propre échéance bornée**
+//!      ([`ReglesSessionCli::echeance_retour_arriere`], 2 min), car interrompre une défaite laisserait
+//!      l'équipement à moitié modifié ; passée cette échéance : `EquipementDesynchronise` ;
+//!    - `sortir_config` est envoyé **après** le retour arrière (une seule fois, même si l'écriture a
+//!      échoué avant la validation) ;
 //!    - `CommitNatif` : [`PluginCli::abandonner_natif`] (rien n'a pris effet avant la validation). Si
 //!      `valider_natif` **échoue** : `abandonner_natif` ; s'il **expire** (`DelaiDepasse`), l'effet est
 //!      inconnu et **aucun abandon à l'aveugle** n'est envoyé : [`ErreurConnexion::EquipementDesynchronise`] ;
@@ -230,7 +239,10 @@ pub trait SessionCli {
     fn envoyer_ligne(&mut self, ligne: &str) -> Result<String, ErreurConnexion>;
 
     /// Attend que `invite` apparaisse **sur la dernière ligne complète** de la sortie (ancrage en fin
-    /// de ligne, jamais au milieu d'un texte), au plus `timeout`.
+    /// de ligne, jamais au milieu d'un texte), au plus `timeout`. Le délai réellement employé est
+    /// `min(timeout, delai_commande, temps restant de echeance_ecriture)` : un plugin ne peut pas
+    /// attendre plus longtemps que le cœur ne le permet (pendant le retour arrière, le temps restant
+    /// est celui de `echeance_retour_arriere`). Dépassement : `DelaiDepasse` (`operation` = `cli`).
     fn attendre_invite(
         &mut self,
         invite: &str,
@@ -311,7 +323,9 @@ pub trait PluginCli: Send + Sync {
     /// Capacités du plugin.
     fn capacites(&self) -> CapacitesPluginCli;
 
-    /// Commandes de défaite des lignes **réellement parties** (`appliquees`, comptées par le cœur), dans
+    /// Commandes de défaite des lignes de `commandes` **réellement parties** (`appliquees`, comptées par
+    /// le cœur ; la ligne en cours au moment de l'échec en fait partie ; le préambule n'en fait pas
+    /// partie), dans
     /// l'ordre où elles doivent partir (en général l'ordre inverse). Le plugin n'a droit qu'aux
     /// inverses de ces lignes : toute autre ligne est refusée par la session. Défaut : erreur
     /// `ErreurPluginCli` (« pas de commandes inverses »).
@@ -461,8 +475,11 @@ pub struct ReglesSessionCli {
     /// Nombre maximal de lignes d'un plan, préambule compris (10 000).
     pub lignes_max_par_plan: usize,
     /// Durée totale maximale d'une écriture, de la première ligne à la dernière (10 min) ; passée,
-    /// toute `envoyer_ligne` est refusée.
+    /// toute `envoyer_ligne` est refusée. Elle borne aussi `attendre_invite`.
     pub echeance_ecriture: Duration,
+    /// Durée maximale du retour arrière, **indépendante** de `echeance_ecriture` et de l'annulation
+    /// (2 min).
+    pub echeance_retour_arriere: Duration,
 }
 
 impl ReglesSessionCli {
@@ -483,6 +500,7 @@ impl ReglesSessionCli {
             ligne_max: 1024,
             lignes_max_par_plan: 10_000,
             echeance_ecriture: Duration::from_secs(600),
+            echeance_retour_arriere: Duration::from_secs(120),
         }
     }
 
