@@ -1743,6 +1743,13 @@ pub fn decoder_valeur_gnmi(
         }
         controler_limites_json(raw, LimitesGnmi::par_defaut())?;
         let etape = &chemin.etapes()[0];
+        let valeur_json = parser_json_complet(raw, LimitesGnmi::par_defaut())?;
+        if !matches!(
+            valeur_json,
+            ValeurJsonGnmi::Tableau(_) | ValeurJsonGnmi::Objet
+        ) {
+            return Err(invalide("une liste JSON doit être un tableau ou un objet"));
+        }
         let module = etape
             .module
             .as_deref()
@@ -2049,11 +2056,10 @@ impl<'a> ParseurJsonGnmi<'a> {
         })
     }
     fn espaces(&mut self) {
-        while self
-            .octets
-            .get(self.position)
-            .is_some_and(u8::is_ascii_whitespace)
-        {
+        while matches!(
+            self.octets.get(self.position),
+            Some(b' ' | b'\t' | b'\r' | b'\n')
+        ) {
             self.position += 1;
         }
     }
@@ -2193,15 +2199,27 @@ impl<'a> ParseurJsonGnmi<'a> {
                 0..=0x1f => return Err(invalide("contrôle interdit dans une chaîne JSON")),
                 0x20..=0x7f => out.push(char::from(b)),
                 _ => {
-                    self.position -= 1;
-                    let rest = std::str::from_utf8(&self.octets[self.position..])
-                        .map_err(|_| invalide("JSON non UTF-8"))?;
-                    let c = rest
-                        .chars()
-                        .next()
-                        .ok_or_else(|| invalide("UTF-8 invalide"))?;
-                    self.position += c.len_utf8();
-                    out.push(c);
+                    let longueur = match b {
+                        0xc2..=0xdf => 2,
+                        0xe0..=0xef => 3,
+                        0xf0..=0xf4 => 4,
+                        _ => return Err(invalide("JSON non UTF-8")),
+                    };
+                    let debut = self.position - 1;
+                    let fin = debut
+                        .checked_add(longueur)
+                        .ok_or_else(|| invalide("JSON non UTF-8"))?;
+                    let caractere = std::str::from_utf8(
+                        self.octets
+                            .get(debut..fin)
+                            .ok_or_else(|| invalide("JSON non UTF-8"))?,
+                    )
+                    .map_err(|_| invalide("JSON non UTF-8"))?
+                    .chars()
+                    .next()
+                    .ok_or_else(|| invalide("UTF-8 invalide"))?;
+                    self.position = fin;
+                    out.push(caractere);
                 }
             }
         }
@@ -2720,6 +2738,8 @@ fn depuis_typed(v: protocole::TypedValue) -> Result<ValeurGnmi, ErreurConnexion>
             ValeurGnmi::Scalaire(ScalaireGnmi::Flottant(f64::from(x)))
         }
         Value::FloatVal(_) => return Err(invalide("valeur flottante non finie")),
+        Value::DoubleVal(x) if x.is_finite() => ValeurGnmi::Scalaire(ScalaireGnmi::Flottant(x)),
+        Value::DoubleVal(_) => return Err(invalide("valeur flottante non finie")),
         Value::BytesVal(x) => ValeurGnmi::Scalaire(ScalaireGnmi::Octets(x)),
         Value::LeaflistVal(a) => ValeurGnmi::Tableau(
             a.element
@@ -2732,6 +2752,7 @@ fn depuis_typed(v: protocole::TypedValue) -> Result<ValeurGnmi, ErreurConnexion>
                     Some(Value::FloatVal(x)) if x.is_finite() => {
                         Ok(ScalaireGnmi::Flottant(f64::from(x)))
                     }
+                    Some(Value::DoubleVal(x)) if x.is_finite() => Ok(ScalaireGnmi::Flottant(x)),
                     Some(Value::BytesVal(x)) => Ok(ScalaireGnmi::Octets(x)),
                     _ => Err(invalide("élément de leaf-list non scalaire")),
                 })
@@ -3227,7 +3248,9 @@ pub struct IdentiteClientTls {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitesGnmi {
-    /// Taille maximale d'un message **reçu**, en octets (64 Mio) ; au-delà : `ReponseGnmiInvalide`.
+    /// Taille maximale d'un message **reçu**, en octets (64 Mio par défaut), configurable à la baisse.
+    /// Le transport impose aussi un plafond dur de 4 Mio pour limiter l'amplification mémoire ;
+    /// la taille effective est `min(message_recu_max, 4 Mio)`.
     pub message_recu_max: usize,
     /// Taille maximale d'un message **envoyé** (16 Mio) ; au-delà : refus avant tout envoi.
     pub message_envoye_max: usize,
@@ -3896,20 +3919,9 @@ impl ClientGnmi {
             )
         })?;
         let decoded = response.into_inner();
-        let mut bytes = Vec::new();
-        use prost::Message;
-        decoded
-            .encode(&mut bytes)
-            .map_err(|e| envelopper(&self.nom, "capabilities", invalide(&e.to_string())))?;
-        if bytes.len() > self.params.limites.message_recu_max {
-            return Err(envelopper(
-                &self.nom,
-                "capabilities",
-                invalide("réponse trop grande"),
-            ));
-        }
         if let Some(o) = &self.observateur {
-            o.recu(OperationGnmi::Capacites, &bytes);
+            use prost::Message;
+            o.recu(OperationGnmi::Capacites, &decoded.encode_to_vec());
         }
         let cap = convertir_capacites(decoded);
         self.capacites = cap.clone();
@@ -4027,18 +4039,9 @@ impl ClientGnmi {
         })?
         .map_err(|s| envelopper(&self.nom, "get", erreur_rpc(s, "get", &self.params)))?;
         let decoded = response.into_inner();
-        let mut raw = Vec::new();
-        decoded
-            .encode(&mut raw)
-            .map_err(|e| envelopper(&self.nom, "get", invalide(&e.to_string())))?;
-        if raw.len() > self.params.limites.message_recu_max {
-            return Err(envelopper(
-                &self.nom,
-                "get",
-                invalide("réponse trop grande"),
-            ));
-        }
         if let Some(o) = &self.observateur {
+            use prost::Message;
+            let raw = decoded.encode_to_vec();
             o.recu(OperationGnmi::Get, &raw);
         }
         convertir_get_response(decoded, self.params.limites)
@@ -4116,9 +4119,6 @@ impl ClientGnmi {
                 },
             ));
         }
-        if let Some(o) = &self.observateur {
-            o.envoye(OperationGnmi::Set, &bytes);
-        }
         let m = match decoder_message_gnmi(&bytes, GenreMessageGnmi::RequeteEcriture)
             .map_err(|e| envelopper(&self.nom, "set", e))?
         {
@@ -4144,7 +4144,7 @@ impl ClientGnmi {
                 statut(tonic::Status::unknown(e.to_string()), &self.params),
             )
         })?;
-        let response: tonic::Response<protocole::SetResponse> = match tokio::time::timeout(
+        let attempt = tokio::time::timeout(
             self.params.delais.reponse,
             c.unary(
                 request,
@@ -4152,8 +4152,11 @@ impl ClientGnmi {
                 tonic::codec::ProstCodec::default(),
             ),
         )
-        .await
-        {
+        .await;
+        if let Some(o) = &self.observateur {
+            o.envoye(OperationGnmi::Set, &bytes);
+        }
+        let response: tonic::Response<protocole::SetResponse> = match attempt {
             Err(_) => {
                 self.utilisable = false;
                 return Err(envelopper(
@@ -4191,6 +4194,9 @@ impl ClientGnmi {
                                 },
                             ));
                         };
+                        if !matches!(status.code, 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16) {
+                            self.utilisable = false;
+                        }
                         let genre = match result.op {
                             1 => "delete",
                             2 => "replace",
@@ -4227,8 +4233,8 @@ impl ClientGnmi {
                             "set",
                             ErreurConnexion::GnmiStatut {
                                 code: status.code as i32,
-                                message: crate::erreurs::borner_message(&status.message),
-                                details: crate::erreurs::borner_message(&detail),
+                                message: masquer_texte_secret(&status.message, &self.params),
+                                details: masquer_texte_secret(&detail, &self.params),
                             },
                         ));
                     }
@@ -4291,18 +4297,9 @@ impl ClientGnmi {
             Ok(Ok(r)) => r,
         };
         let r = response.into_inner();
-        let mut received = Vec::new();
-        use prost::Message;
-        r.encode(&mut received).map_err(|e| {
-            envelopper(
-                &self.nom,
-                "set",
-                ErreurConnexion::ReponseSetInvalide {
-                    raison: crate::erreurs::borner_message(&e.to_string()),
-                },
-            )
-        })?;
         if let Some(o) = &self.observateur {
+            use prost::Message;
+            let received = r.encode_to_vec();
             o.recu(OperationGnmi::Set, &received);
         }
         if r.response.len() != plan.nombre_operations() {
@@ -4340,7 +4337,7 @@ impl ClientGnmi {
             {
                 path.origine = expected_path.origine.clone();
             }
-            if actual.op != *op || actual_path.is_none() {
+            if actual.op != *op || actual_path.as_ref() != Some(expected_path) {
                 self.utilisable = false;
                 return Err(envelopper(
                     &self.nom,
@@ -4396,8 +4393,7 @@ impl ClientGnmi {
             if !matches!(s.code, 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16) {
                 self.utilisable = false;
             }
-            let mut message = crate::erreurs::borner_message(&s.message);
-            masquer_secrets(&mut message, &self.params);
+            let message = masquer_texte_secret(&s.message, &self.params);
             return Err(envelopper(
                 &self.nom,
                 "set",
@@ -4572,6 +4568,12 @@ fn masquer_secrets(message: &mut String, params: &ParametresGnmi) {
     {
         *message = message.replace(secret.exposer(), "[masqué]");
     }
+}
+
+fn masquer_texte_secret(message: &str, params: &ParametresGnmi) -> String {
+    let mut message = crate::erreurs::borner_message(message);
+    masquer_secrets(&mut message, params);
+    message
 }
 fn appliquer_prefixe_chemin(prefixe: &CheminGnmi, mut chemin: CheminGnmi) -> CheminGnmi {
     if chemin.origine == OrigineGnmi::Native {
@@ -4844,6 +4846,13 @@ mod tests {
             depuis_typed(typed),
             Err(ErreurConnexion::ReponseGnmiInvalide { .. })
         ));
+        assert_eq!(
+            depuis_typed(protocole::TypedValue {
+                value: Some(protocole::typed_value::Value::DoubleVal(1.25)),
+            })
+            .expect("double_val accepté"),
+            ValeurGnmi::Scalaire(ScalaireGnmi::Flottant(1.25))
+        );
         let typed = protocole::TypedValue {
             value: Some(protocole::typed_value::Value::FloatVal(f32::INFINITY)),
         };
@@ -4874,6 +4883,7 @@ mod tests {
         let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m;
           container top { leaf text { type string; } leaf-list words { type string; }
             container obj { leaf child { type string; } } }
+          list item { key "id"; leaf id { type string; } leaf value { type string; } }
         }"#;
         Arc::new(
             nos_yang::contexte::ConstructeurContexte::nouveau()
@@ -5024,6 +5034,67 @@ mod tests {
         let _ = stop.send(());
     }
 
+    #[tokio::test]
+    async fn client_set_refuse_deux_updates_dans_un_ordre_de_chemins_inverse() {
+        use prost::Message;
+        let chemin = |name: &str| protocole::Path {
+            origin: "openconfig".into(),
+            elem: vec![
+                protocole::PathElem {
+                    name: "top".into(),
+                    key: BTreeMap::new(),
+                },
+                protocole::PathElem {
+                    name: name.into(),
+                    key: BTreeMap::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        let response = protocole::SetResponse {
+            response: vec![
+                protocole::UpdateResult {
+                    path: Some(chemin("b")),
+                    op: 3,
+                    ..Default::default()
+                },
+                protocole::UpdateResult {
+                    path: Some(chemin("a")),
+                    op: 3,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let (mut client, stop) = client_set_test(ServeurSetTest {
+            resultat: response,
+            statut: None,
+        })
+        .await;
+        let mut plan = plan_set_test();
+        plan.mises_a_jour.push(MiseAJourGnmi {
+            chemin: CheminGnmi {
+                origine: OrigineGnmi::Openconfig,
+                elements: vec![
+                    ElementCheminGnmi::nouveau("top"),
+                    ElementCheminGnmi::nouveau("b"),
+                ],
+            },
+            valeur: ValeurGnmi::Scalaire(ScalaireGnmi::Texte("y".into())),
+        });
+        let error = client
+            .appliquer(&plan)
+            .await
+            .expect_err("ordre de chemins incohérent");
+        assert!(matches!(
+            error.cause(),
+            ErreurConnexion::ReponseSetInvalide { .. }
+        ));
+        assert!(!client.est_utilisable());
+        let _ = stop.send(());
+    }
+
     // exigence: BRIEF-TEST-7
     #[tokio::test]
     async fn client_set_reponse_trop_grande_est_incertaine_et_ferme_la_session() {
@@ -5059,6 +5130,42 @@ mod tests {
                 Err(ErreurConnexion::ReponseGnmiInvalide { .. })
             ));
         }
+        let mut parser =
+            ParseurJsonGnmi::nouveau(b"\x0cnull", LimitesGnmi::par_defaut()).expect("UTF-8 valide");
+        assert!(parser.valeur(0).is_err());
+    }
+
+    #[tokio::test]
+    async fn decode_chaine_utf8_de_taille_reelle_reste_lineaire() {
+        let json = format!("\"{}\"", "é".repeat(2 * 1024 * 1024)).into_bytes();
+        let debut = std::time::Instant::now();
+        let task = tokio::task::spawn_blocking(move || {
+            let mut parser = ParseurJsonGnmi::nouveau(&json, LimitesGnmi::par_defaut())?;
+            let valeur = parser.valeur(0)?;
+            parser.espaces();
+            if parser.position != json.len() {
+                return Err(invalide("valeurs JSON résiduelles"));
+            }
+            Ok::<_, ErreurConnexion>((valeur, parser.position))
+        });
+        let (valeur, _) = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("décodage borné")
+            .expect("tâche terminée")
+            .expect("JSON UTF-8 valide");
+        eprintln!("mesure_json_4mio_unicode={:?}", debut.elapsed());
+        assert!(matches!(valeur, ValeurJsonGnmi::Texte(texte) if texte.len() == 4 * 1024 * 1024));
+    }
+
+    #[test]
+    fn decode_liste_sans_predicat_refuse_un_second_membre_racine() {
+        let ctx = schema_test();
+        let path = chemin_test("/m:item");
+        let raw = br#"[{"id":"1","value":"ok"}],"m:autre":{}"#;
+        assert!(matches!(
+            decoder_valeur_gnmi(&ctx, &path, &ValeurGnmi::JsonIetf(raw.to_vec())),
+            Err(ErreurConnexion::ReponseGnmiInvalide { .. })
+        ));
     }
 
     // exigence: BRIEF-TEST-7
