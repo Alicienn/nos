@@ -54,11 +54,13 @@ use crate::tls::{
 };
 use nos_data::codec_json::{OptionsEncodageJson, encoder_json};
 use nos_data::codec_xml::{OptionsEncodage, encoder_xml};
+use nos_data::fusion::{Edition, GenreOperation};
 use nos_txn::plan::CibleModification;
 use nos_yang::schema::GenreNoeud;
 
 const HISTORIQUE_MAX: usize = 100;
 const ESCAPE_MAX: usize = 16;
+const HISTORIQUE_LIGNE_MAX: usize = 4096;
 
 fn rendu_cli(arbre: &nos_data::arbre::ArbreDonnees) -> String {
     fn rendre(
@@ -148,6 +150,9 @@ pub struct SessionCli {
     candidate_modifiee: std::sync::atomic::AtomicBool,
     pagination: bool,
     pages_suivantes: std::collections::VecDeque<String>,
+    sequence_terminal: Vec<u8>,
+    utf8_en_cours: Vec<u8>,
+    collage_en_cours: bool,
 }
 
 impl SessionCli {
@@ -181,6 +186,9 @@ impl SessionCli {
             candidate_modifiee: std::sync::atomic::AtomicBool::new(false),
             pagination: true,
             pages_suivantes: std::collections::VecDeque::new(),
+            sequence_terminal: Vec::new(),
+            utf8_en_cours: Vec::new(),
+            collage_en_cours: false,
         }
     }
 
@@ -252,26 +260,100 @@ impl SessionCli {
         let mut i = 0usize;
         while i < octets.len() {
             let b = octets[i];
-            if b == 0x1b {
-                let fin = (i + ESCAPE_MAX).min(octets.len());
-                let seq = &octets[i..fin];
-                if seq.starts_with(b"\x1b[D") {
-                    self.curseur = self.precedent_caractere(self.curseur);
-                    i += 3;
-                    continue;
-                }
-                if seq.starts_with(b"\x1b[C") {
-                    self.curseur = self.suivant_caractere(self.curseur);
-                    i += 3;
-                    continue;
-                }
-                if seq.starts_with(b"\x1b[A") || seq.starts_with(b"\x1b[B") {
-                    self.rappeler_historique(seq.starts_with(b"\x1b[A"));
-                    out.extend_from_slice(self.ligne.as_bytes());
-                    i += 3;
-                    continue;
-                }
+            if !self.sequence_terminal.is_empty() {
+                self.sequence_terminal.push(b);
                 i += 1;
+                if self.sequence_terminal.len() == 2 {
+                    if self.sequence_terminal[1] == b'[' || self.sequence_terminal[1] == b'O' {
+                        continue;
+                    }
+                    self.sequence_terminal.clear();
+                    continue;
+                }
+                let prefix = self.sequence_terminal[1];
+                if prefix == b'O' {
+                    if self.sequence_terminal.len() == 3 {
+                        match self.sequence_terminal[2] {
+                            b'A' => self.rappeler_historique(true),
+                            b'B' => self.rappeler_historique(false),
+                            _ => {}
+                        }
+                        self.sequence_terminal.clear();
+                    }
+                    continue;
+                }
+                if prefix == b'[' {
+                    let dernier = *self.sequence_terminal.last().unwrap_or(&0);
+                    if (0x40..=0x7e).contains(&dernier) {
+                        let navigation = matches!(
+                            self.sequence_terminal.as_slice(),
+                            b"\x1b[D" | b"\x1b[C" | b"\x1b[A" | b"\x1b[B"
+                        );
+                        if self.sequence_terminal == b"\x1b[200~" {
+                            self.collage_en_cours = true;
+                        } else if self.sequence_terminal == b"\x1b[201~" {
+                            self.collage_en_cours = false;
+                        }
+                        match self.sequence_terminal.as_slice() {
+                            b"\x1b[D" => self.curseur = self.precedent_caractere(self.curseur),
+                            b"\x1b[C" => self.curseur = self.suivant_caractere(self.curseur),
+                            b"\x1b[A" => self.rappeler_historique(true),
+                            b"\x1b[B" => self.rappeler_historique(false),
+                            _ => {}
+                        }
+                        if navigation {
+                            out.extend_from_slice(self.ligne.as_bytes());
+                        }
+                        self.sequence_terminal.clear();
+                    } else if self.sequence_terminal.len() >= ESCAPE_MAX {
+                        self.sequence_terminal.clear();
+                    }
+                    continue;
+                }
+            }
+            if b == 0x1b {
+                self.sequence_terminal.push(b);
+                i += 1;
+                continue;
+            }
+            if self.collage_en_cours {
+                i += 1;
+                continue;
+            }
+            if !self.pages_suivantes.is_empty() && b != b' ' && !matches!(b, b'\r' | b'\n') {
+                self.pages_suivantes.clear();
+                if b == b'q' || b == b'Q' {
+                    i += 1;
+                    continue;
+                }
+            }
+            if !self.utf8_en_cours.is_empty() || b >= 0x80 {
+                self.utf8_en_cours.push(b);
+                i += 1;
+                match std::str::from_utf8(&self.utf8_en_cours) {
+                    Ok(texte) => {
+                        let texte = texte.to_owned();
+                        if self.ligne.len().saturating_add(texte.len()) <= max {
+                            self.inserer(&texte);
+                        } else {
+                            self.utf8_en_cours.clear();
+                            self.ligne.clear();
+                            self.curseur = 0;
+                            out.extend_from_slice(
+                                b"\r\nErreur : ligne trop longue (limite atteinte)\r\n",
+                            );
+                            continue;
+                        }
+                        self.utf8_en_cours.clear();
+                    }
+                    Err(e) if e.error_len().is_none() && self.utf8_en_cours.len() < 4 => {}
+                    Err(_) => {
+                        self.utf8_en_cours.clear();
+                        out.extend_from_slice(
+                            "\r\nErreur : séquence UTF-8 invalide\r\n".as_bytes(),
+                        );
+                    }
+                }
                 continue;
             }
             match b {
@@ -288,13 +370,25 @@ impl SessionCli {
                             ligne.trim().to_ascii_lowercase().as_str(),
                             "exit" | "top" | "up" | "end"
                         );
+                        let contient_secret = self.ligne_contient_secret(&ligne);
                         let historique = if self.contexte.mode == ModeCli::Operationnel {
                             &mut self.historique_operationnel
                         } else {
                             &mut self.historique_configuration
                         };
-                        if !ignorer_historique && historique.last() != Some(&ligne) {
-                            historique.push(ligne.clone());
+                        if !ignorer_historique && !contient_secret {
+                            let memoire = if ligne.len() > HISTORIQUE_LIGNE_MAX {
+                                let fin = (0..=HISTORIQUE_LIGNE_MAX)
+                                    .rev()
+                                    .find(|i| ligne.is_char_boundary(*i))
+                                    .unwrap_or(0);
+                                format!("{}…", &ligne[..fin])
+                            } else {
+                                ligne.clone()
+                            };
+                            if historique.last() != Some(&memoire) {
+                                historique.push(memoire);
+                            }
                             if historique.len() > HISTORIQUE_MAX {
                                 historique.remove(0);
                             }
@@ -310,11 +404,12 @@ impl SessionCli {
                 0x03 => {
                     self.ligne.clear();
                     self.curseur = 0;
+                    self.index_historique = None;
                     self.pages_suivantes.clear();
                     out.extend_from_slice(b"\r\n");
                 }
                 0x04 if self.ligne.is_empty() => {
-                    self.fermer().await;
+                    out.extend_from_slice(self.fermer().await.as_bytes());
                     self.fermee = true;
                 }
                 0x1a => {
@@ -338,6 +433,7 @@ impl SessionCli {
                     self.curseur = 0;
                 }
                 0x17 => {
+                    let fin_mot = self.curseur;
                     while self.curseur > 0
                         && self.ligne[..self.curseur].ends_with(char::is_whitespace)
                     {
@@ -348,7 +444,7 @@ impl SessionCli {
                     {
                         self.curseur = self.precedent_caractere(self.curseur);
                     }
-                    self.ligne.replace_range(self.curseur..self.ligne.len(), "");
+                    self.ligne.replace_range(self.curseur..fin_mot, "");
                 }
                 0x08 | 0x7f => {
                     if self.curseur > 0 {
@@ -406,7 +502,11 @@ impl SessionCli {
                         self.inserer(&c.to_string());
                     }
                 }
-                _ => {}
+                _ => {
+                    if b >= 0x80 {
+                        out.extend_from_slice(b"\r\nErreur : octet invalide\r\n");
+                    }
+                }
             }
             i += 1;
         }
@@ -459,23 +559,35 @@ impl SessionCli {
         self.curseur = self.ligne.len();
     }
 
-    async fn fermer(&self) {
-        if self
+    fn ligne_contient_secret(&self, ligne: &str) -> bool {
+        let lower = ligne.to_ascii_lowercase();
+        ["password", "passwd", "secret", "private-key", "token"]
+            .iter()
+            .any(|mot| {
+                lower
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                    .any(|t| t == *mot)
+            })
+    }
+
+    async fn fermer(&self) -> String {
+        let changements = self
             .candidate_modifiee
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
-            let _ = self
-                .contexte_portes
-                .coeur
-                .annuler_candidate(&self.info.identite)
-                .await;
-        }
-        let _ = self
+            .load(std::sync::atomic::Ordering::Acquire);
+        let fin = self
             .contexte_portes
             .coeur
             .session_terminee(self.info.id)
             .await;
         self.contexte_portes.sessions.fermer(self.info.id);
+        let mut message = String::new();
+        if changements {
+            message.push_str("Des changements non commités restent dans candidate.\r\n");
+        }
+        if let Err(e) = fin {
+            message.push_str(&format!("Erreur lors de la fin de session : {e}\r\n"));
+        }
+        message
     }
 
     async fn executer(&mut self, brut: &str) -> (String, bool) {
@@ -484,12 +596,9 @@ impl SessionCli {
             return (String::new(), false);
         }
         let lower = ligne.to_ascii_lowercase();
-        if lower == "logout"
-            || lower == "exit" && self.contexte.mode == ModeCli::Operationnel
-            || lower == "ctrl-d"
-        {
-            self.fermer().await;
-            return ("Session fermée.\r\n".to_owned(), true);
+        if lower == "logout" || lower == "exit" && self.contexte.mode == ModeCli::Operationnel {
+            let message = self.fermer().await;
+            return (format!("{message}Session fermée.\r\n"), true);
         }
         if lower == "configure" && self.contexte.mode == ModeCli::Operationnel {
             self.contexte.mode = ModeCli::Configuration;
@@ -551,9 +660,29 @@ impl SessionCli {
         }
         if lower == "commit and-quit" {
             let (s, _) = self.commit(None, None, None, false).await;
-            self.contexte.mode = ModeCli::Operationnel;
-            self.contexte.position = None;
+            if !s.starts_with("Erreur :") {
+                self.contexte.mode = ModeCli::Operationnel;
+                self.contexte.position = None;
+            }
             return (s, false);
+        }
+        let commande_configuration = lower == "abort"
+            || lower == "revert"
+            || lower.starts_with("revert ")
+            || lower.starts_with("delete ")
+            || lower.starts_with("copy ")
+            || lower.starts_with("rename ")
+            || lower.starts_with("insert ")
+            || lower.starts_with("move ")
+            || lower == "top"
+            || lower == "validate"
+            || lower == "commit check"
+            || lower.starts_with("commit and-quit");
+        if commande_configuration && self.contexte.mode != ModeCli::Configuration {
+            return (
+                "Erreur : commande réservée au mode configuration\r\n".to_owned(),
+                false,
+            );
         }
         if lower == "commit check" {
             let r = self
@@ -746,12 +875,14 @@ impl SessionCli {
                 valeur,
                 suppression,
             }) => {
-                let mut dernier = String::new();
+                let mut erreurs = String::new();
                 for cible in cibles {
                     let (s, _) = self.modifier(cible, valeur.clone(), suppression).await;
-                    dernier = s;
+                    if !s.is_empty() {
+                        erreurs.push_str(&s);
+                    }
                 }
-                (dernier, false)
+                (erreurs, false)
             }
             Ok(CommandeCli::Commit {
                 confirme,
@@ -818,13 +949,22 @@ impl SessionCli {
         valeur: Option<String>,
         suppression: bool,
     ) -> (String, bool) {
+        let racine = match &cible {
+            crate::tls::CibleNord::Serveur(_) => {
+                crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine())
+            }
+            crate::tls::CibleNord::Equipement { id, .. } => crate::tls::CibleNord::Equipement {
+                id: id.clone(),
+                chemin: nos_data::chemin::CheminDonnees::racine(),
+            },
+        };
         let lu = self
             .contexte_portes
             .coeur
             .lire_config(
                 &self.info.identite,
                 Datastore::Candidate,
-                &crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine()),
+                &racine,
                 VersionLue::Courante,
             )
             .await;
@@ -846,9 +986,31 @@ impl SessionCli {
         if let Err(e) = resultat {
             return (format!("Erreur : {e}\r\n"), false);
         }
+        let cible_modification = if cible.equipement().is_some() {
+            let operation = if suppression {
+                GenreOperation::Effacement
+            } else {
+                GenreOperation::Remplacement
+            };
+            let valeur = if suppression {
+                None
+            } else {
+                arbre
+                    .obtenir(cible.chemin())
+                    .and_then(|vue| vue.valeur())
+                    .cloned()
+            };
+            let mut edition = Edition::nouvelle(arbre.schema().clone());
+            if let Err(e) = edition.ajouter(cible.chemin(), Some(operation), valeur, None) {
+                return (format!("Erreur : {e}\r\n"), false);
+            }
+            CibleModification::Edition(edition)
+        } else {
+            CibleModification::Voulue(arbre)
+        };
         let modification = ModificationNord {
             equipement: cible.equipement().cloned(),
-            cible: CibleModification::Voulue(arbre),
+            cible: cible_modification,
         };
         match self
             .contexte_portes
@@ -1365,15 +1527,8 @@ impl Drop for SessionCli {
         }
         let coeur = self.contexte_portes.coeur.clone();
         let session = self.info.id;
-        let identite = self.info.identite.clone();
-        let annuler_candidate = self
-            .candidate_modifiee
-            .swap(false, std::sync::atomic::Ordering::AcqRel);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if annuler_candidate {
-                    let _ = coeur.annuler_candidate(&identite).await;
-                }
                 let _ = coeur.session_terminee(session).await;
             });
         }
