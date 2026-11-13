@@ -115,6 +115,7 @@ impl std::fmt::Debug for TexteXml {
 #[derive(Default, Clone)]
 struct NoeudXml {
     nom: String,
+    prefixe_nom: Option<String>,
     ns: String,
     texte: String,
     attrs: Vec<(String, String)>,
@@ -150,6 +151,7 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                 let name = e.name().as_ref().to_owned();
                 let mut n = NoeudXml {
                     nom: name.rsplit(':').next().unwrap_or(&name).to_owned(),
+                    prefixe_nom: name.split_once(':').map(|(prefixe, _)| prefixe.to_owned()),
                     ..NoeudXml::default()
                 };
                 for a in e.attributes() {
@@ -187,7 +189,11 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                         }?;
                         Some((prefix, value.clone()))
                     }));
-                if n.nom == "config" {
+                if n.nom == "config"
+                    && pile.last().is_some_and(|parent| {
+                        parent.nom == "edit-config" || parent.nom == "copy-config"
+                    })
+                {
                     let mut prefixes_vus = std::collections::HashSet::new();
                     for parent in pile.iter().rev() {
                         for (prefixe, espace) in &parent.declarations_ns {
@@ -810,7 +816,7 @@ fn echapper(s: &str) -> String {
 }
 
 fn config_interieur(config: &NoeudXml) -> String {
-    let declarations: Vec<(String, String)> = config
+    let mut declarations: std::collections::HashMap<String, String> = config
         .declarations_ancetres
         .iter()
         .map(|(prefixe, espace)| {
@@ -821,14 +827,14 @@ fn config_interieur(config: &NoeudXml) -> String {
             };
             (nom, espace.clone())
         })
-        .chain(
-            config
-                .attrs
-                .iter()
-                .filter(|(k, _)| k == "xmlns" || k.starts_with("xmlns:"))
-                .map(|(k, v)| (k.clone(), v.clone())),
-        )
         .collect();
+    declarations.extend(
+        config
+            .attrs
+            .iter()
+            .filter(|(k, _)| k == "xmlns" || k.starts_with("xmlns:"))
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
     let mut result = String::new();
     for child in &config.enfants {
         let mut xml = serialiser_noeud(child);
@@ -838,10 +844,22 @@ fn config_interieur(config: &NoeudXml) -> String {
                 .split_whitespace()
                 .filter_map(|attribut| attribut.split_once('=').map(|(nom, _)| nom))
                 .collect();
-            let additions = declarations
+            let prefixes = prefixes_herites_utilises(child);
+            let additions = prefixes
                 .iter()
-                .filter(|(k, _)| !declarations_locales.contains(k.as_str()))
-                .map(|(k, v)| format!(" {k}=\"{}\"", echapper(v)))
+                .filter_map(|prefixe| {
+                    let nom = if prefixe.is_empty() {
+                        "xmlns".to_owned()
+                    } else {
+                        format!("xmlns:{prefixe}")
+                    };
+                    if declarations_locales.contains(nom.as_str()) {
+                        None
+                    } else {
+                        declarations.get(&nom).map(|espace| (nom, espace))
+                    }
+                })
+                .map(|(nom, espace)| format!(" {nom}=\"{}\"", echapper(espace)))
                 .collect::<String>();
             let insertion = if pos > 0 && xml.as_bytes().get(pos - 1) == Some(&b'/') {
                 pos - 1
@@ -853,6 +871,59 @@ fn config_interieur(config: &NoeudXml) -> String {
         result.push_str(&xml);
     }
     result
+}
+
+fn prefixes_herites_utilises(racine: &NoeudXml) -> std::collections::HashSet<String> {
+    fn visiter(
+        noeud: &NoeudXml,
+        prefixes_locaux: &mut std::collections::HashSet<String>,
+        utilises: &mut std::collections::HashSet<String>,
+    ) {
+        let mut ajoutes = Vec::new();
+        for (nom, _) in &noeud.attrs {
+            let prefixe = if nom == "xmlns" {
+                Some(String::new())
+            } else {
+                nom.strip_prefix("xmlns:").map(str::to_owned)
+            };
+            if let Some(prefixe) = prefixe
+                && prefixes_locaux.insert(prefixe.clone())
+            {
+                ajoutes.push(prefixe);
+            }
+        }
+        if let Some(prefixe) = &noeud.prefixe_nom
+            && !prefixes_locaux.contains(prefixe)
+        {
+            utilises.insert(prefixe.clone());
+        }
+        for (nom, _) in &noeud.attrs {
+            if let Some((prefixe, _)) = nom.split_once(':')
+                && prefixe != "xmlns"
+                && !prefixes_locaux.contains(prefixe)
+            {
+                utilises.insert(prefixe.to_owned());
+            }
+        }
+        for token in noeud.texte.split_whitespace() {
+            if let Some((prefixe, _)) = token.split_once(':')
+                && !prefixe.is_empty()
+                && !prefixes_locaux.contains(prefixe)
+            {
+                utilises.insert(prefixe.to_owned());
+            }
+        }
+        for enfant in &noeud.enfants {
+            visiter(enfant, prefixes_locaux, utilises);
+        }
+        for prefixe in ajoutes {
+            prefixes_locaux.remove(&prefixe);
+        }
+    }
+
+    let mut utilises = std::collections::HashSet::new();
+    visiter(racine, &mut std::collections::HashSet::new(), &mut utilises);
+    utilises
 }
 
 fn serialiser_noeud(n: &NoeudXml) -> String {
@@ -2390,6 +2461,112 @@ mod tests {
             duree < std::time::Duration::from_secs(20),
             "lecture trop lente: {duree:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn rpc_edit_config_limite_les_declarations_heritees_aux_prefixes_utilises() {
+        let (ops, session) = operations_rpc_test();
+        let mut rpc =
+            String::from(r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1""#);
+        for index in 0..15_000 {
+            rpc.push_str(&format!(" xmlns:p{index}=\"urn:p{index}\""));
+        }
+        rpc.push_str("<edit-config><target><candidate/></target><config>");
+        for index in 0..20_000 {
+            rpc.push_str(&format!(
+                "<item xmlns=\"urn:test\"><name>item-{index}</name><type>p0:ethernet</type></item>"
+            ));
+        }
+        rpc.push_str("</config></edit-config></rpc>");
+        assert!(
+            rpc.len() < 16 * 1024 * 1024,
+            "requête hors limite de charge"
+        );
+
+        let debut = std::time::Instant::now();
+        let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+        let duree = debut.elapsed();
+        println!("traiter_rpc 15 000 préfixes + 20 000 racines: {duree:?}");
+        println!("taille réponse traiter_rpc: {} octets", response.xml.len());
+        assert!(duree < std::time::Duration::from_secs(30));
+        assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
+        assert!(response.xml.len() < 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn rpc_config_imbriques_hors_edit_config_ne_copient_pas_les_declarations() {
+        let (ops, session) = operations_rpc_test();
+        let mut rpc =
+            String::from(r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1""#);
+        for index in 0..15_000 {
+            rpc.push_str(&format!(" xmlns:p{index}=\"urn:p{index}\""));
+        }
+        rpc.push_str("<get><filter type=\"subtree\">");
+        for _ in 0..240 {
+            rpc.push_str("<config>");
+        }
+        for _ in 0..240 {
+            rpc.push_str("</config>");
+        }
+        rpc.push_str("</filter></get></rpc>");
+
+        let debut = std::time::Instant::now();
+        let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+        let duree = debut.elapsed();
+        println!("traiter_rpc 240 config imbriqués + 15 000 préfixes: {duree:?}");
+        println!("taille réponse traiter_rpc: {} octets", response.xml.len());
+        assert!(duree < std::time::Duration::from_secs(30));
+        assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
+        assert!(response.xml.len() < 1024 * 1024);
+    }
+
+    fn operations_rpc_test() -> (OperationsNetconf, InfoSession) {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module identity-base { yang-version 1.1; namespace \"urn:base\"; prefix b; identity hardware; identity ethernet { base hardware; } }",
+                    FormatSource::Yang,
+                )
+                .and_then(|builder| {
+                    builder.ajouter_module_texte(
+                        "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; import identity-base { prefix b; } list item { key name; leaf name { type string; } leaf type { type identityref { base b:hardware; } } } }",
+                        FormatSource::Yang,
+                    )
+                })
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: ArbreDonnees::nouveau(schema),
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-charge",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        (ops, session)
     }
 
     #[test]
