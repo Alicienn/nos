@@ -1238,8 +1238,11 @@ impl SessionCliSupervisee {
 
 /// Retire toute la dernière ligne lorsqu'elle se termine par l'invite reconnue.
 fn retirer_derniere_ligne_invite(sortie: &mut String, invite: &str) {
-    let debut = sortie.rfind('\n').map_or(0, |position| position + 1);
-    if sortie[debut..].ends_with(invite) {
+    // Mêmes règles que `derniere_ligne` : les lignes vides de fin (par exemple une séquence ANSI après
+    // l'invite, retirée par le nettoyage) ne cachent pas la ligne d'invite.
+    let fin = sortie.trim_end_matches(['\n', '\r']).len();
+    let debut = sortie[..fin].rfind('\n').map_or(0, |position| position + 1);
+    if sortie[debut..fin].ends_with(invite) {
         sortie.truncate(debut);
     }
 }
@@ -1942,6 +1945,24 @@ mod revue_tests {
     use std::sync::{Arc, Mutex};
 
     const YANG: &str = r#"module t-cli { yang-version 1.1; namespace "urn:t-cli"; prefix t; container c { leaf host { type string; } } }"#;
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn t21_invite_suivie_de_lignes_vides_est_retiree() {
+        // Une séquence ANSI après l'invite, retirée par le nettoyage, laisse une ligne vide en fin de
+        // sortie : la ligne d'invite doit quand même être retirée (comme `derniere_ligne` la reconnaît).
+        let mut sortie = "set host edge\nsw1#\n".to_owned();
+        retirer_derniere_ligne_invite(&mut sortie, "#");
+        assert_eq!(sortie, "set host edge\n");
+        let mut sortie = "sw1#\r\n\n".to_owned();
+        retirer_derniere_ligne_invite(&mut sortie, "#");
+        assert_eq!(sortie, "");
+        // Une vraie réponse sans invite à la fin reste intacte.
+        let mut sortie = "% Invalid input\n".to_owned();
+        retirer_derniere_ligne_invite(&mut sortie, "#");
+        assert_eq!(sortie, "% Invalid input\n");
+        assert_eq!(derniere_ligne("set host edge\nsw1#\n"), Some("sw1#"));
+    }
 
     struct Wire {
         writes: Arc<Mutex<Vec<String>>>,
