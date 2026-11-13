@@ -5083,4 +5083,48 @@ mod tests {
         let secret = SecretGnmi::nouveau("valeur-confidentielle-test");
         assert!(!format!("{secret:?}").contains("valeur-confidentielle-test"));
     }
+
+    #[tokio::test]
+    async fn mesure_set_au_nombre_maximal_de_chemins() {
+        let fixture = FixtureTls::generer(&OptionsFixtureTls::par_defaut())
+            .expect("la fixture TLS de mesure doit être valide");
+        let config = ConfigSimulateurGnmi::nouvelle("mesure-wp511", fixture.identite_serveur());
+        let nombre = config.limites.chemins_max;
+        let simulateur = SimulateurGnmi::demarrer(config.clone())
+            .await
+            .expect("le simulateur de mesure doit démarrer");
+        let parametres = ParametresControleGnmi::nouveau(
+            simulateur.adresse(),
+            "localhost",
+            VerificationTlsControle::Autorite(fixture.autorite_pem.clone()),
+        );
+        let client = ClientControleGnmi::connecter(parametres)
+            .await
+            .expect("le client de mesure doit se connecter");
+        let chemin = CheminControle::analyser("/system/config/hostname")
+            .expect("le chemin de mesure doit être valide");
+        let demande = DemandeSet {
+            mises_a_jour: (0..nombre)
+                .map(|_| MiseAJourControle {
+                    chemin: chemin.clone(),
+                    valeur: ValeurControle::Texte("routeur-mesure".into()),
+                })
+                .collect(),
+            ..DemandeSet::default()
+        };
+        let debut = Instant::now();
+        let reponse = client
+            .ecrire(&demande)
+            .await
+            .expect("Set à la limite de chemins doit réussir");
+        let duree = debut.elapsed();
+        eprintln!(
+            "MESURE_RELEASE_SET_1024_MS={:.3}",
+            duree.as_secs_f64() * 1000.0
+        );
+        assert_eq!(reponse.resultats.len(), nombre);
+        assert_eq!(simulateur.compteur_requetes(RpcGnmi::Set), 1);
+        client.fermer().await;
+        simulateur.arreter().await;
+    }
 }
