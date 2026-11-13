@@ -1554,7 +1554,7 @@ impl SessionCli {
             encoder_json(&arbre, &OptionsEncodageJson::default())
         } else {
             let mut lignes = rendu_cli(&arbre);
-            if lower == "show configuration"
+            if (lower == "show configuration" && self.contexte.mode == ModeCli::Configuration)
                 || matches!(
                     &commande,
                     Ok(CommandeCli::Show {
@@ -2145,6 +2145,16 @@ module ex-cli {
 
         async fn envoyer(s: &mut SessionCli, b: &[u8]) -> String {
             String::from_utf8_lossy(&s.recevoir_octets(b).await.octets).into_owned()
+        }
+
+        #[tokio::test]
+        async fn show_configuration_affiche_arbre_running_du_coeur() {
+            let (mut s, c) = session();
+
+            let sortie = envoyer(&mut s, b"show configuration\r").await;
+
+            assert!(sortie.contains("R1"), "configuration absente : {sortie:?}");
+            assert!(c.g().appels.contains(&"lire_config"));
         }
 
         #[tokio::test]
