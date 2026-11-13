@@ -3251,20 +3251,28 @@ dependencies = [
 name = "nos-connect"
 version = "0.0.0"
 dependencies = [
+ "hyper-util",
  "nos-data",
  "nos-testkit",
  "nos-yang",
  "proptest",
  "prost 0.13.5",
  "quick-xml",
+ "rcgen",
  "russh",
+ "rustls",
+ "rustls-pki-types",
  "serde",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tonic",
  "tonic-build",
+ "tower",
  "tracing",
  "tracing-subscriber",
+ "x509-parser",
  "yaml_serde",
 ]
 
@@ -3410,20 +3418,24 @@ name = "nos-testkit"
 version = "0.0.0"
 dependencies = [
  "hyper",
+ "hyper-util",
  "proptest",
  "prost 0.13.5",
  "quick-xml",
  "rcgen",
  "russh",
  "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "tokio-stream",
  "tonic",
  "tonic-build",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "yaml_serde",
@@ -5153,7 +5165,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5294,12 +5306,11 @@ dependencies = [
 
 [[package]]
 name = "tokio-rustls"
-version = "0.26.0"
+version = "0.26.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c7bc40d0e5a97695bb96e27995cd3a08538541b0a846f65bba7a359f36700d4"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
- "rustls-pki-types",
  "tokio",
 ]
 
@@ -5380,6 +5391,7 @@ dependencies = [
  "prost 0.13.5",
  "socket2 0.5.10",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tower",
  "tower-layer",
