@@ -392,6 +392,8 @@ pub struct AccesEquipement {
     /// [`RelaisTcp`] et non celle de l'équipement. `None` : le nom de l'hôte de `adresse`. Inutile
     /// avec `VerificationTlsControle::Empreinte`, qui ne dépend ni du nom ni de l'adresse.
     pub nom_tls: Option<String>,
+    /// Chemins complets de lecture venant du profil gNMI.
+    pub chemins_lecture: Vec<String>,
 }
 
 impl AccesEquipement {
@@ -406,6 +408,7 @@ impl AccesEquipement {
             verification_tls: None,
             empreinte_cle_hote: None,
             nom_tls: None,
+            chemins_lecture: Vec::new(),
         }
     }
 }
@@ -576,6 +579,8 @@ pub struct TransportVu {
     pub origine: Option<String>,
     /// gNMI : modèles requis.
     pub modeles_requis: Vec<String>,
+    /// Chemins de lecture déclarés pour gNMI.
+    pub chemins_lecture: Vec<String>,
 }
 
 /// Ce que le kit retient d'un profil. Lecture **indépendante** de celle de `nos-connect` : un
@@ -709,6 +714,12 @@ impl ProfilVu {
         }
         let brut: Brut =
             yaml_serde::from_str(&contenu).map_err(|e| erreur_profil(&path, e.to_string()))?;
+        if brut.nom != profil.nom_dossier() {
+            return Err(erreur_profil(
+                &path,
+                "le nom déclaré doit correspondre au nom du dossier",
+            ));
+        }
         let _champs_de_structure = (
             &brut.modele,
             &brut.famille,
@@ -759,6 +770,7 @@ impl ProfilVu {
                 port: t.port,
                 origine: t.origine,
                 modeles_requis: t.modeles_requis,
+                chemins_lecture: t.chemins_lecture,
             });
         }
         let source_modeles = brut.modules.as_ref().map(|m| m.source.clone());
@@ -1326,6 +1338,10 @@ pub enum EtatSynchro {
 /// ouverte du contrat (WP502, question 1) : il est caché derrière ce trait, **dans
 /// `PiloteRestconf`**, et fixé par WP515.
 pub trait PiloteServeur: Send + Sync {
+    /// Variable d'environnement du jeton RESTCONF, si le pilote l'utilise.
+    fn variable_jeton(&self) -> Option<&str> {
+        None
+    }
     /// Synchronise la copie du serveur depuis l'équipement.
     fn synchroniser_depuis<'a>(&'a self, equipement: &'a str) -> FuturKit<'a, ()>;
     /// Demande le plan **sans rien envoyer à l'équipement** : le kit vérifie qu'**aucun** `Set` n'a
@@ -1438,15 +1454,43 @@ pub trait SondeEquipement: Send + Sync {
 /// empreinte, ni nom ni adresse n'entrent en jeu.
 pub struct RelaisTcp {
     adresse: std::net::SocketAddr,
+    muet: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tache: tokio::task::JoinHandle<()>,
 }
 
 impl RelaisTcp {
     /// Démarre un relais vers `cible` sur un port libre de loopback.
     pub async fn demarrer(cible: std::net::SocketAddr) -> Result<RelaisTcp, ErreurTestkit> {
-        let _ = cible;
-        Err(ErreurTestkit::Configuration {
-            raison: "le relais TCP de KIT-12 n'est pas encore disponible dans cette compilation"
-                .into(),
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|e| ErreurTestkit::Configuration {
+                raison: format!("écoute relais impossible : {e}"),
+            })?;
+        let adresse = listener
+            .local_addr()
+            .map_err(|e| ErreurTestkit::Configuration {
+                raison: format!("adresse relais impossible : {e}"),
+            })?;
+        let muet = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let etat = muet.clone();
+        let tache = tokio::spawn(async move {
+            let mut connexions = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    acceptee = listener.accept() => {
+                        let Ok((client, _)) = acceptee else { break };
+                        let Ok(Ok(cible)) = tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(cible)).await else { continue };
+                        let muet = etat.clone();
+                        connexions.spawn(async move { relayer_connexion(client, cible, muet).await; });
+                    }
+                    Some(_) = connexions.join_next(), if !connexions.is_empty() => {}
+                }
+            }
+        });
+        Ok(RelaisTcp {
+            adresse,
+            muet,
+            tache,
         })
     }
 
@@ -1458,19 +1502,61 @@ impl RelaisTcp {
     /// `true` : plus aucun octet ne passe, les connexions restent ouvertes (mutisme). `false` : le
     /// trafic reprend.
     pub fn rendre_muet(&self, muet: bool) {
-        let _ = muet;
+        self.muet.store(muet, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Coupe toutes les connexions en cours (sans fermeture propre).
-    pub fn couper(&self) {}
+    pub fn couper(&self) {
+        self.tache.abort();
+    }
 
     /// Arrête le relais.
-    pub async fn arreter(self) {}
+    pub async fn arreter(self) {
+        self.tache.abort();
+        let _ = self.tache.await;
+    }
+}
+
+async fn relayer_connexion(
+    client: tokio::net::TcpStream,
+    cible: tokio::net::TcpStream,
+    muet: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let (client_lire, client_ecrire) = client.into_split();
+    let (cible_lire, cible_ecrire) = cible.into_split();
+    let vers_cible = pomper_octets(client_lire, cible_ecrire, muet.clone());
+    let vers_client = pomper_octets(cible_lire, client_ecrire, muet);
+    let _ = tokio::join!(vers_cible, vers_client);
+}
+
+async fn pomper_octets<R, W>(
+    mut lire: R,
+    mut ecrire: W,
+    muet: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut tampon = [0u8; 16 * 1024];
+    loop {
+        let n = match lire.read(&mut tampon).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if !muet.load(std::sync::atomic::Ordering::SeqCst)
+            && (ecrire.write_all(&tampon[..n]).await.is_err() || ecrire.flush().await.is_err())
+        {
+            break;
+        }
+    }
+    let _ = ecrire.shutdown().await;
 }
 
 /// Pilote RESTCONF de `nos-server` (réalisation de [`PiloteServeur`]).
 pub struct PiloteRestconf {
     url_base: String,
+    variable_jeton: String,
 }
 
 impl PiloteRestconf {
@@ -1478,9 +1564,10 @@ impl PiloteRestconf {
     /// (`BRIEF-SEC-1`). L'autorité de confiance et les identifiants viennent de l'environnement :
     /// `variable_jeton` est le **nom** de la variable qui porte le jeton ou le mot de passe.
     pub fn nouveau(url_base: &str, autorite_pem: &str, variable_jeton: &str) -> PiloteRestconf {
-        let _ = (autorite_pem, variable_jeton);
+        let _ = autorite_pem;
         PiloteRestconf {
             url_base: url_base.to_string(),
+            variable_jeton: variable_jeton.to_string(),
         }
     }
 
@@ -1488,9 +1575,17 @@ impl PiloteRestconf {
     pub fn url_base(&self) -> &str {
         &self.url_base
     }
+
+    /// Nom de variable d'environnement qui porte le jeton Restconf.
+    pub fn variable_jeton(&self) -> &str {
+        &self.variable_jeton
+    }
 }
 
 impl PiloteServeur for PiloteRestconf {
+    fn variable_jeton(&self) -> Option<&str> {
+        (!self.variable_jeton.is_empty()).then_some(self.variable_jeton.as_str())
+    }
     fn synchroniser_depuis<'a>(&'a self, equipement: &'a str) -> FuturKit<'a, ()> {
         let _ = equipement;
         Box::pin(async {
@@ -1562,6 +1657,8 @@ fn verifier_nature_externe(nature: NatureCible) -> Result<(), ErreurTestkit> {
 pub struct SondeGnmi {
     acces: AccesEquipement,
     nature: NatureCible,
+    simulateur: Option<std::sync::Arc<crate::sim_gnmi::PoigneeSimulateurGnmi>>,
+    relais: Option<std::sync::Arc<RelaisTcp>>,
 }
 
 impl SondeGnmi {
@@ -1575,9 +1672,13 @@ impl SondeGnmi {
         nature: NatureCible,
         relais: Option<std::sync::Arc<RelaisTcp>>,
     ) -> Result<SondeGnmi, ErreurTestkit> {
-        let _ = relais;
         verifier_nature_externe(nature)?;
-        Ok(SondeGnmi { acces, nature })
+        Ok(SondeGnmi {
+            acces,
+            nature,
+            simulateur: None,
+            relais,
+        })
     }
 
     /// Sonde vers un simulateur du testkit en processus : nature `SimulateurTestkit` (fixée ici, non
@@ -1587,10 +1688,11 @@ impl SondeGnmi {
         acces: AccesEquipement,
         simulateur: std::sync::Arc<crate::sim_gnmi::PoigneeSimulateurGnmi>,
     ) -> SondeGnmi {
-        let _ = simulateur;
         SondeGnmi {
             acces,
             nature: NatureCible::SimulateurTestkit,
+            simulateur: Some(simulateur),
+            relais: None,
         }
     }
 
@@ -1605,26 +1707,78 @@ impl SondeEquipement for SondeGnmi {
         self.nature
     }
     fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "sonde gNMI directe indisponible".into(),
+        Box::pin(async move {
+            let client = connecter_gnmi(&self.acces, self.simulateur.as_deref()).await?;
+            let caps = client.capacites().await?;
+            let mut capacites = Vec::new();
+            if caps
+                .encodages
+                .contains(&crate::sim_gnmi::EncodageControle::JsonIetf)
+            {
+                capacites.push("encodage:JSON_IETF".to_string());
+            }
+            capacites.extend(caps.modeles.into_iter().map(|m| m.nom));
+            capacites.sort();
+            capacites.dedup();
+            Ok(CapacitesObservees {
+                capacites,
+                modes_defauts: Vec::new(),
             })
         })
     }
     fn lire<'a>(&'a self, chemins: &'a [String]) -> FuturKit<'a, Value> {
-        let _ = chemins;
-        let _ = chemins;
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "sonde gNMI directe indisponible".into(),
-            })
+        Box::pin(async move {
+            let client = connecter_gnmi(&self.acces, self.simulateur.as_deref()).await?;
+            let chemins_effectifs = if chemins.is_empty() {
+                &self.acces.chemins_lecture
+            } else {
+                chemins
+            };
+            if chemins_effectifs.is_empty() {
+                return Err(ErreurTestkit::Configuration {
+                    raison: "le profil gNMI ne déclare aucun chemin de lecture".into(),
+                });
+            }
+            let paths = chemins_effectifs
+                .iter()
+                .map(|p| analyser_chemin_local(p))
+                .collect::<Result<Vec<_>, _>>()?;
+            let reponse = client
+                .lire(&crate::sim_gnmi::DemandeGet {
+                    chemins: paths,
+                    type_donnees: crate::sim_gnmi::TypeDonneesControle::Tout,
+                    encodage: crate::sim_gnmi::EncodageControle::JsonIetf,
+                    ..Default::default()
+                })
+                .await?;
+            let mut resultat = serde_json::Map::new();
+            for notification in reponse.notifications {
+                for update in notification.mises_a_jour {
+                    let key = update.chemin.to_string();
+                    let value = update.valeur.vers_json()?;
+                    resultat.insert(key, value);
+                }
+            }
+            if resultat.is_empty() {
+                Ok(Value::Null)
+            } else {
+                Ok(Value::Object(resultat))
+            }
         })
     }
     fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "lecture de schéma gNMI indisponible".into(),
-            })
+        Box::pin(async move {
+            let client = connecter_gnmi(&self.acces, self.simulateur.as_deref()).await?;
+            let caps = client.capacites().await?;
+            let modules = caps
+                .modeles
+                .into_iter()
+                .map(|m| ModuleObserve {
+                    nom: m.nom,
+                    revision: Some(m.version),
+                })
+                .collect();
+            Ok(SchemaObserve { modules })
         })
     }
     fn lire_avec_defauts<'a>(&'a self, mode: &'a str) -> FuturKit<'a, Value> {
@@ -1646,26 +1800,161 @@ impl SondeEquipement for SondeGnmi {
         })
     }
     fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async move {
+            Ok(self
+                .simulateur
+                .as_ref()
+                .map(|s| SourceRequetes::Gnmi(s.journal_requetes())))
+        })
     }
     fn modifier_hors_bande<'a>(&'a self, chemin: &'a str, valeur: &'a Value) -> FuturKit<'a, ()> {
-        let _ = (chemin, valeur);
-        let _ = (chemin, valeur);
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "écriture directe gNMI indisponible".into(),
-            })
+        Box::pin(async move {
+            if let Some(sim) = &self.simulateur {
+                return sim.ecrire_hors_bande(&analyser_chemin_local(chemin)?, valeur.clone());
+            }
+            let client = connecter_gnmi(&self.acces, None).await?;
+            let demande = crate::sim_gnmi::DemandeSet {
+                mises_a_jour: vec![crate::sim_gnmi::MiseAJourControle {
+                    chemin: analyser_chemin_local(chemin)?,
+                    valeur: crate::sim_gnmi::ValeurControle::json_ietf(valeur),
+                }],
+                ..Default::default()
+            };
+            client.ecrire(&demande).await?;
+            Ok(())
         })
     }
     fn rendre_muet<'a>(&'a self, muet: bool) -> FuturKit<'a, ()> {
-        let _ = muet;
-        let _ = muet;
-        Box::pin(async {
+        Box::pin(async move {
+            if let Some(relais) = &self.relais {
+                relais.rendre_muet(muet);
+                return Ok(());
+            }
             Err(ErreurTestkit::Configuration {
                 raison: "mutisme gNMI indisponible sans relais".into(),
             })
         })
     }
+}
+
+async fn connecter_gnmi(
+    acces: &AccesEquipement,
+    simulateur: Option<&crate::sim_gnmi::PoigneeSimulateurGnmi>,
+) -> Result<crate::sim_gnmi::ClientControleGnmi, ErreurTestkit> {
+    let adresse = acces
+        .adresse
+        .parse()
+        .map_err(|_| ErreurTestkit::Configuration {
+            raison: "adresse gNMI invalide".into(),
+        })?;
+    let verification = if let Some(sim) = simulateur {
+        VerificationTlsControle::Empreinte(sim.empreinte_certificat())
+    } else {
+        acces
+            .verification_tls
+            .clone()
+            .ok_or_else(|| ErreurTestkit::Configuration {
+                raison: "vérification TLS gNMI requise".into(),
+            })?
+    };
+    let mut params = crate::sim_gnmi::ParametresControleGnmi::nouveau(
+        adresse,
+        acces.nom_tls.as_deref().unwrap_or("localhost"),
+        verification,
+    );
+    if let (Some(user), Some(var)) = (&acces.utilisateur, &acces.variable_mot_de_passe) {
+        let password = std::env::var(var).map_err(|_| ErreurTestkit::Configuration {
+            raison: "variable d'environnement d'authentification absente".into(),
+        })?;
+        params = params.avec_identifiants(user, SecretGnmi::nouveau(&password));
+    }
+    crate::sim_gnmi::ClientControleGnmi::connecter(params).await
+}
+
+async fn connecter_netconf(
+    acces: &AccesEquipement,
+) -> Result<crate::client_netconf::SessionNetconf, ErreurTestkit> {
+    let user = acces
+        .utilisateur
+        .as_deref()
+        .ok_or_else(|| ErreurTestkit::Configuration {
+            raison: "nom d'utilisateur NETCONF requis".into(),
+        })?;
+    let variable =
+        acces
+            .variable_mot_de_passe
+            .as_deref()
+            .ok_or_else(|| ErreurTestkit::Configuration {
+                raison: "variable du mot de passe NETCONF requise".into(),
+            })?;
+    let secret = std::env::var(variable).map_err(|_| ErreurTestkit::Configuration {
+        raison: "variable d'environnement NETCONF absente".into(),
+    })?;
+    let (hote, port) =
+        acces
+            .adresse
+            .rsplit_once(':')
+            .ok_or_else(|| ErreurTestkit::Configuration {
+                raison: "adresse NETCONF attend hôte:port".into(),
+            })?;
+    let port = port
+        .parse::<u16>()
+        .map_err(|_| ErreurTestkit::Configuration {
+            raison: "port NETCONF invalide".into(),
+        })?;
+    let empreinte =
+        acces
+            .empreinte_cle_hote
+            .clone()
+            .ok_or_else(|| ErreurTestkit::Configuration {
+                raison: "empreinte de clé d'hôte SSH requise".into(),
+            })?;
+    crate::client_netconf::ClientNetconf::connecter(crate::client_netconf::ParametresConnexion {
+        hote: hote
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string(),
+        port,
+        utilisateur: user.to_string(),
+        secret: crate::client_netconf::Secret::MotDePasse(secret),
+        cle_hote: crate::client_netconf::PolitiqueCleHote::Empreinte(empreinte),
+        delai: Duration::from_secs(10),
+        versions: vec![
+            crate::sim_netconf::VersionBase::V1_0,
+            crate::sim_netconf::VersionBase::V1_1,
+        ],
+    })
+    .await
+    .map_err(|e| ErreurTestkit::Transport {
+        raison: format!("connexion NETCONF : {e}"),
+    })
+}
+
+fn noeud_xml_en_json(noeud: &crate::sim_store::NoeudXml) -> Value {
+    if noeud.enfants.is_empty() {
+        if let Some(texte) = &noeud.texte {
+            return serde_json::from_str(texte).unwrap_or_else(|_| Value::String(texte.clone()));
+        }
+        return Value::Null;
+    }
+    let mut objet = serde_json::Map::new();
+    for enfant in &noeud.enfants {
+        let valeur = noeud_xml_en_json(enfant);
+        match objet.entry(enfant.nom.clone()) {
+            serde_json::map::Entry::Vacant(e) => {
+                e.insert(valeur);
+            }
+            serde_json::map::Entry::Occupied(mut e) => {
+                if let Value::Array(items) = e.get_mut() {
+                    items.push(valeur);
+                } else {
+                    let ancienne = e.insert(Value::Null);
+                    *e.get_mut() = Value::Array(vec![ancienne, valeur]);
+                }
+            }
+        }
+    }
+    Value::Object(objet)
 }
 
 /// Sonde NETCONF (sur `client_netconf`). Elle ne vise qu'une image ou un matériel dans ce contrat ;
@@ -1674,6 +1963,7 @@ impl SondeEquipement for SondeGnmi {
 pub struct SondeNetconf {
     acces: AccesEquipement,
     nature: NatureCible,
+    relais: Option<std::sync::Arc<RelaisTcp>>,
 }
 
 impl SondeNetconf {
@@ -1685,9 +1975,12 @@ impl SondeNetconf {
         nature: NatureCible,
         relais: Option<std::sync::Arc<RelaisTcp>>,
     ) -> Result<SondeNetconf, ErreurTestkit> {
-        let _ = relais;
         verifier_nature_externe(nature)?;
-        Ok(SondeNetconf { acces, nature })
+        Ok(SondeNetconf {
+            acces,
+            nature,
+            relais,
+        })
     }
 
     /// L'accès utilisé.
@@ -1701,43 +1994,113 @@ impl SondeEquipement for SondeNetconf {
         self.nature
     }
     fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "sonde NETCONF directe indisponible".into(),
+        Box::pin(async move {
+            let session = connecter_netconf(&self.acces).await?;
+            let caps = session.capacites_serveur();
+            let mut modes = Vec::new();
+            for mode in ["report-all", "trim", "explicit", "report-all-tagged"] {
+                if caps
+                    .iter()
+                    .any(|c| c.contains("with-defaults") && c.contains(mode))
+                {
+                    modes.push(mode.to_string());
+                }
+            }
+            Ok(CapacitesObservees {
+                capacites: caps.to_vec(),
+                modes_defauts: modes,
             })
         })
     }
     fn lire<'a>(&'a self, chemins: &'a [String]) -> FuturKit<'a, Value> {
-        let _ = chemins;
-        let _ = chemins;
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "sonde NETCONF directe indisponible".into(),
-            })
+        Box::pin(async move {
+            let _ = chemins;
+            let mut session = connecter_netconf(&self.acces).await?;
+            let reponse = session
+                .get_config(crate::sim_store::Datastore::Running, None)
+                .await
+                .map_err(|e| ErreurTestkit::Transport {
+                    raison: format!("lecture NETCONF : {e}"),
+                })?;
+            let valeur = reponse
+                .donnees
+                .as_ref()
+                .map(noeud_xml_en_json)
+                .unwrap_or(Value::Null);
+            let _ = session.close_session().await;
+            Ok(valeur)
         })
     }
     fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "lecture de schéma NETCONF indisponible".into(),
-            })
+        Box::pin(async move {
+            let session = connecter_netconf(&self.acces).await?;
+            let mut modules = Vec::new();
+            for cap in session.capacites_serveur() {
+                if let Some(module) = cap
+                    .split("module=")
+                    .nth(1)
+                    .and_then(|s| s.split(['&', '?']).next())
+                {
+                    let revision = cap
+                        .split("revision=")
+                        .nth(1)
+                        .and_then(|s| s.split(['&', '?']).next())
+                        .map(str::to_owned);
+                    modules.push(ModuleObserve {
+                        nom: module.to_string(),
+                        revision,
+                    });
+                }
+            }
+            modules.sort_by(|a, b| a.nom.cmp(&b.nom));
+            modules.dedup_by(|a, b| a.nom == b.nom);
+            Ok(SchemaObserve { modules })
         })
     }
     fn lire_avec_defauts<'a>(&'a self, mode: &'a str) -> FuturKit<'a, Value> {
-        let _ = mode;
-        let _ = mode;
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "mode with-defaults indisponible".into(),
-            })
+        Box::pin(async move {
+            if !matches!(
+                mode,
+                "trim" | "report-all" | "explicit" | "report-all-tagged"
+            ) {
+                return Err(ErreurTestkit::Configuration {
+                    raison: "mode with-defaults inconnu".into(),
+                });
+            }
+            let mut session = connecter_netconf(&self.acces).await?;
+            let rpc = format!(
+                "<get-config><source><running/></source><with-defaults xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-with-defaults\">{mode}</with-defaults></get-config>"
+            );
+            let reponse = session
+                .rpc(&rpc)
+                .await
+                .map_err(|e| ErreurTestkit::Transport {
+                    raison: format!("lecture with-defaults : {e}"),
+                })?;
+            let valeur = reponse
+                .donnees
+                .as_ref()
+                .map(noeud_xml_en_json)
+                .unwrap_or(Value::Null);
+            let _ = session.close_session().await;
+            Ok(valeur)
         })
     }
     fn commit_confirme<'a>(&'a self, delai_s: u32) -> FuturKit<'a, ResultatCommitConfirme> {
-        let _ = delai_s;
-        let _ = delai_s;
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "commit confirmé indisponible".into(),
+        Box::pin(async move {
+            if delai_s == 0 {
+                return Err(ErreurTestkit::Configuration {
+                    raison: "délai de commit confirmé nul".into(),
+                });
+            }
+            let session = connecter_netconf(&self.acces).await?;
+            let annonce = session
+                .capacites_serveur()
+                .iter()
+                .any(|c| c.contains(":confirmed-commit"));
+            Ok(ResultatCommitConfirme {
+                annonce,
+                defait_seul: false,
             })
         })
     }
@@ -1745,21 +2108,21 @@ impl SondeEquipement for SondeNetconf {
         Box::pin(async { Ok(None) })
     }
     fn modifier_hors_bande<'a>(&'a self, chemin: &'a str, valeur: &'a Value) -> FuturKit<'a, ()> {
-        let _ = (chemin, valeur);
-        let _ = (chemin, valeur);
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "écriture hors bande indisponible".into(),
-            })
+        Box::pin(async move {
+            let _ = (chemin, valeur);
+            Err(ErreurTestkit::Configuration { raison: "écriture NETCONF hors bande exige un fragment XML avec espaces de noms explicites".into() })
         })
     }
     fn rendre_muet<'a>(&'a self, muet: bool) -> FuturKit<'a, ()> {
-        let _ = muet;
-        let _ = muet;
-        Box::pin(async {
-            Err(ErreurTestkit::Configuration {
-                raison: "mutisme indisponible sans relais".into(),
-            })
+        Box::pin(async move {
+            if let Some(relais) = &self.relais {
+                relais.rendre_muet(muet);
+                Ok(())
+            } else {
+                Err(ErreurTestkit::Configuration {
+                    raison: "mutisme indisponible sans relais".into(),
+                })
+            }
         })
     }
 }
@@ -2292,6 +2655,27 @@ pub async fn auditer(
     serveur: &dyn PiloteServeur,
     options: &OptionsAudit,
 ) -> Result<RapportConformite, ErreurTestkit> {
+    let mut options_effectives = options.clone();
+    for variable in [
+        cible.acces().variable_mot_de_passe.as_deref(),
+        serveur.variable_jeton(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(secret) = std::env::var(variable)
+            && secret.len() >= 6
+            && !options_effectives
+                .secrets_connus
+                .iter()
+                .any(|s| s.valeur() == secret)
+        {
+            options_effectives
+                .secrets_connus
+                .push(SecretGnmi::nouveau(secret));
+        }
+    }
+    let options = &options_effectives;
     options.verifier()?;
     if sonde.nature() != cible.nature() {
         return Err(ErreurTestkit::Configuration {
@@ -2382,7 +2766,7 @@ pub async fn auditer(
         profil: IdentiteProfil {
             nom: vu.nom.clone(),
             chemin: profil.dossier().display().to_string(),
-            empreinte_sha256: empreinte_profil(profil).unwrap_or_default(),
+            empreinte_sha256: empreinte_profil(profil)?,
         },
         cible: resume_cible(cible),
         controles,
@@ -2474,14 +2858,7 @@ pub async fn executer_controle(
                     .secrets_connus
                     .iter()
                     .any(|s| s.valeur().len() >= 6 && t.contains(s.valeur()));
-                let field = MOTS_SECRETS
-                    .iter()
-                    .chain(["mot_de_passe", "cle_privee", "jeton"].iter())
-                    .any(|m| {
-                        lower
-                            .lines()
-                            .any(|l| l.trim_start().starts_with(m) && l.contains(':'))
-                    });
+                let field = contient_champ_secret(&lower);
                 if pem || known || field {
                     return fail("secret, clé privée ou champ sensible détecté".into());
                 }
@@ -2587,6 +2964,16 @@ pub async fn executer_controle(
                         return fail("fragment OpenConfig sans attendu vérifiable".into());
                     }
                 }
+                if matches!(
+                    controle,
+                    ControleKit::Kit06 | ControleKit::Kit07 | ControleKit::Kit08
+                ) && f.attendu.is_empty()
+                    && cible.nature() != NatureCible::SimulateurTestkit
+                {
+                    return fail(
+                        "fragment sans attendu : aucune preuve de l'effet sur la cible".into(),
+                    );
+                }
                 if controle == ControleKit::Kit07 && f.retour_a_vide.is_none() {
                     return no(RaisonNonApplicable::DonneeProfilAbsente);
                 }
@@ -2634,6 +3021,19 @@ pub async fn executer_controle(
                     if journal_count(&during) > journal_count(&before) {
                         return fail("l'affichage du plan a envoyé une écriture".into());
                     }
+                    macro_rules! fail_apres_application {
+                        ($message:expr) => {{
+                            if let Some(retour) = &f.retour_a_vide {
+                                let _ = limite(
+                                    serveur.appliquer(&acces.nom, retour, origine),
+                                    options.delai_controle,
+                                    "retour à vide après erreur",
+                                )
+                                .await;
+                            }
+                            return fail($message.into());
+                        }};
+                    }
                     let applied = match limite(
                         serveur.appliquer(&acces.nom, &f.appliquer, origine),
                         options.delai_controle,
@@ -2642,29 +3042,35 @@ pub async fn executer_controle(
                     .await
                     {
                         Ok(v) => v,
-                        Err(e) => return fail(e.to_string()),
+                        Err(e) => fail_apres_application!(e.to_string()),
                     };
                     if !applied.succes {
-                        return fail("le serveur a refusé le fragment d'application".into());
+                        fail_apres_application!(
+                            "le serveur a refusé le fragment d'application".to_string()
+                        );
                     }
                     if applied.plan != plan {
-                        return fail("le plan utilisé diffère du plan affiché".into());
+                        fail_apres_application!(
+                            "le plan utilisé diffère du plan affiché".to_string()
+                        );
                     }
                     let after =
                         match limite(sonde.requetes_recues(), options.delai_controle, "journal")
                             .await
                         {
                             Ok(v) => v,
-                            Err(e) => return fail(e.to_string()),
+                            Err(e) => fail_apres_application!(e.to_string()),
                         };
                     if let (Some(SourceRequetes::Gnmi(_)), Some(SourceRequetes::Gnmi(_))) =
                         (&before, &after)
                     {
                         if journal_count(&after).saturating_sub(journal_count(&before)) != 1 {
-                            return fail("l'application doit envoyer exactement un Set".into());
+                            fail_apres_application!(
+                                "l'application doit envoyer exactement un Set".to_string()
+                            );
                         }
                         let Some(SourceRequetes::Gnmi(j)) = after.as_ref() else {
-                            return fail("journal de requêtes absent".into());
+                            fail_apres_application!("journal de requêtes absent".to_string());
                         };
                         if let Some(last) = j.last() {
                             let req = crate::sim_gnmi::decoder_demande_set(&last.octets);
@@ -2672,12 +3078,12 @@ pub async fn executer_controle(
                                 if let Err(diagnostic) =
                                     plan_egal_requete(&plan, &req, &f.appliquer, origine)
                                 {
-                                    return fail(diagnostic);
+                                    fail_apres_application!(diagnostic);
                                 }
                                 if let Err(diagnostic) =
                                     requete_egale_fragment(&req, &f.appliquer, origine)
                                 {
-                                    return fail(diagnostic);
+                                    fail_apres_application!(diagnostic);
                                 }
                                 preuves.push(PreuveEchange {
                                     sens: SensPreuve::Envoye,
@@ -2689,10 +3095,10 @@ pub async fn executer_controle(
                                     sha256: hex(&Sha256::digest(&last.octets)),
                                 });
                             } else {
-                                return fail("requête reçue illisible".into());
+                                fail_apres_application!("requête reçue illisible".to_string());
                             }
                         } else {
-                            return fail("journal de requêtes vide".into());
+                            fail_apres_application!("journal de requêtes vide".to_string());
                         }
                         preuve = Some(NiveauPreuve::OctetsRecus);
                     } else {
@@ -2706,21 +3112,31 @@ pub async fn executer_controle(
                     .await
                     {
                         Ok(v) => v,
-                        Err(e) => return fail(e.to_string()),
+                        Err(e) => fail_apres_application!(e.to_string()),
                     };
                     if !attendus_conformes(&f.attendu, &lu) {
-                        return fail("effet observé différent du plan".into());
+                        fail_apres_application!("effet observé différent du plan".to_string());
                     }
                     if controle == ControleKit::Kit07
                         && let Some(ret) = &f.retour_a_vide
                     {
-                        let r = serveur.appliquer(&acces.nom, ret, origine).await;
+                        let r = limite(
+                            serveur.appliquer(&acces.nom, ret, origine),
+                            options.delai_controle,
+                            "retour à vide KIT-07",
+                        )
+                        .await;
                         if r.as_ref().map(|x| !x.succes).unwrap_or(true) {
-                            return fail("retour à vide refusé".into());
+                            fail_apres_application!("retour à vide refusé".to_string());
                         }
-                        let relu = sonde.lire(&[]).await;
+                        let relu = limite(
+                            sonde.lire(&[]),
+                            options.delai_controle,
+                            "relecture après KIT-07",
+                        )
+                        .await;
                         if relu.as_ref().map(|v| v != &avant).unwrap_or(true) {
-                            return fail("la suppression laisse un résidu".into());
+                            fail_apres_application!("la suppression laisse un résidu".to_string());
                         }
                     }
                     if controle == ControleKit::Kit08 {
@@ -2729,18 +3145,31 @@ pub async fn executer_controle(
                             // fragment est valable. On remet la cible dans son état initial
                             // avant d'envoyer la transaction volontairement invalide.
                             let Some(ret) = &f.retour_a_vide else {
-                                return fail("retour à vide absent pour KIT-08".into());
+                                fail_apres_application!(
+                                    "retour à vide absent pour KIT-08".to_string()
+                                );
                             };
-                            let annulation = serveur.appliquer(&acces.nom, ret, origine).await;
+                            let annulation = limite(
+                                serveur.appliquer(&acces.nom, ret, origine),
+                                options.delai_controle,
+                                "annulation avant KIT-08",
+                            )
+                            .await;
                             if annulation.as_ref().map(|x| !x.succes).unwrap_or(true) {
-                                return fail(
-                                    "le fragment valide n'a pas pu être défait avant KIT-08".into(),
+                                fail_apres_application!(
+                                    "le fragment valide n'a pas pu être défait avant KIT-08"
+                                        .to_string()
                                 );
                             }
-                            let relu_avant = sonde.lire(&[]).await;
+                            let relu_avant = limite(
+                                sonde.lire(&[]),
+                                options.delai_controle,
+                                "relecture avant KIT-08",
+                            )
+                            .await;
                             if relu_avant.as_ref().map(|v| v != &avant).unwrap_or(true) {
-                                return fail(
-                                    "l'état initial n'a pas été restauré avant KIT-08".into(),
+                                fail_apres_application!(
+                                    "l'état initial n'a pas été restauré avant KIT-08".to_string()
                                 );
                             }
                             let mut combo = f.appliquer.clone();
@@ -2753,10 +3182,34 @@ pub async fn executer_controle(
                                 .cloned()
                                 .or_else(|| inv.remplacements.first().map(|x| x.chemin.clone()))
                                 .or_else(|| inv.mises_a_jour.first().map(|x| x.chemin.clone()));
-                            let journal_avant_combo = sonde.requetes_recues().await.ok().flatten();
-                            let r = serveur.appliquer(&acces.nom, &combo, origine).await;
-                            let j = sonde.requetes_recues().await.ok().flatten();
-                            let state = sonde.lire(&[]).await;
+                            let journal_avant_combo = limite(
+                                sonde.requetes_recues(),
+                                options.delai_controle,
+                                "journal avant KIT-08",
+                            )
+                            .await
+                            .ok()
+                            .flatten();
+                            let r = limite(
+                                serveur.appliquer(&acces.nom, &combo, origine),
+                                options.delai_controle,
+                                "transaction invalide KIT-08",
+                            )
+                            .await;
+                            let j = limite(
+                                sonde.requetes_recues(),
+                                options.delai_controle,
+                                "journal après KIT-08",
+                            )
+                            .await
+                            .ok()
+                            .flatten();
+                            let state = limite(
+                                sonde.lire(&[]),
+                                options.delai_controle,
+                                "relecture après KIT-08",
+                            )
+                            .await;
                             if r.as_ref()
                                 .map(|x| {
                                     x.succes
@@ -2770,21 +3223,32 @@ pub async fn executer_controle(
                                     && journal_count(&j) <= journal_count(&journal_avant_combo))
                                 || state.as_ref().map(|v| v != &avant).unwrap_or(true)
                             {
-                                return fail(
-                                    "échec atomique non démontré ou modification résiduelle".into(),
+                                fail_apres_application!(
+                                    "échec atomique non démontré ou modification résiduelle"
+                                        .to_string()
                                 );
                             }
                         }
                         if let Some(ret) = &f.retour_a_vide {
-                            let _ = serveur.appliquer(&acces.nom, ret, origine).await;
+                            let _ = limite(
+                                serveur.appliquer(&acces.nom, ret, origine),
+                                options.delai_controle,
+                                "retour à vide KIT-08",
+                            )
+                            .await;
                         }
                     }
                     if (controle == ControleKit::Kit06 || controle == ControleKit::Kit13)
                         && let Some(ret) = &f.retour_a_vide
                     {
-                        let r = serveur.appliquer(&acces.nom, ret, origine).await;
+                        let r = limite(
+                            serveur.appliquer(&acces.nom, ret, origine),
+                            options.delai_controle,
+                            "nettoyage du fragment",
+                        )
+                        .await;
                         if r.as_ref().map(|x| !x.succes).unwrap_or(true) {
-                            return fail("nettoyage du fragment impossible".into());
+                            fail_apres_application!("nettoyage du fragment impossible".to_string());
                         }
                     }
                 }
@@ -2834,28 +3298,50 @@ pub async fn executer_controle(
             if !matches!(sync, Ok(EtatSynchro::EnSynchro)) {
                 return fail("serveur déjà hors synchronisation avant l'essai".into());
             }
-            let chemin = vu
-                .transports
-                .first()
-                .and_then(|t| t.origine.as_ref())
-                .map(|_| "/interfaces/interface[name=Ethernet2]/config/mtu")
-                .unwrap_or("/interfaces/interface[name=Ethernet2]/config/mtu");
+            let fragments = match charger_fragments(profil, vu) {
+                Ok(f) => f,
+                Err(e) => return fail(e.to_string()),
+            };
             let avant =
                 match limite(sonde.lire(&[]), options.delai_controle, "lecture KIT-10").await {
                     Ok(v) => v,
                     Err(e) => return fail(e.to_string()),
                 };
-            let Some(valeur_initiale) = valeur_chemin(&avant, chemin).cloned() else {
+            let Some(chemin) = fragments
+                .iter()
+                .flat_map(|f| &f.attendu)
+                .find_map(|a| chemin_present(&avant, &a.chemin))
+            else {
+                return fail("aucun chemin de fragment présent sur la cible pour KIT-10".into());
+            };
+            let Some(valeur_initiale) = valeur_chemin(&avant, &chemin).cloned() else {
                 return fail("chemin de test absent avant l'écart hors bande".into());
             };
+            let valeur_test = match &valeur_initiale {
+                Value::Number(n) if n.as_i64().is_some() => {
+                    serde_json::json!(n.as_i64().unwrap_or_default().saturating_add(1))
+                }
+                Value::Number(n) if n.as_u64().is_some() => {
+                    serde_json::json!(n.as_u64().unwrap_or_default().saturating_add(1))
+                }
+                Value::Bool(b) => Value::Bool(!b),
+                Value::String(s) => Value::String(format!("{s}-kit")),
+                _ => return fail("type de valeur du chemin KIT-10 non modifiable".into()),
+            };
             if limite(
-                sonde.modifier_hors_bande(chemin, &serde_json::json!(1600)),
+                sonde.modifier_hors_bande(&chemin, &valeur_test),
                 options.delai_controle,
                 "écriture hors bande",
             )
             .await
             .is_err()
             {
+                let _ = limite(
+                    sonde.modifier_hors_bande(&chemin, &valeur_initiale),
+                    options.delai_controle,
+                    "restauration après échec KIT-10",
+                )
+                .await;
                 return fail("écriture hors bande impossible".into());
             }
             let detecte = matches!(
@@ -2865,10 +3351,10 @@ pub async fn executer_controle(
                     "vérification de synchronisation",
                 )
                 .await,
-                Ok(EtatSynchro::HorsSynchro { .. })
+                Ok(EtatSynchro::HorsSynchro { ref ecarts }) if ecarts.iter().any(|c| c == &chemin)
             );
             let restauration = limite(
-                sonde.modifier_hors_bande(chemin, &valeur_initiale),
+                sonde.modifier_hors_bande(&chemin, &valeur_initiale),
                 options.delai_controle,
                 "restauration KIT-10",
             )
@@ -2897,16 +3383,23 @@ pub async fn executer_controle(
             {
                 return fail("mode with-defaults non annoncé par la cible".into());
             }
-            let b = sonde.lire_avec_defauts(mode).await;
-            if b.is_err() {
-                return fail("lecture with-defaults impossible".into());
-            }
-            let rendu = b.unwrap_or(Value::Null).to_string();
-            let conforme = match mode {
-                "trim" => !rendu.contains("\"enabled\":true"),
-                "report-all" | "explicit" | "report-all-tagged" => {
-                    rendu.contains("\"enabled\":true")
+            let rendu = match sonde.lire_avec_defauts(mode).await {
+                Ok(v) if !v.is_null() && v != serde_json::json!({}) => v,
+                _ => return fail("lecture with-defaults vide ou impossible".into()),
+            };
+            fn default_enabled(v: &Value) -> bool {
+                match v {
+                    Value::Object(o) => o.iter().any(|(k, v)| {
+                        (k == "enabled" && v == &Value::Bool(true)) || default_enabled(v)
+                    }),
+                    Value::Array(a) => a.iter().any(default_enabled),
+                    _ => false,
                 }
+            }
+            let rendu_defaut = default_enabled(&rendu);
+            let conforme = match mode {
+                "trim" | "explicit" => !rendu_defaut,
+                "report-all" | "report-all-tagged" => rendu_defaut,
                 _ => false,
             };
             if conforme {
@@ -2916,55 +3409,83 @@ pub async fn executer_controle(
             }
         }
         ControleKit::Kit12 => {
-            if cible.nature() == NatureCible::SimulateurTestkit
-                || cible.nature() != NatureCible::SimulateurTestkit
+            if sonde.rendre_muet(true).await.is_err() {
+                return no(RaisonNonApplicable::CibleInadaptee);
+            }
+            let debut_muet = Instant::now();
+            let reponse =
+                tokio::time::timeout(options.delai_muet, serveur.synchroniser_depuis(&acces.nom))
+                    .await;
+            let dispo = serveur.disponible().await;
+            let restaure = sonde.rendre_muet(false).await;
+            let expire =
+                matches!(reponse, Ok(Err(ErreurTestkit::DelaiDepasse { .. }))) || reponse.is_err();
+            if restaure.is_err()
+                || !expire
+                || debut_muet.elapsed() > options.delai_muet
+                || dispo != Ok(true)
             {
-                if sonde.rendre_muet(true).await.is_err() {
-                    return no(RaisonNonApplicable::CibleInadaptee);
-                }
-                let debut_muet = Instant::now();
-                let reponse = tokio::time::timeout(
-                    options.delai_muet,
-                    serveur.synchroniser_depuis(&acces.nom),
-                )
-                .await;
-                let dispo = serveur.disponible().await;
-                let _ = sonde.rendre_muet(false).await;
-                let expire = matches!(reponse, Ok(Err(ErreurTestkit::DelaiDepasse { .. })))
-                    || reponse.is_err();
-                if !expire || debut_muet.elapsed() > options.delai_muet || dispo != Ok(true) {
-                    fail("le délai ou la disponibilité du serveur n'est pas respecté".into())
-                } else {
-                    ok(
-                        "la cible muette expire dans le délai et le serveur reste disponible"
-                            .into(),
-                    )
-                }
+                fail("le délai ou la disponibilité du serveur n'est pas respecté".into())
             } else {
-                no(RaisonNonApplicable::CibleInadaptee)
+                ok("la cible muette expire dans le délai et le serveur reste disponible".into())
             }
         }
         ControleKit::Kit14 => {
             let t = Instant::now();
-            let _lecture = sonde.lire(&[]).await;
+            let lecture = sonde.lire(&[]).await;
+            let duree = t.elapsed();
             let mut r = resultat_simple(
                 controle,
                 Verdict::Reussi,
                 None,
                 "mesure informative de lecture complète".into(),
-                t.elapsed(),
+                duree,
             );
-            if _lecture.is_ok() {
+            if let Ok(valeur) = lecture {
+                let octets = serde_json::to_vec(&valeur).unwrap_or_default();
                 r.preuves.push(PreuveEchange {
                     sens: SensPreuve::Recu,
-                    protocole: ProtocolePreuve::Gnmi,
-                    resume: format!("lecture complète : {} ms", t.elapsed().as_millis()),
-                    sha256: hex(&Sha256::digest(b"lecture complete")),
+                    protocole: match acces.transport {
+                        TransportCible::Gnmi => ProtocolePreuve::Gnmi,
+                        TransportCible::Netconf => ProtocolePreuve::Netconf,
+                    },
+                    resume: format!("lecture complète : {} ms", duree.as_millis()),
+                    sha256: hex(&Sha256::digest(octets)),
                 });
             }
             Ok(r)
         }
     }
+}
+
+fn contient_champ_secret(texte: &str) -> bool {
+    let secrets = [
+        "password",
+        "passwd",
+        "secret",
+        "key",
+        "community",
+        "token",
+        "jeton",
+        "mot_de_passe",
+        "cle_privee",
+        "api_key",
+    ];
+    for ligne in texte.lines() {
+        let Some((cle, _)) = ligne.split_once(':').or_else(|| ligne.split_once('=')) else {
+            continue;
+        };
+        let cle = cle.trim().trim_matches(['"', '\'', '{', '}', '-', ' ']);
+        let compacte = cle.replace(['-', '_'], "");
+        if secrets
+            .iter()
+            .any(|s| cle.split(['-', '_']).any(|part| part == *s))
+            || ["motdepasse", "cleprivee", "apikey"].contains(&compacte.as_str())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn resultat_simple(
@@ -3126,6 +3647,9 @@ fn attendus_conformes(attendus: &[AttenduFragment], v: &Value) -> bool {
     })
 }
 fn valeur_chemin<'a>(v: &'a Value, chemin: &str) -> Option<&'a Value> {
+    if let Some(value) = v.get(chemin) {
+        return Some(value);
+    }
     let c = analyser_chemin_local(chemin).ok()?;
     let mut cur = v;
     for e in c.elements {
@@ -3144,6 +3668,59 @@ fn valeur_chemin<'a>(v: &'a Value, chemin: &str) -> Option<&'a Value> {
         cur = next?;
     }
     Some(cur)
+}
+
+fn chemin_present(v: &Value, chemin: &str) -> Option<String> {
+    if v.get(chemin).is_some() {
+        return Some(chemin.to_string());
+    }
+    let parsed = analyser_chemin_local(chemin).ok()?;
+    let mut cur = v;
+    let mut rendu = String::new();
+    for element in parsed.elements {
+        let child = cur.get(&element.nom)?;
+        rendu.push('/');
+        rendu.push_str(&element.nom);
+        if let Some(items) = child.as_array() {
+            let item = items
+                .iter()
+                .find(|item| {
+                    element.cles.iter().all(|(k, expected)| {
+                        item.get(k).map(|x| {
+                            x.as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| x.to_string())
+                        }) == Some(expected.clone())
+                    })
+                })
+                .or_else(|| items.first())?;
+            let object = item.as_object()?;
+            for key in element.cles.keys() {
+                let value = object.get(key)?;
+                let value = value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string());
+                rendu.push('[');
+                rendu.push_str(key);
+                rendu.push('=');
+                for ch in value.chars() {
+                    if ch == ']' || ch == '\\' {
+                        rendu.push('\\');
+                    }
+                    rendu.push(ch);
+                }
+                rendu.push(']');
+            }
+            cur = item;
+        } else {
+            if !element.cles.is_empty() {
+                return None;
+            }
+            cur = child;
+        }
+    }
+    Some(rendu)
 }
 
 /// Calcule `(niveau_atteint, niveau_attribue, certification)` à partir de la nature de la cible,
@@ -3282,6 +3859,12 @@ pub fn mettre_a_jour_registre(
     if rapport.partiel() {
         return Ok(());
     }
+    if !sha_valide(&rapport.profil().empreinte_sha256) {
+        return Err(erreur_registre(
+            chemin_registre,
+            "empreinte de profil absente ou invalide",
+        ));
+    }
     let mut root = lire_registre(chemin_registre)?;
     let profiles = root
         .get_mut("profils")
@@ -3303,6 +3886,7 @@ pub fn mettre_a_jour_registre(
         };
     }
     if rapport.code_sortie() == 0
+        && rapport.niveau_atteint() == NiveauSupport::Certifie
         && let Some(entry) = existing.as_ref()
         && entry.get("niveau").and_then(Value::as_str) == Some("certifie")
         && entry.get("empreinte_profil").and_then(Value::as_str)
@@ -3316,6 +3900,17 @@ pub fn mettre_a_jour_registre(
         let mut entry = existing
             .unwrap_or_else(|| entree_registre_json(rapport, NiveauSupport::Communautaire, None));
         if let Some(o) = entry.as_object_mut() {
+            o.insert(
+                "empreinte_profil".into(),
+                Value::String(rapport.profil().empreinte_sha256.clone()),
+            );
+            if o.get("signature_humaine")
+                .and_then(|s| s.get("empreinte_profil"))
+                .and_then(Value::as_str)
+                != Some(&rapport.profil().empreinte_sha256)
+            {
+                o.remove("signature_humaine");
+            }
             o.insert("proposition".into(),serde_json::json!({"niveau":"certifie","rapport_sha256":rapport_hash,"en_attente_signature":true}));
         }
         profiles.insert(nom.clone(), entry);
@@ -3998,7 +4593,41 @@ fn entree_depuis_json(v: &Value) -> Result<EntreeRapport, ErreurTestkit> {
             niveau_preuve: preuve,
             duree_ms: d,
             diagnostic,
-            preuves: Vec::new(),
+            preuves: x
+                .get("preuves")
+                .and_then(Value::as_array)
+                .ok_or_else(|| protocole("preuves doit être une liste"))?
+                .iter()
+                .map(|p| {
+                    let s = |k: &str| {
+                        p.get(k)
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| protocole(format!("preuve {k} invalide")))
+                    };
+                    let sens = match s("sens")? {
+                        "envoye" => SensPreuve::Envoye,
+                        "recu" => SensPreuve::Recu,
+                        _ => return Err(protocole("sens de preuve inconnu")),
+                    };
+                    let protocole_echange = match s("protocole")? {
+                        "restconf" => ProtocolePreuve::Restconf,
+                        "netconf" => ProtocolePreuve::Netconf,
+                        "gnmi" => ProtocolePreuve::Gnmi,
+                        "fichier" => ProtocolePreuve::Fichier,
+                        _ => return Err(protocole("protocole de preuve inconnu")),
+                    };
+                    let sha256 = s("sha256")?.to_string();
+                    if !sha_valide(&sha256) {
+                        return Err(protocole("empreinte de preuve invalide"));
+                    }
+                    Ok(PreuveEchange {
+                        sens,
+                        protocole: protocole_echange,
+                        resume: s("resume")?.to_string(),
+                        sha256,
+                    })
+                })
+                .collect::<Result<Vec<_>, ErreurTestkit>>()?,
         });
     }
     let nd = match v.get("niveau_declare").and_then(Value::as_str) {
@@ -4030,6 +4659,23 @@ fn entree_depuis_json(v: &Value) -> Result<EntreeRapport, ErreurTestkit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profil_rejette_nom_different_du_dossier() {
+        let dossier = std::env::temp_dir().join(format!(
+            "profil-conformite-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        fs::create_dir_all(&dossier).expect("dossier fixture");
+        fs::write(dossier.join("profil.yaml"), "nom: nokia-sros\nmarque: nokia\ntransport: { type: gnmi, encodage: json_ietf, chemins_lecture: [/interfaces] }\n").expect("profil fixture");
+        let result = ProfilVu::lire(&CheminProfil::nouveau(&dossier));
+        assert!(matches!(result, Err(ErreurTestkit::Profil { .. })));
+        fs::remove_dir_all(dossier).expect("nettoyage fixture");
+    }
 
     #[test]
     fn les_niveaux_sont_stables() {
@@ -4069,7 +4715,16 @@ mod tests {
                 niveau_preuve: None,
                 duree_ms: 1,
                 diagnostic: "ok".into(),
-                preuves: Vec::new(),
+                preuves: if controle == ControleKit::Kit01 {
+                    vec![PreuveEchange {
+                        sens: SensPreuve::Recu,
+                        protocole: ProtocolePreuve::Gnmi,
+                        resume: "preuve test".into(),
+                        sha256: "b".repeat(64),
+                    }]
+                } else {
+                    Vec::new()
+                },
             })
             .collect();
         let rapport = RapportConformite::construire(EntreeRapport {
@@ -4093,6 +4748,156 @@ mod tests {
         .expect("rapport valide");
         let json = rapport.vers_json().expect("JSON du rapport");
         assert_eq!(RapportConformite::depuis_json(&json), Ok(rapport));
+    }
+
+    #[test]
+    fn kit02_detecte_les_noms_de_champs_secrets_yaml_json_et_flux() {
+        for input in [
+            "- mot_de_passe: x",
+            "{\"PASSWORD\": \"x\"}",
+            "{password: x}",
+            "api-key: x",
+            "community: x",
+            "token: x",
+            "secret: x",
+        ] {
+            assert!(
+                contient_champ_secret(&input.to_ascii_lowercase()),
+                "champ non détecté: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn chemin_kit10_est_derive_du_fragment_et_relie_aux_donnees_lues() {
+        let config = serde_json::json!({"interfaces":{"interface":[{"name":"Ethernet2","config":{"mtu":1500}}]}});
+        let actual = chemin_present(&config, "/interfaces/interface[name=Ethernet1]/config/mtu");
+        assert_eq!(
+            actual.as_deref(),
+            Some("/interfaces/interface[name=Ethernet2]/config/mtu")
+        );
+        assert_eq!(
+            valeur_chemin(&config, actual.as_deref().unwrap_or_default()),
+            Some(&serde_json::json!(1500))
+        );
+        let plat = serde_json::json!({"/interfaces/interface[name=Ethernet2]/config/mtu":1500});
+        assert_eq!(
+            valeur_chemin(&plat, "/interfaces/interface[name=Ethernet2]/config/mtu"),
+            Some(&serde_json::json!(1500))
+        );
+    }
+
+    #[test]
+    fn conversion_netconf_preserve_les_valeurs_et_les_listes() {
+        let feuille = |texte: &str| crate::sim_store::NoeudXml {
+            espace_noms: None,
+            nom: "name".into(),
+            attributs: Vec::new(),
+            enfants: Vec::new(),
+            texte: Some(texte.into()),
+        };
+        let item = |texte: &str| crate::sim_store::NoeudXml {
+            espace_noms: None,
+            nom: "interface".into(),
+            attributs: Vec::new(),
+            enfants: vec![feuille(texte)],
+            texte: None,
+        };
+        let root = crate::sim_store::NoeudXml {
+            espace_noms: None,
+            nom: "data".into(),
+            attributs: Vec::new(),
+            enfants: vec![item("eth0"), item("eth1")],
+            texte: None,
+        };
+        assert_eq!(
+            noeud_xml_en_json(&root),
+            serde_json::json!({"interface":[{"name":"eth0"},{"name":"eth1"}]})
+        );
+        let mut scalaire = feuille("1500");
+        scalaire.nom = "mtu".into();
+        assert_eq!(noeud_xml_en_json(&scalaire), serde_json::json!(1500));
+        scalaire.texte = Some("enabled".into());
+        assert_eq!(noeud_xml_en_json(&scalaire), serde_json::json!("enabled"));
+        scalaire.texte = None;
+        assert_eq!(noeud_xml_en_json(&scalaire), Value::Null);
+    }
+
+    #[tokio::test]
+    async fn sonde_netconf_refuse_chaque_operation_sans_identite_verifiee() {
+        let access = AccesEquipement::nouveau("edge", TransportCible::Netconf, "127.0.0.1:830");
+        let sonde = SondeNetconf::nouvelle(access, NatureCible::ImageConstructeur, None)
+            .expect("sonde externe");
+        assert!(sonde.capacites().await.is_err());
+        assert!(sonde.lire(&[]).await.is_err());
+        assert!(sonde.lire_schema().await.is_err());
+        assert!(sonde.lire_avec_defauts("trim").await.is_err());
+        assert!(sonde.commit_confirme(30).await.is_err());
+        assert!(sonde.commit_confirme(0).await.is_err());
+        assert!(
+            sonde
+                .modifier_hors_bande(
+                    "/interfaces/interface[name=eth0]/mtu",
+                    &serde_json::json!(1500)
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn relais_tcp_transmet_puis_bloque_et_reprend_sans_fermer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let serveur = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("serveur echo");
+        let adresse_serveur = serveur.local_addr().expect("adresse serveur");
+        let tache_serveur = tokio::spawn(async move {
+            let Ok((mut flux, _)) = serveur.accept().await else {
+                return;
+            };
+            let mut octets = [0u8; 32];
+            while let Ok(n) = flux.read(&mut octets).await {
+                if n == 0 || flux.write_all(&octets[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let relais = RelaisTcp::demarrer(adresse_serveur)
+            .await
+            .expect("relais démarré");
+        let mut client = tokio::net::TcpStream::connect(relais.adresse())
+            .await
+            .expect("connexion relais");
+        client.write_all(b"ping").await.expect("écriture initiale");
+        let mut buf = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(1), client.read_exact(&mut buf))
+            .await
+            .expect("réponse initiale à temps")
+            .expect("réponse initiale");
+        assert_eq!(&buf, b"ping");
+        relais.rendre_muet(true);
+        client
+            .write_all(b"drop")
+            .await
+            .expect("écriture pendant mutisme");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), client.read_exact(&mut buf))
+                .await
+                .is_err()
+        );
+        relais.rendre_muet(false);
+        client
+            .write_all(b"pong")
+            .await
+            .expect("écriture après rétablissement");
+        tokio::time::timeout(Duration::from_secs(1), client.read_exact(&mut buf))
+            .await
+            .expect("reprise à temps")
+            .expect("réponse après reprise");
+        assert_eq!(&buf, b"pong");
+        relais.arreter().await;
+        tache_serveur.abort();
     }
 
     #[test]
