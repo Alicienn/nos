@@ -29,6 +29,10 @@
 //! - [`Scenario::verifier`] : contrôles **sémantiques** sur un scénario déjà valide, sans
 //!   réseau ni environnement.
 
+mod cli_ssh;
+mod jsonrpc;
+mod restconf;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -53,6 +57,7 @@ use crate::sim_store::{
     Datastore, ErreurRpc, NS_NETCONF_BASE, NoeudXml, OperationDefaut, OptionErreur, SchemaLeger,
     Selecteur, TagErreur, TypeErreur,
 };
+use serde_json::Value as JsonValue;
 
 /// Valeur littérale, ou référence `${VAR}` résolue à l'exécution (variables du scénario,
 /// puis environnement ; sinon [`ErreurScenario::VariableManquante`]).
@@ -102,6 +107,38 @@ pub struct CibleSimulateur {
     pub comportements: Option<String>,
 }
 
+/// Cible HTTPS RESTCONF ou JSON-RPC, avec TLS vérifié et secret masqué en `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CibleHttp {
+    /// Hôte du serveur.
+    pub hote: String,
+    /// Port HTTPS.
+    pub port: ValeurOuReference<u16>,
+    /// Utilisateur HTTP Basic.
+    pub utilisateur: String,
+    /// Mot de passe (référence `${VAR}` en scénario).
+    pub mot_de_passe: String,
+    /// Autorité PEM ou empreinte SHA256 épinglée.
+    pub autorite: Option<String>,
+    /// Empreinte SHA256 épinglée du certificat.
+    pub empreinte: Option<String>,
+}
+
+/// Cible SSH interactive, empreinte de clé d'hôte obligatoire.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CibleSsh {
+    /// Hôte du serveur.
+    pub hote: String,
+    /// Port SSH.
+    pub port: ValeurOuReference<u16>,
+    /// Utilisateur SSH.
+    pub utilisateur: String,
+    /// Mot de passe (référence `${VAR}` en scénario).
+    pub mot_de_passe: String,
+    /// Empreinte SHA256 de la clé d'hôte.
+    pub empreinte: Option<String>,
+}
+
 /// Une cible de scénario. `Debug` masque le mot de passe de [`CibleNetconf`].
 #[derive(Clone, PartialEq, Eq)]
 pub enum Cible {
@@ -109,6 +146,10 @@ pub enum Cible {
     Netconf(CibleNetconf),
     /// Simulateur lancé par le moteur.
     Simulateur(CibleSimulateur),
+    /// Client HTTPS.
+    Http(CibleHttp),
+    /// Client SSH interactif.
+    Ssh(CibleSsh),
 }
 
 impl fmt::Debug for Cible {
@@ -124,6 +165,23 @@ impl fmt::Debug for Cible {
                 .field("delai_s", &c.delai_s)
                 .finish(),
             Cible::Simulateur(c) => f.debug_tuple("Simulateur").field(c).finish(),
+            Cible::Http(c) => f
+                .debug_struct("Http")
+                .field("hote", &c.hote)
+                .field("port", &c.port)
+                .field("utilisateur", &c.utilisateur)
+                .field("mot_de_passe", &"***")
+                .field("autorite", &c.autorite)
+                .field("empreinte", &c.empreinte)
+                .finish(),
+            Cible::Ssh(c) => f
+                .debug_struct("Ssh")
+                .field("hote", &c.hote)
+                .field("port", &c.port)
+                .field("utilisateur", &c.utilisateur)
+                .field("mot_de_passe", &"***")
+                .field("empreinte", &c.empreinte)
+                .finish(),
         }
     }
 }
@@ -264,6 +322,72 @@ pub enum Action {
         /// Arguments.
         arguments: Vec<String>,
     },
+    /// Requête RESTCONF.
+    Restconf {
+        /// Méthode HTTP.
+        methode: String,
+        /// Chemin RESTCONF.
+        chemin: String,
+        /// Paramètres de requête.
+        parametres: BTreeMap<String, String>,
+        /// En-têtes HTTP.
+        en_tetes: BTreeMap<String, String>,
+        /// Corps facultatif.
+        corps: Option<CorpsHttp>,
+    },
+    /// Appel JSON-RPC 2.0.
+    Jsonrpc {
+        /// Méthode JSON-RPC.
+        methode: String,
+        /// Paramètres JSON-RPC.
+        parametres: JsonValue,
+    },
+    /// Suite de commandes CLI dans une session SSH.
+    CliSsh {
+        /// Commandes envoyées dans le terminal.
+        lignes: Vec<String>,
+        /// Délai par invite, en secondes.
+        delai_s: Option<u64>,
+    },
+    /// Répète des branches réseau en parallèle.
+    Parallele {
+        /// Nombre de répétitions du groupe.
+        repetitions: u32,
+        /// Branches exécutées en concurrence.
+        branches: Vec<Branche>,
+    },
+}
+
+/// Corps HTTP de RESTCONF.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorpsHttp {
+    /// Valeur JSON sérialisée avant l'envoi.
+    Json(JsonValue),
+    /// Document XML en ligne.
+    Xml(String),
+    /// Chemin de fichier relatif au scénario.
+    Fichier(String),
+}
+
+/// Une branche d'étape parallèle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branche {
+    /// Nom de cible.
+    pub cible: String,
+    /// Session logique.
+    pub session: String,
+    /// Action réseau de cette branche.
+    pub action: Box<Action>,
+    /// Attente spécifique à cette branche.
+    pub attendu: Option<Attendu>,
+}
+
+fn branche_parallele_valide(cible: Option<&Cible>, action: &Action) -> bool {
+    matches!(
+        (cible, action),
+        (Some(Cible::Http(_)), Action::Restconf { .. })
+            | (Some(Cible::Ssh(_)), Action::CliSsh { .. })
+    )
 }
 
 /// Erreur attendue (`attendu.erreur`).
@@ -309,6 +433,32 @@ pub struct Attendu {
     pub code_sortie: Option<i32>,
     /// La sortie d'une étape `programme` contient chacun de ces textes.
     pub sortie_contient: Vec<String>,
+    /// Codes HTTP permis.
+    pub statut: Option<u16>,
+    /// Ensemble de codes HTTP permis.
+    pub statut_parmi: Vec<u16>,
+    /// En-têtes HTTP attendus.
+    pub en_tetes_contiennent: BTreeMap<String, String>,
+    /// Sous-arbre JSON attendu.
+    pub corps_json_contient: Option<JsonValue>,
+    /// JSON attendu exactement, fourni en fichier.
+    pub corps_json_egal: Option<String>,
+    /// XML HTTP attendu exactement.
+    pub corps_egal_xml: Option<String>,
+    /// Corps HTTP vide attendu.
+    pub corps_vide: bool,
+    /// Résultat JSON-RPC attendu contenant ce sous-arbre.
+    pub resultat_contient: Option<JsonValue>,
+    /// Type d'erreur JSON-RPC attendu.
+    pub erreur_type: Option<String>,
+    /// Le serveur a posé un cookie de session.
+    pub cookie_pose: bool,
+    /// Cookie Secure et HttpOnly attendu.
+    pub cookie_securise: bool,
+    /// Invite CLI attendue en fin d'étape.
+    pub invite_finale: Option<String>,
+    /// Durée maximale de l'étape en millisecondes.
+    pub duree_max_ms: Option<u64>,
 }
 
 /// Une étape d'un scénario.
@@ -331,6 +481,8 @@ pub struct Etape {
     pub capturer_sous: Option<String>,
     /// Délai maximal de l'étape, en secondes (ou référence `${VAR}`).
     pub delai_s: Option<ValeurOuReference<u64>>,
+    /// Variables à retenir à partir de la réponse JSON-RPC.
+    pub retenir: BTreeMap<String, String>,
 }
 
 /// Un scénario chargé.
@@ -386,6 +538,18 @@ impl Scenario {
     /// assert!(scenario.is_ok());
     /// ```
     pub fn charger(chemin: &Path) -> Result<Scenario, ErreurScenario> {
+        let taille = std::fs::metadata(chemin)
+            .map_err(|e| ErreurScenario::Lecture {
+                chemin: chemin.to_path_buf(),
+                raison: e.to_string(),
+            })?
+            .len();
+        if taille > TAILLE_MAX_SCENARIO {
+            return Err(ErreurScenario::Lecture {
+                chemin: chemin.to_path_buf(),
+                raison: "fichier de scénario supérieur à 8 Mio".to_string(),
+            });
+        }
         let texte = std::fs::read_to_string(chemin).map_err(|e| ErreurScenario::Lecture {
             chemin: chemin.to_path_buf(),
             raison: e.to_string(),
@@ -668,19 +832,22 @@ pub enum ErreurScenario {
 const PREFIXE_CAPTURE: &str = "capture:";
 /// Délai de connexion par défaut d'une cible, en secondes.
 const DELAI_DEFAUT_S: u64 = 30;
+const TAILLE_MAX_SCENARIO: u64 = 8 * 1024 * 1024;
+const TAILLE_MAX_FICHIER_SCENARIO: u64 = 4 * 1024 * 1024;
 /// Mots dont la présence dans un nom de variable en fait un secret (`***` dans les sorties).
 const MOTS_SECRETS: [&str; 5] = ["MOT_DE_PASSE", "PASSWORD", "SECRET", "TOKEN", "CLE"];
 /// Clés d'une étape qui ne sont pas des actions.
-const CLES_ETAPE: [&str; 6] = [
+const CLES_ETAPE: [&str; 7] = [
     "nom",
     "cible",
     "session",
     "attendu",
     "capturer_sous",
     "delai_s",
+    "retenir",
 ];
 /// Clés d'action connues.
-const CLES_ACTION: [&str; 17] = [
+const CLES_ACTION: [&str; 21] = [
     "connecter",
     "rpc",
     "get-config",
@@ -697,6 +864,10 @@ const CLES_ACTION: [&str; 17] = [
     "capturer",
     "comparer",
     "attendre",
+    "restconf",
+    "jsonrpc",
+    "cli_ssh",
+    "parallele",
     "programme",
 ];
 
@@ -982,6 +1153,12 @@ impl Lecture {
 
 /// Analyse un texte de scénario (contrôles structurels).
 fn analyser_texte(texte: &str, dossier: &Path) -> Result<Scenario, ErreurScenario> {
+    if texte.len() as u64 > TAILLE_MAX_SCENARIO {
+        return Err(ErreurScenario::Yaml {
+            chemin: None,
+            message: "texte de scénario supérieur à 8 Mio".to_string(),
+        });
+    }
     let valeur: Value = yaml_serde::from_str(texte).map_err(|e| ErreurScenario::Yaml {
         chemin: None,
         message: e.to_string(),
@@ -1180,6 +1357,46 @@ fn lire_cible(definition: &Mapping, contexte: &str, lecture: &mut Lecture) -> Op
                 comportements: lecture.texte(definition, "comportements", contexte, false),
             }))
         }
+        "http" | "ssh" => {
+            let mut cles = vec![
+                "type",
+                "hote",
+                "port",
+                "utilisateur",
+                "mot_de_passe",
+                "empreinte",
+            ];
+            if type_cible == "http" {
+                cles.push("autorite");
+            }
+            lecture.cles_inconnues(definition, &cles, contexte);
+            let hote = lecture.texte(definition, "hote", contexte, true)?;
+            let utilisateur = lecture.texte(definition, "utilisateur", contexte, true)?;
+            let mot_de_passe = lecture.texte(definition, "mot_de_passe", contexte, true)?;
+            let empreinte = lecture.texte(definition, "empreinte", contexte, false);
+            let port = match definition.get("port") {
+                Some(valeur) => lecture.nombre::<u16>(valeur, &format!("{contexte}, « port »"))?,
+                None => ValeurOuReference::Valeur(if type_cible == "http" { 443 } else { 22 }),
+            };
+            if type_cible == "http" {
+                Some(Cible::Http(CibleHttp {
+                    hote,
+                    port,
+                    utilisateur,
+                    mot_de_passe,
+                    autorite: lecture.texte(definition, "autorite", contexte, false),
+                    empreinte,
+                }))
+            } else {
+                Some(Cible::Ssh(CibleSsh {
+                    hote,
+                    port,
+                    utilisateur,
+                    mot_de_passe,
+                    empreinte,
+                }))
+            }
+        }
         autre => {
             lecture.pb(format!(
                 "{contexte} : type inconnu « {autre} » (netconf ou simulateur)"
@@ -1255,8 +1472,17 @@ fn lire_etape(rang: usize, valeur: &Value, lecture: &mut Lecture) -> Option<Etap
         Some(valeur) => lecture.nombre::<u64>(valeur, &format!("{contexte}, « delai_s »")),
         None => None,
     };
+    let retenir = table
+        .get("retenir")
+        .and_then(Value::as_mapping)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| Some((k.as_str()?.to_string(), texte_de(v)?)))
+                .collect()
+        })
+        .unwrap_or_default();
     let attendu = match table.get("attendu") {
-        Some(valeur) => lire_attendu(valeur, &contexte, lecture),
+        Some(valeur) => lire_attendu(valeur, &contexte, lecture, actions.first().copied()),
         None => None,
     };
     let action = if actions.len() == 1 {
@@ -1274,28 +1500,90 @@ fn lire_etape(rang: usize, valeur: &Value, lecture: &mut Lecture) -> Option<Etap
         attendu,
         capturer_sous,
         delai_s,
+        retenir,
     })
 }
 
-fn lire_attendu(valeur: &Value, contexte: &str, lecture: &mut Lecture) -> Option<Attendu> {
+fn lire_attendu(
+    valeur: &Value,
+    contexte: &str,
+    lecture: &mut Lecture,
+    action: Option<&str>,
+) -> Option<Attendu> {
     let contexte = format!("{contexte}, « attendu »");
     let vide = Mapping::new();
     let table = lecture.table(valeur, &vide, &contexte)?;
-    lecture.cles_inconnues(
-        table,
-        &[
-            "ok",
-            "erreur",
-            "contient_xml",
+    let toutes = [
+        "ok",
+        "erreur",
+        "contient_xml",
+        "egal_xml",
+        "capacites_contiennent",
+        "echec_connexion",
+        "identique",
+        "code_sortie",
+        "sortie_contient",
+        "statut",
+        "statut_parmi",
+        "en_tetes_contiennent",
+        "corps_json_contient",
+        "corps_json_egal",
+        "egal_xml",
+        "corps_vide",
+        "resultat_contient",
+        "erreur_type",
+        "cookie_pose",
+        "cookie_securise",
+        "invite_finale",
+        "duree_max_ms",
+    ];
+    let mut cles = Vec::new();
+    match action {
+        Some("restconf") => cles.extend([
+            "statut",
+            "statut_parmi",
+            "en_tetes_contiennent",
+            "corps_json_contient",
+            "corps_json_egal",
             "egal_xml",
-            "capacites_contiennent",
+            "corps_vide",
+            "duree_max_ms",
+        ]),
+        Some("jsonrpc") => cles.extend([
+            "statut",
+            "statut_parmi",
+            "resultat_contient",
+            "erreur_type",
+            "cookie_pose",
+            "cookie_securise",
+            "duree_max_ms",
+        ]),
+        Some("cli_ssh") => cles.extend(["sortie_contient", "invite_finale", "duree_max_ms"]),
+        Some("parallele") | Some("attendre") => cles.push("duree_max_ms"),
+        Some("programme") => cles.extend(["code_sortie", "sortie_contient", "duree_max_ms"]),
+        Some("comparer") => cles.extend(["ok", "identique", "duree_max_ms"]),
+        Some("connecter") => cles.extend([
+            "ok",
             "echec_connexion",
-            "identique",
-            "code_sortie",
-            "sortie_contient",
-        ],
-        &contexte,
-    );
+            "capacites_contiennent",
+            "duree_max_ms",
+        ]),
+        Some("rpc") | Some("get-config") | Some("get") => {
+            cles.extend(["ok", "erreur", "contient_xml", "egal_xml", "duree_max_ms"])
+        }
+        Some("edit-config")
+        | Some("copy-config")
+        | Some("delete-config")
+        | Some("lock")
+        | Some("unlock")
+        | Some("commit")
+        | Some("discard-changes")
+        | Some("close-session")
+        | Some("kill-session") => cles.extend(["ok", "erreur", "duree_max_ms"]),
+        Some("capturer") => cles.push("duree_max_ms"),
+        _ => cles.extend(toutes),
+    }
+    lecture.cles_inconnues(table, &cles, &contexte);
     let mut attendu = Attendu {
         ok: lecture.booleen(table, "ok", &contexte).unwrap_or(false),
         echec_connexion: lecture
@@ -1321,6 +1609,49 @@ fn lire_attendu(valeur: &Value, contexte: &str, lecture: &mut Lecture) -> Option
     if let Some(valeur) = table.get("erreur") {
         attendu.erreur = lire_erreur_attendue(valeur, &contexte, lecture);
     }
+    attendu.statut = table
+        .get("statut")
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok());
+    if let Some(v) = table.get("statut_parmi") {
+        attendu.statut_parmi = lecture
+            .liste_textes(v, &contexte)
+            .iter()
+            .filter_map(|s| s.parse().ok())
+            .collect();
+    }
+    if let Some(v) = table
+        .get("en_tetes_contiennent")
+        .and_then(Value::as_mapping)
+    {
+        for (k, v) in v {
+            if let (Some(k), Some(v)) = (k.as_str(), texte_de(v)) {
+                attendu
+                    .en_tetes_contiennent
+                    .insert(k.to_ascii_lowercase(), v);
+            }
+        }
+    }
+    attendu.corps_json_contient = table
+        .get("corps_json_contient")
+        .and_then(|v| serde_json::to_value(v).ok());
+    attendu.corps_json_egal = table.get("corps_json_egal").and_then(texte_de);
+    attendu.corps_egal_xml = table.get("egal_xml").and_then(texte_de);
+    attendu.corps_vide = lecture
+        .booleen(table, "corps_vide", &contexte)
+        .unwrap_or(false);
+    attendu.resultat_contient = table
+        .get("resultat_contient")
+        .and_then(|v| serde_json::to_value(v).ok());
+    attendu.erreur_type = table.get("erreur_type").and_then(texte_de);
+    attendu.cookie_pose = lecture
+        .booleen(table, "cookie_pose", &contexte)
+        .unwrap_or(false);
+    attendu.cookie_securise = lecture
+        .booleen(table, "cookie_securise", &contexte)
+        .unwrap_or(false);
+    attendu.invite_finale = table.get("invite_finale").and_then(texte_de);
+    attendu.duree_max_ms = table.get("duree_max_ms").and_then(Value::as_u64);
     Some(attendu)
 }
 
@@ -1447,6 +1778,10 @@ fn lire_action(cle: &str, valeur: &Value, contexte: &str, lecture: &mut Lecture)
                 filtre: lecture.source_xml_facultative(table, "filtre", &contexte),
             })
         }
+        "restconf" => lire_restconf(table, &contexte, lecture),
+        "jsonrpc" => lire_jsonrpc(table, &contexte, lecture),
+        "cli_ssh" => lire_cli_ssh(table, &contexte, lecture),
+        "parallele" => lire_parallele(table, &contexte, lecture),
         "kill-session" => {
             lecture.cles_inconnues(table, &["session_de"], &contexte);
             Some(Action::KillSession {
@@ -1481,6 +1816,128 @@ fn lire_action(cle: &str, valeur: &Value, contexte: &str, lecture: &mut Lecture)
             })
         }
     }
+}
+
+fn lire_restconf(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
+    lecture.cles_inconnues(
+        table,
+        &["methode", "chemin", "parametres", "en_tetes", "corps"],
+        contexte,
+    );
+    let methode = lecture.texte(table, "methode", contexte, true)?;
+    let chemin = lecture.texte(table, "chemin", contexte, true)?;
+    let lire_map = |key: &str| -> BTreeMap<String, String> {
+        table
+            .get(key)
+            .and_then(Value::as_mapping)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), texte_de(v)?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut corps = None;
+    if let Some(v) = table.get("corps") {
+        if let Some(m) = v.as_mapping() {
+            if let Some(j) = m.get("json") {
+                corps = serde_json::to_value(j).ok().map(CorpsHttp::Json);
+            } else if let Some(x) = m.get("xml").and_then(texte_de) {
+                corps = Some(CorpsHttp::Xml(x));
+            } else if let Some(x) = m.get("fichier").and_then(texte_de) {
+                corps = Some(CorpsHttp::Fichier(x));
+            }
+        } else if let Some(s) = texte_de(v) {
+            corps = Some(CorpsHttp::Fichier(s));
+        }
+    }
+    Some(Action::Restconf {
+        methode,
+        chemin,
+        parametres: lire_map("parametres"),
+        en_tetes: lire_map("en_tetes"),
+        corps,
+    })
+}
+
+fn lire_jsonrpc(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
+    lecture.cles_inconnues(table, &["methode", "parametres"], contexte);
+    let methode = lecture.texte(table, "methode", contexte, true)?;
+    let parametres = table
+        .get("parametres")
+        .and_then(|v| serde_json::to_value(v).ok())
+        .unwrap_or(JsonValue::Null);
+    Some(Action::Jsonrpc {
+        methode,
+        parametres,
+    })
+}
+
+fn lire_cli_ssh(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
+    lecture.cles_inconnues(table, &["lignes", "delai_s"], contexte);
+    let lignes = table
+        .get("lignes")
+        .map(|v| lecture.liste_textes(v, contexte))
+        .unwrap_or_else(|| {
+            lecture.pb(format!("{contexte} : « lignes » est obligatoire"));
+            Vec::new()
+        });
+    let delai_s = table.get("delai_s").and_then(Value::as_u64);
+    Some(Action::CliSsh { lignes, delai_s })
+}
+
+fn lire_parallele(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
+    lecture.cles_inconnues(table, &["repetitions", "branches"], contexte);
+    let repetitions = table
+        .get("repetitions")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0);
+    let mut branches = Vec::new();
+    if let Some(liste) = table.get("branches").and_then(Value::as_sequence) {
+        for (i, valeur) in liste.iter().enumerate() {
+            let Some(m) = valeur.as_mapping() else {
+                lecture.pb(format!("{contexte} : branche {} invalide", i + 1));
+                continue;
+            };
+            let cible = m.get("cible").and_then(texte_de).unwrap_or_default();
+            let session = m
+                .get("session")
+                .and_then(texte_de)
+                .unwrap_or_else(|| "principale".into());
+            let attendu = m.get("attendu").and_then(|v| {
+                let action = ["restconf", "jsonrpc", "cli_ssh"]
+                    .into_iter()
+                    .find(|key| m.contains_key(*key));
+                lire_attendu(v, contexte, lecture, action)
+            });
+            let mut action = None;
+            for key in ["restconf", "jsonrpc", "cli_ssh"] {
+                if let Some(v) = m.get(key) {
+                    action = lire_action(key, v, contexte, lecture).map(Box::new);
+                }
+            }
+            if let Some(action) = action {
+                branches.push(Branche {
+                    cible,
+                    session,
+                    action,
+                    attendu,
+                });
+            } else {
+                lecture.pb(format!(
+                    "{contexte} : action manquante dans la branche {}",
+                    i + 1
+                ));
+            }
+        }
+    } else {
+        lecture.pb(format!("{contexte} : « branches » doit être une liste"));
+    }
+    Some(Action::Parallele {
+        repetitions,
+        branches,
+    })
 }
 
 fn sans_argument(
@@ -1705,7 +2162,7 @@ impl Scenario {
             }
         }
         for id in &self.exigences {
-            if !exigence_valide(id) {
+            if !exigence_valide(id) || (id.starts_with("RFC") && !id.contains('-')) {
                 pb(None, format!("exigences : identifiant « {id} » mal formé"));
             }
         }
@@ -1756,14 +2213,80 @@ impl Scenario {
                         }
                     }
                 }
+                Cible::Http(c) => {
+                    if !est_reference(&c.mot_de_passe) {
+                        pb(
+                            None,
+                            format!(
+                                "cible « {nom} » : mot_de_passe doit être une référence ${{NOM}}"
+                            ),
+                        );
+                    }
+                    if c.autorite.is_none() && c.empreinte.is_none() {
+                        pb(
+                            None,
+                            format!("cible « {nom} » : TLS exige « autorite » ou « empreinte »"),
+                        );
+                    }
+                    if let ValeurOuReference::Reference(r) = &c.port
+                        && !est_reference(r)
+                    {
+                        pb(
+                            None,
+                            format!("cible « {nom} » : référence de port « {r} » mal formée"),
+                        );
+                    }
+                }
+                Cible::Ssh(c) => {
+                    if !est_reference(&c.mot_de_passe) {
+                        pb(
+                            None,
+                            format!(
+                                "cible « {nom} » : mot_de_passe doit être une référence ${{NOM}}"
+                            ),
+                        );
+                    }
+                    if c.empreinte.is_none() {
+                        pb(
+                            None,
+                            format!("cible « {nom} » : empreinte de clé SSH obligatoire"),
+                        );
+                    }
+                    if let ValeurOuReference::Reference(r) = &c.port
+                        && !est_reference(r)
+                    {
+                        pb(
+                            None,
+                            format!("cible « {nom} » : référence de port « {r} » mal formée"),
+                        );
+                    }
+                }
             }
         }
 
         let mut vus: BTreeSet<&str> = BTreeSet::new();
         let mut sessions: BTreeMap<(String, String), bool> = BTreeMap::new();
         let mut captures = Captures::default();
+        let toutes_retenues: BTreeSet<String> = self
+            .etapes
+            .iter()
+            .flat_map(|e| e.retenir.keys().cloned())
+            .collect();
+        let mut retenues: BTreeSet<String> = BTreeSet::new();
         for etape in &self.etapes {
             let nom = Some(etape.nom.as_str());
+            if let Action::Restconf { en_tetes, .. } = &etape.action {
+                let autorisations = en_tetes
+                    .keys()
+                    .filter(|k| k.eq_ignore_ascii_case("authorization"))
+                    .count();
+                if autorisations > 1 {
+                    pb(
+                        nom,
+                        "plusieurs en-têtes Authorization dans une étape RESTCONF".to_string(),
+                    );
+                }
+            }
             if !vus.insert(etape.nom.as_str()) {
                 pb(
                     nom,
@@ -1774,8 +2297,26 @@ impl Scenario {
                 );
             }
             self.verifier_references(etape, &mut pb);
+            let texte_action = format!("{:?}", etape.action);
+            let mut reste = texte_action.as_str();
+            while let Some(debut) = reste.find("${") {
+                let apres = &reste[debut + 2..];
+                if let Some(fin) = apres.find('}') {
+                    let variable = &apres[..fin];
+                    if toutes_retenues.contains(variable) && !retenues.contains(variable) {
+                        pb(
+                            nom,
+                            format!("variable « {variable} » utilisée avant d'être retenue"),
+                        );
+                    }
+                    reste = &apres[fin + 1..];
+                } else {
+                    break;
+                }
+            }
             self.verifier_cible_et_session(etape, &mut sessions, &mut pb);
             self.verifier_fichiers(etape, &mut captures, &vus, &mut pb);
+            retenues.extend(etape.retenir.keys().cloned());
         }
         problemes
     }
@@ -1812,6 +2353,41 @@ impl Scenario {
                 format!("programme « {programme} » : seuls les binaires nos-* sont permis"),
             );
         }
+        if let Action::Parallele {
+            repetitions,
+            branches,
+        } = &etape.action
+        {
+            if *repetitions == 0 || *repetitions > 1000 {
+                pb(
+                    nom,
+                    "parallele : repetitions doit être entre 1 et 1000".to_string(),
+                );
+            }
+            if branches.is_empty() || branches.len() > 16 {
+                pb(
+                    nom,
+                    "parallele : il faut entre 1 et 16 branches".to_string(),
+                );
+            }
+            for (i, branche) in branches.iter().enumerate() {
+                let ok = branche_parallele_valide(
+                    self.cibles.get(&branche.cible),
+                    branche.action.as_ref(),
+                );
+                if !ok {
+                    pb(
+                        nom,
+                        format!(
+                            "branche {} : cible « {} » incompatible avec son action",
+                            i + 1,
+                            branche.cible
+                        ),
+                    );
+                }
+            }
+            return;
+        }
         let reseau = match &etape.action {
             Action::Capturer { contenu, .. } => !matches!(contenu, CaptureDemandee::Reponse { .. }),
             Action::Comparer { .. } | Action::Attendre { .. } | Action::Programme { .. } => false,
@@ -1829,6 +2405,30 @@ impl Scenario {
         };
         if !self.cibles.contains_key(cible) {
             pb(nom, format!("cible « {cible} » inconnue"));
+            return;
+        }
+        let type_ok = match (&self.cibles[cible], &etape.action) {
+            (Cible::Http(_), Action::Restconf { .. } | Action::Jsonrpc { .. }) => true,
+            (Cible::Ssh(_), Action::CliSsh { .. }) => true,
+            (
+                Cible::Netconf(_) | Cible::Simulateur(_),
+                Action::Restconf { .. } | Action::Jsonrpc { .. } | Action::CliSsh { .. },
+            ) => false,
+            (_, Action::Parallele { .. }) => true,
+            (Cible::Http(_) | Cible::Ssh(_), _) => false,
+            _ => true,
+        };
+        if !type_ok {
+            pb(
+                nom,
+                format!("cible « {cible} » incompatible avec l'action de l'étape"),
+            );
+            return;
+        }
+        if matches!(
+            etape.action,
+            Action::Restconf { .. } | Action::Jsonrpc { .. } | Action::CliSsh { .. }
+        ) {
             return;
         }
         let cle = (cible.clone(), etape.session.clone());
@@ -1914,6 +2514,23 @@ impl Scenario {
     ) {
         let nom = Some(etape.nom.as_str());
         match &etape.action {
+            Action::Restconf {
+                corps: Some(CorpsHttp::Fichier(chemin)),
+                ..
+            } => {
+                self.verifier_source(
+                    nom,
+                    "corps",
+                    &SourceXml::Fichier(chemin.clone()),
+                    false,
+                    captures,
+                    pb,
+                );
+            }
+            Action::Restconf { .. }
+            | Action::Jsonrpc { .. }
+            | Action::CliSsh { .. }
+            | Action::Parallele { .. } => {}
             Action::Rpc { contenu } => {
                 self.verifier_source(nom, "rpc", contenu, false, captures, pb)
             }
@@ -2306,6 +2923,8 @@ struct Moteur<'a> {
     sessions: BTreeMap<(String, String), SessionNetconf>,
     journaux_clos: BTreeMap<(String, String), Vec<MessageJournal>>,
     reponses: BTreeMap<String, ReponseRpc>,
+    cookies_http: BTreeMap<(String, String), String>,
+    sessions_ssh: BTreeMap<(String, String), cli_ssh::SessionCli>,
 }
 
 /// Chaîne hexadécimale imprévisible de `n` blocs de 16 chiffres (identifiants des simulateurs
@@ -2355,6 +2974,8 @@ impl<'a> Moteur<'a> {
             sessions: BTreeMap::new(),
             journaux_clos: BTreeMap::new(),
             reponses: BTreeMap::new(),
+            cookies_http: BTreeMap::new(),
+            sessions_ssh: BTreeMap::new(),
         }
     }
 
@@ -2430,8 +3051,16 @@ impl<'a> Moteur<'a> {
                 continue;
             }
             let debut = Instant::now();
-            let issue = self.jouer_etape(etape).await;
+            let mut issue = self.jouer_etape(etape).await;
             let duree_ms = u64::try_from(debut.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if let Some(maximum) = etape.attendu.as_ref().and_then(|a| a.duree_max_ms)
+                && duree_ms > maximum
+                && issue.is_ok()
+            {
+                issue = Err(attente(format!(
+                    "durée {duree_ms} ms supérieure au maximum de {maximum} ms"
+                )));
+            }
             let statut = match issue {
                 Ok(()) => StatutEtape::Reussie,
                 Err(Echec::Attente(raison)) => {
@@ -2455,6 +3084,9 @@ impl<'a> Moteur<'a> {
 
     /// Ferme les sessions puis arrête les simulateurs, quoi qu'il se soit passé.
     async fn nettoyer(&mut self) {
+        for (_, session) in std::mem::take(&mut self.sessions_ssh) {
+            let _ = fermer_ssh_borne(session.fermer()).await;
+        }
         for (_, session) in std::mem::take(&mut self.sessions) {
             let _ = tokio::time::timeout(Duration::from_secs(5), session.close_session()).await;
         }
@@ -2583,6 +3215,13 @@ impl<'a> Moteur<'a> {
                 Ok(())
             }
             Action::Programme { nom, arguments } => self.programme(etape, nom, arguments).await,
+            Action::Restconf { .. } => restconf::executer(self, etape).await,
+            Action::Jsonrpc { .. } => jsonrpc::executer(self, etape).await,
+            Action::CliSsh { .. } => cli_ssh::executer(self, etape).await,
+            Action::Parallele {
+                repetitions,
+                branches,
+            } => restconf::executer_parallele(self, etape, *repetitions, branches).await,
         }
     }
 
@@ -2603,6 +3242,17 @@ impl<'a> Moteur<'a> {
             }
             None => (self.scenario.dossier.join(&chemin), false),
         };
+        let taille = std::fs::metadata(&complet)
+            .map_err(|e| {
+                execution(
+                    etape,
+                    format!("lecture de {} impossible : {e}", complet.display()),
+                )
+            })?
+            .len();
+        if taille > TAILLE_MAX_FICHIER_SCENARIO {
+            return Err(execution(etape, "fichier d'étape supérieur à 4 Mio"));
+        }
         let texte = std::fs::read_to_string(&complet).map_err(|e| {
             execution(
                 etape,
@@ -2692,6 +3342,12 @@ impl<'a> Moteur<'a> {
             Cible::Simulateur(c) => {
                 self.assurer_simulateur(&nom_cible, c, etape).await?;
                 self.parametres_simulateur(&nom_cible, etape)?
+            }
+            Cible::Http(_) | Cible::Ssh(_) => {
+                return Err(execution(
+                    etape,
+                    "connecter NETCONF ne peut pas viser une cible HTTP ou SSH",
+                ));
             }
         };
         let echec_attendu = etape.attendu.as_ref().is_some_and(|a| a.echec_connexion);
@@ -2816,6 +3472,17 @@ impl<'a> Moteur<'a> {
     fn lire_du_scenario(&self, chemin: &str, etape: &Etape) -> Result<String, Echec> {
         let chemin = self.resoudre(chemin, etape)?;
         let complet = self.scenario.dossier.join(&chemin);
+        let taille = std::fs::metadata(&complet)
+            .map_err(|e| {
+                execution(
+                    etape,
+                    format!("lecture de {} impossible : {e}", complet.display()),
+                )
+            })?
+            .len();
+        if taille > TAILLE_MAX_FICHIER_SCENARIO {
+            return Err(execution(etape, "fichier du scénario supérieur à 4 Mio"));
+        }
         std::fs::read_to_string(&complet).map_err(|e| {
             execution(
                 etape,
@@ -2980,7 +3647,7 @@ impl<'a> Moteur<'a> {
                 raison: e.to_string(),
             })?;
         }
-        std::fs::write(&complet, contenu).map_err(|e| ErreurScenario::Ecriture {
+        ecrire_capture_securisee(&complet, contenu).map_err(|e| ErreurScenario::Ecriture {
             chemin: complet.clone(),
             raison: e.to_string(),
         })?;
@@ -3223,6 +3890,12 @@ impl<'a> Moteur<'a> {
     }
 }
 
+async fn fermer_ssh_borne<F: std::future::Future>(
+    fermeture: F,
+) -> Result<F::Output, tokio::time::error::Elapsed> {
+    tokio::time::timeout(Duration::from_secs(2), fermeture).await
+}
+
 /// Le contenu observé dans une réponse (voir [`Attendu`]).
 fn observer(reponse: &ReponseRpc, observe: Observe) -> Vec<NoeudXml> {
     match observe {
@@ -3270,6 +3943,177 @@ fn vue_equipement(journal: Vec<MessageJournal>) -> Vec<MessageJournal> {
             message
         })
         .collect()
+}
+
+fn ecrire_capture_securisee(chemin: &Path, contenu: &[u8]) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(chemin).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "lien symbolique interdit",
+        ));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64"
+        )
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o00400000); // O_NOFOLLOW (Linux/Android)
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        )
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o00100000); // O_NOFOLLOW (Linux/Android)
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x100); // O_NOFOLLOW (BSD family)
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        ))
+    ))]
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "architecture Linux sans O_NOFOLLOW connu",
+        ));
+    }
+    use std::io::Write;
+    options.open(chemin)?.write_all(contenu)
+}
+
+fn apparier_multiensemble(
+    observe: &[serde_json::Value],
+    attendu: &[serde_json::Value],
+    correspond: impl Fn(&serde_json::Value, &serde_json::Value) -> bool,
+) -> bool {
+    let cle = |valeur: &serde_json::Value| valeur.to_string();
+    let mut index = std::collections::HashMap::<String, Vec<usize>>::new();
+    for (i, valeur) in observe.iter().enumerate() {
+        index.entry(cle(valeur)).or_default().push(i);
+    }
+    let mut utilise = vec![false; observe.len()];
+    let mut restants = Vec::new();
+    for valeur in attendu {
+        if let Some(i) = index.get_mut(&cle(valeur)).and_then(Vec::pop) {
+            utilise[i] = true;
+        } else {
+            restants.push(valeur);
+        }
+    }
+    if restants.is_empty() {
+        return true;
+    }
+    let observe_restant: Vec<_> = observe
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| (!utilise[i]).then_some(v))
+        .collect();
+    let mut associe_observe: Vec<Option<usize>> = vec![None; observe_restant.len()];
+    let mut associe_attendu: Vec<Option<usize>> = vec![None; restants.len()];
+    for depart in 0..restants.len() {
+        let mut file = std::collections::VecDeque::from([depart]);
+        let mut visites = vec![false; restants.len()];
+        visites[depart] = true;
+        let mut parent: Vec<Option<usize>> = vec![None; observe_restant.len()];
+        let mut libre = None;
+        'recherche: while let Some(i) = file.pop_front() {
+            for (j, item) in observe_restant.iter().enumerate() {
+                if parent[j].is_none() && correspond(item, restants[i]) {
+                    parent[j] = Some(i);
+                    if let Some(ancien) = associe_observe[j] {
+                        if !visites[ancien] {
+                            visites[ancien] = true;
+                            file.push_back(ancien);
+                        }
+                    } else {
+                        libre = Some(j);
+                        break 'recherche;
+                    }
+                }
+            }
+        }
+        let Some(mut j) = libre else {
+            return false;
+        };
+        loop {
+            let Some(i) = parent[j] else {
+                return false;
+            };
+            let ancien = associe_attendu[i];
+            associe_attendu[i] = Some(j);
+            associe_observe[j] = Some(i);
+            if let Some(ancien) = ancien {
+                j = ancien;
+            } else {
+                break;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod wp426_tests {
+    use super::*;
+
+    // exigence: BRIEF-TEST-4
+    #[test]
+    fn comparaison_multiensemble_partagee_respecte_les_doublons() {
+        assert!(!apparier_multiensemble(
+            &[serde_json::json!(1)],
+            &[serde_json::json!(1), serde_json::json!(1)],
+            |o, a| o == a,
+        ));
+        assert!(apparier_multiensemble(
+            &[serde_json::json!({"x":1,"y":2}), serde_json::json!({"x":1})],
+            &[serde_json::json!({"x":1}), serde_json::json!({"x":1,"y":2})],
+            |o, a| o == a,
+        ));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn attendu_d_un_autre_type_d_action_est_refuse() {
+        let scenario = "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes:\n  - nom: a\n    attendre: {secondes: 1}\n    attendu: {statut: 200}\n";
+        assert!(Scenario::analyser(scenario, Path::new(".")).is_err());
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3772,7 +4616,7 @@ mod tests {
     #[test]
     fn analyse_valeurs_et_defauts() {
         let s = scenario(
-            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\nvariables: {N: 5, B: true, F: 1.5}\ncibles:\n  e:\n    type: netconf\n    hote: h\n    utilisateur: u\n    mot_de_passe: ${P}\n    port: '830'\n    delai_s: 7\netapes:\n  - nom: a\n    cible: e\n    session: s2\n    connecter: null\n    delai_s: 3\n    capturer_sous: x/y.xml\n  - nom: b\n    attendre: {secondes: '${S}'}\n    attendu: {sortie_contient: un, code_sortie: -1, identique: false, echec_connexion: true}\n",
+            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\nvariables: {N: 5, B: true, F: 1.5}\ncibles:\n  e:\n    type: netconf\n    hote: h\n    utilisateur: u\n    mot_de_passe: ${P}\n    port: '830'\n    delai_s: 7\netapes:\n  - nom: a\n    cible: e\n    session: s2\n    connecter: null\n    delai_s: 3\n    capturer_sous: x/y.xml\n",
         )
         .unwrap();
         assert_eq!(s.variables["N"], "5");
@@ -3786,7 +4630,17 @@ mod tests {
         assert_eq!(s.etapes[0].session, "s2");
         assert_eq!(s.etapes[0].delai_s, Some(ValeurOuReference::Valeur(3)));
         assert_eq!(s.etapes[0].capturer_sous.as_deref(), Some("x/y.xml"));
-        let a = s.etapes[1].attendu.clone().unwrap();
+        let yaml_attendu: Value = yaml_serde::from_str(
+            "{sortie_contient: un, code_sortie: -1, identique: false, echec_connexion: true}",
+        )
+        .unwrap();
+        let mut lecture = Lecture::nouvelle();
+        let a = lire_attendu(&yaml_attendu, "attendu générique", &mut lecture, None).unwrap();
+        assert!(
+            lecture.problemes.is_empty(),
+            "{}",
+            messages(&lecture.problemes)
+        );
         assert_eq!(a.sortie_contient, vec!["un".to_string()]);
         assert_eq!(a.code_sortie, Some(-1));
         assert_eq!(a.identique, Some(false));
@@ -3888,15 +4742,15 @@ mod tests {
             ),
             ("  - {nom: a, comparer: {a: x, b: y}}", "aucune étape"),
             (
-                "  - {nom: a, attendre: {secondes: 1}, attendu: {egal_xml: '<a'}}",
+                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {egal_xml: '<a'}}",
                 "XML invalide",
             ),
             (
-                "  - {nom: a, attendre: {secondes: 1}, attendu: {contient_xml: 'absent.xml'}}",
+                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {contient_xml: 'absent.xml'}}",
                 "introuvable",
             ),
             (
-                "  - {nom: a, attendre: {secondes: 1}, attendu: {contient_xml: 'capture:z.xml'}}",
+                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {contient_xml: 'capture:z.xml'}}",
                 "avant d'être écrite",
             ),
             ("  - {nom: a, rpc: {fichier: absent.xml}}", "introuvable"),
@@ -4353,5 +5207,116 @@ echo ok
                 .as_str(),
             Some("a\nb: c")
         );
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn validation_parallele_accepte_restconf_et_ssh_mais_refuse_jsonrpc() {
+        let cible = Cible::Http(CibleHttp {
+            hote: "localhost".into(),
+            port: ValeurOuReference::Valeur(443),
+            utilisateur: "u".into(),
+            mot_de_passe: "p".into(),
+            autorite: None,
+            empreinte: None,
+        });
+        let action = Action::Restconf {
+            methode: "GET".into(),
+            chemin: "/x".into(),
+            parametres: BTreeMap::new(),
+            en_tetes: BTreeMap::new(),
+            corps: None,
+        };
+        let jsonrpc = Action::Jsonrpc {
+            methode: "get".into(),
+            parametres: JsonValue::Null,
+        };
+        let cli = Action::CliSsh {
+            lignes: vec![],
+            delai_s: None,
+        };
+        let cible_ssh = Cible::Ssh(CibleSsh {
+            hote: "localhost".into(),
+            port: ValeurOuReference::Valeur(22),
+            utilisateur: "u".into(),
+            mot_de_passe: "p".into(),
+            empreinte: Some("SHA256:pin".into()),
+        });
+        assert!(branche_parallele_valide(Some(&cible), &action));
+        assert!(!branche_parallele_valide(Some(&cible), &jsonrpc));
+        assert!(branche_parallele_valide(Some(&cible_ssh), &cli));
+    }
+
+    // exigence: BRIEF-SEC-1
+    #[test]
+    fn validation_refuse_deux_authorization_dans_une_etape_restconf() {
+        let mut en_tetes = BTreeMap::new();
+        en_tetes.insert("Authorization".into(), "Bearer aaaa".into());
+        en_tetes.insert("authorization".into(), "Bearer bbbb".into());
+        let scenario = Scenario {
+            version: 1,
+            nom: "t".into(),
+            description: String::new(),
+            exigences: vec!["BRIEF-TEST-4".into()],
+            banc: false,
+            variables: BTreeMap::from([("PASS".into(), "secret".into())]),
+            cibles: BTreeMap::from([(
+                "http".into(),
+                Cible::Http(CibleHttp {
+                    hote: "localhost".into(),
+                    port: ValeurOuReference::Valeur(443),
+                    utilisateur: "u".into(),
+                    mot_de_passe: "${PASS}".into(),
+                    autorite: None,
+                    empreinte: Some("SHA256:abc".into()),
+                }),
+            )]),
+            etapes: vec![Etape {
+                nom: "appel".into(),
+                cible: Some("http".into()),
+                session: "principale".into(),
+                action: Action::Restconf {
+                    methode: "GET".into(),
+                    chemin: "/".into(),
+                    parametres: BTreeMap::new(),
+                    en_tetes,
+                    corps: None,
+                },
+                attendu: None,
+                capturer_sous: None,
+                delai_s: None,
+                retenir: BTreeMap::new(),
+            }],
+            dossier: PathBuf::from("."),
+        };
+        assert!(
+            scenario
+                .verifier()
+                .iter()
+                .any(|p| p.message.contains("plusieurs en-têtes Authorization"))
+        );
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[cfg(unix)]
+    #[test]
+    fn capture_refuse_un_lien_symbolique() {
+        use std::os::unix::fs::symlink;
+        let dossier = std::env::temp_dir().join(aleatoire_hex("wp426-capture-", 1));
+        std::fs::create_dir_all(&dossier).expect("dossier temporaire");
+        let cible = dossier.join("cible.txt");
+        let lien = dossier.join("capture.txt");
+        std::fs::write(&cible, b"original").expect("fichier cible");
+        symlink(&cible, &lien).expect("lien symbolique");
+        assert!(ecrire_capture_securisee(&lien, b"secret").is_err());
+        assert_eq!(std::fs::read(&cible).expect("lecture cible"), b"original");
+        std::fs::remove_dir_all(dossier).expect("nettoyage dossier temporaire");
+    }
+
+    // exigence: BRIEF-TEST-6
+    #[tokio::test]
+    async fn fermeture_ssh_est_bornee_a_deux_secondes() {
+        let fermeture = tokio::spawn(fermer_ssh_borne(std::future::pending::<()>()));
+        assert!(matches!(fermeture.await, Ok(Err(_))));
     }
 }
