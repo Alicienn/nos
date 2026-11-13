@@ -518,6 +518,8 @@ impl SessionCli {
                     self.contexte.mode = ModeCli::Operationnel;
                     self.contexte.position = None;
                     self.positions_precedentes.clear();
+                    // L'historique change avec le mode : la position dans l'ancien n'a plus de sens.
+                    self.index_historique = None;
                     out.extend_from_slice(b"\r\n");
                 }
                 0x10 => {
@@ -640,7 +642,9 @@ impl SessionCli {
         if historique.is_empty() {
             return;
         }
-        let index = match (self.index_historique, precedent) {
+        // Une position qui dépasse l'historique courant (changement de mode) est oubliée, jamais lue.
+        let actuel = self.index_historique.filter(|n| *n <= historique.len());
+        let index = match (actuel, precedent) {
             (None, true) => historique.len() - 1,
             (None, false) => return,
             (Some(0), true) => return,
@@ -653,8 +657,12 @@ impl SessionCli {
             }
             (Some(n), false) => n + 1,
         };
+        let Some(ligne) = historique.get(index) else {
+            self.index_historique = None;
+            return;
+        };
+        self.ligne = ligne.clone();
         self.index_historique = Some(index);
-        self.ligne = historique[index].clone();
         self.curseur = self.ligne.len();
     }
 
@@ -1203,6 +1211,9 @@ impl SessionCli {
         cible: &crate::tls::CibleNord,
     ) -> (String, bool) {
         let edition = match nos_data::diff::diff(avant, &arbre) {
+            // Rien ne change (`revert` d'un nœud déjà égal, `move` sans effet) : rien n'est envoyé et
+            // `candidate` n'est pas marqué modifié.
+            Ok(difference) if difference.est_vide() => return (String::new(), false),
             Ok(difference) => difference.en_edition(nos_data::fusion::Suppression::Delete),
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
         };
@@ -2335,6 +2346,21 @@ module ex-cli {
         }
 
         #[tokio::test]
+        async fn historique_apres_ctrl_z_ne_panique_pas() {
+            // Retouche de l'orchestrateur : position d'historique de configuration lue dans l'historique
+            // opérationnel après Ctrl-Z (index hors limites, panique).
+            let (mut s, _) = session();
+            envoyer(&mut s, b"configure\r").await;
+            envoyer(&mut s, b"foo1\rfoo2\rfoo3\rfoo4\rfoo5\r").await;
+            envoyer(&mut s, b"\x1b[A").await;
+            envoyer(&mut s, b"\x1b[A").await;
+            envoyer(&mut s, b"\x1a").await;
+            envoyer(&mut s, b"\x1b[A").await;
+            assert_eq!(s.ligne, "configure");
+            assert_eq!(s.index_historique, Some(0));
+        }
+
+        #[tokio::test]
         async fn historique_remonte_vers_les_commandes_anciennes() {
             let (mut s, _) = session();
             envoyer(&mut s, b"foo1\rfoo2\r").await;
@@ -2502,7 +2528,6 @@ module ex-cli {
                 "insert devices device sim-r1 config ex top item a first",
                 "move devices device sim-r1 config ex top item a last",
                 "delete devices device sim-r1 config ex top item a",
-                "revert devices device sim-r1 config ex top name",
             ] {
                 let avant = c.g().modifications.len();
                 let out = envoyer(&mut s, format!("{commande}\r").as_bytes()).await;
@@ -2513,6 +2538,11 @@ module ex-cli {
                 assert_eq!(modification.equipement.as_ref(), Some(&id));
                 assert!(matches!(modification.cible, CibleModification::Edition(_)));
             }
+            // `revert` d'un nœud déjà égal à `running` : rien n'est envoyé (retouche de l'orchestrateur).
+            let avant = c.g().modifications.len();
+            let out = envoyer(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
+            assert!(!out.contains("Erreur :"), "{out}");
+            assert_eq!(c.g().modifications.len(), avant);
         }
 
         #[tokio::test]
@@ -2526,7 +2556,6 @@ module ex-cli {
                 "insert devices device sim-r1 config ex top item e first",
                 "move devices device sim-r1 config ex top item a last",
                 "delete devices device sim-r1 config ex top item a",
-                "revert devices device sim-r1 config ex top name",
             ] {
                 let avant = c.g().modifications.len();
                 let out = envoyer(&mut s, format!("{commande}\r").as_bytes()).await;
@@ -2537,6 +2566,11 @@ module ex-cli {
                 assert_eq!(modification.equipement.as_ref(), Some(&id));
                 assert!(matches!(modification.cible, CibleModification::Edition(_)));
             }
+            // `revert` d'un nœud déjà égal à `running` : rien n'est envoyé (retouche de l'orchestrateur).
+            let avant = c.g().modifications.len();
+            let out = envoyer(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
+            assert!(!out.contains("Erreur :"), "{out}");
+            assert_eq!(c.g().modifications.len(), avant);
         }
     }
 }
