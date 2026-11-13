@@ -63,9 +63,7 @@ mod proto {
 }
 
 fn _verifier_types_proto() {
-    let _ = proto::CapabilityRequest {
-        extension: Vec::new(),
-    };
+    let _ = proto::CapabilityRequest {};
     let _ = proto::GetResponse::default();
     let _ = proto::Notification::default();
     let _ = proto::SetResponse::default();
@@ -1867,6 +1865,7 @@ struct EtatGnmi {
     pannes: Arc<std::sync::Mutex<PannesActives>>,
     connexions: Arc<AtomicUsize>,
     flux: Arc<AtomicUsize>,
+    arret: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Default)]
@@ -1874,6 +1873,7 @@ struct PannesActives {
     regles: Vec<PanneGnmi>,
     epuisees: Vec<bool>,
     requetes: u64,
+    connexions: u64,
 }
 
 impl EtatGnmi {
@@ -1990,6 +1990,31 @@ impl EtatGnmi {
         None
     }
 
+    fn refuser_connexion(&self) -> bool {
+        let mut actives = self.pannes.lock().unwrap_or_else(|e| e.into_inner());
+        actives.connexions = actives.connexions.saturating_add(1);
+        for i in 0..actives.regles.len() {
+            if actives.epuisees.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let p = actives.regles[i].clone();
+            let declenche = match p.declencheur {
+                DeclencheurGnmi::Toujours => p.effet == EffetGnmi::RefuserConnexion,
+                DeclencheurGnmi::ApresConnexions(n) => actives.connexions >= n.max(1),
+                _ => false,
+            };
+            if declenche && p.effet == EffetGnmi::RefuserConnexion {
+                if p.repetition == Repetition::UneFois {
+                    if let Some(e) = actives.epuisees.get_mut(i) {
+                        *e = true;
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     fn decision(&self, numero: u64, decision: DecisionSimulee) {
         if let Ok(mut journal) = self.journal.lock() {
             if let Some(entree) = journal.iter_mut().find(|r| r.numero == numero) {
@@ -2023,6 +2048,23 @@ fn hex_encode(bytes: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct DetailsSetProto {
+    #[prost(message, repeated, tag = "1")]
+    operations: Vec<DetailOperationProto>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct DetailOperationProto {
+    #[prost(int32, tag = "1")]
+    operation: i32,
+    #[prost(message, optional, tag = "2")]
+    path: Option<proto::Path>,
+    #[prost(int32, tag = "3")]
+    code: i32,
+    #[prost(string, tag = "4")]
+    message: String,
 }
 
 fn motif_correspond(motif: &str, chemin: &CheminControle) -> bool {
@@ -2163,31 +2205,6 @@ fn constant_egal(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn chemin_json(root: &Value, path: &[ElementControle]) -> Option<Value> {
-    let mut cur = root;
-    for e in path {
-        cur = match cur {
-            Value::Object(m) => m.get(&e.nom)?,
-            _ => return None,
-        };
-        if let Value::Array(a) = cur {
-            if !e.cles.is_empty() {
-                cur = a.iter().find(|v| {
-                    e.cles.iter().all(|(k, x)| {
-                        v.get(k)
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| x == "*" || s == x)
-                    })
-                })?;
-            }
-        }
-        if e.nom == "*" {
-            return None;
-        }
-    }
-    Some(cur.clone())
-}
-
 fn expand_json(root: &Value, path: &[ElementControle]) -> Vec<(Vec<ElementControle>, Value)> {
     fn walk(
         node: &Value,
@@ -2221,12 +2238,13 @@ fn expand_json(root: &Value, path: &[ElementControle]) -> Vec<(Vec<ElementContro
                                 .iter()
                                 .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
                                 .collect();
-                            actual.push(ElementControle {
-                                nom: "*".into(),
-                                cles: keys,
-                            });
+                            if let Some(last) = actual.last_mut() {
+                                last.cles = keys;
+                            }
                             walk(value, path, index, actual, out);
-                            actual.pop();
+                            if let Some(last) = actual.last_mut() {
+                                last.cles.clear();
+                            }
                         }
                     }
                 }
@@ -2305,6 +2323,7 @@ fn filtrer_type_json(
     path: &mut Vec<ElementControle>,
     schema: Option<&SchemaGnmiLeger>,
     ty: TypeDonneesControle,
+    etat_reflete: bool,
 ) -> Option<Value> {
     let Some(schema) = schema else {
         return Some(value.clone());
@@ -2317,7 +2336,8 @@ fn filtrer_type_json(
         let keep = match ty {
             TypeDonneesControle::Tout => true,
             TypeDonneesControle::Config => leaf.config,
-            TypeDonneesControle::Etat | TypeDonneesControle::Operationnel => !leaf.config,
+            TypeDonneesControle::Etat => !leaf.config || etat_reflete,
+            TypeDonneesControle::Operationnel => !leaf.config,
         };
         return keep.then(|| value.clone());
     }
@@ -2329,7 +2349,7 @@ fn filtrer_type_json(
                     nom: key.clone(),
                     cles: BTreeMap::new(),
                 });
-                if let Some(v) = filtrer_type_json(child, path, Some(schema), ty) {
+                if let Some(v) = filtrer_type_json(child, path, Some(schema), ty, etat_reflete) {
                     out.insert(key.clone(), v);
                 }
                 path.pop();
@@ -2348,7 +2368,7 @@ fn filtrer_type_json(
                     })
                     .unwrap_or_default();
                 path.last_mut().map(|last| last.cles = keys);
-                if let Some(v) = filtrer_type_json(child, path, Some(schema), ty) {
+                if let Some(v) = filtrer_type_json(child, path, Some(schema), ty, etat_reflete) {
                     out.push(v);
                 }
             }
@@ -2614,12 +2634,181 @@ fn valider_cles_listes(schema: &SchemaGnmiLeger, chemin: &[ElementControle]) -> 
     Ok(())
 }
 
+fn aplatir_notification(
+    value: &Value,
+    chemin: &mut Vec<ElementControle>,
+    out: &mut Vec<proto::Update>,
+) {
+    match value {
+        Value::Object(map) => {
+            for (name, child) in map {
+                chemin.push(ElementControle {
+                    nom: name.clone(),
+                    cles: BTreeMap::new(),
+                });
+                aplatir_notification(child, chemin, out);
+                chemin.pop();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                let keys = item
+                    .as_object()
+                    .map(|o| {
+                        o.iter()
+                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(last) = chemin.last_mut() {
+                    last.cles = keys;
+                }
+                aplatir_notification(item, chemin, out);
+                if let Some(last) = chemin.last_mut() {
+                    last.cles.clear();
+                }
+            }
+        }
+        _ => {
+            if let Ok(bytes) = serde_json::to_vec(value) {
+                out.push(proto::Update {
+                    path: Some(chemin_vers_proto(&CheminControle {
+                        origine: None,
+                        elements: chemin.clone(),
+                    })),
+                    val: Some(proto::TypedValue {
+                        value: Some(proto::typed_value::Value::JsonIetfVal(bytes)),
+                    }),
+                    duplicates: 0,
+                });
+            }
+        }
+    }
+}
+
+async fn valeurs_souscription(
+    state: &EtatGnmi,
+    list: &proto::SubscriptionList,
+) -> Vec<proto::Notification> {
+    let data = state.donnees.read().await;
+    let prefix = list.prefix.clone().unwrap_or_default();
+    let prefixe = prefixe_depuis_proto(prefix.clone()).ok();
+    list.subscription
+        .iter()
+        .map(|sub| {
+            let path = sub
+                .path
+                .clone()
+                .and_then(|p| chemin_depuis_proto(p).ok())
+                .unwrap_or_default();
+            let full = prefixe
+                .as_ref()
+                .map(|p| p.concatener(&path))
+                .unwrap_or_else(|| path.clone());
+            let origin = full
+                .origine
+                .clone()
+                .unwrap_or_else(|| state.config.origine_par_defaut.clone());
+            let mut updates = Vec::new();
+            if let Some(root) = data.get(&origin) {
+                for (actual, value) in expand_json(root, &full.elements) {
+                    let mut actual = actual;
+                    let n = prefixe.as_ref().map_or(0, |p| p.elements.len());
+                    if n <= actual.len() {
+                        actual.drain(..n);
+                    }
+                    aplatir_notification(&value, &mut actual, &mut updates);
+                }
+            }
+            proto::Notification {
+                timestamp: state.config.horodatage_fixe_ns.unwrap_or_else(now_ns),
+                prefix: Some(prefix.clone()),
+                update: updates,
+                delete: vec![],
+                atomic: false,
+            }
+        })
+        .collect()
+}
+
+fn filtrer_changements(
+    previous: &proto::Notification,
+    current: &proto::Notification,
+) -> proto::Notification {
+    let cle = |u: &proto::Update| {
+        u.path
+            .as_ref()
+            .map(|p| p.encode_to_vec())
+            .unwrap_or_default()
+    };
+    let avant: BTreeMap<Vec<u8>, proto::Update> = previous
+        .update
+        .iter()
+        .cloned()
+        .map(|u| (cle(&u), u))
+        .collect();
+    let apres: BTreeMap<Vec<u8>, proto::Update> = current
+        .update
+        .iter()
+        .cloned()
+        .map(|u| (cle(&u), u))
+        .collect();
+    let updates = apres
+        .iter()
+        .filter_map(|(k, u)| (avant.get(k) != Some(u)).then_some(u.clone()))
+        .collect();
+    let mut deletes: Vec<proto::Path> = avant
+        .keys()
+        .filter(|k| !apres.contains_key(*k))
+        .filter_map(|k| avant.get(k).and_then(|u| u.path.clone()))
+        .collect();
+    if deletes.len() > 1 {
+        let chemins: Vec<CheminControle> = deletes
+            .iter()
+            .filter_map(|p| chemin_depuis_proto(p.clone()).ok())
+            .collect();
+        if chemins.len() == deletes.len() {
+            let keyed = chemins
+                .iter()
+                .filter_map(|c| {
+                    c.elements
+                        .iter()
+                        .position(|e| !e.cles.is_empty())
+                        .map(|i| i + 1)
+                })
+                .min();
+            if let Some(n) = keyed {
+                let prefix = &chemins[0].elements[..n];
+                if chemins
+                    .iter()
+                    .all(|c| c.elements.len() >= n && c.elements[..n] == *prefix)
+                {
+                    deletes = vec![chemin_vers_proto(&CheminControle {
+                        origine: None,
+                        elements: prefix.to_vec(),
+                    })];
+                }
+            }
+        }
+    }
+    proto::Notification {
+        timestamp: current.timestamp,
+        prefix: current.prefix.clone(),
+        update: updates,
+        delete: deletes,
+        atomic: false,
+    }
+}
+
 #[tonic::async_trait]
 impl proto::g_nmi_server::GNmi for EtatGnmi {
     async fn capabilities(
         &self,
         request: Request<proto::CapabilityRequest>,
     ) -> Result<Response<proto::CapabilityResponse>, Status> {
+        if self.arret.load(Ordering::Relaxed) {
+            return Err(Status::unavailable("simulateur arrêté"));
+        }
         let authentifiee = auth(&request, &self.config);
         let numero = self.capture(
             RpcGnmi::Capabilities,
@@ -2636,9 +2825,6 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                 },
             );
             return Err(status);
-        }
-        if request.get_ref().encoded_len() > self.config.limites.message_max {
-            return Err(Status::resource_exhausted("message Get trop grand"));
         }
         if let Some(effet) = self.panne(RpcGnmi::Capabilities, None) {
             match effet {
@@ -2689,13 +2875,15 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                 })
                 .collect(),
             g_nmi_version: self.config.version_gnmi.clone(),
-            extension: vec![],
         }))
     }
     async fn get(
         &self,
         request: Request<proto::GetRequest>,
     ) -> Result<Response<proto::GetResponse>, Status> {
+        if self.arret.load(Ordering::Relaxed) {
+            return Err(Status::unavailable("simulateur arrêté"));
+        }
         let authentifiee = auth(&request, &self.config);
         let numero = self.capture(
             RpcGnmi::Get,
@@ -2714,7 +2902,7 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             return Err(status);
         }
         if request.get_ref().encoded_len() > self.config.limites.message_max {
-            return Err(Status::resource_exhausted("message Set trop grand"));
+            return Err(Status::resource_exhausted("message Get trop grand"));
         }
         if let Some(effet) = self.panne(RpcGnmi::Get, None) {
             match effet {
@@ -2837,11 +3025,11 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                         }
                     }
                 }
+                let mut filter_path = actual_path.clone();
                 let prefix_len = prefix.as_ref().map_or(0, |p| p.elements.len());
                 if prefix_len <= actual_path.len() {
                     actual_path.drain(..prefix_len);
                 }
-                let mut filter_path = full.elements.clone();
                 let val = filtrer_type_json(
                     &value,
                     &mut filter_path,
@@ -2852,6 +3040,7 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                         3 => TypeDonneesControle::Operationnel,
                         _ => TypeDonneesControle::Tout,
                     },
+                    self.config.mode_datastore == ModeDatastore::EtatReflete,
                 );
                 let Some(val) = val else { continue };
                 let bytes = serde_json::to_vec(&val)
@@ -2886,13 +3075,15 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
         Ok(Response::new(proto::GetResponse {
             notification: notifications,
             error: None,
-            extension: vec![],
         }))
     }
     async fn set(
         &self,
         request: Request<proto::SetRequest>,
     ) -> Result<Response<proto::SetResponse>, Status> {
+        if self.arret.load(Ordering::Relaxed) {
+            return Err(Status::unavailable("simulateur arrêté"));
+        }
         let authentifiee = auth(&request, &self.config);
         let numero = self.capture(
             RpcGnmi::Set,
@@ -2909,6 +3100,9 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                 },
             );
             return Err(status);
+        }
+        if request.get_ref().encoded_len() > self.config.limites.message_max {
+            return Err(Status::resource_exhausted("message Set trop grand"));
         }
         let mut apres_application = None;
         if let Some(effet) = self.panne(RpcGnmi::Set, None) {
@@ -2970,22 +3164,23 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                 response: vec![],
                 message: None,
                 timestamp: self.config.horodatage_fixe_ns.unwrap_or_else(now_ns),
-                extension: vec![],
             }));
         }
         let _guard = self.verrou_set.lock().await;
         let mut data = self.donnees.write().await;
         let mut working = data.clone();
         let mut results = Vec::new();
-        let ops = r
+        let ops: Vec<_> = r
             .delete
             .into_iter()
             .map(|p| (0_i32, Some(p), None))
             .chain(r.replace.into_iter().map(|u| (1_i32, u.path, u.val)))
             .chain(r.update.into_iter().map(|u| (2_i32, u.path, u.val)))
-            .chain(r.union_replace.into_iter().map(|u| (3_i32, u.path, u.val)));
+            .chain(r.union_replace.into_iter().map(|u| (3_i32, u.path, u.val)))
+            .collect();
         let mut failure = None;
-        for (op, p, raw_value) in ops {
+        for (rang, (op, p, raw_value)) in ops.iter().cloned().enumerate() {
+            let chemin_brut = p.clone();
             let result = async {
                 let path = chemin_depuis_proto(
                     p.ok_or_else(|| Status::invalid_argument("chemin Set absent"))?,
@@ -3148,12 +3343,12 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             match result {
                 Ok(r) => results.push(r),
                 Err(e) => {
-                    failure = Some(e);
+                    failure = Some((e, rang, op, chemin_brut));
                     break;
                 }
             }
         }
-        if let Some(status) = failure {
+        if let Some((status, rang, op, chemin)) = failure {
             if self.config.defauts.set_non_atomique {
                 *data = working;
                 let _ = self.evenements.send(());
@@ -3165,6 +3360,46 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                     appliquee: self.config.defauts.set_non_atomique,
                 },
             );
+            if self.config.particularites.details_set_precis {
+                let code = status.code() as i32;
+                let operations = ops
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (kind, path, _))| DetailOperationProto {
+                        operation: match kind {
+                            0 => 1,
+                            1 => 2,
+                            2 => 3,
+                            _ => 4,
+                        },
+                        path: path.clone(),
+                        code: if i == rang { code } else { 10 },
+                        message: if i == rang {
+                            status.message().to_owned()
+                        } else {
+                            "opération annulée".to_string()
+                        },
+                    })
+                    .collect();
+                let detail = DetailsSetProto { operations }.encode_to_vec();
+                let kind = match op {
+                    0 => "delete",
+                    1 => "replace",
+                    2 => "update",
+                    _ => "union_replace",
+                };
+                let path = chemin
+                    .and_then(|p| chemin_depuis_proto(p).ok())
+                    .map(|p| p.to_string())
+                    .unwrap_or_default();
+                let message = format!(
+                    "opération {}/{} : {kind} {path} : {}",
+                    rang + 1,
+                    ops.len(),
+                    status.message()
+                );
+                return Err(Status::with_details(status.code(), message, detail.into()));
+            }
             return Err(status);
         }
         *data = working;
@@ -3195,7 +3430,6 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             response: results,
             message: None,
             timestamp: self.config.horodatage_fixe_ns.unwrap_or_else(now_ns),
-            extension: vec![],
         }))
     }
     type SubscribeStream =
@@ -3204,6 +3438,9 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
         &self,
         request: Request<tonic::Streaming<proto::SubscribeRequest>>,
     ) -> Result<Response<Self::SubscribeStream>, Status> {
+        if self.arret.load(Ordering::Relaxed) {
+            return Err(Status::unavailable("simulateur arrêté"));
+        }
         let authentifiee = auth(&request, &self.config);
         let numero = self.capture(
             RpcGnmi::Subscribe,
@@ -3221,95 +3458,215 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             );
             return Err(status);
         }
-        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        let metadata = request.metadata().clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
         let state = self.clone();
         tokio::spawn(async move {
             let mut input = request.into_inner();
-            if let Ok(Some(first)) = input.message().await {
-                if let Some(proto::subscribe_request::Request::Subscribe(list)) = first.request {
-                    let publish_state = state.clone();
-                    let publish_list = list.clone();
-                    let publish = || {
-                        let state = publish_state.clone();
-                        let list = publish_list.clone();
-                        async move {
-                            let data = state.donnees.read().await;
-                            let prefix = list
-                                .prefix
-                                .clone()
-                                .map(prefixe_depuis_proto)
-                                .transpose()
-                                .ok()
-                                .flatten();
-                            let mut out = Vec::new();
-                            for sub in &list.subscription {
-                                let Some(p) = sub.path.clone() else { continue };
-                                let Ok(path) = chemin_depuis_proto(p) else {
-                                    continue;
-                                };
-                                let full = prefix
-                                    .as_ref()
-                                    .map(|x| x.concatener(&path))
-                                    .unwrap_or_else(|| path.clone());
-                                let origin = full
-                                    .origine
-                                    .clone()
-                                    .unwrap_or_else(|| state.config.origine_par_defaut.clone());
-                                if let Some(value) = data
-                                    .get(&origin)
-                                    .and_then(|root| chemin_json(root, &full.elements))
-                                {
-                                    if let Ok(bytes) = serde_json::to_vec(&value) {
-                                        let val = if list.encoding == proto::Encoding::Json as i32 {
-                                            proto::typed_value::Value::JsonVal(bytes)
-                                        } else {
-                                            proto::typed_value::Value::JsonIetfVal(bytes)
-                                        };
-                                        out.push(proto::Notification {
-                                            timestamp: state
-                                                .config
-                                                .horodatage_fixe_ns
-                                                .unwrap_or_else(now_ns),
-                                            prefix: list.prefix.clone().or_else(|| {
-                                                Some(proto::Path {
-                                                    origin: if origin
-                                                        == state.config.origine_par_defaut
-                                                    {
-                                                        String::new()
-                                                    } else {
-                                                        origin.clone()
-                                                    },
-                                                    target: String::new(),
-                                                    elem: vec![],
-                                                })
-                                            }),
-                                            update: vec![proto::Update {
-                                                path: Some(chemin_vers_proto(&path)),
-                                                val: Some(proto::TypedValue { value: Some(val) }),
-                                                duplicates: 0,
-                                            }],
-                                            delete: vec![],
-                                            atomic: false,
-                                        });
-                                    }
-                                }
-                            }
-                            out
-                        }
+            let Ok(Some(first)) = input.message().await else {
+                return;
+            };
+            let Some(proto::subscribe_request::Request::Subscribe(list)) = first.request else {
+                let _ = tx
+                    .send(Err(Status::invalid_argument("SubscriptionList attendue")))
+                    .await;
+                return;
+            };
+            let invalide = if list.subscription.is_empty() {
+                Some("liste d'abonnements vide")
+            } else if list
+                .subscription
+                .iter()
+                .any(|s| s.mode == proto::subscription::Mode::OnChange as i32)
+                && !state.config.subscribe.sur_changement
+            {
+                Some("ON_CHANGE non pris en charge")
+            } else if list.subscription.iter().any(|s| {
+                s.mode == proto::subscription::Mode::Sample as i32
+                    && s.sample_interval > 0
+                    && s.sample_interval < state.config.subscribe.intervalle_min.as_nanos() as u64
+            }) {
+                Some("intervalle SAMPLE inférieur au minimum")
+            } else {
+                None
+            };
+            if let Some(message) = invalide {
+                let _ = tx.send(Err(Status::invalid_argument(message))).await;
+                return;
+            }
+            if state.flux.fetch_add(1, Ordering::Relaxed) >= state.config.limites.flux_max {
+                state.flux.fetch_sub(1, Ordering::Relaxed);
+                let _ = tx
+                    .send(Err(Status::resource_exhausted(
+                        "nombre maximal de flux dépassé",
+                    )))
+                    .await;
+                return;
+            }
+            let _garde_flux = ConnexionActive(state.flux.clone());
+            let coupure_apres = state.panne(RpcGnmi::Subscribe, None).and_then(|e| match e {
+                EffetGnmi::CouperFluxApres(n) => Some(n),
+                EffetGnmi::Statut { code, message } => {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(Err(Status::new(tonic::Code::from_i32(code), message)))
+                            .await;
+                    });
+                    Some(0)
+                }
+                _ => None,
+            });
+            let mut precedentes = valeurs_souscription(&state, &list).await;
+            let mut nb_notifications = 0usize;
+            if list.mode != proto::subscription_list::Mode::Poll as i32 && !list.updates_only {
+                for notification in precedentes.iter().cloned() {
+                    if notification.encoded_len() > state.config.limites.file_flux_octets_max {
+                        let _ = tx
+                            .send(Err(Status::resource_exhausted(
+                                "file Subscribe en octets dépassée",
+                            )))
+                            .await;
+                        return;
+                    }
+                    if tx
+                        .send(Ok(proto::SubscribeResponse {
+                            response: Some(proto::subscribe_response::Response::Update(
+                                notification,
+                            )),
+                        }))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    nb_notifications += 1;
+                    if coupure_apres.is_some_and(|n| n > 0 && nb_notifications >= n) {
+                        let _ = tx
+                            .send(Err(Status::unavailable(
+                                "flux coupé par une panne programmée",
+                            )))
+                            .await;
+                        return;
+                    }
+                }
+            }
+            if list.mode != proto::subscription_list::Mode::Poll as i32 {
+                if tx
+                    .send(Ok(proto::SubscribeResponse {
+                        response: Some(proto::subscribe_response::Response::Sync(true)),
+                    }))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            if list.mode == proto::subscription_list::Mode::Once as i32 {
+                return;
+            }
+            let mut events = state.evenements.subscribe();
+            let mut intervalle = Duration::from_secs(60);
+            for s in &list.subscription {
+                if s.mode == proto::subscription::Mode::Sample as i32 {
+                    let d = if s.sample_interval == 0 {
+                        state.config.subscribe.intervalle_min
+                    } else {
+                        Duration::from_nanos(s.sample_interval)
                     };
-                    if !list.updates_only {
-                        for n in publish().await {
-                            if tx
-                                .send(Ok(proto::SubscribeResponse {
-                                    response: Some(proto::subscribe_response::Response::Update(n)),
-                                }))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
+                    intervalle = intervalle.min(d);
+                }
+                if s.heartbeat_interval > 0 {
+                    intervalle = intervalle.min(Duration::from_nanos(s.heartbeat_interval));
+                }
+            }
+            let mut tick = tokio::time::interval(intervalle.max(Duration::from_millis(1)));
+            tick.tick().await;
+            loop {
+                let declenchement = if list.mode == proto::subscription_list::Mode::Poll as i32 {
+                    match input.message().await {
+                        Ok(Some(m)) => {
+                            state.capture(RpcGnmi::Subscribe, m.encode_to_vec(), &metadata, true);
+                            matches!(m.request, Some(proto::subscribe_request::Request::Poll(_)))
+                        }
+                        _ => return,
+                    }
+                } else {
+                    tokio::select! {
+                        msg=input.message()=>if msg.is_err() || msg.ok().flatten().is_none(){return}else{false},
+                        event=events.recv()=>event.is_ok(),
+                        _=tick.tick()=>true,
+                    }
+                };
+                if !declenchement {
+                    continue;
+                }
+                let courantes = valeurs_souscription(&state, &list).await;
+                for (i, current) in courantes.iter().enumerate() {
+                    let previous = precedentes.get(i).cloned().unwrap_or_default();
+                    let sub = &list.subscription[i];
+                    let mode = if sub.mode == proto::subscription::Mode::TargetDefined as i32 {
+                        let texte = sub
+                            .path
+                            .as_ref()
+                            .and_then(|p| p.elem.last())
+                            .map(|e| e.name.as_str())
+                            .unwrap_or("");
+                        if texte == "state" {
+                            proto::subscription::Mode::Sample as i32
+                        } else {
+                            proto::subscription::Mode::OnChange as i32
+                        }
+                    } else {
+                        sub.mode
+                    };
+                    let difference = filtrer_changements(&previous, current);
+                    let change = !difference.update.is_empty() || !difference.delete.is_empty();
+                    let notification = if list.mode == proto::subscription_list::Mode::Poll as i32 {
+                        Some(current.clone())
+                    } else if mode == proto::subscription::Mode::OnChange as i32 {
+                        change.then_some(difference)
+                    } else if !sub.suppress_redundant || change || sub.heartbeat_interval > 0 {
+                        Some(current.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(notification) = notification {
+                        if notification.update.is_empty() && notification.delete.is_empty() {
+                            continue;
+                        }
+                        if notification.encoded_len() > state.config.limites.file_flux_octets_max {
+                            let _ = tx
+                                .send(Err(Status::resource_exhausted(
+                                    "file Subscribe en octets dépassée",
+                                )))
+                                .await;
+                            return;
+                        }
+                        if tx
+                            .send(Ok(proto::SubscribeResponse {
+                                response: Some(proto::subscribe_response::Response::Update(
+                                    notification,
+                                )),
+                            }))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        nb_notifications += 1;
+                        if coupure_apres.is_some_and(|n| n > 0 && nb_notifications >= n) {
+                            let _ = tx
+                                .send(Err(Status::unavailable(
+                                    "flux coupé par une panne programmée",
+                                )))
+                                .await;
+                            return;
                         }
                     }
+                }
+                precedentes = courantes;
+                if list.mode == proto::subscription_list::Mode::Poll as i32 {
                     if tx
                         .send(Ok(proto::SubscribeResponse {
                             response: Some(proto::subscribe_response::Response::Sync(true)),
@@ -3318,44 +3675,6 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                         .is_err()
                     {
                         return;
-                    }
-                    if list.mode == proto::subscription_list::Mode::Once as i32 {
-                        return;
-                    }
-                    let mut events = state.evenements.subscribe();
-                    loop {
-                        if list.mode == proto::subscription_list::Mode::Poll as i32 {
-                            match input.message().await {
-                                Ok(Some(msg))
-                                    if matches!(
-                                        msg.request,
-                                        Some(proto::subscribe_request::Request::Poll(_))
-                                    ) => {}
-                                _ => return,
-                            }
-                        } else if events.recv().await.is_err() {
-                            continue;
-                        }
-                        for n in publish().await {
-                            if tx
-                                .send(Ok(proto::SubscribeResponse {
-                                    response: Some(proto::subscribe_response::Response::Update(n)),
-                                }))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                        if tx
-                            .send(Ok(proto::SubscribeResponse {
-                                response: Some(proto::subscribe_response::Response::Sync(true)),
-                            }))
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
                     }
                 }
             }
@@ -3399,6 +3718,48 @@ fn empreinte_pem(pem: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+fn certificat_der_pem(pem: &str) -> Option<Vec<u8>> {
+    if pem.len() > 1_000_000 {
+        return None;
+    }
+    let mut sortie = Vec::with_capacity(pem.len().saturating_mul(3) / 4);
+    let mut accumulateur = 0_u32;
+    let mut bits = 0_u8;
+    let mut padding = false;
+    for octet in pem
+        .lines()
+        .filter(|ligne| !ligne.starts_with("-----"))
+        .flat_map(str::bytes)
+    {
+        if octet.is_ascii_whitespace() {
+            continue;
+        }
+        if octet == b'=' {
+            padding = true;
+            continue;
+        }
+        if padding {
+            return None;
+        }
+        let valeur = match octet {
+            b'A'..=b'Z' => octet - b'A',
+            b'a'..=b'z' => octet - b'a' + 26,
+            b'0'..=b'9' => octet - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        accumulateur = (accumulateur << 6) | u32::from(valeur);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            sortie.push((accumulateur >> bits) as u8);
+            accumulateur &= (1_u32 << bits).saturating_sub(1);
+        }
+    }
+    (!sortie.is_empty()).then_some(sortie)
 }
 
 fn decoder_base64(s: &str) -> Option<Vec<u8>> {
@@ -3489,22 +3850,29 @@ impl SimulateurGnmi {
                 epuisees: vec![false; pannes_initiales.len()],
                 regles: pannes_initiales,
                 requetes: 0,
+                connexions: 0,
             })),
             connexions: Arc::new(AtomicUsize::new(0)),
             flux: Arc::new(AtomicUsize::new(0)),
+            arret: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let serving_state = state.clone();
         let max_connexions = config.limites.connexions_max;
         let delai_tls = config.limites.delai_poignee_tls;
         let delai_inactivite = config.limites.delai_inactivite;
-        tokio::spawn(async move {
+        let tache = tokio::spawn(async move {
             let compte = serving_state.connexions.clone();
+            let state_accept = serving_state.clone();
             let incoming = TcpListenerStream::new(listener)
                 .then(move |socket| {
                     let compte = compte.clone();
+                    let state_accept = state_accept.clone();
                     async move {
                         let Ok(socket) = socket else { return None };
+                        if state_accept.refuser_connexion() {
+                            return None;
+                        }
                         if compte.fetch_add(1, Ordering::Relaxed) >= max_connexions {
                             compte.fetch_sub(1, Ordering::Relaxed);
                             return None;
@@ -3533,6 +3901,7 @@ impl SimulateurGnmi {
             etat: state,
             empreinte,
             arret: Some(stop),
+            tache: Some(tache),
         })
     }
 }
@@ -3544,6 +3913,7 @@ pub struct PoigneeSimulateurGnmi {
     etat: EtatGnmi,
     empreinte: String,
     arret: Option<tokio::sync::oneshot::Sender<()>>,
+    tache: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl fmt::Debug for PoigneeSimulateurGnmi {
@@ -3602,17 +3972,23 @@ impl PoigneeSimulateurGnmi {
 
     /// Données courantes d'une origine (clé vide : sans origine), ou `None` si elle n'existe pas.
     pub fn donnees(&self, origine: &str) -> Option<Value> {
-        self.etat.donnees.try_read().ok()?.get(origine).cloned()
+        let debut = Instant::now();
+        loop {
+            if let Ok(garde) = self.etat.donnees.try_read() {
+                return garde.get(origine).cloned();
+            }
+            if debut.elapsed() >= Duration::from_secs(5) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Remplace toutes les données d'une origine, **hors bande** (comme un changement fait sur la
     /// console de l'équipement) : les flux `ON_CHANGE` ouverts reçoivent la notification.
     pub fn remplacer_donnees(&self, origine: &str, donnees: Value) -> Result<(), ErreurTestkit> {
-        self.etat
-            .donnees
-            .try_write()
-            .map_err(|_| erreur_protocole("magasin occupé"))?
-            .insert(origine.to_owned(), donnees);
+        let mut donnees_actuelles = self.verrouiller_ecriture()?;
+        donnees_actuelles.insert(origine.to_owned(), donnees);
         let _ = self.etat.evenements.send(());
         Ok(())
     }
@@ -3632,11 +4008,15 @@ impl PoigneeSimulateurGnmi {
             .as_deref()
             .unwrap_or(&self.etat.config.origine_par_defaut)
             .to_owned();
-        let mut donnees = self
-            .etat
-            .donnees
-            .try_write()
-            .map_err(|_| erreur_protocole("magasin occupé"))?;
+        if chemin.elements.is_empty() {
+            return Err(erreur_protocole("chemin hors bande vide"));
+        }
+        if let Some(schema) = self.etat.config.schemas.get(&origine) {
+            valider_cles_listes(schema, &chemin.elements)
+                .and_then(|_| valider_valeur(schema, &chemin.elements, &valeur))
+                .map_err(|e| erreur_protocole(e.message()))?;
+        }
+        let mut donnees = self.verrouiller_ecriture()?;
         let racine = donnees
             .entry(origine)
             .or_insert(Value::Object(Default::default()));
@@ -3655,11 +4035,7 @@ impl PoigneeSimulateurGnmi {
             .as_deref()
             .unwrap_or(&self.etat.config.origine_par_defaut)
             .to_owned();
-        let mut donnees = self
-            .etat
-            .donnees
-            .try_write()
-            .map_err(|_| erreur_protocole("magasin occupé"))?;
+        let mut donnees = self.verrouiller_ecriture()?;
         let racine = donnees
             .entry(origine)
             .or_insert(Value::Object(Default::default()));
@@ -3671,12 +4047,28 @@ impl PoigneeSimulateurGnmi {
         }
     }
 
+    fn verrouiller_ecriture(
+        &self,
+    ) -> Result<tokio::sync::RwLockWriteGuard<'_, BTreeMap<String, Value>>, ErreurTestkit> {
+        let debut = Instant::now();
+        loop {
+            if let Ok(garde) = self.etat.donnees.try_write() {
+                return Ok(garde);
+            }
+            if debut.elapsed() >= Duration::from_secs(5) {
+                return Err(erreur_protocole("délai d'attente du magasin dépassé"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Remplace la liste des pannes à chaud (les compteurs repartent de zéro).
     pub fn definir_pannes(&self, pannes: Vec<PanneGnmi>) {
         if let Ok(mut actives) = self.etat.pannes.lock() {
             actives.epuisees = vec![false; pannes.len()];
             actives.regles = pannes;
             actives.requetes = 0;
+            actives.connexions = 0;
         }
     }
 
@@ -3702,8 +4094,13 @@ impl PoigneeSimulateurGnmi {
 
     /// Arrête le simulateur : ferme l'écoute, les connexions et les flux.
     pub async fn arreter(mut self) {
+        self.etat.arret.store(true, Ordering::Relaxed);
         if let Some(tx) = self.arret.take() {
             let _ = tx.send(());
+        }
+        if let Some(tache) = self.tache.take() {
+            tache.abort();
+            let _ = tache.await;
         }
     }
 }
@@ -3850,75 +4247,166 @@ impl ClientControleGnmi {
         if parametres.delai.is_zero() || parametres.message_max == 0 {
             return Err(erreur_configuration("délai ou taille client nul"));
         }
-        if let VerificationTlsControle::Autorite(ca) = &parametres.verification {
-            let encoded: String = ca.lines().filter(|l| !l.starts_with("-----")).collect();
-            let der = decoder_base64(&encoded).ok_or_else(|| ErreurTestkit::Tls {
-                raison: "autorité PEM illisible".into(),
-            })?;
-            let mut roots = rustls::RootCertStore::empty();
-            roots
-                .add(rustls::pki_types::CertificateDer::from(der))
-                .map_err(|_| ErreurTestkit::Tls {
-                    raison: "autorité invalide".into(),
+        let channel = match &parametres.verification {
+            VerificationTlsControle::Autorite(ca) => {
+                let der = certificat_der_pem(ca).ok_or_else(|| ErreurTestkit::Tls {
+                    raison: "autorité PEM invalide".into(),
                 })?;
-            let mut cfg = rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            cfg.alpn_protocols = vec![b"h2".to_vec()];
-            let socket = tokio::time::timeout(
-                parametres.delai,
-                tokio::net::TcpStream::connect(parametres.adresse),
-            )
-            .await
-            .map_err(|_| ErreurTestkit::DelaiDepasse {
-                operation: "connexion TLS".into(),
-            })?
-            .map_err(|_| ErreurTestkit::Transport {
-                raison: "connexion TCP refusée".into(),
-            })?;
-            let name = rustls::pki_types::ServerName::try_from(parametres.nom_tls.clone())
-                .map_err(|_| ErreurTestkit::Tls {
-                    raison: "nom TLS invalide".into(),
+                let mut racines = rustls::RootCertStore::empty();
+                racines
+                    .add(rustls::pki_types::CertificateDer::from(der))
+                    .map_err(|_| ErreurTestkit::Tls {
+                        raison: "autorité TLS invalide".into(),
+                    })?;
+                let mut configuration = rustls::ClientConfig::builder()
+                    .with_root_certificates(racines)
+                    .with_no_client_auth();
+                configuration.alpn_protocols = vec![b"h2".to_vec()];
+                let configuration = Arc::new(configuration);
+                let nom = rustls::pki_types::ServerName::try_from(parametres.nom_tls.clone())
+                    .map_err(|_| ErreurTestkit::Tls {
+                        raison: "nom TLS invalide".into(),
+                    })?;
+                let socket = tokio::time::timeout(
+                    parametres.delai,
+                    tokio::net::TcpStream::connect(parametres.adresse),
+                )
+                .await
+                .map_err(|_| ErreurTestkit::DelaiDepasse {
+                    operation: "connexion".into(),
+                })?
+                .map_err(|e| ErreurTestkit::Transport {
+                    raison: e.to_string(),
                 })?;
-            tokio::time::timeout(
-                parametres.delai,
-                tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, socket),
-            )
-            .await
-            .map_err(|_| ErreurTestkit::DelaiDepasse {
-                operation: "négociation TLS".into(),
-            })?
-            .map_err(|_| ErreurTestkit::Tls {
-                raison: "certificat serveur refusé".into(),
-            })?;
-        }
-        let mut endpoint =
-            tonic::transport::Endpoint::from_shared(format!("https://{}", parametres.adresse))
+                let flux = tokio::time::timeout(
+                    parametres.delai,
+                    tokio_rustls::TlsConnector::from(configuration.clone())
+                        .connect(nom.clone(), socket),
+                )
+                .await
+                .map_err(|_| ErreurTestkit::DelaiDepasse {
+                    operation: "négociation TLS".into(),
+                })?
+                .map_err(|e| ErreurTestkit::Tls {
+                    raison: format!("certificat refusé : {e}"),
+                })?;
+                let pret = Arc::new(tokio::sync::Mutex::new(Some(flux)));
+                let pret_connecteur = pret.clone();
+                let configuration_connecteur = configuration.clone();
+                let adresse = parametres.adresse;
+                let connecteur = tower::service_fn(move |_| {
+                    let pret = pret_connecteur.clone();
+                    let configuration = configuration_connecteur.clone();
+                    let nom = nom.clone();
+                    async move {
+                        let flux = if let Some(flux) = pret.lock().await.take() {
+                            flux
+                        } else {
+                            let socket = tokio::net::TcpStream::connect(adresse).await?;
+                            tokio_rustls::TlsConnector::from(configuration)
+                                .connect(nom, socket)
+                                .await
+                                .map_err(|e| std::io::Error::other(e.to_string()))?
+                        };
+                        Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(flux))
+                    }
+                });
+                let endpoint = tonic::transport::Endpoint::from_shared(format!(
+                    "http://{}",
+                    parametres.adresse
+                ))
                 .map_err(|_| erreur_configuration("adresse client invalide"))?
                 .timeout(parametres.delai)
                 .connect_timeout(parametres.delai);
-        let tls = match &parametres.verification {
-            VerificationTlsControle::Autorite(ca) => tonic::transport::ClientTlsConfig::new()
-                .domain_name(parametres.nom_tls.clone())
-                .ca_certificate(tonic::transport::Certificate::from_pem(ca.as_bytes())),
-            VerificationTlsControle::Empreinte(_) => {
-                return Err(ErreurTestkit::Tls {
-                    raison: "vérification par empreinte non prise en charge par le transport"
-                        .into(),
+                tokio::time::timeout(
+                    parametres.delai,
+                    endpoint.connect_with_connector(connecteur),
+                )
+                .await
+                .map_err(|_| ErreurTestkit::DelaiDepasse {
+                    operation: "connexion".into(),
+                })?
+                .map_err(|e| ErreurTestkit::Transport {
+                    raison: e.to_string(),
+                })?
+            }
+            VerificationTlsControle::Empreinte(attendue) => {
+                let empreinte = empreinte_attendue(attendue)?;
+                let provider = rustls::crypto::aws_lc_rs::default_provider();
+                let verifier = VerificateurEmpreinte {
+                    empreinte,
+                    algorithmes: provider.signature_verification_algorithms,
+                };
+                let mut cfg = rustls::ClientConfig::builder()
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(verifier))
+                    .with_no_client_auth();
+                cfg.alpn_protocols = vec![b"h2".to_vec()];
+                let cfg = Arc::new(cfg);
+                let preflight_socket = tokio::time::timeout(
+                    parametres.delai,
+                    tokio::net::TcpStream::connect(parametres.adresse),
+                )
+                .await
+                .map_err(|_| ErreurTestkit::DelaiDepasse {
+                    operation: "connexion TLS".into(),
+                })?
+                .map_err(|e| ErreurTestkit::Transport {
+                    raison: e.to_string(),
+                })?;
+                let preflight_name = rustls::pki_types::ServerName::try_from(
+                    parametres.nom_tls.clone(),
+                )
+                .map_err(|_| ErreurTestkit::Tls {
+                    raison: "nom TLS invalide".into(),
+                })?;
+                tokio::time::timeout(
+                    parametres.delai,
+                    tokio_rustls::TlsConnector::from(cfg.clone())
+                        .connect(preflight_name, preflight_socket),
+                )
+                .await
+                .map_err(|_| ErreurTestkit::DelaiDepasse {
+                    operation: "négociation TLS".into(),
+                })?
+                .map_err(|e| ErreurTestkit::Tls {
+                    raison: format!("certificat refusé : {e}"),
+                })?;
+                let adresse = parametres.adresse;
+                let nom = parametres.nom_tls.clone();
+                let endpoint_pinner =
+                    tonic::transport::Endpoint::from_shared(format!("http://{adresse}"))
+                        .map_err(|_| erreur_configuration("adresse client invalide"))?
+                        .timeout(parametres.delai)
+                        .connect_timeout(parametres.delai);
+                let connecteur = tower::service_fn(move |_| {
+                    let cfg = cfg.clone();
+                    let nom = nom.clone();
+                    async move {
+                        let socket = tokio::net::TcpStream::connect(adresse).await?;
+                        let nom = rustls::pki_types::ServerName::try_from(nom).map_err(|e| {
+                            std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
+                        })?;
+                        let flux = tokio_rustls::TlsConnector::from(cfg)
+                            .connect(nom, socket)
+                            .await
+                            .map_err(|e| std::io::Error::other(e.to_string()))?;
+                        Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(flux))
+                    }
                 });
+                tokio::time::timeout(
+                    parametres.delai,
+                    endpoint_pinner.connect_with_connector(connecteur),
+                )
+                .await
+                .map_err(|_| ErreurTestkit::DelaiDepasse {
+                    operation: "connexion TLS".into(),
+                })?
+                .map_err(|e| ErreurTestkit::Tls {
+                    raison: format!("certificat serveur refusé : {e}"),
+                })?
             }
         };
-        endpoint = endpoint.tls_config(tls).map_err(|_| ErreurTestkit::Tls {
-            raison: "configuration TLS client refusée".into(),
-        })?;
-        let channel = tokio::time::timeout(parametres.delai, endpoint.connect())
-            .await
-            .map_err(|_| ErreurTestkit::DelaiDepasse {
-                operation: "connexion".into(),
-            })?
-            .map_err(|e| ErreurTestkit::Transport {
-                raison: e.to_string(),
-            })?;
         let client = proto::g_nmi_client::GNmiClient::new(channel)
             .max_decoding_message_size(parametres.message_max);
         Ok(ClientControleGnmi {
@@ -3933,7 +4421,7 @@ impl ClientControleGnmi {
         let response = c
             .capabilities(self.request(proto::CapabilityRequest::default())?)
             .await
-            .map_err(status_erreur)?
+            .map_err(|s| status_erreur_pour(s, "capabilities"))?
             .into_inner();
         Ok(CapacitesControle {
             version_gnmi: response.g_nmi_version,
@@ -3973,14 +4461,12 @@ impl ClientControleGnmi {
                 TypeDonneesControle::Operationnel => 3,
             },
             encoding: enc_code(demande.encodage),
-            use_models: vec![],
-            extension: vec![],
         };
         let mut c = self.client.lock().await;
         let r = c
             .get(self.request(req)?)
             .await
-            .map_err(status_erreur)?
+            .map_err(|s| status_erreur_pour(s, "get"))?
             .into_inner();
         let notifications = r
             .notification
@@ -4009,7 +4495,7 @@ impl ClientControleGnmi {
         let r = c
             .set(self.request(raw)?)
             .await
-            .map_err(status_erreur)?
+            .map_err(|s| status_erreur_pour(s, "set"))?
             .into_inner();
         Ok(ReponseSetControle {
             prefixe: r.prefix.map(prefixe_depuis_proto).transpose()?,
@@ -4142,11 +4628,198 @@ fn enc_code(e: EncodageControle) -> i32 {
     }
 }
 fn status_erreur(s: Status) -> ErreurTestkit {
+    status_erreur_pour(s, "gNMI")
+}
+
+fn status_erreur_pour(s: Status, operation: &str) -> ErreurTestkit {
+    if s.code() == tonic::Code::DeadlineExceeded
+        || (s.code() == tonic::Code::Cancelled
+            && s.message().to_ascii_lowercase().contains("timeout"))
+    {
+        return ErreurTestkit::DelaiDepasse {
+            operation: operation.to_owned(),
+        };
+    }
+    let resultats_set = DetailsSetProto::decode(s.details())
+        .ok()
+        .map(|d| {
+            d.operations
+                .into_iter()
+                .filter_map(|x| {
+                    Some(ResultatOperationControle {
+                        chemin: chemin_depuis_proto(x.path?).ok()?,
+                        operation: match x.operation {
+                            1 => OperationSetControle::Delete,
+                            2 => OperationSetControle::Replace,
+                            3 => OperationSetControle::Update,
+                            _ => return None,
+                        },
+                        code: x.code,
+                        message: x.message.chars().take(512).collect(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     ErreurTestkit::Statut {
         code: s.code() as i32,
         message: s.message().chars().take(512).collect(),
-        resultats_set: vec![],
+        resultats_set,
     }
+}
+
+#[derive(Debug)]
+struct VerificateurEmpreinte {
+    empreinte: Vec<u8>,
+    algorithmes: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl rustls::client::danger::ServerCertVerifier for VerificateurEmpreinte {
+    fn verify_server_cert(
+        &self,
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        _intermediaires: &[rustls::pki_types::CertificateDer<'_>],
+        _nom: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        maintenant: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::{Digest, Sha256};
+        if Sha256::digest(cert.as_ref()).as_slice() != self.empreinte.as_slice() {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ));
+        }
+        let (debut, fin) = cert_validity(cert.as_ref()).ok_or(
+            rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding),
+        )?;
+        let instant = maintenant.as_secs() as i64;
+        if instant < debut {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidYet,
+            ));
+        }
+        if instant > fin {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Expired,
+            ));
+        }
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        msg: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(msg, cert, signature, &self.algorithmes)
+    }
+    fn verify_tls13_signature(
+        &self,
+        msg: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(msg, cert, signature, &self.algorithmes)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithmes.supported_schemes()
+    }
+}
+
+fn empreinte_attendue(hex: &str) -> Result<Vec<u8>, ErreurTestkit> {
+    if hex.len() != 64 {
+        return Err(ErreurTestkit::Tls {
+            raison: "empreinte SHA-256 invalide".into(),
+        });
+    }
+    let bytes = hex_decode(hex, 32)
+        .filter(|v| v.len() == 32)
+        .ok_or_else(|| ErreurTestkit::Tls {
+            raison: "empreinte SHA-256 invalide".into(),
+        })?;
+    Ok(bytes)
+}
+
+fn der_element(input: &[u8], position: usize) -> Option<(u8, &[u8], usize)> {
+    let tag = *input.get(position)?;
+    let first = *input.get(position.checked_add(1)?)?;
+    let (length, start) = if first & 0x80 == 0 {
+        (usize::from(first), position + 2)
+    } else {
+        let count = usize::from(first & 0x7f);
+        if count == 0 || count > 4 {
+            return None;
+        }
+        let end = position.checked_add(2)?.checked_add(count)?;
+        let mut n = 0usize;
+        for b in input.get(position + 2..end)? {
+            n = n.checked_mul(256)?.checked_add(usize::from(*b))?;
+        }
+        (n, end)
+    };
+    let end = start.checked_add(length)?;
+    Some((tag, input.get(start..end)?, end))
+}
+
+fn asn1_instant(tag: u8, value: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(value).ok()?.strip_suffix('Z')?;
+    let (year, offset) = if tag == 0x17 {
+        let yy = text.get(..2)?.parse::<i64>().ok()?;
+        (if yy >= 50 { 1900 + yy } else { 2000 + yy }, 2)
+    } else if tag == 0x18 {
+        (text.get(..4)?.parse::<i64>().ok()?, 4)
+    } else {
+        return None;
+    };
+    let number = |start: usize, len: usize| text.get(start..start + len)?.parse::<i64>().ok();
+    let month = number(offset, 2)?;
+    let day = number(offset + 2, 2)?;
+    let hour = number(offset + 4, 2)?;
+    let minute = number(offset + 6, 2)?;
+    let second = number(offset + 8, 2)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146097 + doe - 719468) * 86400 + hour * 3600 + minute * 60 + second)
+}
+
+fn cert_validity(cert: &[u8]) -> Option<(i64, i64)> {
+    let (tag, outer, _) = der_element(cert, 0)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (tag, tbs, _) = der_element(outer, 0)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let mut p = 0;
+    if der_element(tbs, p)?.0 == 0xa0 {
+        p = der_element(tbs, p)?.2;
+    }
+    for _ in 0..3 {
+        p = der_element(tbs, p)?.2;
+    }
+    let (tag, validity, _) = der_element(tbs, p)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (before_tag, before, next) = der_element(validity, 0)?;
+    let (after_tag, after, _) = der_element(validity, next)?;
+    Some((
+        asn1_instant(before_tag, before)?,
+        asn1_instant(after_tag, after)?,
+    ))
 }
 fn notification_depuis_proto(
     n: proto::Notification,
