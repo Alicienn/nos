@@ -67,6 +67,46 @@
 //! }
 //! # Ok(()) }
 //! ```
+//!
+//! # Format étendu (J5, contrat WP501)
+//!
+//! Le format J1 ci-dessus reste **valide sans changement** (le profil Nokia SR OS n'est pas touché).
+//! J5 ajoute des sections **facultatives** ; une section absente garde la valeur J1. Champs inconnus :
+//! toujours refusés. Une seule section de modèles existe : `modules` (J1) ; `source` y accepte
+//! `get-schema`, `depot-git` et `capacites-gnmi`.
+//!
+//! ```yaml
+//! transport:                       # un transport ; ou `transports:` = liste par priorité
+//!   type: gnmi                     # netconf | gnmi | cli
+//!   port: 6030
+//!   encodage: json_ietf            # json_ietf (défaut) | json
+//!   origine: openconfig            # openconfig (défaut) | rfc7951 | native | <texte>
+//!   chemins_lecture: ["/interfaces", "/network-instances"]   # obligatoire pour gnmi
+//!   modeles_requis: ["openconfig-interfaces"]
+//!   reconnaissance: ["openconfig-interfaces"]
+//! modules:
+//!   source: capacites-gnmi         # ou depot-git (avec `depot_git`) ou get-schema
+//!   depart: ["openconfig-interfaces"]
+//!   depot_git: { url: "https://exemple.test/modeles.git", revision: "<40 chiffres hexa>", sous_dossier: "yang" }
+//! strategie_ecriture:
+//!   type: set-gnmi                 # candidate-commit | running-direct | set-gnmi
+//!   commit_confirme: { delai_s: 60, persist: false }   # candidate-commit seulement
+//! particularites:
+//!   espaces_de_noms: { "mon-module": "urn:exemple:mon-module" }
+//!   ordre_listes: [{ chemin: "/interfaces/interface", ordre: systeme }]   # utilisateur | systeme
+//!   operations_non_supportees: [creation]      # remplacement | creation | retrait | insertion
+//! openconfig:
+//!   modules: ["openconfig-interfaces", "openconfig-vlan"]
+//!   deviations:
+//!     - { fonction: vlan, chemin: "/vlans/vlan/config/name", action: { type: ignorer }, explication: "non accepté" }
+//! kit_conformite:
+//!   fragments: ["fragments/interface.yaml"]
+//! ```
+//!
+//! Règles de cohérence : `reconnaissance`, `filtres_lecture` et `datastore_cible` ne sont obligatoires
+//! que pour NETCONF ; `transport` absent = NETCONF port 830 ; `strategie_ecriture` absente = déduite de
+//! `datastore_cible` ; `set-gnmi` exige un transport gNMI et refuse `datastore_cible`. Voir
+//! [`ProfilEquipement::valider_structure`].
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -81,8 +121,10 @@ use nos_yang::bibliotheque::{Conformite, JeuDeModules};
 use serde::Deserialize;
 
 use crate::erreurs::ErreurConnexion;
+use crate::gnmi::{CapacitesGnmi, CheminGnmi, EncodageGnmi, OrigineGnmi};
 use crate::netconf_client::Capacites;
 use crate::netconf_transport::DelaisTransport;
+use crate::openconfig::FonctionCourante;
 
 /// Niveau de support affiché pour un équipement (brief, « Produit »).
 ///
@@ -127,8 +169,16 @@ impl NiveauSupport {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceModeles {
-    /// Téléchargés de l'équipement par `get-schema` (RFC 6022). Seule source en J1.
+    /// Téléchargés de l'équipement par `get-schema` (RFC 6022). Seule source en J1 ; YAML
+    /// `get-schema`.
     GetSchema,
+    /// Dépôt Git du constructeur à révision figée (J5) ; YAML `depot-git`, avec
+    /// [`ExtensionsProfil::depot_modeles`] obligatoire. Aucun modèle n'est jamais commité dans le
+    /// dépôt du projet : le chargement se fait dans le cache hors dépôt.
+    DepotGit,
+    /// Modèles annoncés par `Capabilities` gNMI (J5) ; YAML `capacites-gnmi`. Seul le transport gNMI
+    /// l'admet. Capabilities ne donne que des **noms** : le texte YANG vient du dépôt ou du cache.
+    CapacitesGnmi,
 }
 
 /// Sélection des modules (motifs avec `*`, voir [`correspond_motif`]).
@@ -205,6 +255,9 @@ pub struct ProfilEquipement {
     pub filtres_lecture: Vec<String>,
     /// Délais du transport.
     pub delais: DelaisTransport,
+    /// Extensions de J5 (transport, stratégie d'écriture, particularités, OpenConfig, kit). Pour un
+    /// profil au format J1 : [`ExtensionsProfil::par_defaut_j1`].
+    pub extensions: ExtensionsProfil,
 }
 
 /// Réglages calculés à partir d'un profil et des capacités annoncées : c'est tout ce que M4 et M5
@@ -232,6 +285,523 @@ pub struct ReglagesEffectifs {
     pub mode_defauts: ModeDefauts,
     /// Filtres de lecture (copie de ceux du profil).
     pub filtres_lecture: Vec<String>,
+}
+
+/// Transport d'un équipement (J5) : union étiquetée par `type`. L'ordre de la liste
+/// [`ExtensionsProfil::transports`] est la **priorité** : le premier est le principal.
+///
+/// ```
+/// use nos_connect::profil::{ParametresNetconf, TransportProfil};
+/// let t = TransportProfil::Netconf(ParametresNetconf::par_defaut());
+/// assert_eq!(t.nom(), "netconf");
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub enum TransportProfil {
+    /// NETCONF sur SSH.
+    Netconf(ParametresNetconf),
+    /// gNMI sur TLS.
+    Gnmi(ParametresGnmiProfil),
+    /// Ligne de commande, par un plugin.
+    Cli(ParametresCliProfil),
+}
+
+impl TransportProfil {
+    /// Nom YAML du transport : `netconf`, `gnmi` ou `cli`.
+    ///
+    /// ```
+    /// use nos_connect::profil::{ParametresNetconf, TransportProfil};
+    /// assert_eq!(TransportProfil::Netconf(ParametresNetconf::par_defaut()).nom(), "netconf");
+    /// ```
+    pub fn nom(&self) -> &'static str {
+        match self {
+            TransportProfil::Netconf(_) => "netconf",
+            TransportProfil::Gnmi(_) => "gnmi",
+            TransportProfil::Cli(_) => "cli",
+        }
+    }
+}
+
+/// Paramètres NETCONF du profil. Les secrets et la clé d'hôte sont ceux de l'inventaire (M5), jamais
+/// du profil.
+///
+/// ```
+/// use nos_connect::profil::ParametresNetconf;
+/// assert_eq!(ParametresNetconf::par_defaut().port, 830);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParametresNetconf {
+    /// Port SSH (830 par défaut, RFC 6242).
+    pub port: u16,
+}
+
+impl ParametresNetconf {
+    /// Valeurs de J1 : port 830.
+    ///
+    /// ```
+    /// use nos_connect::profil::ParametresNetconf;
+    /// assert_eq!(ParametresNetconf::par_defaut().port, 830);
+    /// ```
+    pub fn par_defaut() -> ParametresNetconf {
+        ParametresNetconf { port: 830 }
+    }
+}
+
+/// Paramètres gNMI du profil (YAML `transport` avec `type: gnmi`).
+///
+/// Ni certificat, ni empreinte, ni mot de passe : ils viennent de l'inventaire (M5) et des
+/// variables d'environnement.
+///
+/// ```
+/// use nos_connect::gnmi::{EncodageGnmi, OrigineGnmi};
+/// use nos_connect::profil::ParametresGnmiProfil;
+/// let p = ParametresGnmiProfil {
+///     port: 6030,
+///     encodage: EncodageGnmi::JsonIetf,
+///     origine: OrigineGnmi::Openconfig,
+///     chemins_lecture: vec!["/interfaces".to_owned()],
+///     modeles_requis: vec!["openconfig-interfaces".to_owned()],
+///     reconnaissance: Vec::new(),
+///     cible: None,
+/// };
+/// assert_eq!(p.port, 6030);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParametresGnmiProfil {
+    /// Port gRPC (6030 pour Arista EOS ; 9339 par défaut).
+    pub port: u16,
+    /// Encodage exigé à la connexion : `json_ietf` (défaut) ou `json`.
+    pub encodage: EncodageGnmi,
+    /// Origine écrite dans chaque chemin : `openconfig` (défaut), `rfc7951`, `native` ou un autre
+    /// texte.
+    pub origine: OrigineGnmi,
+    /// Racines de configuration lues, en texte gNMI (`/interfaces`) ; **au moins une**.
+    pub chemins_lecture: Vec<String>,
+    /// Motifs de modules qui doivent être annoncés par `Capabilities` (`openconfig-*`).
+    pub modeles_requis: Vec<String>,
+    /// Motifs de reconnaissance : tous doivent correspondre à un nom de modèle annoncé (équivalent du
+    /// `<hello>` NETCONF) ; vide = jamais reconnu automatiquement.
+    pub reconnaissance: Vec<String>,
+    /// `target` du préfixe, ou `None`.
+    pub cible: Option<String>,
+}
+
+/// Paramètres CLI du profil (YAML `transport` avec `type: cli`).
+///
+/// ```
+/// use nos_connect::profil::ParametresCliProfil;
+/// let p = ParametresCliProfil { plugin: "exemple-cli".to_owned(), port: 22 };
+/// assert_eq!(p.port, 22);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParametresCliProfil {
+    /// Nom du plugin, tel qu'enregistré dans `RegistrePluginsCli`.
+    pub plugin: String,
+    /// Port SSH (22 par défaut).
+    pub port: u16,
+}
+
+/// Commit confirmé demandé par le profil (RFC 6241 §8.4.1).
+///
+/// ```
+/// use std::time::Duration;
+/// use nos_connect::profil::CommitConfirmeProfil;
+/// let c = CommitConfirmeProfil { delai: Duration::from_secs(60), persist: false };
+/// assert_eq!(c.delai.as_secs(), 60);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitConfirmeProfil {
+    /// Délai de confirmation, de 1 à 3 600 secondes (YAML `delai_s`).
+    pub delai: Duration,
+    /// Utiliser un `persist-id` (la confirmation peut venir d'une autre session).
+    pub persist: bool,
+}
+
+/// Stratégie d'écriture (YAML `strategie_ecriture`, champ `type`).
+///
+/// ```
+/// use nos_connect::profil::StrategieEcriture;
+/// assert_ne!(StrategieEcriture::RunningDirect, StrategieEcriture::SetGnmi);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StrategieEcriture {
+    /// `candidate-commit` : verrou, `edit-config` sur `candidate`, `validate`, `commit`, déverrouillage ;
+    /// avec `commit_confirme`, `commit` confirmé puis confirmation sur la même session.
+    CandidateCommit {
+        /// Commit confirmé, ou `None` pour un commit ordinaire.
+        commit_confirme: Option<CommitConfirmeProfil>,
+    },
+    /// `running-direct` : `edit-config` directement sur `running`.
+    RunningDirect,
+    /// `set-gnmi` : un `SetRequest` unique (transport gNMI seulement).
+    SetGnmi,
+}
+
+/// Dépôt Git de modèles à révision figée (YAML `modules.depot_git`).
+///
+/// ```
+/// use nos_connect::profil::DepotModeles;
+/// let d = DepotModeles { url: "https://exemple.test/modeles.git".to_owned(), revision: "0".repeat(40), sous_dossier: None };
+/// assert_eq!(d.revision.len(), 40);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepotModeles {
+    /// URL `https` du dépôt (le schéma `http`, `file` et `ssh` sont refusés).
+    pub url: String,
+    /// Empreinte de commit complète : 40 chiffres hexadécimaux en minuscules (pas de branche ni
+    /// d'étiquette : une révision figée).
+    pub revision: String,
+    /// Dossier des modèles dans le dépôt, chemin relatif sans `..`.
+    pub sous_dossier: Option<String>,
+}
+
+/// Ordre des entrées d'une liste.
+///
+/// ```
+/// use nos_connect::profil::OrdreListe;
+/// assert_ne!(OrdreListe::Utilisateur, OrdreListe::Systeme);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrdreListe {
+    /// L'équipement garde l'ordre donné (`ordered-by user`).
+    Utilisateur,
+    /// L'équipement range les entrées lui-même : une différence d'ordre n'est pas un écart.
+    Systeme,
+}
+
+/// Règle d'ordonnancement d'une liste.
+///
+/// ```
+/// use nos_connect::profil::{OrdreListe, RegleOrdreListe};
+/// let r = RegleOrdreListe { chemin: "/interfaces/interface".to_owned(), ordre: OrdreListe::Systeme };
+/// assert_eq!(r.ordre, OrdreListe::Systeme);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegleOrdreListe {
+    /// Chemin de la liste (motif `*` permis).
+    pub chemin: String,
+    /// Ordre.
+    pub ordre: OrdreListe,
+}
+
+/// Opération que l'équipement ne sait pas faire : M4 refuse un plan qui l'emploierait.
+///
+/// ```
+/// use nos_connect::profil::OperationProfil;
+/// assert_ne!(OperationProfil::Creation, OperationProfil::Retrait);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationProfil {
+    /// `replace`.
+    Remplacement,
+    /// `create`.
+    Creation,
+    /// `remove`.
+    Retrait,
+    /// Insertion positionnée (`yang:insert`).
+    Insertion,
+}
+
+/// Particularités de l'équipement (YAML `particularites`). Le mode `with-defaults` reste dans
+/// `mode_defauts` (format J1) : il n'est **pas** répété ici.
+///
+/// ```
+/// use nos_connect::profil::Particularites;
+/// assert!(Particularites::default().operations_non_supportees.is_empty());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Particularites {
+    /// Espace de noms XML imposé par module (nom du module vers URI), pour un équipement dont les
+    /// espaces de noms s'écartent du YANG (Junos).
+    pub espaces_de_noms: BTreeMap<String, String>,
+    /// Règles d'ordonnancement des listes.
+    pub ordre_listes: Vec<RegleOrdreListe>,
+    /// Opérations non supportées.
+    pub operations_non_supportees: Vec<OperationProfil>,
+}
+
+/// Action d'une déviation OpenConfig.
+///
+/// ```
+/// use nos_connect::profil::ActionDeviation;
+/// let a = ActionDeviation::Restreindre { min: 1, max: 4094 };
+/// assert!(matches!(a, ActionDeviation::Restreindre { .. }));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionDeviation {
+    /// Le nœud n'est pas accepté : il est omis du fragment.
+    Ignorer,
+    /// Le nœud va ailleurs (par exemple VLAN rattaché sous `network-instance`) : chemin cible.
+    Deplacer {
+        /// Chemin de destination.
+        vers: String,
+    },
+    /// Le nœud prend cette valeur fixe (en forme canonique).
+    Fixer {
+        /// Valeur.
+        valeur: String,
+    },
+    /// La plage de valeurs acceptée est réduite.
+    Restreindre {
+        /// Minimum accepté.
+        min: i64,
+        /// Maximum accepté.
+        max: i64,
+    },
+}
+
+/// Une déviation OpenConfig déclarée par un profil.
+///
+/// ```
+/// use nos_connect::openconfig::FonctionCourante;
+/// use nos_connect::profil::{ActionDeviation, DeviationOpenconfig};
+/// let d = DeviationOpenconfig {
+///     fonction: FonctionCourante::Vlan,
+///     chemin: "/vlans/vlan/config/name".to_owned(),
+///     action: ActionDeviation::Ignorer,
+///     explication: "nom de VLAN non accepté".to_owned(),
+/// };
+/// assert_eq!(d.fonction, FonctionCourante::Vlan);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviationOpenconfig {
+    /// Fonction concernée.
+    pub fonction: FonctionCourante,
+    /// Chemin du nœud dévié, dans le fragment OpenConfig.
+    pub chemin: String,
+    /// Ce que le fragment doit faire.
+    pub action: ActionDeviation,
+    /// Pourquoi (texte libre, obligatoire : la déviation doit se justifier).
+    pub explication: String,
+}
+
+/// Section `openconfig` : modules pris en charge et déviations.
+///
+/// ```
+/// use nos_connect::profil::ParametresOpenconfig;
+/// assert!(ParametresOpenconfig::default().modules.is_empty());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParametresOpenconfig {
+    /// Modules OpenConfig pris en charge (noms exacts).
+    pub modules: Vec<String>,
+    /// Déviations, dans l'ordre d'application.
+    pub deviations: Vec<DeviationOpenconfig>,
+}
+
+/// Section `kit_conformite` : fragments de test que `nos-conformite` applique.
+///
+/// ```
+/// use nos_connect::profil::KitConformite;
+/// assert!(KitConformite::default().fragments.is_empty());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KitConformite {
+    /// Chemins de fichiers **relatifs au dossier du profil**, sans `..` ni chemin absolu ; `charger`
+    /// vérifie qu'ils existent.
+    pub fragments: Vec<String>,
+}
+
+/// Extensions du format de profil introduites en J5. Tout est optionnel pour un profil au format J1.
+///
+/// ```
+/// use nos_connect::profil::ExtensionsProfil;
+/// let e = ExtensionsProfil::par_defaut_j1();
+/// assert_eq!(e.transports.len(), 1);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtensionsProfil {
+    /// Transports par priorité ; **jamais vide**. Format J1 : un seul, NETCONF port 830.
+    pub transports: Vec<TransportProfil>,
+    /// Stratégie d'écriture déclarée ; `None` : déduite de `datastore_cible` (voir
+    /// [`ProfilEquipement::strategie_ecriture_effective`]).
+    pub strategie_ecriture: Option<StrategieEcriture>,
+    /// Dépôt de modèles (source `depot-git`).
+    pub depot_modeles: Option<DepotModeles>,
+    /// Particularités.
+    pub particularites: Particularites,
+    /// Section `openconfig`, ou `None`.
+    pub openconfig: Option<ParametresOpenconfig>,
+    /// Section `kit_conformite`, ou `None`.
+    pub kit_conformite: Option<KitConformite>,
+}
+
+impl ExtensionsProfil {
+    /// Valeurs d'un profil au format J1 : NETCONF port 830, rien d'autre. Le profil Nokia SR OS
+    /// produit exactement ceci (`p02`).
+    ///
+    /// ```
+    /// use nos_connect::profil::ExtensionsProfil;
+    /// assert!(ExtensionsProfil::par_defaut_j1().openconfig.is_none());
+    /// ```
+    pub fn par_defaut_j1() -> ExtensionsProfil {
+        ExtensionsProfil {
+            transports: vec![TransportProfil::Netconf(ParametresNetconf::par_defaut())],
+            strategie_ecriture: None,
+            depot_modeles: None,
+            particularites: Particularites::default(),
+            openconfig: None,
+            kit_conformite: None,
+        }
+    }
+}
+
+impl Default for ExtensionsProfil {
+    /// Comme [`ExtensionsProfil::par_defaut_j1`].
+    fn default() -> ExtensionsProfil {
+        ExtensionsProfil::par_defaut_j1()
+    }
+}
+
+/// Réglages d'écriture et de lecture d'un profil non NETCONF : l'équivalent de
+/// [`ReglagesEffectifs`] pour gNMI. [`ReglagesEffectifs`] ne change pas (M4 et M5 l'emploient tel
+/// quel).
+///
+/// ```no_run
+/// # fn exemple(r: &nos_connect::profil::ReglagesGnmi) -> usize { r.chemins_lecture.len() }
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReglagesGnmi {
+    /// Stratégie d'écriture effective (`SetGnmi`).
+    pub strategie: StrategieEcriture,
+    /// Encodage exigé.
+    pub encodage: EncodageGnmi,
+    /// Origine des chemins.
+    pub origine: OrigineGnmi,
+    /// Chemins de lecture, déjà analysés.
+    pub chemins_lecture: Vec<CheminGnmi>,
+    /// Opérations que M4 ne doit pas employer.
+    pub operations_non_supportees: Vec<OperationProfil>,
+    /// `target` du préfixe.
+    pub cible: Option<String>,
+    /// Délais du profil.
+    pub delais: DelaisTransport,
+}
+
+impl ProfilEquipement {
+    /// Transports par priorité (jamais vide).
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_connect::profil::ProfilEquipement) -> usize { p.transports_par_priorite().len() }
+    /// ```
+    pub fn transports_par_priorite(&self) -> &[TransportProfil] {
+        &self.extensions.transports
+    }
+
+    /// Transport principal : le premier. Règle de repli (appliquée par l'appelant, jamais en
+    /// silence) : on passe au suivant seulement après `Reseau`, `DelaiDepasse` ou
+    /// `TransportNonSupporte` ; **jamais** après `CertificatInvalide`, `CleHoteRefusee` ou
+    /// `AuthentificationRefusee`.
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_connect::profil::ProfilEquipement) -> &'static str { p.transport_principal().nom() }
+    /// ```
+    pub fn transport_principal(&self) -> &TransportProfil {
+        unimplemented!("WP512")
+    }
+
+    /// Paramètres gNMI du profil, s'il déclare ce transport.
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_connect::profil::ProfilEquipement) -> bool { p.parametres_gnmi().is_some() }
+    /// ```
+    pub fn parametres_gnmi(&self) -> Option<&ParametresGnmiProfil> {
+        self.extensions.transports.iter().find_map(|t| match t {
+            TransportProfil::Gnmi(parametres) => Some(parametres),
+            _ => None,
+        })
+    }
+
+    /// Stratégie d'écriture effective : la déclarée ; sinon, déduite de `datastore_cible` (`candidate`
+    /// donne `CandidateCommit` sans commit confirmé, `running` donne `RunningDirect`).
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurConnexion::ProfilInvalide`] si la stratégie contredit `datastore_cible` ou le transport
+    /// (`SetGnmi` sans transport gNMI, `CandidateCommit` ou `RunningDirect` avec gNMI).
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_connect::profil::ProfilEquipement) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// let _s = p.strategie_ecriture_effective()?;
+    /// # Ok(()) }
+    /// ```
+    pub fn strategie_ecriture_effective(&self) -> Result<StrategieEcriture, ErreurConnexion> {
+        unimplemented!("WP512")
+    }
+
+    /// Validation statique de la structure, **sans réseau** ni fichier ; appelée par `depuis_yaml`.
+    /// Règles complètes : proposition de contrat, section 2.2. En bref : champs obligatoires selon le
+    /// transport (`reconnaissance`, `filtres_lecture`, `datastore_cible` seulement pour NETCONF ;
+    /// `chemins_lecture` non vide pour gNMI ; `plugin` pour CLI) ; stratégie cohérente ; dépôt Git
+    /// complet quand la source est `depot-git` ; chemins du kit relatifs ; déviations justifiées.
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurConnexion::ProfilInvalide`] (`champ` renseigné).
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_connect::profil::ProfilEquipement) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// p.valider_structure()?;
+    /// # Ok(()) }
+    /// ```
+    pub fn valider_structure(&self) -> Result<(), ErreurConnexion> {
+        unimplemented!("WP512")
+    }
+
+    /// Un profil gNMI reconnaît-il l'équipement d'après ses `Capabilities` ? Vrai si le profil a un
+    /// transport gNMI, des motifs de `reconnaissance` non vides, et que chacun correspond à un modèle
+    /// annoncé. Un profil NETCONF seul rend `false`.
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_connect::profil::ProfilEquipement, c: &nos_connect::gnmi::CapacitesGnmi) -> bool { p.reconnait_gnmi(c) }
+    /// ```
+    pub fn reconnait_gnmi(&self, capacites: &CapacitesGnmi) -> bool {
+        let _ = capacites;
+        unimplemented!("WP512")
+    }
+
+    /// Réglages gNMI : vérifie les capacités (encodage exigé, modèles requis) puis rend les réglages.
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurConnexion::TransportNonSupporte`] (`gnmi` : le profil n'a pas ce transport),
+    /// [`ErreurConnexion::FonctionNonSupportee`] (encodage), [`ErreurConnexion::ModeleAbsent`]
+    /// (module requis), [`ErreurConnexion::CheminGnmiInvalide`] (chemin de lecture).
+    ///
+    /// ```no_run
+    /// # fn exemple(p: &nos_connect::profil::ProfilEquipement, c: &nos_connect::gnmi::CapacitesGnmi) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// let r = p.reglages_gnmi(c)?;
+    /// println!("{}", r.chemins_lecture.len());
+    /// # Ok(()) }
+    /// ```
+    pub fn reglages_gnmi(
+        &self,
+        capacites: &CapacitesGnmi,
+    ) -> Result<ReglagesGnmi, ErreurConnexion> {
+        let _ = capacites;
+        unimplemented!("WP512")
+    }
+}
+
+impl RegistreProfils {
+    /// Comme `reconnaitre`, pour un équipement gNMI : le profil dont `reconnait_gnmi` est vrai.
+    ///
+    /// # Erreurs
+    ///
+    /// [`ErreurConnexion::AucunProfilReconnu`] ; [`ErreurConnexion::ProfilsAmbigus`] si plusieurs.
+    ///
+    /// ```no_run
+    /// # fn exemple(r: &nos_connect::profil::RegistreProfils, c: &nos_connect::gnmi::CapacitesGnmi) -> Result<(), nos_connect::erreurs::ErreurConnexion> {
+    /// let p = r.reconnaitre_gnmi(c)?;
+    /// println!("{}", p.nom);
+    /// # Ok(()) }
+    /// ```
+    pub fn reconnaitre_gnmi(
+        &self,
+        capacites: &CapacitesGnmi,
+    ) -> Result<&ProfilEquipement, ErreurConnexion> {
+        let _ = capacites;
+        unimplemented!("WP512")
+    }
 }
 
 impl ProfilEquipement {
@@ -444,6 +1014,7 @@ impl ProfilEquipement {
                 connexion: Duration::from_secs(u64::from(connexion)),
                 reponse: Duration::from_secs(u64::from(reponse)),
             },
+            extensions: ExtensionsProfil::par_defaut_j1(),
         })
     }
 
