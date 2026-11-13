@@ -58,6 +58,7 @@ use thiserror::Error;
 use crate::sim_comportements::{Alea, Latence, Repetition};
 
 /// Messages protobuf gNMI privés au module.
+#[expect(clippy::result_large_err)] // Les interfaces générées reprennent les signatures de tonic.
 mod proto {
     tonic::include_proto!("gnmi");
 }
@@ -1956,10 +1957,10 @@ impl EtatGnmi {
                 DeclencheurGnmi::ApresConnexions(_) => false,
             };
             if declenche {
-                if panne.repetition == Repetition::UneFois {
-                    if let Some(epuisee) = actives.epuisees.get_mut(i) {
-                        *epuisee = true;
-                    }
+                if panne.repetition == Repetition::UneFois
+                    && let Some(epuisee) = actives.epuisees.get_mut(i)
+                {
+                    *epuisee = true;
                 }
                 return Some(panne.effet);
             }
@@ -1980,10 +1981,10 @@ impl EtatGnmi {
             if cible.is_some_and(|r| r != rpc) || !motif_correspond(&motif, chemin) {
                 continue;
             }
-            if panne.repetition == Repetition::UneFois {
-                if let Some(e) = actives.epuisees.get_mut(i) {
-                    *e = true;
-                }
+            if panne.repetition == Repetition::UneFois
+                && let Some(e) = actives.epuisees.get_mut(i)
+            {
+                *e = true;
             }
             return Some(panne.effet);
         }
@@ -2004,10 +2005,10 @@ impl EtatGnmi {
                 _ => false,
             };
             if declenche && p.effet == EffetGnmi::RefuserConnexion {
-                if p.repetition == Repetition::UneFois {
-                    if let Some(e) = actives.epuisees.get_mut(i) {
-                        *e = true;
-                    }
+                if p.repetition == Repetition::UneFois
+                    && let Some(e) = actives.epuisees.get_mut(i)
+                {
+                    *e = true;
                 }
                 return true;
             }
@@ -2016,20 +2017,20 @@ impl EtatGnmi {
     }
 
     fn decision(&self, numero: u64, decision: DecisionSimulee) {
-        if let Ok(mut journal) = self.journal.lock() {
-            if let Some(entree) = journal.iter_mut().find(|r| r.numero == numero) {
-                entree.decision = decision;
-            }
+        if let Ok(mut journal) = self.journal.lock()
+            && let Some(entree) = journal.iter_mut().find(|r| r.numero == numero)
+        {
+            entree.decision = decision;
         }
     }
 }
 
 fn hex_decode(text: &str, limite: usize) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || text.len() / 2 > limite {
+    if !text.len().is_multiple_of(2) || text.len() / 2 > limite {
         return None;
     }
     let mut out = Vec::with_capacity(text.len() / 2);
-    for pair in text.as_bytes().chunks_exact(2) {
+    for pair in text.as_bytes().as_chunks::<2>().0 {
         let digit = |b: u8| match b {
             b'0'..=b'9' => Some(b - b'0'),
             b'a'..=b'f' => Some(b - b'a' + 10),
@@ -2174,6 +2175,7 @@ impl tonic::transport::server::Connected for FluxTcp {
     }
 }
 
+#[expect(clippy::result_large_err)] // tonic::Status est imposé par la signature gRPC.
 fn auth(request: &Request<impl Sized>, config: &ConfigSimulateurGnmi) -> Result<(), Status> {
     if let AuthentificationGnmi::Identifiants(acceptes) = &config.authentification {
         let u = request
@@ -2277,8 +2279,8 @@ fn expand_json(root: &Value, path: &[ElementControle]) -> Vec<(Vec<ElementContro
                         .map(|v| {
                             let keys = element
                                 .cles
-                                .iter()
-                                .filter_map(|(k, _)| {
+                                .keys()
+                                .filter_map(|k| {
                                     v.get(k)
                                         .and_then(Value::as_str)
                                         .map(|s| (k.clone(), s.to_owned()))
@@ -2367,7 +2369,9 @@ fn filtrer_type_json(
                             .collect()
                     })
                     .unwrap_or_default();
-                path.last_mut().map(|last| last.cles = keys);
+                if let Some(last) = path.last_mut() {
+                    last.cles = keys;
+                }
                 if let Some(v) = filtrer_type_json(child, path, Some(schema), ty, etat_reflete) {
                     out.push(v);
                 }
@@ -2503,6 +2507,7 @@ fn valider_profondeur(value: &Value, max: usize, depth: usize) -> bool {
     }
 }
 
+#[expect(clippy::result_large_err)] // Les erreurs gRPC gardent leur statut et leur message.
 fn valider_valeur(
     schema: &SchemaGnmiLeger,
     chemin: &[ElementControle],
@@ -2588,7 +2593,9 @@ fn valider_valeur(
                     })
                     .unwrap_or_default();
                 let mut descendant = chemin.to_vec();
-                descendant.last_mut().map(|e| e.cles = keys);
+                if let Some(element) = descendant.last_mut() {
+                    element.cles = keys;
+                }
                 valider_valeur(schema, &descendant, item)?;
             }
             Ok(())
@@ -2603,6 +2610,7 @@ fn valider_valeur(
     }
 }
 
+#[expect(clippy::result_large_err)] // Les erreurs gRPC gardent leur statut et leur message.
 fn valider_cles_listes(schema: &SchemaGnmiLeger, chemin: &[ElementControle]) -> Result<(), Status> {
     for liste in &schema.listes {
         let Ok(pattern) = CheminControle::analyser(&liste.chemin) else {
@@ -2614,16 +2622,15 @@ fn valider_cles_listes(schema: &SchemaGnmiLeger, chemin: &[ElementControle]) -> 
                 .iter()
                 .zip(&pattern.elements)
                 .all(|(a, b)| a.nom == b.nom)
+            && chemin[n - 1].cles.len() != liste.cles.len()
         {
-            if chemin[n - 1].cles.len() != liste.cles.len() {
-                return Err(Status::invalid_argument(format!(
-                    "clés de liste incomplètes pour {}",
-                    CheminControle {
-                        origine: None,
-                        elements: chemin.to_vec()
-                    }
-                )));
-            }
+            return Err(Status::invalid_argument(format!(
+                "clés de liste incomplètes pour {}",
+                CheminControle {
+                    origine: None,
+                    elements: chemin.to_vec()
+                }
+            )));
         }
     }
     if chemin.iter().any(|e| e.nom == "*" || e.nom == "...")
@@ -3011,19 +3018,18 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             let schema = self.config.schemas.get(&origin);
             let mut updates = Vec::new();
             for (mut actual_path, mut value) in expanded {
-                if self.config.defauts.lecture_reordonnee {
-                    if let Value::Array(items) = &mut value {
-                        if !items.is_empty() {
-                            let compteur = self
-                                .compteurs
-                                .lock()
-                                .ok()
-                                .and_then(|c| c.get(&RpcGnmi::Get).copied())
-                                .unwrap_or(0);
-                            let rotation = compteur as usize % items.len();
-                            items.rotate_left(rotation);
-                        }
-                    }
+                if self.config.defauts.lecture_reordonnee
+                    && let Value::Array(items) = &mut value
+                    && !items.is_empty()
+                {
+                    let compteur = self
+                        .compteurs
+                        .lock()
+                        .ok()
+                        .and_then(|c| c.get(&RpcGnmi::Get).copied())
+                        .unwrap_or(0);
+                    let rotation = compteur as usize % items.len();
+                    items.rotate_left(rotation);
                 }
                 let mut filter_path = actual_path.clone();
                 let prefix_len = prefix.as_ref().map_or(0, |p| p.elements.len());
@@ -3224,22 +3230,22 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                     .clone()
                     .unwrap_or_else(|| self.config.origine_par_defaut.clone());
                 let schema = self.config.schemas.get(&origin);
-                if op != 0 {
-                    if let Some(schema) = schema {
-                        valider_cles_listes(schema, &full.elements)?;
-                    }
+                if op != 0
+                    && let Some(schema) = schema
+                {
+                    valider_cles_listes(schema, &full.elements)?;
                 }
                 let value = if op == 0 {
                     None
                 } else {
                     let raw =
                         raw_value.ok_or_else(|| Status::invalid_argument("valeur absente"))?;
-                    if let Some(proto::typed_value::Value::JsonIetfVal(_)) = raw.value.as_ref() {
-                        if !self.config.encodages.contains(&EncodageControle::JsonIetf) {
-                            return Err(Status::unimplemented(
-                                "encodage JSON_IETF non pris en charge",
-                            ));
-                        }
+                    if let Some(proto::typed_value::Value::JsonIetfVal(_)) = raw.value.as_ref()
+                        && !self.config.encodages.contains(&EncodageControle::JsonIetf)
+                    {
+                        return Err(Status::unimplemented(
+                            "encodage JSON_IETF non pris en charge",
+                        ));
                     }
                     let entier64 = schema.is_some_and(|s| {
                         schema_feuille(s, &full.elements)
@@ -3551,16 +3557,15 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                     }
                 }
             }
-            if list.mode != proto::subscription_list::Mode::Poll as i32 {
-                if tx
+            if list.mode != proto::subscription_list::Mode::Poll as i32
+                && tx
                     .send(Ok(proto::SubscribeResponse {
                         response: Some(proto::subscribe_response::Response::Sync(true)),
                     }))
                     .await
                     .is_err()
-                {
-                    return;
-                }
+            {
+                return;
             }
             if list.mode == proto::subscription_list::Mode::Once as i32 {
                 return;
@@ -3666,16 +3671,15 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                     }
                 }
                 precedentes = courantes;
-                if list.mode == proto::subscription_list::Mode::Poll as i32 {
-                    if tx
+                if list.mode == proto::subscription_list::Mode::Poll as i32
+                    && tx
                         .send(Ok(proto::SubscribeResponse {
                             response: Some(proto::subscribe_response::Response::Sync(true)),
                         }))
                         .await
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
                 }
             }
         });
@@ -3685,6 +3689,7 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
     }
 }
 
+#[expect(clippy::result_large_err)] // Le decodeur fournit directement le statut gRPC.
 fn proto_value(v: proto::TypedValue) -> Result<Value, Status> {
     use proto::typed_value::Value as V;
     match v
@@ -3998,6 +4003,7 @@ impl PoigneeSimulateurGnmi {
     /// Prend le **même verrou** qu'un `Set` : deux `Set`, ou un `Set` et une écriture hors bande,
     /// se **sérialisent** (la copie est prise sous le verrou, l'échange fait sous le verrou) : aucune
     /// mise à jour n'est perdue.
+    #[expect(clippy::result_large_err)] // La validation réutilise les erreurs gRPC du Set.
     pub fn ecrire_hors_bande(
         &self,
         chemin: &CheminControle,
