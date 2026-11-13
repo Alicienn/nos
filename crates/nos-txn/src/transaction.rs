@@ -2970,7 +2970,8 @@ mod tests {
         }
     }
 
-    // exigence: NSO-TXN-RETOUR-01
+    // exigence: BRIEF-TEST-1
+    // (le test vérifie le stockage de la cible de retour ; aucune exigence NSO-TXN-ROLLBACK précise ne le prouve)
     #[test]
     fn modifier_retour_conserve_equipement_base_et_cible() {
         let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());

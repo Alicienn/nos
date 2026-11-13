@@ -357,7 +357,7 @@ const LIGNE_AVERTISSEMENT: &str = "avertissement : écriture concurrente sur r1 
 // Tests
 // ---------------------------------------------------------------------------------------
 
-// exigence: NSO-SERVICE-DRYRUN-01, NSO-TXN-DRYRUN-01
+// exigence: NSO-SERVICE-DRYRUN-01, NSO-TXN-DRYRUN-01, NSO-SERVICE-CREATE-04
 #[test]
 fn dryrun_sans_connexion_ni_ecriture() {
     let r = reseau();
@@ -596,7 +596,7 @@ fn dryrun_format_xml() {
     assert!(texte.contains("eth1"), "{texte}");
 }
 
-// exigence: NSO-TXN-DRYRUN-07, NSO-SERVICE-REFCOUNT-06
+// exigence: NSO-TXN-DRYRUN-07, NSO-SERVICE-REFCOUNT-06, NSO-SERVICE-CREATE-04
 #[test]
 fn dryrun_avec_meta_donnees() {
     // Deux instances écrivent la même interface `eth9` de `r1` (mêmes valeurs) : le nœud est partagé.
