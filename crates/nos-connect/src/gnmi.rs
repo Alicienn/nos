@@ -115,8 +115,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::fusion::Edition;
+use nos_data::chemin::{CheminDonnees, Etape, Predicat};
+use nos_data::fusion::{Edition, GenreOperation, NoeudEdition};
 use nos_yang::contexte::ContexteYang;
 
 use crate::erreurs::ErreurConnexion;
@@ -322,8 +322,128 @@ impl CheminGnmi {
     /// # Ok(()) }
     /// ```
     pub fn analyser(texte: &str, origine: OrigineGnmi) -> Result<CheminGnmi, ErreurConnexion> {
-        let _ = (texte, origine);
-        unimplemented!("WP510")
+        let invalide = |raison: &str| ErreurConnexion::CheminGnmiInvalide {
+            chemin: texte.to_owned(),
+            raison: raison.to_owned(),
+        };
+        if texte.len() > 4096 {
+            return Err(invalide("le chemin dépasse 4096 octets"));
+        }
+        let mut reste = texte;
+        if let Some((prefixe, chemin)) = texte.split_once(":/") {
+            if prefixe != origine.comme_texte() {
+                return Err(invalide(
+                    "l'origine du texte ne correspond pas à l'origine fournie",
+                ));
+            }
+            reste = &texte[prefixe.len() + 1..];
+            let _ = chemin;
+        }
+        if !reste.starts_with('/') {
+            return Err(invalide("un chemin absolu doit commencer par /"));
+        }
+        if reste == "/" {
+            return Ok(CheminGnmi::racine(origine));
+        }
+        let mut result = CheminGnmi::racine(origine);
+        let mut segments = Vec::new();
+        let mut start = 1usize;
+        let mut escaped = false;
+        for (i, b) in reste.bytes().enumerate().skip(1) {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if b == b'\\' {
+                escaped = true;
+                continue;
+            }
+            if b == b'/' {
+                segments.push(&reste[start..i]);
+                start = i + 1;
+            }
+        }
+        segments.push(&reste[start..]);
+        for segment in segments {
+            if segment.is_empty() {
+                return Err(invalide("segment vide"));
+            }
+            let name_end = segment.find('[').unwrap_or(segment.len());
+            let nom = &segment[..name_end];
+            if nom.is_empty() || nom.len() > 256 {
+                return Err(invalide("nom vide ou trop long"));
+            }
+            let mut elem = ElementCheminGnmi::nouveau(nom);
+            let mut pos = name_end;
+            while pos < segment.len() {
+                if segment.as_bytes().get(pos) != Some(&b'[') {
+                    return Err(invalide("prédicat mal formé"));
+                }
+                let mut end = None;
+                let mut esc = false;
+                for (j, b) in segment.bytes().enumerate().skip(pos + 1) {
+                    if esc {
+                        esc = false;
+                        continue;
+                    }
+                    if b == b'\\' {
+                        esc = true;
+                        continue;
+                    }
+                    if b == b']' {
+                        end = Some(j);
+                        break;
+                    }
+                }
+                let end = end.ok_or_else(|| invalide("crochet fermant absent"))?;
+                let pair = &segment[pos + 1..end];
+                let mut eq = None;
+                let mut esc = false;
+                for (j, b) in pair.bytes().enumerate() {
+                    if esc {
+                        esc = false;
+                        continue;
+                    }
+                    if b == b'\\' {
+                        esc = true;
+                        continue;
+                    }
+                    if b == b'=' {
+                        eq = Some(j);
+                        break;
+                    }
+                }
+                let eq = eq.ok_or_else(|| invalide("clé sans valeur"))?;
+                let (key, value) = (&pair[..eq], &pair[eq + 1..]);
+                if key.is_empty()
+                    || key.len() > 256
+                    || value.len() > 1024
+                    || elem.cles.len() >= 16
+                    || elem.cles.contains_key(key)
+                {
+                    return Err(invalide("clé vide, dupliquée ou trop longue"));
+                }
+                let mut decoded = String::new();
+                let mut chars = value.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        match chars.next() {
+                            Some(escaped @ ('\\' | ']' | '/')) => decoded.push(escaped),
+                            _ => return Err(invalide("échappement invalide")),
+                        }
+                    } else {
+                        decoded.push(c);
+                    }
+                }
+                elem.cles.insert(key.to_owned(), decoded);
+                pos = end + 1;
+            }
+            result.elements.push(elem);
+            if result.elements.len() > 64 {
+                return Err(invalide("plus de 64 éléments"));
+            }
+        }
+        Ok(result)
     }
 
     /// Convertit un chemin de M2 en chemin gNMI (`gNMI-spec-2.2.2-MUST-1`).
@@ -352,8 +472,44 @@ impl CheminGnmi {
         chemin: &CheminDonnees,
         origine: OrigineGnmi,
     ) -> Result<CheminGnmi, ErreurConnexion> {
-        let _ = (chemin, origine);
-        unimplemented!("WP510")
+        let mut elements = Vec::new();
+        let mut module_precedent: Option<&str> = None;
+        for e in chemin.etapes() {
+            let nom = match origine {
+                OrigineGnmi::Rfc7951 => match &e.module {
+                    Some(m) => {
+                        let q = if module_precedent != Some(m.as_str()) {
+                            format!("{m}:{}", e.nom)
+                        } else {
+                            e.nom.clone()
+                        };
+                        module_precedent = Some(m);
+                        q
+                    }
+                    None => {
+                        return Err(ErreurConnexion::CheminGnmiInvalide {
+                            chemin: chemin.to_string(),
+                            raison: "module absent du chemin M2".into(),
+                        });
+                    }
+                },
+                _ => e.nom.clone(),
+            };
+            let mut item = ElementCheminGnmi::nouveau(&nom);
+            match &e.predicat {
+                Predicat::Aucun => {}
+                Predicat::Cles(cles) => {
+                    for (k, v) in cles {
+                        item.cles.insert(k.clone(), v.clone());
+                    }
+                }
+                Predicat::Valeur(v) => {
+                    item.cles.insert(".".into(), v.clone());
+                }
+            }
+            elements.push(item);
+        }
+        Ok(CheminGnmi { origine, elements })
     }
 
     /// Convertit un chemin gNMI en chemin de M2, **résolu** contre le schéma (le résultat est normalisé :
@@ -376,8 +532,66 @@ impl CheminGnmi {
         &self,
         contexte: &ContexteYang,
     ) -> Result<CheminDonnees, ErreurConnexion> {
-        let _ = contexte;
-        unimplemented!("WP510")
+        if self.a_joker() {
+            return Err(ErreurConnexion::CheminGnmiInvalide {
+                chemin: self.to_string(),
+                raison: "les jokers ne sont pas convertibles en chemin de données".into(),
+            });
+        }
+        let mut etapes = Vec::new();
+        for e in &self.elements {
+            let (module, nom) = if self.origine == OrigineGnmi::Rfc7951 {
+                e.nom
+                    .split_once(':')
+                    .map(|(m, n)| (Some(m.to_owned()), n.to_owned()))
+                    .unwrap_or((None, e.nom.clone()))
+            } else {
+                (None, e.nom.clone())
+            };
+            let predicat = if let Some(v) = e.cles.get(".") {
+                Predicat::Valeur(v.clone())
+            } else if e.cles.is_empty() {
+                Predicat::Aucun
+            } else {
+                Predicat::Cles(e.cles.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            };
+            etapes.push(Etape {
+                module,
+                nom,
+                predicat,
+            });
+        }
+        let mut c = CheminDonnees::depuis_etapes(etapes);
+        if self.origine != OrigineGnmi::Rfc7951
+            && c.etapes().first().is_some_and(|e| e.module.is_none())
+        {
+            let mut trouve = None;
+            for module in contexte.modules() {
+                let mut candidate = c.etapes().to_vec();
+                if let Some(root) = candidate.first_mut() {
+                    root.module = Some(module.nom.clone());
+                }
+                let p = CheminDonnees::depuis_etapes(candidate);
+                if let Ok((normalise, _)) = p.resoudre(contexte) {
+                    trouve = Some(normalise);
+                    break;
+                }
+            }
+            if let Some(p) = trouve {
+                c = p;
+            } else {
+                return Err(ErreurConnexion::CheminGnmiInvalide {
+                    chemin: self.to_string(),
+                    raison: "aucun module du schéma ne résout le chemin".into(),
+                });
+            }
+        }
+        c.resoudre(contexte)
+            .map(|(normalise, _)| normalise)
+            .map_err(|e| ErreurConnexion::CheminGnmiInvalide {
+                chemin: self.to_string(),
+                raison: e.to_string(),
+            })
     }
 }
 
@@ -651,7 +865,29 @@ impl NotificationGnmi {
     /// # Ok(()) }
     /// ```
     pub fn chemins_absolus(&self) -> Result<Vec<MiseAJourGnmi>, ErreurConnexion> {
-        unimplemented!("WP510")
+        let mut sorties: Vec<MiseAJourGnmi> = Vec::new();
+        for update in &self.mises_a_jour {
+            if self.prefixe.chemin.origine != OrigineGnmi::Native
+                && update.chemin.origine != OrigineGnmi::Native
+            {
+                return Err(ErreurConnexion::ReponseGnmiInvalide {
+                    raison: "origine présente à la fois dans le préfixe et le chemin".into(),
+                });
+            }
+            let mut chemin = self.prefixe.chemin.clone();
+            chemin.elements.extend(update.chemin.elements.clone());
+            if update.chemin.origine != OrigineGnmi::Native {
+                chemin.origine = update.chemin.origine.clone();
+            }
+            if let Some(i) = sorties.iter().position(|u| u.chemin == chemin) {
+                sorties.remove(i);
+            }
+            sorties.push(MiseAJourGnmi {
+                chemin,
+                valeur: update.valeur.clone(),
+            });
+        }
+        Ok(sorties)
     }
 }
 
@@ -900,7 +1136,10 @@ impl PlanSet {
     /// assert_eq!(PlanSet::default().nombre_operations(), 0);
     /// ```
     pub fn nombre_operations(&self) -> usize {
-        self.suppressions.len() + self.remplacements.len() + self.mises_a_jour.len()
+        self.suppressions
+            .len()
+            .saturating_add(self.remplacements.len())
+            .saturating_add(self.mises_a_jour.len())
     }
 
     /// Projette l'édition de M4 (`Plan::edition_envoyee`) en un `PlanSet` (`BRIEF-SIG-1`).
@@ -945,8 +1184,158 @@ impl PlanSet {
         edition: &Edition,
         options: &OptionsProjection,
     ) -> Result<PlanSet, ErreurConnexion> {
-        let _ = (edition, options);
-        unimplemented!("WP510")
+        if options.encodage != EncodageGnmi::JsonIetf {
+            return Err(ErreurConnexion::FonctionNonSupportee {
+                profil: String::new(),
+                fonction: format!("encodage {}", options.encodage.nom()),
+            });
+        }
+        fn verifier_operations(
+            n: &NoeudEdition,
+            parent: Option<GenreOperation>,
+        ) -> Result<(), ErreurConnexion> {
+            if parent == Some(GenreOperation::Remplacement)
+                && n.operation
+                    .is_some_and(|op| op != GenreOperation::Remplacement)
+            {
+                return Err(ErreurConnexion::OperationRefusee {
+                    raison: "opération enfant contradictoire avec un remplacement parent".into(),
+                });
+            }
+            let courant = n.operation.or(parent);
+            for enfant in &n.enfants {
+                verifier_operations(enfant, courant)?;
+            }
+            Ok(())
+        }
+        for n in &edition.racines {
+            verifier_operations(n, None)?;
+        }
+        let mut arbre = ArbreDonnees::nouveau(edition.schema.clone());
+        {
+            let mut constructeur = arbre.constructeur();
+            fn remplir(
+                c: &mut nos_data::arbre::ConstructeurArbre<'_>,
+                n: &NoeudEdition,
+                schema: &ContexteYang,
+            ) -> Result<(), ErreurConnexion> {
+                let genre = n.chemin.resoudre(schema).ok().map(|(_, n)| n.genre());
+                let presence = matches!(
+                    genre,
+                    Some(nos_yang::schema::GenreNoeud::Conteneur { presence: true })
+                );
+                let liste = matches!(
+                    n.chemin.etapes().last().map(|e| &e.predicat),
+                    Some(Predicat::Cles(_))
+                );
+                if n.valeur.is_some() || presence || liste {
+                    c.inserer(
+                        &n.chemin.to_string(),
+                        n.valeur.as_ref().map(|v| v.canonique()).as_deref(),
+                    )
+                    .map_err(ErreurConnexion::Donnees)?;
+                }
+                for x in &n.enfants {
+                    remplir(c, x, schema)?;
+                }
+                Ok(())
+            }
+            for n in &edition.racines {
+                remplir(&mut constructeur, n, &edition.schema)?;
+            }
+        }
+        let mut plan = PlanSet {
+            cible: options.cible.clone(),
+            ..Default::default()
+        };
+        fn visiter(
+            n: &NoeudEdition,
+            herite: GenreOperation,
+            arbre: &ArbreDonnees,
+            options: &OptionsProjection,
+            plan: &mut PlanSet,
+        ) -> Result<(), ErreurConnexion> {
+            if n.insertion.is_some() {
+                return Err(ErreurConnexion::FonctionNonSupportee {
+                    profil: String::new(),
+                    fonction: "insertion ordered-by user".into(),
+                });
+            }
+            let op = n.operation.unwrap_or(herite);
+            let creation_liste = op == GenreOperation::Creation
+                && matches!(
+                    n.chemin.etapes().last().map(|e| &e.predicat),
+                    Some(Predicat::Cles(_))
+                );
+            if matches!(op, GenreOperation::Effacement | GenreOperation::Retrait) {
+                plan.suppressions.push(CheminGnmi::depuis_chemin_donnees(
+                    &n.chemin,
+                    options.origine.clone(),
+                )?);
+                return Ok(());
+            }
+            let key_names = n
+                .chemin
+                .etapes()
+                .last()
+                .and_then(|e| match &e.predicat {
+                    Predicat::Cles(keys) => {
+                        Some(keys.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let children: Vec<&NoeudEdition> = n
+                .enfants
+                .iter()
+                .filter(|child| {
+                    !child
+                        .chemin
+                        .etapes()
+                        .last()
+                        .is_some_and(|e| key_names.contains(&e.nom.as_str()))
+                })
+                .collect();
+            let descend = op != GenreOperation::Remplacement
+                && !creation_liste
+                && n.valeur.is_none()
+                && children.len() == 1
+                && n.operation.is_none();
+            if descend {
+                return visiter(children[0], op, arbre, options, plan);
+            }
+            let chemin = CheminGnmi::depuis_chemin_donnees(&n.chemin, options.origine.clone())?;
+            let valeur = encoder_valeur_gnmi(arbre, &n.chemin, options.encodage)?;
+            let item = MiseAJourGnmi { chemin, valeur };
+            if op == GenreOperation::Remplacement {
+                plan.remplacements.push(item)
+            } else {
+                plan.mises_a_jour.push(item)
+            }
+            Ok(())
+        }
+        for n in &edition.racines {
+            visiter(n, GenreOperation::Fusion, &arbre, options, &mut plan)?;
+        }
+        let all: Vec<&CheminGnmi> = plan
+            .suppressions
+            .iter()
+            .chain(plan.remplacements.iter().map(|u| &u.chemin))
+            .chain(plan.mises_a_jour.iter().map(|u| &u.chemin))
+            .collect();
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                let a = &all[i].elements;
+                let b = &all[j].elements;
+                let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+                if common == a.len() || common == b.len() {
+                    return Err(ErreurConnexion::OperationRefusee {
+                        raison: "opérations gNMI sur des chemins qui se chevauchent".into(),
+                    });
+                }
+            }
+        }
+        Ok(plan)
     }
 
     /// Texte du plan pour l'affichage : une ligne par opération, dans l'ordre d'envoi
@@ -965,8 +1354,59 @@ impl PlanSet {
     /// # }
     /// ```
     pub fn decrire(&self, contexte: Option<&ContexteYang>, masque: &MasqueValeurs) -> String {
-        let _ = (contexte, masque);
-        unimplemented!("WP510")
+        let mut lignes = Vec::new();
+        for c in &self.suppressions {
+            lignes.push(format!("delete {}", c));
+        }
+        for (genre, items) in [
+            ("replace", &self.remplacements),
+            ("update", &self.mises_a_jour),
+        ] {
+            for item in items {
+                let chemin = item.chemin.to_string();
+                let chemin_masque = chemin
+                    .strip_prefix("openconfig:")
+                    .or_else(|| chemin.strip_prefix("rfc7951:"))
+                    .unwrap_or(&chemin);
+                let nom = item
+                    .chemin
+                    .elements
+                    .last()
+                    .map(|e| e.nom.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let schema_secret = contexte
+                    .and_then(|ctx| item.chemin.vers_chemin_donnees(ctx).ok())
+                    .and_then(|path| contexte.and_then(|ctx| ctx.noeud(&path.to_string()).ok()))
+                    .is_some_and(|node| {
+                        node.type_feuille()
+                            .and_then(|t| t.nom_typedef())
+                            .is_some_and(|name| name.ends_with("crypt-hash"))
+                            || node.extension("nacm", "default-deny-all").is_some()
+                    });
+                let secret = schema_secret
+                    || masque
+                        .mots_cles
+                        .iter()
+                        .any(|m| !m.is_empty() && nom.contains(&m.to_ascii_lowercase()))
+                    || masque
+                        .motifs_chemins
+                        .iter()
+                        .any(|m| correspond_motif(m, chemin_masque));
+                let valeur = if secret {
+                    "***".to_owned()
+                } else {
+                    match &item.valeur {
+                        ValeurGnmi::JsonIetf(v) | ValeurGnmi::Json(v) => {
+                            String::from_utf8_lossy(v).into_owned()
+                        }
+                        _ => format!("{:?}", item.valeur),
+                    }
+                };
+                lignes.push(format!("{genre} {chemin} {valeur}"));
+            }
+        }
+        lignes.join("\n")
     }
 }
 
@@ -1105,8 +1545,30 @@ pub fn encoder_valeur_gnmi(
     chemin: &CheminDonnees,
     encodage: EncodageGnmi,
 ) -> Result<ValeurGnmi, ErreurConnexion> {
-    let _ = (arbre, chemin, encodage);
-    unimplemented!("WP510")
+    if encodage != EncodageGnmi::JsonIetf {
+        return Err(ErreurConnexion::FonctionNonSupportee {
+            profil: String::new(),
+            fonction: format!("encodage {}", encodage.nom()),
+        });
+    }
+    let json = nos_data::codec_json::encoder_json_cible(
+        arbre,
+        chemin,
+        &nos_data::codec_json::OptionsEncodageJson {
+            portee: nos_data::validation::Portee::Tout,
+            ..Default::default()
+        },
+    )
+    .map_err(ErreurConnexion::Donnees)?;
+    let raw = json.as_bytes();
+    let colon = raw
+        .iter()
+        .position(|b| *b == b':')
+        .ok_or_else(|| invalide("sortie JSON M2 sans membre"))?;
+    let value = raw[colon + 1..]
+        .strip_suffix(b"}")
+        .unwrap_or(&raw[colon + 1..]);
+    Ok(ValeurGnmi::JsonIetf(value.to_vec()))
 }
 
 /// Décode la valeur gNMI du nœud désigné en arbre de M2 (arbre **complet depuis la racine** : les
@@ -1138,8 +1600,151 @@ pub fn decoder_valeur_gnmi(
     chemin: &CheminDonnees,
     valeur: &ValeurGnmi,
 ) -> Result<ArbreDonnees, ErreurConnexion> {
-    let _ = (contexte, chemin, valeur);
-    unimplemented!("WP510")
+    if let ValeurGnmi::Json(_) = valeur {
+        return Err(invalide("JSON classique non accepté; JSON_IETF requis"));
+    }
+    let resolu = chemin
+        .resoudre(contexte)
+        .ok()
+        .map(|(_, n)| n)
+        .or_else(|| contexte.noeud(&chemin.to_string()).ok());
+    let noeud_genre = resolu.as_ref().map(|n| n.genre());
+    let type_genre = resolu.and_then(|n| n.type_feuille().map(|t| t.genre()));
+    if let (ValeurGnmi::JsonIetf(raw), Some(nos_yang::schema::GenreNoeud::ListeFeuilles)) =
+        (valeur, noeud_genre)
+    {
+        if raw.len() > LimitesGnmi::par_defaut().message_recu_max {
+            return Err(invalide("valeur JSON trop grande"));
+        }
+        let scalars = parse_json_leaflist(raw, LimitesGnmi::par_defaut().noeuds_json_max)?;
+        return decoder_valeur_gnmi(contexte, chemin, &ValeurGnmi::Tableau(scalars));
+    }
+    if let (ValeurGnmi::Tableau(values), Some(nos_yang::schema::GenreNoeud::ListeFeuilles)) =
+        (valeur, noeud_genre)
+    {
+        if values.len() > LimitesGnmi::par_defaut().noeuds_json_max {
+            return Err(invalide("trop de valeurs dans la leaf-list"));
+        }
+        let Some(_) = chemin.etapes().last() else {
+            return Err(invalide("leaf-list sans chemin"));
+        };
+        let mut arbre = ArbreDonnees::nouveau(contexte.clone());
+        for value in values {
+            let text = match value {
+                ScalaireGnmi::Texte(v) => v.clone(),
+                ScalaireGnmi::Entier(v) => v.to_string(),
+                ScalaireGnmi::EntierNonSigne(v) => v.to_string(),
+                ScalaireGnmi::Booleen(v) => v.to_string(),
+                ScalaireGnmi::Flottant(v) if v.is_finite() => v.to_string(),
+                ScalaireGnmi::Flottant(_) => return Err(invalide("nombre flottant non fini")),
+                ScalaireGnmi::Octets(v) => base64_encode(v),
+            };
+            let mut steps = chemin.etapes().to_vec();
+            if let Some(last) = steps.last_mut() {
+                last.predicat = Predicat::Valeur(text.clone());
+            }
+            let item = CheminDonnees::depuis_etapes(steps);
+            arbre
+                .definir_texte(&item, &text)
+                .map_err(|e| invalide(&e.to_string()))?;
+        }
+        return Ok(arbre);
+    }
+    let raw = match valeur {
+        ValeurGnmi::JsonIetf(v) => {
+            if v.len() > LimitesGnmi::par_defaut().message_recu_max {
+                return Err(invalide("valeur JSON trop grande"));
+            }
+            v.clone()
+        }
+        ValeurGnmi::Json(_) => return Err(invalide("JSON classique non accepté")),
+        ValeurGnmi::Scalaire(ScalaireGnmi::Texte(v)) => {
+            format!("\"{}\"", json_quote(v)).into_bytes()
+        }
+        ValeurGnmi::Scalaire(ScalaireGnmi::Entier(v)) => {
+            if matches!(type_genre, Some(nos_yang::schema::GenreType::Int64)) {
+                format!("\"{v}\"").into_bytes()
+            } else {
+                v.to_string().into_bytes()
+            }
+        }
+        ValeurGnmi::Scalaire(ScalaireGnmi::EntierNonSigne(v)) => {
+            if matches!(type_genre, Some(nos_yang::schema::GenreType::Uint64)) {
+                format!("\"{v}\"").into_bytes()
+            } else {
+                v.to_string().into_bytes()
+            }
+        }
+        ValeurGnmi::Scalaire(ScalaireGnmi::Booleen(v)) => v.to_string().into_bytes(),
+        ValeurGnmi::Scalaire(ScalaireGnmi::Flottant(v)) if v.is_finite() => {
+            v.to_string().into_bytes()
+        }
+        ValeurGnmi::Scalaire(ScalaireGnmi::Flottant(_)) => {
+            return Err(invalide("nombre flottant non fini"));
+        }
+        ValeurGnmi::Scalaire(ScalaireGnmi::Octets(v)) => {
+            format!("\"{}\"", base64_encode(v)).into_bytes()
+        }
+        ValeurGnmi::Tableau(values) => {
+            let mut items = Vec::with_capacity(values.len());
+            for v in values {
+                items.push(match v {
+                    ScalaireGnmi::Texte(s) => format!("\"{}\"", json_quote(s)),
+                    ScalaireGnmi::Entier(n)
+                        if matches!(type_genre, Some(nos_yang::schema::GenreType::Int64)) =>
+                    {
+                        format!("\"{n}\"")
+                    }
+                    ScalaireGnmi::Entier(n) => n.to_string(),
+                    ScalaireGnmi::EntierNonSigne(n)
+                        if matches!(type_genre, Some(nos_yang::schema::GenreType::Uint64)) =>
+                    {
+                        format!("\"{n}\"")
+                    }
+                    ScalaireGnmi::EntierNonSigne(n) => n.to_string(),
+                    ScalaireGnmi::Booleen(b) => b.to_string(),
+                    ScalaireGnmi::Flottant(n) if n.is_finite() => n.to_string(),
+                    ScalaireGnmi::Flottant(_) => return Err(invalide("nombre flottant non fini")),
+                    ScalaireGnmi::Octets(v) => format!("\"{}\"", base64_encode(v)),
+                });
+            }
+            format!("[{}]", items.join(",")).into_bytes()
+        }
+        ValeurGnmi::NonSupportee(n) => {
+            return Err(invalide(&format!("valeur {n} non prise en charge")));
+        }
+    };
+    if raw.len() > LimitesGnmi::par_defaut().message_recu_max {
+        return Err(invalide("valeur JSON trop grande"));
+    }
+    controler_limites_json(&raw, LimitesGnmi::par_defaut())?;
+    let dernier = chemin
+        .etapes()
+        .last()
+        .ok_or_else(|| invalide("valeur associée à la racine"))?;
+    let module = dernier
+        .module
+        .as_deref()
+        .ok_or_else(|| invalide("module manquant au chemin"))?;
+    let json = format!(
+        "{{\"{}:{}\":{}}}",
+        module,
+        dernier.nom,
+        String::from_utf8_lossy(&raw)
+    );
+    let opts = nos_data::codec_json::OptionsDecodageJson {
+        portee: nos_data::validation::Portee::Tout,
+        profondeur_max: LimitesGnmi::par_defaut().profondeur_json_max,
+        taille_max: LimitesGnmi::par_defaut().message_recu_max,
+        ..Default::default()
+    };
+    nos_data::codec_json::decoder_json(
+        contexte,
+        json.as_bytes(),
+        &nos_data::codec_json::ContexteDecodageJson::Ressource(chemin.clone()),
+        &opts,
+    )
+    .map_err(|e| invalide(&e.to_string()))
 }
 
 /// Assemble les notifications d'un `Get` en **un** arbre de M2 (`gNMI-spec-3.3.2-MUST-1`).
@@ -1165,13 +1770,509 @@ pub fn notifications_vers_arbre(
     contexte: &Arc<ContexteYang>,
     notifications: &[NotificationGnmi],
 ) -> Result<ArbreDonnees, ErreurConnexion> {
-    let _ = (contexte, notifications);
-    unimplemented!("WP510")
+    if notifications.len() > LimitesGnmi::par_defaut().notifications_max {
+        return Err(invalide("trop de notifications"));
+    }
+    let mut valeurs = BTreeMap::new();
+    for notification in notifications {
+        for update in notification.chemins_absolus()? {
+            let path = update.chemin.vers_chemin_donnees(contexte)?;
+            valeurs.insert(path, update.valeur);
+        }
+    }
+    let mut result = ArbreDonnees::nouveau(contexte.clone());
+    for (path, value) in valeurs {
+        let lexical = match value {
+            ValeurGnmi::Scalaire(ScalaireGnmi::Texte(s)) => s,
+            ValeurGnmi::Scalaire(ScalaireGnmi::Entier(n)) => n.to_string(),
+            ValeurGnmi::Scalaire(ScalaireGnmi::EntierNonSigne(n)) => n.to_string(),
+            ValeurGnmi::Scalaire(ScalaireGnmi::Booleen(b)) => b.to_string(),
+            ValeurGnmi::Scalaire(ScalaireGnmi::Flottant(n)) if n.is_finite() => n.to_string(),
+            ValeurGnmi::Scalaire(ScalaireGnmi::Flottant(_)) => {
+                return Err(invalide("valeur flottante non finie"));
+            }
+            ValeurGnmi::Scalaire(ScalaireGnmi::Octets(_)) => {
+                return Err(invalide("valeur binaire non prise en charge dans Get"));
+            }
+            ValeurGnmi::JsonIetf(raw) => {
+                let s = std::str::from_utf8(&raw)
+                    .map_err(|_| invalide("JSON UTF-8 invalide"))?
+                    .trim();
+                if s.starts_with('{') || s.starts_with('[') {
+                    return decoder_valeur_gnmi(contexte, &path, &ValeurGnmi::JsonIetf(raw));
+                }
+                if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
+                    s[1..s.len() - 1]
+                        .replace("\\\"", "\"")
+                        .replace("\\n", "\n")
+                        .replace("\\\\", "\\")
+                } else {
+                    s.to_owned()
+                }
+            }
+            ValeurGnmi::Json(_) => return Err(invalide("JSON classique non pris en charge")),
+            ValeurGnmi::Tableau(_) => {
+                return Err(invalide("tableau de scalaires non pris en charge dans Get"));
+            }
+            ValeurGnmi::NonSupportee(n) => {
+                return Err(invalide(&format!("valeur {n} non prise en charge")));
+            }
+        };
+        result
+            .definir_texte(&path, &lexical)
+            .map_err(|e| invalide(&e.to_string()))?;
+    }
+    Ok(result)
+}
+
+fn json_quote(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if c < ' ' => o.push(' '),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(input.len().saturating_add(2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let a = chunk.first().copied().unwrap_or(0);
+        let b = chunk.get(1).copied().unwrap_or(0);
+        let c = chunk.get(2).copied().unwrap_or(0);
+        output.push(TABLE[(a >> 2) as usize] as char);
+        output.push(TABLE[(((a & 3) << 4) | (b >> 4)) as usize] as char);
+        output.push(if chunk.len() > 1 {
+            TABLE[(((b & 15) << 2) | (c >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        output.push(if chunk.len() > 2 {
+            TABLE[(c & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    output
+}
+
+fn parse_json_leaflist(raw: &[u8], max: usize) -> Result<Vec<ScalaireGnmi>, ErreurConnexion> {
+    let s = std::str::from_utf8(raw)
+        .map_err(|_| invalide("JSON leaf-list non UTF-8"))?
+        .trim();
+    if !s.starts_with('[') || !s.ends_with(']') {
+        return Err(invalide("JSON leaf-list doit être un tableau"));
+    }
+    let b = s.as_bytes();
+    let mut i = 1usize;
+    let end = b.len() - 1;
+    let mut out = Vec::new();
+    while i < end {
+        while i < end && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let token = if b[i] == b'"' {
+            let start = i;
+            i += 1;
+            let mut esc = false;
+            while i < end {
+                let c = b[i];
+                i += 1;
+                if esc {
+                    esc = false;
+                } else if c == b'\\' {
+                    esc = true;
+                } else if c == b'"' {
+                    break;
+                }
+            }
+            if i > end || b.get(i - 1) != Some(&b'"') {
+                return Err(invalide("chaîne JSON leaf-list invalide"));
+            }
+            let quoted =
+                std::str::from_utf8(&b[start..i]).map_err(|_| invalide("chaîne JSON non UTF-8"))?;
+            Some(ScalaireGnmi::Texte(
+                quoted[1..quoted.len() - 1]
+                    .replace("\\\"", "\"")
+                    .replace("\\n", "\n")
+                    .replace("\\\\", "\\"),
+            ))
+        } else {
+            let start = i;
+            while i < end && !matches!(b[i], b',' | b']' | b' ' | b'\n' | b'\r' | b'\t') {
+                i += 1;
+            }
+            let t = std::str::from_utf8(&b[start..i])
+                .map_err(|_| invalide("scalaire JSON non UTF-8"))?;
+            if t == "true" {
+                Some(ScalaireGnmi::Booleen(true))
+            } else if t == "false" {
+                Some(ScalaireGnmi::Booleen(false))
+            } else if let Ok(n) = t.parse::<i64>() {
+                Some(ScalaireGnmi::Entier(n))
+            } else if let Ok(n) = t.parse::<u64>() {
+                Some(ScalaireGnmi::EntierNonSigne(n))
+            } else if let Ok(n) = t.parse::<f64>() {
+                if !n.is_finite() {
+                    return Err(invalide("nombre non fini"));
+                }
+                Some(ScalaireGnmi::Flottant(n))
+            } else {
+                return Err(invalide("scalaire JSON leaf-list invalide"));
+            }
+        };
+        if let Some(x) = token {
+            if out.len() >= max {
+                return Err(invalide("limite de valeurs leaf-list dépassée"));
+            }
+            out.push(x);
+        }
+        while i < end && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < end {
+            if b[i] != b',' {
+                return Err(invalide("séparateur JSON leaf-list invalide"));
+            }
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn controler_limites_json(bytes: &[u8], limites: LimitesGnmi) -> Result<(), ErreurConnexion> {
+    let mut i = 0usize;
+    let mut profondeur = 0usize;
+    let mut noeuds = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\n' | b'\r' | b'\t' | b',' | b':' | b']' | b'}' => i += 1,
+            b'{' | b'[' => {
+                profondeur = profondeur.saturating_add(1);
+                noeuds = noeuds.saturating_add(1);
+                if profondeur > limites.profondeur_json_max || noeuds > limites.noeuds_json_max {
+                    return Err(invalide("limite de profondeur ou de nœuds JSON dépassée"));
+                }
+                i += 1;
+            }
+            b'"' => {
+                i += 1;
+                let mut escape = false;
+                while i < bytes.len() {
+                    let c = bytes[i];
+                    i += 1;
+                    if escape {
+                        escape = false;
+                    } else if c == b'\\' {
+                        escape = true;
+                    } else if c == b'"' {
+                        break;
+                    }
+                }
+                let mut j = i;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes.get(j) != Some(&b':') {
+                    noeuds = noeuds.saturating_add(1);
+                    if noeuds > limites.noeuds_json_max {
+                        return Err(invalide("limite de nœuds JSON dépassée"));
+                    }
+                }
+            }
+            _ => {
+                noeuds = noeuds.saturating_add(1);
+                if noeuds > limites.noeuds_json_max {
+                    return Err(invalide("limite de nœuds JSON dépassée"));
+                }
+                while i < bytes.len()
+                    && !matches!(bytes[i], b' ' | b'\n' | b'\r' | b'\t' | b',' | b']' | b'}')
+                {
+                    i += 1;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
 // Messages : seule porte d'accès au décodage protobuf
 // ---------------------------------------------------------------------------------------------
+
+mod protocole {
+    tonic::include_proto!("gnmi");
+}
+
+#[derive(Debug)]
+struct VerificateurEmpreinte {
+    attendue: [u8; 32],
+    rejet: Arc<std::sync::atomic::AtomicBool>,
+    algorithmes: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+impl rustls::client::danger::ServerCertVerifier for VerificateurEmpreinte {
+    fn verify_server_cert(
+        &self,
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        _: &[rustls_pki_types::CertificateDer<'_>],
+        _: &rustls_pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(cert.as_ref());
+        if digest.as_slice() != self.attendue {
+            self.rejet.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            ));
+        }
+        let (_, parsed) = x509_parser::parse_x509_certificate(cert.as_ref()).map_err(|_| {
+            rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
+        })?;
+        if !parsed.validity().is_valid() {
+            self.rejet.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Expired,
+            ));
+        }
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &rustls_pki_types::CertificateDer<'_>,
+        s: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(m, c, s, &self.algorithmes)
+    }
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &rustls_pki_types::CertificateDer<'_>,
+        s: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(m, c, s, &self.algorithmes)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithmes.supported_schemes()
+    }
+}
+
+async fn connecter_empreinte(
+    params: &ParametresGnmi,
+) -> Result<tonic::transport::Channel, ErreurConnexion> {
+    let texte = match &params.verification {
+        VerificationTls::Empreinte(v) => v,
+        _ => return Err(invalide("mode empreinte attendu")),
+    };
+    let normalized: Vec<u8> = texte.bytes().filter(|b| *b != b':').collect();
+    let (pairs, reste) = normalized.as_chunks::<2>();
+    if !reste.is_empty() || pairs.len() != 32 {
+        return Err(ErreurConnexion::CertificatInvalide {
+            raison: "empreinte mal formée".into(),
+        });
+    }
+    let mut expected = [0u8; 32];
+    for (i, pair) in pairs.iter().enumerate() {
+        let hex = std::str::from_utf8(pair).map_err(|_| ErreurConnexion::CertificatInvalide {
+            raison: "empreinte mal formée".into(),
+        })?;
+        expected[i] =
+            u8::from_str_radix(hex, 16).map_err(|_| ErreurConnexion::CertificatInvalide {
+                raison: "empreinte mal formée".into(),
+            })?;
+    }
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let verifier = Arc::new(VerificateurEmpreinte {
+        attendue: expected,
+        rejet: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        algorithmes: provider.signature_verification_algorithms,
+    });
+    let rejet = verifier.rejet.clone();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|e| ErreurConnexion::OperationRefusee {
+            raison: e.to_string(),
+        })?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config));
+    let hote = params.hote.clone();
+    let nom = params.nom_tls.clone();
+    let port = params.port;
+    let connector = tower::service_fn(move |_uri: tonic::codegen::http::Uri| {
+        let tls = tls.clone();
+        let hote = hote.clone();
+        let nom = nom.clone();
+        async move {
+            let socket = tokio::net::TcpStream::connect((hote.as_str(), port)).await?;
+            let server_name = rustls_pki_types::ServerName::try_from(nom).map_err(|e| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
+            })?;
+            let flux = tls
+                .connect(server_name, socket)
+                .await
+                .map_err(std::io::Error::other)?;
+            Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(flux))
+        }
+    });
+    let endpoint =
+        tonic::transport::Endpoint::from_shared(format!("https://{}:{}", params.hote, params.port))
+            .map_err(|e| ErreurConnexion::OperationRefusee {
+                raison: e.to_string(),
+            })?
+            .connect_timeout(params.delais.connexion);
+    match tokio::time::timeout(
+        params.delais.connexion,
+        endpoint.connect_with_connector(connector),
+    )
+    .await
+    {
+        Err(_) => Err(ErreurConnexion::DelaiDepasse {
+            operation: "connexion".into(),
+            duree: params.delais.connexion,
+        }),
+        Ok(Ok(channel)) => Ok(channel),
+        Ok(Err(_)) if rejet.load(std::sync::atomic::Ordering::Relaxed) => {
+            Err(ErreurConnexion::CertificatInvalide {
+                raison: "empreinte SHA-256 ou validité du certificat refusée".into(),
+            })
+        }
+        Ok(Err(e)) => Err(ErreurConnexion::Reseau {
+            hote: format!("{}:{}", params.hote, params.port),
+            message: crate::erreurs::borner_message(&e.to_string()),
+        }),
+    }
+}
+
+fn invalide(raison: &str) -> ErreurConnexion {
+    ErreurConnexion::ReponseGnmiInvalide {
+        raison: raison.to_owned(),
+    }
+}
+fn vers_path(c: &CheminGnmi) -> protocole::Path {
+    protocole::Path {
+        elem: c
+            .elements
+            .iter()
+            .map(|e| protocole::PathElem {
+                name: e.nom.clone(),
+                key: e.cles.clone().into_iter().collect(),
+            })
+            .collect(),
+        origin: c.origine.comme_texte().into(),
+        target: String::new(),
+    }
+}
+fn vers_prefix(p: &PrefixeGnmi) -> protocole::Path {
+    let mut c = vers_path(&p.chemin);
+    c.target = p.cible.clone().unwrap_or_default();
+    c
+}
+fn depuis_path(p: protocole::Path) -> Result<CheminGnmi, ErreurConnexion> {
+    if p.elem.len() > LimitesGnmi::par_defaut().elements_par_chemin_max {
+        return Err(invalide("trop d'éléments dans le chemin"));
+    }
+    let origine = OrigineGnmi::depuis_texte(&p.origin);
+    let mut elements = Vec::with_capacity(p.elem.len());
+    for e in p.elem {
+        if e.name.is_empty()
+            || e.name.len() > 256
+            || e.key.len() > 16
+            || e.key
+                .iter()
+                .any(|(k, v)| k.is_empty() || k.len() > 256 || v.len() > 1024)
+        {
+            return Err(invalide("nom ou clé de chemin hors limites"));
+        }
+        elements.push(ElementCheminGnmi {
+            nom: e.name,
+            cles: e.key.into_iter().collect(),
+        });
+    }
+    Ok(CheminGnmi { origine, elements })
+}
+fn vers_typed(v: &ValeurGnmi) -> Result<protocole::TypedValue, ErreurConnexion> {
+    use protocole::typed_value::Value;
+    let value = match v {
+        ValeurGnmi::JsonIetf(v) => Value::JsonIetfVal(v.clone()),
+        ValeurGnmi::Json(v) => Value::JsonVal(v.clone()),
+        ValeurGnmi::Scalaire(s) => match s {
+            ScalaireGnmi::Texte(x) => Value::StringVal(x.clone()),
+            ScalaireGnmi::Entier(x) => Value::IntVal(*x),
+            ScalaireGnmi::EntierNonSigne(x) => Value::UintVal(*x),
+            ScalaireGnmi::Booleen(x) => Value::BoolVal(*x),
+            ScalaireGnmi::Flottant(x) => Value::FloatVal(*x as f32),
+            ScalaireGnmi::Octets(x) => Value::BytesVal(x.clone()),
+        },
+        ValeurGnmi::Tableau(xs) => Value::LeaflistVal(protocole::ScalarArray {
+            element: xs
+                .iter()
+                .map(|x| {
+                    let scalar = match x {
+                        ScalaireGnmi::Texte(v) => Value::StringVal(v.clone()),
+                        ScalaireGnmi::Entier(v) => Value::IntVal(*v),
+                        ScalaireGnmi::EntierNonSigne(v) => Value::UintVal(*v),
+                        ScalaireGnmi::Booleen(v) => Value::BoolVal(*v),
+                        ScalaireGnmi::Flottant(v) => Value::FloatVal(*v as f32),
+                        ScalaireGnmi::Octets(v) => Value::BytesVal(v.clone()),
+                    };
+                    protocole::TypedValue {
+                        value: Some(scalar),
+                    }
+                })
+                .collect(),
+        }),
+        ValeurGnmi::NonSupportee(_) => return Err(invalide("valeur non représentable")),
+    };
+    Ok(protocole::TypedValue { value: Some(value) })
+}
+fn depuis_typed(v: protocole::TypedValue) -> Result<ValeurGnmi, ErreurConnexion> {
+    use protocole::typed_value::Value;
+    Ok(match v.value.ok_or_else(|| invalide("TypedValue vide"))? {
+        Value::JsonIetfVal(x) => ValeurGnmi::JsonIetf(x),
+        Value::JsonVal(x) => ValeurGnmi::Json(x),
+        Value::StringVal(x) => ValeurGnmi::Scalaire(ScalaireGnmi::Texte(x)),
+        Value::IntVal(x) => ValeurGnmi::Scalaire(ScalaireGnmi::Entier(x)),
+        Value::UintVal(x) => ValeurGnmi::Scalaire(ScalaireGnmi::EntierNonSigne(x)),
+        Value::BoolVal(x) => ValeurGnmi::Scalaire(ScalaireGnmi::Booleen(x)),
+        Value::FloatVal(x) if x.is_finite() => {
+            ValeurGnmi::Scalaire(ScalaireGnmi::Flottant(f64::from(x)))
+        }
+        Value::FloatVal(_) => return Err(invalide("valeur flottante non finie")),
+        Value::BytesVal(x) => ValeurGnmi::Scalaire(ScalaireGnmi::Octets(x)),
+        Value::LeaflistVal(a) => ValeurGnmi::Tableau(
+            a.element
+                .into_iter()
+                .map(|v| match v.value {
+                    Some(Value::StringVal(x)) => Ok(ScalaireGnmi::Texte(x)),
+                    Some(Value::IntVal(x)) => Ok(ScalaireGnmi::Entier(x)),
+                    Some(Value::UintVal(x)) => Ok(ScalaireGnmi::EntierNonSigne(x)),
+                    Some(Value::BoolVal(x)) => Ok(ScalaireGnmi::Booleen(x)),
+                    Some(Value::FloatVal(x)) if x.is_finite() => {
+                        Ok(ScalaireGnmi::Flottant(f64::from(x)))
+                    }
+                    Some(Value::BytesVal(x)) => Ok(ScalaireGnmi::Octets(x)),
+                    _ => Err(invalide("élément de leaf-list non scalaire")),
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        _ => ValeurGnmi::NonSupportee("encodage inconnu".into()),
+    })
+}
 
 /// Genre de message gNMI à décoder (toujours connu de l'appelant : le protobuf ne l'annonce pas).
 ///
@@ -1261,8 +2362,194 @@ pub fn decoder_message_gnmi(
     octets: &[u8],
     genre: GenreMessageGnmi,
 ) -> Result<MessageGnmi, ErreurConnexion> {
-    let _ = (octets, genre);
-    unimplemented!("WP510")
+    use prost::Message;
+    if octets.len() > LimitesGnmi::par_defaut().message_recu_max {
+        return Err(invalide("message protobuf trop grand"));
+    }
+    use protocole as p;
+    let result = match genre {
+        GenreMessageGnmi::ReponseCapacites => {
+            let m = p::CapabilityResponse::decode(octets)
+                .map_err(|e| invalide(&format!("protobuf Capabilities invalide: {e}")))?;
+            MessageGnmi::ReponseCapacites(CapacitesGnmi {
+                version_gnmi: m.g_nmi_version,
+                encodages: m
+                    .supported_encodings
+                    .into_iter()
+                    .filter_map(EncodageGnmi::depuis_numero)
+                    .collect(),
+                modeles: m
+                    .supported_models
+                    .into_iter()
+                    .map(|m| ModeleGnmi {
+                        nom: m.name,
+                        organisation: m.organization,
+                        version: m.version,
+                    })
+                    .collect(),
+            })
+        }
+        GenreMessageGnmi::RequeteLecture => {
+            let m = p::GetRequest::decode(octets)
+                .map_err(|e| invalide(&format!("protobuf GetRequest invalide: {e}")))?;
+            if m.path.len() > LimitesGnmi::par_defaut().chemins_max {
+                return Err(invalide("trop de chemins dans GetRequest"));
+            }
+            let target = m.prefix.as_ref().and_then(|p| {
+                if p.target.is_empty() {
+                    None
+                } else {
+                    Some(p.target.clone())
+                }
+            });
+            let prefix = depuis_path(m.prefix.unwrap_or_default())?;
+            MessageGnmi::RequeteLecture(RequeteLecture {
+                prefixe: PrefixeGnmi {
+                    cible: target,
+                    chemin: prefix,
+                },
+                chemins: m
+                    .path
+                    .into_iter()
+                    .map(depuis_path)
+                    .collect::<Result<_, _>>()?,
+                type_donnees: match m.r#type {
+                    0 => TypeDonneesGnmi::Tout,
+                    1 => TypeDonneesGnmi::Config,
+                    2 => TypeDonneesGnmi::Etat,
+                    _ => TypeDonneesGnmi::Operationnel,
+                },
+                encodage: EncodageGnmi::depuis_numero(m.encoding).unwrap_or(EncodageGnmi::Json),
+            })
+        }
+        GenreMessageGnmi::ReponseLecture => {
+            let m = p::GetResponse::decode(octets)
+                .map_err(|e| invalide(&format!("protobuf GetResponse invalide: {e}")))?;
+            if m.notification.len() > LimitesGnmi::par_defaut().notifications_max {
+                return Err(invalide("trop de notifications"));
+            }
+            let chemins = m.notification.iter().fold(0usize, |n, x| {
+                n.saturating_add(x.update.len())
+                    .saturating_add(x.delete.len())
+            });
+            if chemins > LimitesGnmi::par_defaut().chemins_max {
+                return Err(invalide("trop de chemins dans la réponse"));
+            }
+            MessageGnmi::ReponseLecture(
+                m.notification
+                    .into_iter()
+                    .map(|n| {
+                        Ok(NotificationGnmi {
+                            horodatage_ns: n.timestamp,
+                            prefixe: PrefixeGnmi {
+                                cible: n.prefix.as_ref().and_then(|p| {
+                                    if p.target.is_empty() {
+                                        None
+                                    } else {
+                                        Some(p.target.clone())
+                                    }
+                                }),
+                                chemin: depuis_path(n.prefix.unwrap_or_default())?,
+                            },
+                            mises_a_jour: n
+                                .update
+                                .into_iter()
+                                .map(|u| {
+                                    Ok(MiseAJourGnmi {
+                                        chemin: depuis_path(u.path.unwrap_or_default())?,
+                                        valeur: depuis_typed(
+                                            u.val.ok_or_else(|| invalide("valeur absente"))?,
+                                        )?,
+                                    })
+                                })
+                                .collect::<Result<_, ErreurConnexion>>()?,
+                            suppressions: n
+                                .delete
+                                .into_iter()
+                                .map(depuis_path)
+                                .collect::<Result<_, _>>()?,
+                        })
+                    })
+                    .collect::<Result<_, ErreurConnexion>>()?,
+            )
+        }
+        GenreMessageGnmi::RequeteEcriture => {
+            let m = p::SetRequest::decode(octets)
+                .map_err(|e| invalide(&format!("protobuf SetRequest invalide: {e}")))?;
+            if m.delete
+                .len()
+                .saturating_add(m.replace.len())
+                .saturating_add(m.update.len())
+                .saturating_add(m.union_replace.len())
+                > LimitesGnmi::par_defaut().chemins_max
+            {
+                return Err(invalide("trop d'opérations dans SetRequest"));
+            }
+            if !m.union_replace.is_empty() {
+                return Err(invalide("union_replace non pris en charge en J5"));
+            }
+            let prefix = m.prefix.unwrap_or_default();
+            let origin = OrigineGnmi::depuis_texte(&prefix.origin);
+            let mut plan = PlanSet {
+                cible: if prefix.target.is_empty() {
+                    None
+                } else {
+                    Some(prefix.target)
+                },
+                suppressions: Vec::new(),
+                remplacements: Vec::new(),
+                mises_a_jour: Vec::new(),
+            };
+            for path in m.delete {
+                let mut c = depuis_path(path)?;
+                if c.origine == OrigineGnmi::Native {
+                    c.origine = origin.clone()
+                }
+                plan.suppressions.push(c);
+            }
+            for (items, replace) in [(m.replace, true), (m.update, false)] {
+                for u in items {
+                    let mut c = depuis_path(u.path.unwrap_or_default())?;
+                    if c.origine == OrigineGnmi::Native {
+                        c.origine = origin.clone()
+                    }
+                    let v = depuis_typed(u.val.ok_or_else(|| invalide("valeur absente"))?)?;
+                    let item = MiseAJourGnmi {
+                        chemin: c,
+                        valeur: v,
+                    };
+                    if replace {
+                        plan.remplacements.push(item)
+                    } else {
+                        plan.mises_a_jour.push(item)
+                    }
+                }
+            }
+            MessageGnmi::RequeteEcriture(plan)
+        }
+        GenreMessageGnmi::ReponseEcriture => {
+            let m = p::SetResponse::decode(octets)
+                .map_err(|e| invalide(&format!("protobuf SetResponse invalide: {e}")))?;
+            MessageGnmi::ReponseEcriture(SetResultat {
+                horodatage_ns: m.timestamp,
+                operations: m
+                    .response
+                    .into_iter()
+                    .map(|r| {
+                        Ok(ResultatOperationSet {
+                            genre: match r.op {
+                                1 => GenreOperationSet::Suppression,
+                                2 => GenreOperationSet::Remplacement,
+                                _ => GenreOperationSet::MiseAJour,
+                            },
+                            chemin: depuis_path(r.path.unwrap_or_default())?,
+                        })
+                    })
+                    .collect::<Result<_, ErreurConnexion>>()?,
+            })
+        }
+    };
+    Ok(result)
 }
 
 /// Encode un message du projet en protobuf (propriétés `décoder(encoder(m)) == m` de WP510T ;
@@ -1281,8 +2568,128 @@ pub fn decoder_message_gnmi(
 /// # Ok(()) }
 /// ```
 pub fn encoder_message_gnmi(message: &MessageGnmi) -> Result<Vec<u8>, ErreurConnexion> {
-    let _ = message;
-    unimplemented!("WP510")
+    use prost::Message;
+    use protocole as p;
+    macro_rules! enc {
+        ($m:expr) => {{
+            let m = $m;
+            let mut out = Vec::with_capacity(m.encoded_len());
+            m.encode(&mut out)
+                .map_err(|e| invalide(&format!("encodage protobuf impossible: {e}")))?;
+            out
+        }};
+    }
+    let out = match message {
+        MessageGnmi::ReponseCapacites(c) => enc!(p::CapabilityResponse {
+            supported_models: c
+                .modeles
+                .iter()
+                .map(|m| p::ModelData {
+                    name: m.nom.clone(),
+                    organization: m.organisation.clone(),
+                    version: m.version.clone()
+                })
+                .collect(),
+            supported_encodings: c.encodages.iter().map(|e| e.numero()).collect(),
+            g_nmi_version: c.version_gnmi.clone()
+        }),
+        MessageGnmi::RequeteLecture(r) => enc!(p::GetRequest {
+            prefix: Some(vers_prefix(&r.prefixe)),
+            path: r.chemins.iter().map(vers_path).collect(),
+            r#type: r.type_donnees.numero(),
+            encoding: r.encodage.numero()
+        }),
+        MessageGnmi::ReponseLecture(ns) => enc!(p::GetResponse {
+            notification: ns
+                .iter()
+                .map(|n| p::Notification {
+                    timestamp: n.horodatage_ns,
+                    prefix: Some(vers_prefix(&n.prefixe)),
+                    update: n
+                        .mises_a_jour
+                        .iter()
+                        .map(|u| p::Update {
+                            path: Some(vers_path(&u.chemin)),
+                            val: vers_typed(&u.valeur).ok(),
+                            duplicates: vec![]
+                        })
+                        .collect(),
+                    delete: n.suppressions.iter().map(vers_path).collect(),
+                    atomic: false
+                })
+                .collect()
+        }),
+        MessageGnmi::RequeteEcriture(plan) => {
+            let origin = plan
+                .suppressions
+                .first()
+                .map(|c| c.origine.clone())
+                .or_else(|| plan.remplacements.first().map(|u| u.chemin.origine.clone()))
+                .or_else(|| plan.mises_a_jour.first().map(|u| u.chemin.origine.clone()))
+                .unwrap_or(OrigineGnmi::Native);
+            let prefix = p::Path {
+                elem: vec![],
+                origin: if plan.cible.is_some() {
+                    origin.comme_texte().into()
+                } else {
+                    String::new()
+                },
+                target: plan.cible.clone().unwrap_or_default(),
+            };
+            let path = |c: &CheminGnmi| {
+                let mut x = vers_path(c);
+                if plan.cible.is_some() {
+                    x.origin.clear();
+                }
+                x
+            };
+            let deletes = plan.suppressions.iter().map(path).collect();
+            let convert = |u: &MiseAJourGnmi| {
+                Ok(p::Update {
+                    path: Some(path(&u.chemin)),
+                    val: Some(vers_typed(&u.valeur)?),
+                    duplicates: vec![],
+                })
+            };
+            enc!(p::SetRequest {
+                prefix: Some(prefix),
+                delete: deletes,
+                replace: plan
+                    .remplacements
+                    .iter()
+                    .map(convert)
+                    .collect::<Result<_, ErreurConnexion>>()?,
+                update: plan
+                    .mises_a_jour
+                    .iter()
+                    .map(convert)
+                    .collect::<Result<_, ErreurConnexion>>()?,
+                union_replace: vec![]
+            })
+        }
+        MessageGnmi::ReponseEcriture(r) => enc!(p::SetResponse {
+            timestamp: r.horodatage_ns,
+            response: r
+                .operations
+                .iter()
+                .map(|o| p::UpdateResult {
+                    timestamp: 0,
+                    path: Some(vers_path(&o.chemin)),
+                    op: match o.genre {
+                        GenreOperationSet::Suppression => 1,
+                        GenreOperationSet::Remplacement => 2,
+                        GenreOperationSet::MiseAJour => 3,
+                    },
+                    message: None,
+                })
+                .collect(),
+            prefix: None
+        }),
+    };
+    if out.len() > LimitesGnmi::par_defaut().message_envoye_max {
+        return Err(invalide("message protobuf trop grand"));
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1516,7 +2923,81 @@ impl ParametresGnmi {
     /// # Ok(()) }
     /// ```
     pub fn verifier(&self) -> Result<(), ErreurConnexion> {
-        unimplemented!("WP510")
+        let refuse = |raison: &str| ErreurConnexion::OperationRefusee {
+            raison: raison.to_owned(),
+        };
+        if self.nom_equipement.is_empty()
+            || self.hote.is_empty()
+            || self.nom_tls.is_empty()
+            || self.utilisateur.is_empty()
+            || self.nom_equipement.len() > 256
+            || self.hote.len() > 253
+            || self.nom_tls.len() > 253
+            || self.utilisateur.len() > 256
+        {
+            return Err(refuse(
+                "nom d'équipement, hôte, nom TLS et utilisateur doivent être renseignés",
+            ));
+        }
+        if self.port == 0 {
+            return Err(refuse("le port TCP doit être non nul"));
+        }
+        let min = std::time::Duration::from_millis(1);
+        let max = std::time::Duration::from_secs(3600);
+        if self.delais.connexion < min
+            || self.delais.connexion > max
+            || self.delais.reponse < min
+            || self.delais.reponse > max
+        {
+            return Err(refuse(
+                "les délais doivent être compris entre 1 ms et une heure",
+            ));
+        }
+        let l = self.limites;
+        if [
+            l.message_recu_max,
+            l.message_envoye_max,
+            l.chemins_max,
+            l.notifications_max,
+            l.profondeur_json_max,
+            l.noeuds_json_max,
+            l.elements_par_chemin_max,
+            l.nom_max,
+            l.cle_max,
+        ]
+        .contains(&0)
+        {
+            return Err(refuse("les limites gNMI doivent être non nulles"));
+        }
+        if self.encodage_requis != EncodageGnmi::JsonIetf {
+            return Err(refuse("seul l'encodage JSON_IETF est pris en charge"));
+        }
+        if self
+            .utilisateur
+            .parse::<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>()
+            .is_err()
+            || self.mot_de_passe.as_ref().is_some_and(|s| {
+                s.exposer()
+                    .parse::<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>()
+                    .is_err()
+            })
+        {
+            return Err(refuse(
+                "identifiants incompatibles avec les métadonnées gRPC",
+            ));
+        }
+        if matches!(&self.verification,VerificationTls::Autorite(pem) if pem.len()>1024*1024) {
+            return Err(refuse("PEM d'autorité supérieur à 1 Mio"));
+        }
+        if let VerificationTls::Empreinte(fp) = &self.verification {
+            let normalized: String = fp.chars().filter(|c| *c != ':').collect();
+            if normalized.len() != 64 || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(ErreurConnexion::CertificatInvalide {
+                    raison: "empreinte SHA-256 mal formée".into(),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1596,6 +3077,8 @@ pub struct ClientGnmi {
     utilisable: bool,
     schema: Option<Arc<ContexteYang>>,
     observateur: Option<Arc<dyn ObservateurGnmi>>,
+    canal: tonic::transport::Channel,
+    params: ParametresGnmi,
 }
 
 impl fmt::Debug for ClientGnmi {
@@ -1626,8 +3109,177 @@ impl ClientGnmi {
     /// # Ok(()) }
     /// ```
     pub async fn connecter(params: ParametresGnmi) -> Result<ClientGnmi, ErreurConnexion> {
-        let _ = params;
-        unimplemented!("WP510")
+        params
+            .verifier()
+            .map_err(|e| envelopper(&params.nom_equipement, "connexion", e))?;
+        if matches!(params.verification, VerificationTls::Empreinte(_)) {
+            let canal = connecter_empreinte(&params)
+                .await
+                .map_err(|e| envelopper(&params.nom_equipement, "connexion", e))?;
+            let mut client = ClientGnmi {
+                nom: params.nom_equipement.clone(),
+                capacites: CapacitesGnmi::default(),
+                utilisable: true,
+                schema: None,
+                observateur: None,
+                canal,
+                params,
+            };
+            let caps = client.capacites().await?;
+            caps.exiger_encodage(&client.nom, client.params.encodage_requis)
+                .map_err(|e| envelopper(&client.nom, "connexion", e))?;
+            return Ok(client);
+        }
+        const PEM_MAX: u64 = 1024 * 1024;
+        let ca = match &params.verification {
+            VerificationTls::Autorite(pem) if pem.len() as u64 <= PEM_MAX => pem.clone(),
+            VerificationTls::Autorite(_) => {
+                return Err(envelopper(
+                    &params.nom_equipement,
+                    "connexion",
+                    ErreurConnexion::CertificatInvalide {
+                        raison: "fichier d'autorité supérieur à 1 Mio".into(),
+                    },
+                ));
+            }
+            VerificationTls::FichierAutorite(path) => {
+                let metadata = tokio::fs::metadata(path).await.map_err(|e| {
+                    envelopper(
+                        &params.nom_equipement,
+                        "connexion",
+                        ErreurConnexion::Io {
+                            chemin: path.clone(),
+                            message: e.to_string(),
+                        },
+                    )
+                })?;
+                if metadata.len() > PEM_MAX {
+                    return Err(envelopper(
+                        &params.nom_equipement,
+                        "connexion",
+                        ErreurConnexion::CertificatInvalide {
+                            raison: "fichier d'autorité supérieur à 1 Mio".into(),
+                        },
+                    ));
+                }
+                use tokio::io::AsyncReadExt;
+                let fichier = tokio::fs::File::open(path).await.map_err(|e| {
+                    envelopper(
+                        &params.nom_equipement,
+                        "connexion",
+                        ErreurConnexion::Io {
+                            chemin: path.clone(),
+                            message: e.to_string(),
+                        },
+                    )
+                })?;
+                let mut bytes = Vec::new();
+                fichier
+                    .take(PEM_MAX + 1)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(|e| {
+                        envelopper(
+                            &params.nom_equipement,
+                            "connexion",
+                            ErreurConnexion::Io {
+                                chemin: path.clone(),
+                                message: e.to_string(),
+                            },
+                        )
+                    })?;
+                if bytes.len() as u64 > PEM_MAX {
+                    return Err(envelopper(
+                        &params.nom_equipement,
+                        "connexion",
+                        ErreurConnexion::CertificatInvalide {
+                            raison: "fichier d'autorité supérieur à 1 Mio".into(),
+                        },
+                    ));
+                }
+                String::from_utf8(bytes).map_err(|_| {
+                    envelopper(
+                        &params.nom_equipement,
+                        "connexion",
+                        ErreurConnexion::CertificatInvalide {
+                            raison: "fichier d'autorité non UTF-8".into(),
+                        },
+                    )
+                })?
+            }
+            VerificationTls::Empreinte(_) => String::new(),
+        };
+        let mut tls = tonic::transport::ClientTlsConfig::new()
+            .ca_certificate(tonic::transport::Certificate::from_pem(ca))
+            .domain_name(params.nom_tls.clone());
+        if let Some(identity) = &params.identite_client {
+            tls = tls.identity(tonic::transport::Identity::from_pem(
+                &identity.certificat_pem,
+                identity.cle_privee_pem.exposer(),
+            ));
+        }
+        let uri = format!("https://{}:{}", params.hote, params.port);
+        let endpoint = tonic::transport::Endpoint::from_shared(uri)
+            .map_err(|e| {
+                envelopper(
+                    &params.nom_equipement,
+                    "connexion",
+                    ErreurConnexion::OperationRefusee {
+                        raison: e.to_string(),
+                    },
+                )
+            })?
+            .connect_timeout(params.delais.connexion)
+            .timeout(params.delais.reponse)
+            .tls_config(tls)
+            .map_err(|e| {
+                envelopper(
+                    &params.nom_equipement,
+                    "connexion",
+                    ErreurConnexion::OperationRefusee {
+                        raison: e.to_string(),
+                    },
+                )
+            })?;
+        let canal = tokio::time::timeout(params.delais.connexion, endpoint.connect())
+            .await
+            .map_err(|_| {
+                envelopper(
+                    &params.nom_equipement,
+                    "connexion",
+                    ErreurConnexion::DelaiDepasse {
+                        operation: "connexion".into(),
+                        duree: params.delais.connexion,
+                    },
+                )
+            })?
+            .map_err(|e| {
+                let message = crate::erreurs::borner_message(&e.to_string());
+                let erreur = if message.to_ascii_lowercase().contains("certificate")
+                    || message.to_ascii_lowercase().contains("tls")
+                {
+                    ErreurConnexion::CertificatInvalide { raison: message }
+                } else {
+                    ErreurConnexion::Reseau {
+                        hote: format!("{}:{}", params.hote, params.port),
+                        message,
+                    }
+                };
+                envelopper(&params.nom_equipement, "connexion", erreur)
+            })?;
+        let mut client = ClientGnmi {
+            nom: params.nom_equipement.clone(),
+            capacites: CapacitesGnmi::default(),
+            utilisable: true,
+            schema: None,
+            observateur: None,
+            canal,
+            params,
+        };
+        let caps = client.capacites().await?;
+        caps.exiger_encodage(&client.nom, client.params.encodage_requis)
+            .map_err(|e| envelopper(&client.nom, "connexion", e))?;
+        Ok(client)
     }
 
     /// Joint le schéma de M1 de l'équipement ; nécessaire à [`ClientGnmi::lire`] (qui construit un
@@ -1713,7 +3365,61 @@ impl ClientGnmi {
     /// # Ok(()) }
     /// ```
     pub async fn capacites(&mut self) -> Result<CapacitesGnmi, ErreurConnexion> {
-        unimplemented!("WP510")
+        let mut c = tonic::client::Grpc::new(self.canal.clone())
+            .max_decoding_message_size(self.params.limites.message_recu_max)
+            .max_encoding_message_size(self.params.limites.message_envoye_max);
+        let mut req = tonic::Request::new(protocole::CapabilityRequest {});
+        self.ajouter_auth(req.metadata_mut());
+        c.ready().await.map_err(|e| {
+            envelopper(
+                &self.nom,
+                "capabilities",
+                statut(tonic::Status::unknown(e.to_string())),
+            )
+        })?;
+        let response: tonic::Response<protocole::CapabilityResponse> = tokio::time::timeout(
+            self.params.delais.reponse,
+            c.unary(
+                req,
+                tonic::codegen::http::uri::PathAndQuery::from_static("/gnmi.gNMI/Capabilities"),
+                tonic::codec::ProstCodec::default(),
+            ),
+        )
+        .await
+        .map_err(|_| {
+            envelopper(
+                &self.nom,
+                "capabilities",
+                ErreurConnexion::DelaiDepasse {
+                    operation: "capabilities".into(),
+                    duree: self.params.delais.reponse,
+                },
+            )
+        })?
+        .map_err(|s| envelopper(&self.nom, "capabilities", statut(s)))?;
+        let mut bytes = Vec::new();
+        use prost::Message;
+        response
+            .get_ref()
+            .encode(&mut bytes)
+            .map_err(|e| envelopper(&self.nom, "capabilities", invalide(&e.to_string())))?;
+        if let Some(o) = &self.observateur {
+            o.recu(OperationGnmi::Capacites, &bytes);
+        }
+        let cap = match decoder_message_gnmi(&bytes, GenreMessageGnmi::ReponseCapacites)
+            .map_err(|e| envelopper(&self.nom, "capabilities", e))?
+        {
+            MessageGnmi::ReponseCapacites(c) => c,
+            _ => {
+                return Err(envelopper(
+                    &self.nom,
+                    "capabilities",
+                    invalide("type de réponse inattendu"),
+                ));
+            }
+        };
+        self.capacites = cap.clone();
+        Ok(cap)
     }
 
     /// `Get` : lit les chemins et rend **un** arbre de M2 (`gNMI-spec-3.3-MUST-1`, `r01`).
@@ -1738,8 +3444,17 @@ impl ClientGnmi {
         chemins: &[CheminGnmi],
         type_donnees: TypeDonneesGnmi,
     ) -> Result<ArbreDonnees, ErreurConnexion> {
-        let _ = (chemins, type_donnees);
-        unimplemented!("WP510")
+        let schema = self.schema.clone().ok_or_else(|| {
+            envelopper(
+                &self.nom,
+                "get",
+                ErreurConnexion::OperationRefusee {
+                    raison: "aucun schéma YANG joint".into(),
+                },
+            )
+        })?;
+        let ns = self.lire_notifications(chemins, type_donnees).await?;
+        notifications_vers_arbre(&schema, &ns).map_err(|e| envelopper(&self.nom, "get", e))
     }
 
     /// Comme [`ClientGnmi::lire`], sans schéma : rend les notifications brutes (une par chemin).
@@ -1756,8 +3471,92 @@ impl ClientGnmi {
         chemins: &[CheminGnmi],
         type_donnees: TypeDonneesGnmi,
     ) -> Result<Vec<NotificationGnmi>, ErreurConnexion> {
-        let _ = (chemins, type_donnees);
-        unimplemented!("WP510")
+        if !self.utilisable {
+            return Err(envelopper(&self.nom, "get", ErreurConnexion::SessionFermee));
+        }
+        if chemins.is_empty() || chemins.len() > self.params.limites.chemins_max {
+            return Err(envelopper(
+                &self.nom,
+                "get",
+                ErreurConnexion::OperationRefusee {
+                    raison: "nombre de chemins invalide".into(),
+                },
+            ));
+        }
+        let req = RequeteLecture {
+            prefixe: PrefixeGnmi::default(),
+            chemins: chemins.to_vec(),
+            type_donnees,
+            encodage: self.params.encodage_requis,
+        };
+        let bytes = encoder_message_gnmi(&MessageGnmi::RequeteLecture(req))
+            .map_err(|e| envelopper(&self.nom, "get", e))?;
+        if let Some(o) = &self.observateur {
+            o.envoye(OperationGnmi::Get, &bytes);
+        }
+        let mut c = tonic::client::Grpc::new(self.canal.clone())
+            .max_decoding_message_size(self.params.limites.message_recu_max)
+            .max_encoding_message_size(self.params.limites.message_envoye_max);
+        let mut request = tonic::Request::new(protocole::GetRequest {
+            prefix: Some(protocole::Path::default()),
+            path: chemins.iter().map(vers_path).collect(),
+            r#type: type_donnees.numero(),
+            encoding: self.params.encodage_requis.numero(),
+        });
+        self.ajouter_auth(request.metadata_mut());
+        c.ready().await.map_err(|e| {
+            envelopper(
+                &self.nom,
+                "get",
+                statut(tonic::Status::unknown(e.to_string())),
+            )
+        })?;
+        let response: tonic::Response<protocole::GetResponse> = tokio::time::timeout(
+            self.params.delais.reponse,
+            c.unary(
+                request,
+                tonic::codegen::http::uri::PathAndQuery::from_static("/gnmi.gNMI/Get"),
+                tonic::codec::ProstCodec::default(),
+            ),
+        )
+        .await
+        .map_err(|_| {
+            envelopper(
+                &self.nom,
+                "get",
+                ErreurConnexion::DelaiDepasse {
+                    operation: "get".into(),
+                    duree: self.params.delais.reponse,
+                },
+            )
+        })?
+        .map_err(|s| envelopper(&self.nom, "get", statut(s)))?;
+        let mut raw = Vec::new();
+        use prost::Message;
+        response
+            .get_ref()
+            .encode(&mut raw)
+            .map_err(|e| envelopper(&self.nom, "get", invalide(&e.to_string())))?;
+        if raw.len() > self.params.limites.message_recu_max {
+            return Err(envelopper(
+                &self.nom,
+                "get",
+                invalide("réponse trop grande"),
+            ));
+        }
+        if let Some(o) = &self.observateur {
+            o.recu(OperationGnmi::Get, &raw);
+        }
+        match decoder_message_gnmi(&raw, GenreMessageGnmi::ReponseLecture)
+            .map_err(|e| envelopper(&self.nom, "get", e))?
+        {
+            MessageGnmi::ReponseLecture(n) => Ok(n),
+            _ => Err(envelopper(
+                &self.nom,
+                "get",
+                invalide("type de réponse inattendu"),
+            )),
+        }
     }
 
     /// `Set` : envoie le plan en **un seul** `SetRequest` (`gNMI-spec-3.4.3-MUST-3`, `BRIEF-SIG-1`).
@@ -1790,8 +3589,238 @@ impl ClientGnmi {
     /// # Ok(()) }
     /// ```
     pub async fn appliquer(&mut self, plan: &PlanSet) -> Result<SetResultat, ErreurConnexion> {
-        let _ = plan;
-        unimplemented!("WP510")
+        if !self.utilisable {
+            return Err(envelopper(&self.nom, "set", ErreurConnexion::SessionFermee));
+        }
+        if plan.est_vide() {
+            return Ok(SetResultat::vide());
+        }
+        if plan.nombre_operations() > self.params.limites.chemins_max {
+            return Err(envelopper(
+                &self.nom,
+                "set",
+                ErreurConnexion::OperationRefusee {
+                    raison: "trop d'opérations".into(),
+                },
+            ));
+        }
+        if plan.suppressions.iter().any(CheminGnmi::a_joker)
+            || plan
+                .remplacements
+                .iter()
+                .chain(&plan.mises_a_jour)
+                .any(|u| u.chemin.a_joker())
+        {
+            return Err(envelopper(
+                &self.nom,
+                "set",
+                ErreurConnexion::OperationRefusee {
+                    raison: "joker interdit dans un Set".into(),
+                },
+            ));
+        }
+        let bytes = encoder_message_gnmi(&MessageGnmi::RequeteEcriture(plan.clone()))
+            .map_err(|e| envelopper(&self.nom, "set", e))?;
+        if bytes.len() > self.params.limites.message_envoye_max {
+            return Err(envelopper(
+                &self.nom,
+                "set",
+                ErreurConnexion::OperationRefusee {
+                    raison: "requête trop grande".into(),
+                },
+            ));
+        }
+        if let Some(o) = &self.observateur {
+            o.envoye(OperationGnmi::Set, &bytes);
+        }
+        let m = match decoder_message_gnmi(&bytes, GenreMessageGnmi::RequeteEcriture)
+            .map_err(|e| envelopper(&self.nom, "set", e))?
+        {
+            MessageGnmi::RequeteEcriture(p) => p,
+            _ => {
+                return Err(envelopper(
+                    &self.nom,
+                    "set",
+                    invalide("requête interne invalide"),
+                ));
+            }
+        };
+        let mut c = tonic::client::Grpc::new(self.canal.clone())
+            .max_decoding_message_size(self.params.limites.message_recu_max)
+            .max_encoding_message_size(self.params.limites.message_envoye_max);
+        let req = vers_set_request(&m)?;
+        let mut request = tonic::Request::new(req);
+        self.ajouter_auth(request.metadata_mut());
+        c.ready().await.map_err(|e| {
+            envelopper(
+                &self.nom,
+                "set",
+                statut(tonic::Status::unknown(e.to_string())),
+            )
+        })?;
+        let response: tonic::Response<protocole::SetResponse> = match tokio::time::timeout(
+            self.params.delais.reponse,
+            c.unary(
+                request,
+                tonic::codegen::http::uri::PathAndQuery::from_static("/gnmi.gNMI/Set"),
+                tonic::codec::ProstCodec::default(),
+            ),
+        )
+        .await
+        {
+            Err(_) => {
+                self.utilisable = false;
+                return Err(envelopper(
+                    &self.nom,
+                    "set",
+                    ErreurConnexion::DelaiDepasse {
+                        operation: "set".into(),
+                        duree: self.params.delais.reponse,
+                    },
+                ));
+            }
+            Ok(Err(s)) => {
+                let e = statut(s);
+                if !matches!(
+                    e,
+                    ErreurConnexion::GnmiStatut {
+                        code: 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16,
+                        ..
+                    }
+                ) {
+                    self.utilisable = false;
+                }
+                return Err(envelopper(&self.nom, "set", e));
+            }
+            Ok(Ok(r)) => r,
+        };
+        let r = response.into_inner();
+        let mut received = Vec::new();
+        use prost::Message;
+        r.encode(&mut received).map_err(|e| {
+            envelopper(
+                &self.nom,
+                "set",
+                ErreurConnexion::ReponseSetInvalide {
+                    raison: crate::erreurs::borner_message(&e.to_string()),
+                },
+            )
+        })?;
+        if let Some(o) = &self.observateur {
+            o.recu(OperationGnmi::Set, &received);
+        }
+        if r.response.len() != plan.nombre_operations() {
+            self.utilisable = false;
+            return Err(envelopper(
+                &self.nom,
+                "set",
+                ErreurConnexion::ReponseSetInvalide {
+                    raison: "nombre de résultats différent du nombre d'opérations".into(),
+                },
+            ));
+        }
+        let expected: Vec<(i32, &CheminGnmi)> = plan
+            .suppressions
+            .iter()
+            .map(|p| (1, p))
+            .chain(plan.remplacements.iter().map(|u| (2, &u.chemin)))
+            .chain(plan.mises_a_jour.iter().map(|u| (3, &u.chemin)))
+            .collect();
+        for (actual, (op, path)) in r.response.iter().zip(expected) {
+            let actual_path = actual
+                .path
+                .as_ref()
+                .and_then(|p| depuis_path(p.clone()).ok());
+            if actual.op != op || actual_path.as_ref() != Some(path) {
+                self.utilisable = false;
+                return Err(envelopper(
+                    &self.nom,
+                    "set",
+                    ErreurConnexion::ReponseSetInvalide {
+                        raison: "ordre ou chemin des résultats incohérent".into(),
+                    },
+                ));
+            }
+        }
+        if let Some((rang, failed)) = r
+            .response
+            .iter()
+            .enumerate()
+            .find(|(_, x)| {
+                x.message
+                    .as_ref()
+                    .is_some_and(|s| s.code != 0 && s.code != 10)
+            })
+            .or_else(|| {
+                r.response
+                    .iter()
+                    .enumerate()
+                    .find(|(_, x)| x.message.as_ref().is_some_and(|s| s.code == 10))
+            })
+        {
+            let s = failed
+                .message
+                .as_ref()
+                .ok_or_else(|| invalide("statut Set absent"))?;
+            let genre = match failed.op {
+                1 => "delete",
+                2 => "replace",
+                _ => "update",
+            };
+            let chemin = failed
+                .path
+                .as_ref()
+                .map(|p| depuis_path(p.clone()).map(|x| x.to_string()))
+                .transpose()
+                .map_err(|e| envelopper(&self.nom, "set", e))?
+                .unwrap_or_default();
+            if !matches!(s.code, 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16) {
+                self.utilisable = false;
+            }
+            return Err(envelopper(
+                &self.nom,
+                "set",
+                ErreurConnexion::GnmiStatut {
+                    code: s.code,
+                    message: crate::erreurs::borner_message(&s.message),
+                    details: format!(
+                        "opération {}/{} : {} {}",
+                        rang + 1,
+                        r.response.len(),
+                        genre,
+                        chemin
+                    ),
+                },
+            ));
+        }
+        let result = SetResultat {
+            horodatage_ns: r.timestamp,
+            operations: r
+                .response
+                .into_iter()
+                .map(|u| {
+                    Ok(ResultatOperationSet {
+                        genre: match u.op {
+                            1 => GenreOperationSet::Suppression,
+                            2 => GenreOperationSet::Remplacement,
+                            3 => GenreOperationSet::MiseAJour,
+                            _ => {
+                                return Err(envelopper(
+                                    &self.nom,
+                                    "set",
+                                    ErreurConnexion::ReponseSetInvalide {
+                                        raison: "opération de résultat inconnue".into(),
+                                    },
+                                ));
+                            }
+                        },
+                        chemin: depuis_path(u.path.unwrap_or_default())?,
+                    })
+                })
+                .collect::<Result<_, ErreurConnexion>>()
+                .map_err(|e| envelopper(&self.nom, "set", e))?,
+        };
+        Ok(result)
     }
 
     /// Ferme le canal gRPC. Ne rend d'erreur que si la fermeture échoue ; une session déjà
@@ -1803,6 +3832,78 @@ impl ClientGnmi {
     /// # Ok(()) }
     /// ```
     pub async fn fermer(self) -> Result<(), ErreurConnexion> {
-        unimplemented!("WP510")
+        drop(self.canal);
+        Ok(())
+    }
+
+    fn ajouter_auth(&self, metadata: &mut tonic::metadata::MetadataMap) {
+        if let Ok(v) = self
+            .params
+            .utilisateur
+            .parse::<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>()
+        {
+            metadata.insert("username", v);
+        }
+        if let Some(secret) = &self.params.mot_de_passe
+            && let Ok(mut v) = secret
+                .exposer()
+                .parse::<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>()
+        {
+            v.set_sensitive(true);
+            metadata.insert("password", v);
+        }
+    }
+}
+
+fn envelopper(equipement: &str, operation: &str, source: ErreurConnexion) -> ErreurConnexion {
+    ErreurConnexion::Operation {
+        equipement: equipement.to_owned(),
+        operation: operation.to_owned(),
+        source: Box::new(source),
+    }
+}
+fn statut(s: tonic::Status) -> ErreurConnexion {
+    ErreurConnexion::GnmiStatut {
+        code: s.code() as i32,
+        message: crate::erreurs::borner_message(s.message()),
+        details: String::new(),
+    }
+}
+fn vers_set_request(plan: &PlanSet) -> Result<protocole::SetRequest, ErreurConnexion> {
+    let message = encoder_message_gnmi(&MessageGnmi::RequeteEcriture(plan.clone()))?;
+    match decoder_message_gnmi(&message, GenreMessageGnmi::RequeteEcriture)? {
+        MessageGnmi::RequeteEcriture(_) => {
+            use prost::Message;
+            protocole::SetRequest::decode(message.as_slice()).map_err(|e| invalide(&e.to_string()))
+        }
+        _ => Err(invalide("requête Set incohérente")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chemin_protege_et_codec_plan_protobuf() {
+        let path = CheminGnmi::analyser(
+            r"openconfig:/interfaces/interface[name=a\/b\]c\\d]",
+            OrigineGnmi::Openconfig,
+        )
+        .expect("chemin valide");
+        assert_eq!(
+            path.to_string(),
+            r"openconfig:/interfaces/interface[name=a\/b\]c\\d]"
+        );
+        let plan = PlanSet {
+            cible: Some("routeur".into()),
+            suppressions: vec![path],
+            ..Default::default()
+        };
+        let encoded =
+            encoder_message_gnmi(&MessageGnmi::RequeteEcriture(plan.clone())).expect("encodage");
+        let decoded =
+            decoder_message_gnmi(&encoded, GenreMessageGnmi::RequeteEcriture).expect("décodage");
+        assert_eq!(decoded, MessageGnmi::RequeteEcriture(plan));
     }
 }
