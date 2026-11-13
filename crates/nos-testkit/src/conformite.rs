@@ -1429,6 +1429,10 @@ pub trait SondeEquipement: Send + Sync {
     /// pas, attend le délai plus une marge et relit (`KIT-09`). Cible sans `:confirmed-commit` :
     /// n'écrit rien et rend `annonce: false`.
     fn commit_confirme<'a>(&'a self, delai_s: u32) -> FuturKit<'a, ResultatCommitConfirme>;
+    /// Diagnostic auxiliaire du dernier essai KIT-09, s'il a dû restaurer manuellement la cible.
+    fn diagnostic_commit_confirme(&self) -> Option<String> {
+        None
+    }
     /// Variante qui permet aux sondes NETCONF de prendre le chemin et l'espace de noms depuis le
     /// profil. Les sondes de test gardent leur implémentation historique par défaut.
     fn commit_confirme_profil<'a>(
@@ -2008,20 +2012,26 @@ async fn restaurer_hostname(
     chemin: &str,
     valeur: &str,
     espace_noms: &str,
-) -> Result<(), ErreurTestkit> {
-    let annulation = session
-        .rpc("<cancel-commit/>")
-        .await
-        .map_err(|_| protocole("annulation du commit confirmé impossible"))?;
-    if !annulation.ok {
-        return Err(protocole("annulation du commit confirmé impossible"));
-    }
+) -> Result<String, ErreurTestkit> {
+    // RFC 6241 §8.4 : après expiration, le commit confirmé peut déjà être définitif et
+    // `cancel-commit` est alors refusé. Conserver l'issue pour le diagnostic, mais tenter tout de
+    // même la restauration manuelle.
+    let diagnostic_annulation = match session.rpc("<cancel-commit/>").await {
+        Ok(reponse) if reponse.ok => "cancel-commit accepté".to_string(),
+        Ok(_) => "cancel-commit refusé".to_string(),
+        Err(_) => "cancel-commit impossible (erreur de transport)".to_string(),
+    };
+    let erreur_restauration = |operation: &str| {
+        protocole(format!(
+            "{operation} NETCONF impossible après {diagnostic_annulation}"
+        ))
+    };
     let copie = session
         .copy_config(crate::sim_store::Datastore::Candidate, "<running/>")
         .await
-        .map_err(|_| protocole("restauration NETCONF impossible"))?;
+        .map_err(|_| erreur_restauration("copy-config"))?;
     if !copie.ok {
-        return Err(protocole("restauration NETCONF impossible"));
+        return Err(erreur_restauration("copy-config"));
     }
     let valeur = valeur
         .replace('&', "&amp;")
@@ -2033,18 +2043,18 @@ async fn restaurer_hostname(
     let reponse = session
         .rpc(&edition)
         .await
-        .map_err(|_| protocole("restauration NETCONF impossible"))?;
+        .map_err(|_| erreur_restauration("edit-config"))?;
     if !reponse.ok {
-        return Err(protocole("restauration NETCONF impossible"));
+        return Err(erreur_restauration("edit-config"));
     }
     let reponse = session
         .rpc("<commit/>")
         .await
-        .map_err(|_| protocole("restauration NETCONF impossible"))?;
+        .map_err(|_| erreur_restauration("commit"))?;
     if !reponse.ok {
-        return Err(protocole("restauration NETCONF impossible"));
+        return Err(erreur_restauration("commit"));
     }
-    Ok(())
+    Ok(diagnostic_annulation)
 }
 
 /// Sonde NETCONF (sur `client_netconf`). Elle ne vise qu'une image ou un matériel dans ce contrat ;
@@ -2055,6 +2065,7 @@ pub struct SondeNetconf {
     nature: NatureCible,
     relais: Option<std::sync::Arc<RelaisTcp>>,
     hostname_profil: Option<(String, String)>,
+    diagnostic_restoration: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl SondeNetconf {
@@ -2072,6 +2083,7 @@ impl SondeNetconf {
             nature,
             relais,
             hostname_profil: None,
+            diagnostic_restoration: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -2142,6 +2154,12 @@ fn configuration_hostname_profil(
 impl SondeEquipement for SondeNetconf {
     fn nature(&self) -> NatureCible {
         self.nature
+    }
+    fn diagnostic_commit_confirme(&self) -> Option<String> {
+        self.diagnostic_restoration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
         Box::pin(async move {
@@ -2229,6 +2247,11 @@ impl SondeEquipement for SondeNetconf {
         })
     }
     fn commit_confirme<'a>(&'a self, delai_s: u32) -> FuturKit<'a, ResultatCommitConfirme> {
+        *self
+            .diagnostic_restoration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let diagnostic_restoration = std::sync::Arc::clone(&self.diagnostic_restoration);
         Box::pin(async move {
             if delai_s == 0 {
                 return Err(ErreurTestkit::Configuration {
@@ -2342,13 +2365,20 @@ impl SondeEquipement for SondeNetconf {
                 .ok()
                 .and_then(|r| donnees_reponse_netconf(&r));
             let defait = effet_confirme && apres.as_ref() == Some(&avant);
-            if apres.as_ref() != Some(&avant)
-                && let Err(erreur) =
-                    restaurer_hostname(&mut session, &chemin_hostname, &hostname, &espace_noms)
-                        .await
-            {
-                let _ = session.close_session().await;
-                return Err(erreur);
+            if apres.as_ref() != Some(&avant) {
+                match restaurer_hostname(&mut session, &chemin_hostname, &hostname, &espace_noms)
+                    .await
+                {
+                    Ok(diagnostic) => {
+                        *diagnostic_restoration
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(diagnostic);
+                    }
+                    Err(erreur) => {
+                        let _ = session.close_session().await;
+                        return Err(erreur);
+                    }
+                }
             }
             let _ = session.close_session().await;
             Ok(ResultatCommitConfirme {
@@ -3224,9 +3254,10 @@ pub async fn executer_controle(
                         || controle == ControleKit::Kit07
                         || controle == ControleKit::Kit08)
                 {
-                    return fail(
-                        "fragment sans attendu : aucune preuve de l'effet sur la cible".into(),
-                    );
+                    return fail(format!(
+                        "{} : fragment sans attendu, aucune preuve de l'effet sur la cible",
+                        controle.code()
+                    ));
                 }
                 if matches!(
                     controle,
@@ -3499,12 +3530,21 @@ pub async fn executer_controle(
                             }
                         }
                         if let Some(ret) = &f.retour_a_vide {
-                            let _ = limite(
+                            let nettoyage = limite(
                                 serveur.appliquer(&acces.nom, ret, origine),
                                 options.delai_controle,
                                 "retour à vide KIT-08",
                             )
                             .await;
+                            if nettoyage.as_ref().map(|r| !r.succes).unwrap_or(true) {
+                                let detail = match nettoyage {
+                                    Err(e) => format!(": {e}"),
+                                    Ok(r) => format!(": {}", r.message),
+                                };
+                                fail_apres_application!(format!(
+                                    "retour à vide KIT-08 impossible{detail}"
+                                ));
+                            }
                         }
                     }
                     if (controle == ControleKit::Kit06 || controle == ControleKit::Kit13)
@@ -3555,8 +3595,18 @@ pub async fn executer_controle(
             };
             if x.annonce && x.defait_seul {
                 ok("commit confirmé annulé automatiquement".into())
+            } else if acces.transport == TransportCible::Netconf
+                && matches!(configuration_hostname_profil(profil), Ok(None))
+            {
+                fail("profil incomplet : chemin_hostname et namespace_hostname requis".into())
             } else {
-                fail("commit confirmé absent ou non annulé".into())
+                let diagnostic = sonde
+                    .diagnostic_commit_confirme()
+                    .map(|d| format!("; restauration manuelle: {d}"))
+                    .unwrap_or_default();
+                fail(format!(
+                    "commit confirmé absent ou non défait par l'équipement{diagnostic}"
+                ))
             }
         }
         ControleKit::Kit10 => {
@@ -4261,7 +4311,8 @@ pub fn mettre_a_jour_registre(
         let level = rapport
             .niveau_attribue()
             .unwrap_or(NiveauSupport::Communautaire);
-        let mut entry = entree_registre_json(rapport, level, Some(rapport.vers_json()?));
+        let rapport_json = masquer_secrets(&rapport.vers_json()?, &[]);
+        let mut entry = entree_registre_json(rapport, level, Some(rapport_json));
         if matches!(
             rapport.niveau_atteint(),
             NiveauSupport::Simulateur | NiveauSupport::Certifie
@@ -5009,8 +5060,18 @@ mod tests {
     struct ServeurRetour {
         applications: std::sync::atomic::AtomicUsize,
     }
+    struct ServeurRepondant {
+        plans: std::sync::atomic::AtomicUsize,
+        applications: std::sync::atomic::AtomicUsize,
+    }
+    struct ServeurNettoyageKit08 {
+        applications: std::sync::atomic::AtomicUsize,
+    }
     struct SondeInerte {
         nature: NatureCible,
+    }
+    struct SondeFragmentKit08 {
+        lectures: std::sync::atomic::AtomicUsize,
     }
 
     fn erreur_inerte<'a, T: Send + 'a>() -> FuturKit<'a, T> {
@@ -5091,6 +5152,98 @@ mod tests {
         }
     }
 
+    impl PiloteServeur for ServeurRepondant {
+        fn synchroniser_depuis<'a>(&'a self, _: &'a str) -> FuturKit<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn afficher_plan<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a OperationsFragment,
+            _: Option<&'a str>,
+        ) -> FuturKit<'a, PlanAffiche> {
+            self.plans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(PlanAffiche::default()) })
+        }
+        fn appliquer<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a OperationsFragment,
+            _: Option<&'a str>,
+        ) -> FuturKit<'a, ResultatApplication> {
+            self.applications
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(ResultatApplication {
+                    plan: PlanAffiche::default(),
+                    succes: true,
+                    message: "application réussie".into(),
+                })
+            })
+        }
+        fn lire_config<'a>(&'a self, _: &'a str) -> FuturKit<'a, Value> {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn verifier_synchro<'a>(&'a self, _: &'a str) -> FuturKit<'a, EtatSynchro> {
+            Box::pin(async { Ok(EtatSynchro::EnSynchro) })
+        }
+        fn disponible<'a>(&'a self) -> FuturKit<'a, bool> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    impl PiloteServeur for ServeurNettoyageKit08 {
+        fn synchroniser_depuis<'a>(&'a self, _: &'a str) -> FuturKit<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn afficher_plan<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a OperationsFragment,
+            _: Option<&'a str>,
+        ) -> FuturKit<'a, PlanAffiche> {
+            Box::pin(async { Ok(PlanAffiche::default()) })
+        }
+        fn appliquer<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a OperationsFragment,
+            _: Option<&'a str>,
+        ) -> FuturKit<'a, ResultatApplication> {
+            let appel = self
+                .applications
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(match appel {
+                    0 | 1 => ResultatApplication {
+                        plan: PlanAffiche::default(),
+                        succes: true,
+                        message: "application réussie".into(),
+                    },
+                    2 => ResultatApplication {
+                        plan: PlanAffiche::default(),
+                        succes: false,
+                        message: "/interfaces/interface[name=Ethernet1]/config/mtu refusé".into(),
+                    },
+                    _ => ResultatApplication {
+                        plan: PlanAffiche::default(),
+                        succes: false,
+                        message: "retour à vide refusé".into(),
+                    },
+                })
+            })
+        }
+        fn lire_config<'a>(&'a self, _: &'a str) -> FuturKit<'a, Value> {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn verifier_synchro<'a>(&'a self, _: &'a str) -> FuturKit<'a, EtatSynchro> {
+            Box::pin(async { Ok(EtatSynchro::EnSynchro) })
+        }
+        fn disponible<'a>(&'a self) -> FuturKit<'a, bool> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
     impl SondeEquipement for SondeInerte {
         fn nature(&self) -> NatureCible {
             self.nature
@@ -5116,6 +5269,49 @@ mod tests {
         }
         fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
             erreur_inerte()
+        }
+        fn modifier_hors_bande<'a>(&'a self, _: &'a str, _: &'a Value) -> FuturKit<'a, ()> {
+            erreur_inerte()
+        }
+        fn rendre_muet<'a>(&'a self, _: bool) -> FuturKit<'a, ()> {
+            erreur_inerte()
+        }
+    }
+
+    impl SondeEquipement for SondeFragmentKit08 {
+        fn nature(&self) -> NatureCible {
+            NatureCible::ImageConstructeur
+        }
+        fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
+            Box::pin(async {
+                Ok(CapacitesObservees {
+                    capacites: Vec::new(),
+                    modes_defauts: Vec::new(),
+                })
+            })
+        }
+        fn lire<'a>(&'a self, _: &'a [String]) -> FuturKit<'a, Value> {
+            let lecture = self
+                .lectures
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                let mtu = if lecture == 1 { 9000 } else { 1500 };
+                Ok(
+                    serde_json::json!({"interfaces":{"interface":[{"name":"Ethernet1","config":{"mtu":mtu}}]}}),
+                )
+            })
+        }
+        fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
+            erreur_inerte()
+        }
+        fn lire_avec_defauts<'a>(&'a self, _: &'a str) -> FuturKit<'a, Value> {
+            erreur_inerte()
+        }
+        fn commit_confirme<'a>(&'a self, _: u32) -> FuturKit<'a, ResultatCommitConfirme> {
+            erreur_inerte()
+        }
+        fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
+            Box::pin(async { Ok(None) })
         }
         fn modifier_hors_bande<'a>(&'a self, _: &'a str, _: &'a Value) -> FuturKit<'a, ()> {
             erreur_inerte()
@@ -5251,6 +5447,71 @@ mod tests {
 
     #[tokio::test]
     async fn kit09_rapporte_une_erreur_de_restauration_dans_le_verdict() {
+        const VARIABLE: &str = "NOS_TESTKIT_KIT09_RESTAURATION_MDP";
+        if std::env::var_os(VARIABLE).is_none() {
+            let sortie = std::process::Command::new(
+                std::env::current_exe().expect("binaire de test courant"),
+            )
+            .args([
+                "--exact",
+                "conformite::tests::kit09_rapporte_une_erreur_de_restauration_dans_le_verdict",
+                "--nocapture",
+            ])
+            .env(VARIABLE, "mot-de-passe-test")
+            .output()
+            .expect("lancer le sous-processus NETCONF isolé");
+            assert!(
+                sortie.status.success(),
+                "test enfant NETCONF échoué: {}",
+                String::from_utf8_lossy(&sortie.stderr)
+            );
+            return;
+        }
+        use crate::sim_comportements::{Declencheur, Effet, Panne, Repetition};
+        use crate::sim_netconf::{Authentification, ConfigSimulateur, ModuleYang, Simulateur};
+        use crate::sim_store::{NoeudXml, TagErreur};
+
+        let mut config = ConfigSimulateur::nouvelle_j2(
+            "kit09-restauration-erreur",
+            Authentification::MotDePasse {
+                utilisateur: "testeur".into(),
+                mot_de_passe: "mot-de-passe-test".into(),
+            },
+        )
+        .avec_commit_confirme(crate::sim_netconf::VersionCommitConfirme::V1_0);
+        config.ignorer_minuteur = true;
+        config.comportements.pannes.push(Panne {
+            // Le chemin réseau envoie huit RPC avant l'edit-config de restauration.
+            declencheur: Declencheur::ApresMessages(8),
+            effet: Effet::ErreurRpc {
+                tag: TagErreur::OperationFailed,
+                message: "édition de restauration refusée".into(),
+            },
+            repetition: Repetition::UneFois,
+        });
+        config.modules.push(ModuleYang {
+            nom: "ietf-system".into(),
+            revision: "2014-08-06".into(),
+            espace_noms: "urn:ietf:params:xml:ns:yang:ietf-system".into(),
+            texte: "module ietf-system { namespace \"urn:ietf:params:xml:ns:yang:ietf-system\"; prefix sys; }".into(),
+        });
+        config.config_initiale = Some(std::sync::Arc::new(
+            NoeudXml::analyser(
+                "<data xmlns=\"urn:ietf:params:netconf:base:1.0\"><system xmlns=\"urn:ietf:params:xml:ns:yang:ietf-system\"><config><hostname>router-original</hostname></config></system></data>",
+            )
+            .expect("configuration hostname"),
+        ));
+        let sim = Simulateur::demarrer(config)
+            .await
+            .expect("simulateur NETCONF");
+        let mut acces = AccesEquipement::nouveau(
+            "fixture",
+            TransportCible::Netconf,
+            &sim.adresse().to_string(),
+        );
+        acces.utilisateur = Some("testeur".into());
+        acces.variable_mot_de_passe = Some(VARIABLE.into());
+        acces.empreinte_cle_hote = Some(sim.empreinte_cle_hote());
         let dossier = std::env::temp_dir().join(format!(
             "kit09-restauration-erreur-{}-{}",
             std::process::id(),
@@ -5260,42 +5521,34 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dossier).expect("dossier profil");
+        let nom_profil = dossier
+            .file_name()
+            .and_then(|x| x.to_str())
+            .expect("nom dossier");
         std::fs::write(
             dossier.join("profil.yaml"),
-            "nom: kit09-restauration-erreur\nmarque: test\ntransport: { type: netconf }\n",
+            format!("nom: {nom_profil}\nmarque: test\ntransport: {{ type: netconf }}\nstrategie_ecriture:\n  type: candidate-commit\n  commit_confirme:\n    chemin_hostname: /system/config/hostname\n    namespace_hostname: urn:ietf:params:xml:ns:yang:ietf-system\n"),
         )
-        .expect("profil");
+        .expect("profil KIT-09");
         let profil = CheminProfil::nouveau(&dossier);
-        let vu = ProfilVu {
-            nom: "kit09-restauration-erreur".into(),
-            marque: "test".into(),
-            transports: vec![TransportVu {
-                type_transport: "netconf".into(),
-                port: None,
-                origine: None,
-                modeles_requis: Vec::new(),
-                chemins_lecture: Vec::new(),
-            }],
-            niveau_declare: None,
-            source_modeles: None,
-            strategie_ecriture: Some("candidate-commit".into()),
-            commit_confirme: true,
-            mode_defauts: None,
-            fonctions_openconfig: Vec::new(),
-            fragments: Vec::new(),
-        };
+        let vu = ProfilVu::lire(&profil).expect("profil lu");
+        let sonde = SondeNetconf::nouvelle_pour_profil(
+            acces,
+            NatureCible::ImageConstructeur,
+            None,
+            &profil,
+        )
+        .expect("sonde NETCONF");
         let cible = CibleVerification::ImageConstructeur {
             image: "fixture".into(),
-            acces: AccesEquipement::nouveau("fixture", TransportCible::Netconf, "127.0.0.1:830"),
+            acces: sonde.acces().clone(),
         };
         let resultat = executer_controle(
             ControleKit::Kit09,
             &profil,
             &vu,
             &cible,
-            &SondeInerte {
-                nature: NatureCible::ImageConstructeur,
-            },
+            &sonde,
             &ServeurInerte,
             &OptionsAudit::par_defaut(),
         )
@@ -5305,8 +5558,10 @@ mod tests {
         assert!(
             resultat
                 .diagnostic
-                .contains("restauration NETCONF impossible")
+                .contains("edit-config NETCONF impossible")
         );
+        assert!(resultat.diagnostic.contains("cancel-commit refusé"));
+        sim.arreter().await;
         std::fs::remove_dir_all(dossier).expect("nettoyage");
     }
 
@@ -5331,7 +5586,7 @@ mod tests {
         .expect("profil fixture");
         std::fs::write(
             dossier.join("fragments/test.yaml"),
-            "format: 1\nnom: test\nappliquer:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n      valeur: 9000\nretour_a_vide:\n  suppressions: [/interfaces/interface[name=Ethernet1]]\ninvalide:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n      valeur: faux\n",
+            "format: 1\nnom: test\nappliquer:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n      valeur: 9000\nretour_a_vide:\n  suppressions: [\"/interfaces/interface[name=Ethernet1]\"]\ninvalide:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n      valeur: faux\n",
         )
         .expect("fragment fixture");
         let profil = CheminProfil::nouveau(&dossier);
@@ -5356,6 +5611,259 @@ mod tests {
             .expect("audit simulé");
             assert_ne!(rapport.controles()[0].verdict, Verdict::Reussi);
         }
+        std::fs::remove_dir_all(dossier).expect("nettoyage");
+    }
+
+    #[tokio::test]
+    async fn restauration_hostname_continue_apres_refus_cancel_commit() {
+        const VARIABLE: &str = "NOS_TESTKIT_CANCEL_REFUSE_MDP";
+        if std::env::var_os(VARIABLE).is_none() {
+            let sortie = std::process::Command::new(
+                std::env::current_exe().expect("binaire de test courant"),
+            )
+            .args([
+                "--exact",
+                "conformite::tests::restauration_hostname_continue_apres_refus_cancel_commit",
+                "--nocapture",
+            ])
+            .env(VARIABLE, "mot-de-passe-test")
+            .output()
+            .expect("lancer le sous-processus NETCONF isolé");
+            assert!(
+                sortie.status.success(),
+                "test enfant NETCONF échoué: {}",
+                String::from_utf8_lossy(&sortie.stderr)
+            );
+            return;
+        }
+        use crate::sim_netconf::{Authentification, ConfigSimulateur, ModuleYang, Simulateur};
+        use crate::sim_store::NoeudXml;
+
+        let mut config = ConfigSimulateur::nouvelle_j2(
+            "cancel-refuse-restauration",
+            Authentification::MotDePasse {
+                utilisateur: "testeur".into(),
+                mot_de_passe: "mot-de-passe-test".into(),
+            },
+        )
+        .avec_commit_confirme(crate::sim_netconf::VersionCommitConfirme::V1_0);
+        config.modules.push(ModuleYang {
+            nom: "ietf-system".into(),
+            revision: "2014-08-06".into(),
+            espace_noms: "urn:ietf:params:xml:ns:yang:ietf-system".into(),
+            texte: "module ietf-system { namespace \"urn:ietf:params:xml:ns:yang:ietf-system\"; prefix sys; }".into(),
+        });
+        config.config_initiale = Some(std::sync::Arc::new(
+            NoeudXml::analyser(
+                "<data xmlns=\"urn:ietf:params:netconf:base:1.0\"><system xmlns=\"urn:ietf:params:xml:ns:yang:ietf-system\"><config><hostname>router-original</hostname></config></system></data>",
+            )
+            .expect("configuration hostname"),
+        ));
+        let sim = Simulateur::demarrer(config)
+            .await
+            .expect("simulateur NETCONF");
+        let mut acces = AccesEquipement::nouveau(
+            "fixture",
+            TransportCible::Netconf,
+            &sim.adresse().to_string(),
+        );
+        acces.utilisateur = Some("testeur".into());
+        acces.variable_mot_de_passe = Some(VARIABLE.into());
+        acces.empreinte_cle_hote = Some(sim.empreinte_cle_hote());
+        let mut session = connecter_netconf(&acces).await.expect("session NETCONF");
+        let avant = session
+            .get_config(crate::sim_store::Datastore::Running, None)
+            .await
+            .expect("lecture initiale");
+        assert!(avant.ok);
+        let copie = session
+            .copy_config(crate::sim_store::Datastore::Candidate, "<running/>")
+            .await
+            .expect("copie candidate");
+        assert!(copie.ok);
+        let probe = rpc_edit_config_feuille(
+            "/system/config/hostname",
+            "router-finalise",
+            "urn:ietf:params:xml:ns:yang:ietf-system",
+        );
+        assert!(session.rpc(&probe).await.expect("édition hostname").ok);
+        assert!(
+            session
+                .rpc("<commit><confirmed/><confirm-timeout>30</confirm-timeout></commit>")
+                .await
+                .expect("commit confirmé")
+                .ok
+        );
+        assert!(
+            session
+                .rpc("<commit/>")
+                .await
+                .expect("confirmation définitive")
+                .ok
+        );
+        assert!(
+            !session
+                .rpc("<cancel-commit/>")
+                .await
+                .expect("réponse cancel-commit")
+                .ok
+        );
+        let diagnostic = restaurer_hostname(
+            &mut session,
+            "/system/config/hostname",
+            "router-original",
+            "urn:ietf:params:xml:ns:yang:ietf-system",
+        )
+        .await
+        .expect("restauration malgré le refus cancel-commit");
+        assert_eq!(diagnostic, "cancel-commit refusé");
+        let apres = session
+            .get_config(crate::sim_store::Datastore::Running, None)
+            .await
+            .expect("lecture après restauration");
+        assert_eq!(
+            valeur_chemin(
+                &donnees_reponse_netconf(&apres).expect("configuration relue"),
+                "/system/config/hostname"
+            ),
+            Some(&Value::String("router-original".into()))
+        );
+        let _ = session.close_session().await;
+        sim.arreter().await;
+    }
+
+    #[tokio::test]
+    async fn kit07_08_simulateur_sans_attendu_echouent_pour_absence_attendu_serveur_repondant() {
+        let dossier = std::env::temp_dir().join(format!(
+            "kit-sans-attendu-repondant-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("horloge")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dossier.join("fragments")).expect("dossier profil");
+        std::fs::write(
+            dossier.join("profil.yaml"),
+            format!(
+                "nom: {}\nmarque: test\ntransport: {{ type: gnmi, encodage: json_ietf, chemins_lecture: [/interfaces] }}\nmodules: {{ source: capacites-gnmi, depart: [openconfig-interfaces] }}\nstrategie_ecriture: {{ type: set-gnmi }}\nkit_conformite: {{ fragments: [fragments/test.yaml] }}\n",
+                dossier.file_name().and_then(|x| x.to_str()).expect("nom dossier")
+            ),
+        )
+        .expect("profil fixture");
+        std::fs::write(
+            dossier.join("fragments/test.yaml"),
+            "format: 1\nnom: test\nappliquer:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n      valeur: 9000\nretour_a_vide:\n  suppressions: [\"/interfaces/interface[name=Ethernet1]\"]\ninvalide:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n      valeur: faux\n",
+        )
+        .expect("fragment sans attendu");
+        let profil = CheminProfil::nouveau(&dossier);
+        parse_fragment(
+            &std::fs::read_to_string(dossier.join("fragments/test.yaml")).expect("fragment"),
+            "fragments/test.yaml",
+        )
+        .expect("fragment valide");
+        ProfilVu::lire(&profil).expect("profil fixture valide");
+        let cible = CibleVerification::SimulateurTestkit(AccesEquipement::nouveau(
+            "sim",
+            TransportCible::Gnmi,
+            "127.0.0.1:9339",
+        ));
+        let serveur = ServeurRepondant {
+            plans: std::sync::atomic::AtomicUsize::new(0),
+            applications: std::sync::atomic::AtomicUsize::new(0),
+        };
+        for controle in [ControleKit::Kit07, ControleKit::Kit08] {
+            let mut options = OptionsAudit::par_defaut();
+            options.controles = Some(vec![controle]);
+            let rapport = auditer(
+                &profil,
+                &cible,
+                &SondeInerte {
+                    nature: NatureCible::SimulateurTestkit,
+                },
+                &serveur,
+                &options,
+            )
+            .await
+            .expect("audit simulé");
+            let resultat = &rapport.controles()[0];
+            assert_eq!(resultat.verdict, Verdict::Echoue);
+            assert!(
+                resultat
+                    .diagnostic
+                    .contains(&format!("{} : fragment sans attendu", controle.code())),
+                "diagnostic inattendu pour {}: {}",
+                controle.code(),
+                resultat.diagnostic
+            );
+        }
+        assert_eq!(serveur.plans.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            serveur
+                .applications
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        std::fs::remove_dir_all(dossier).expect("nettoyage");
+    }
+
+    #[tokio::test]
+    async fn kit08_echoue_si_nettoyage_final_retour_a_vide_refuse() {
+        let dossier = std::env::temp_dir().join(format!(
+            "kit08-nettoyage-refuse-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("horloge")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dossier.join("fragments")).expect("dossier profil");
+        let nom = dossier
+            .file_name()
+            .and_then(|x| x.to_str())
+            .expect("nom dossier");
+        std::fs::write(
+            dossier.join("profil.yaml"),
+            format!(
+                "nom: {nom}\nmarque: test\ntransport: {{ type: gnmi, encodage: json_ietf, chemins_lecture: [/interfaces] }}\nmodules: {{ source: capacites-gnmi, depart: [openconfig-interfaces] }}\nstrategie_ecriture: {{ type: set-gnmi }}\nkit_conformite: {{ fragments: [fragments/test.yaml] }}\n"
+            ),
+        )
+        .expect("profil fixture");
+        std::fs::write(
+            dossier.join("fragments/test.yaml"),
+            "format: 1\nnom: test\nappliquer:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n      valeur: 9000\nattendu:\n  - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n    valeur: 9000\nretour_a_vide:\n  suppressions: [\"/interfaces/interface[name=Ethernet1]\"]\ninvalide:\n  mises_a_jour:\n    - chemin: /interfaces/interface[name=Ethernet1]/config/mtu\n      valeur: faux\n",
+        )
+        .expect("fragment KIT-08");
+        let profil = CheminProfil::nouveau(&dossier);
+        let cible = CibleVerification::ImageConstructeur {
+            image: "fixture".into(),
+            acces: AccesEquipement::nouveau("sim", TransportCible::Gnmi, "127.0.0.1:9339"),
+        };
+        let mut options = OptionsAudit::par_defaut();
+        options.controles = Some(vec![ControleKit::Kit08]);
+        let rapport = auditer(
+            &profil,
+            &cible,
+            &SondeFragmentKit08 {
+                lectures: std::sync::atomic::AtomicUsize::new(0),
+            },
+            &ServeurNettoyageKit08 {
+                applications: std::sync::atomic::AtomicUsize::new(0),
+            },
+            &options,
+        )
+        .await
+        .expect("audit KIT-08");
+        let resultat = &rapport.controles()[0];
+        assert_eq!(resultat.verdict, Verdict::Echoue);
+        assert!(
+            resultat
+                .diagnostic
+                .contains("retour à vide KIT-08 impossible"),
+            "diagnostic inattendu: {}",
+            resultat.diagnostic
+        );
+        assert!(resultat.diagnostic.contains("retour à vide refusé"));
         std::fs::remove_dir_all(dossier).expect("nettoyage");
     }
 
@@ -6002,9 +6510,13 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dossier).expect("dossier profil");
+        let nom_profil = dossier
+            .file_name()
+            .and_then(|x| x.to_str())
+            .expect("nom dossier");
         std::fs::write(
             dossier.join("profil.yaml"),
-            "nom: hostname-restauration-profil\nmarque: test\ntransport: { type: netconf }\nstrategie_ecriture:\n  type: candidate-commit\n  commit_confirme:\n    chemin_hostname: /system/config/hostname\n    namespace_hostname: urn:ietf:params:xml:ns:yang:ietf-system\n",
+            format!("nom: {nom_profil}\nmarque: test\ntransport: {{ type: netconf }}\nstrategie_ecriture:\n  type: candidate-commit\n  commit_confirme:\n    chemin_hostname: /system/config/hostname\n    namespace_hostname: urn:ietf:params:xml:ns:yang:ietf-system\n"),
         )
         .expect("profil KIT-09");
         let profil = CheminProfil::nouveau(&dossier);
@@ -6015,12 +6527,25 @@ mod tests {
             &profil,
         )
         .expect("sonde NETCONF");
-        let resultat = sonde
-            .commit_confirme(1)
-            .await
-            .expect("restauration après commit confirmé");
-        assert!(resultat.annonce);
-        assert!(!resultat.defait_seul);
+        let vu = ProfilVu::lire(&profil).expect("profil lu");
+        let cible = CibleVerification::ImageConstructeur {
+            image: "fixture".into(),
+            acces: sonde.acces().clone(),
+        };
+        let resultat = executer_controle(
+            ControleKit::Kit09,
+            &profil,
+            &vu,
+            &cible,
+            &sonde,
+            &ServeurInerte,
+            &OptionsAudit::par_defaut(),
+        )
+        .await
+        .expect("contrôle après commit confirmé");
+        assert_eq!(resultat.verdict, Verdict::Echoue);
+        assert!(resultat.diagnostic.contains("non défait par l'équipement"));
+        assert!(resultat.diagnostic.contains("cancel-commit accepté"));
         let configuration = sonde.lire(&[]).await.expect("lecture après restauration");
         assert_eq!(
             valeur_chemin(&configuration, "/system/config/hostname"),
