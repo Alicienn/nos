@@ -954,11 +954,13 @@ async fn finaliser_session(
     registre: &RegistreSessions,
     traitement: Option<Arc<dyn TraitementRpc>>,
     info: &InfoSession,
+    suivi: &SuiviSessions,
 ) {
     registre.fermer(info.id);
     if let Some(traitement) = traitement {
         notifier_session_fermee(traitement, info).await;
     }
+    suivi.terminer(info.id);
 }
 
 /// Résultat d'un échange avec une session par octets (CLI).
@@ -1319,6 +1321,8 @@ impl ConfigSsh {
 pub struct ServeurSsh {
     adresse: SocketAddr,
     tache: tokio::task::JoinHandle<std::io::Result<()>>,
+    registre: Arc<RegistreSessions>,
+    suivi: Arc<SuiviSessions>,
 }
 
 impl ServeurSsh {
@@ -1333,7 +1337,7 @@ impl ServeurSsh {
         self.adresse
     }
 
-    /// Arrête l'écoute et ferme les sessions ouvertes (leurs ressources sont libérées). Corps : WP416.
+    /// Arrête l'écoute et ferme les sessions ouvertes après leur nettoyage complet.
     ///
     /// ```no_run
     /// # async fn exemple(s: nos_north::netconf_serveur::session::ServeurSsh) {
@@ -1343,6 +1347,88 @@ impl ServeurSsh {
     pub async fn arreter(self) {
         self.tache.abort();
         let _ = self.tache.await;
+        self.suivi.arreter();
+        for session in self.registre.lister() {
+            self.registre.fermer(session.id);
+        }
+        if tokio::time::timeout(Duration::from_secs(10), self.suivi.attendre_vide())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                sessions_restantes = self.suivi.nombre(),
+                "délai global dépassé pendant le nettoyage des sessions SSH"
+            );
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct SuiviSessions {
+    etat: std::sync::Mutex<EtatSuiviSessions>,
+    changement: tokio::sync::Notify,
+}
+
+#[derive(Debug, Default)]
+struct EtatSuiviSessions {
+    ids: std::collections::HashSet<u32>,
+    arret: bool,
+}
+
+impl SuiviSessions {
+    fn ouvrir(
+        &self,
+        registre: &RegistreSessions,
+        identite: &Identite,
+        maintenant: nos_store::moteur::Horodatage,
+    ) -> Result<Option<crate::tls::SessionOuverte>, ErreurNord> {
+        let mut etat = self
+            .etat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if etat.arret {
+            return Ok(None);
+        }
+        let session = registre.ouvrir(identite, maintenant)?;
+        etat.ids.insert(session.info.id);
+        Ok(Some(session))
+    }
+
+    fn arreter(&self) {
+        self.etat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .arret = true;
+    }
+
+    fn terminer(&self, id: u32) {
+        let retiree = self
+            .etat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ids
+            .remove(&id);
+        if retiree {
+            self.changement.notify_one();
+        }
+    }
+
+    fn nombre(&self) -> usize {
+        self.etat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ids
+            .len()
+    }
+
+    async fn attendre_vide(&self) {
+        loop {
+            let changement = self.changement.notified();
+            if self.nombre() == 0 {
+                return;
+            }
+            changement.await;
+        }
     }
 }
 
@@ -1353,6 +1439,7 @@ struct ServeurInterne {
     limites: LimitesPortes,
     cles_utilisateur: Vec<String>,
     connexions: Arc<CompteurConnexions>,
+    suivi: Arc<SuiviSessions>,
 }
 
 #[derive(Default)]
@@ -1436,6 +1523,7 @@ impl russh::server::Server for ServeurInterne {
                 ModeSsh::Netconf(_) => None,
             },
             registre: self.registre.clone(),
+            suivi: self.suivi.clone(),
             limites: self.limites.clone(),
             cles_utilisateur: self.cles_utilisateur.clone(),
             adresse,
@@ -1476,6 +1564,7 @@ struct SessionSshNetconf {
     nettoyage_cli: Option<Arc<dyn TraitementRpc>>,
     fabrique_cli: Option<Arc<dyn FabriqueSessionCli>>,
     registre: Arc<RegistreSessions>,
+    suivi: Arc<SuiviSessions>,
     limites: LimitesPortes,
     cles_utilisateur: Vec<String>,
     adresse: IpAddr,
@@ -1602,6 +1691,7 @@ impl SessionSshNetconf {
                     .clone()
                     .or_else(|| self.nettoyage_cli.clone()),
                 &ouverte.info,
+                &self.suivi,
             )
             .await;
         }
@@ -1792,9 +1882,10 @@ impl Drop for SessionSshNetconf {
             .clone()
             .or_else(|| self.nettoyage_cli.clone());
         let registre = self.registre.clone();
+        let suivi = self.suivi.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                finaliser_session(&registre, traitement, &ouverte.info).await;
+                finaliser_session(&registre, traitement, &ouverte.info, &suivi).await;
             });
         } else {
             self.registre.fermer(ouverte.info.id);
@@ -1957,22 +2048,28 @@ impl russh::server::Handler for SessionSshNetconf {
             .elapsed()
             .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
             .unwrap_or(0);
-        let ouverte = match self
-            .registre
-            .ouvrir(identite, nos_store::moteur::Horodatage(now))
-        {
-            Ok(s) => s,
-            Err(_) => {
-                session.channel_failure(channel)?;
-                return Ok(());
-            }
-        };
+        let ouverte =
+            match self
+                .suivi
+                .ouvrir(&self.registre, identite, nos_store::moteur::Horodatage(now))
+            {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    session.channel_failure(channel)?;
+                    return Ok(());
+                }
+                Err(_) => {
+                    session.channel_failure(channel)?;
+                    return Ok(());
+                }
+            };
         let id = ouverte.info.id;
         let hello_timeout = self.limites.delai_hello;
         let (hello_termine, mut hello_etat) = tokio::sync::watch::channel(false);
         self.hello_termine = Some(hello_termine);
         let hello_fermeture = self.fermeture.clone();
         let hello_registre = self.registre.clone();
+        let hello_suivi = self.suivi.clone();
         let hello_traitement = self.traitement.clone();
         let hello_info = ouverte.info.clone();
         let hello_handle = session.handle();
@@ -1985,7 +2082,7 @@ impl russh::server::Handler for SessionSshNetconf {
                     let _garde = hello_rpc.lock().await;
                     if !*hello_etat.borrow() && !hello_fermeture.swap(true, Ordering::AcqRel) {
                         let _ = hello_handle.close(hello_channel).await;
-                        finaliser_session(&hello_registre, hello_traitement, &hello_info).await;
+                        finaliser_session(&hello_registre, hello_traitement, &hello_info, &hello_suivi).await;
                     }
                 }
                 _ = hello_etat.changed() => {}
@@ -1996,6 +2093,7 @@ impl russh::server::Handler for SessionSshNetconf {
             self.activite = Some(activite);
             let traitement = self.traitement.clone();
             let registre = self.registre.clone();
+            let suivi = self.suivi.clone();
             let fermeture = self.fermeture.clone();
             let info = ouverte.info.clone();
             let handle = session.handle();
@@ -2011,7 +2109,7 @@ impl russh::server::Handler for SessionSshNetconf {
                             }
                             if !fermeture.swap(true, Ordering::AcqRel) {
                                 let _ = handle.close(canal).await;
-                                finaliser_session(&registre, traitement, &info).await;
+                                finaliser_session(&registre, traitement, &info, &suivi).await;
                             }
                             break;
                         }
@@ -2028,6 +2126,7 @@ impl russh::server::Handler for SessionSshNetconf {
         if let Some(mut fermeture) = fermeture.take() {
             let requested = self.fermeture.clone();
             let registre = self.registre.clone();
+            let suivi = self.suivi.clone();
             let info = self.session.as_ref().map(|s| s.info.clone());
             let traitement = self.traitement.clone();
             let handle = session.handle();
@@ -2039,7 +2138,7 @@ impl russh::server::Handler for SessionSshNetconf {
                     if !requested.swap(true, Ordering::AcqRel) {
                         let _ = handle.close(canal).await;
                         if let Some(info) = info {
-                            finaliser_session(&registre, traitement, &info).await;
+                            finaliser_session(&registre, traitement, &info, &suivi).await;
                         }
                     }
                 }
@@ -2074,23 +2173,34 @@ impl russh::server::Handler for SessionSshNetconf {
             .elapsed()
             .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
             .unwrap_or(0);
-        let ouverte = match self
-            .registre
-            .ouvrir(identite, nos_store::moteur::Horodatage(now))
-        {
-            Ok(s) => s,
-            Err(_) => {
-                session.channel_failure(channel)?;
-                return Ok(());
-            }
-        };
+        let ouverte =
+            match self
+                .suivi
+                .ouvrir(&self.registre, identite, nos_store::moteur::Horodatage(now))
+            {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    session.channel_failure(channel)?;
+                    return Ok(());
+                }
+                Err(_) => {
+                    session.channel_failure(channel)?;
+                    return Ok(());
+                }
+            };
         let Some(fabrique) = self.fabrique_cli.as_ref() else {
             return Ok(());
         };
         let mut session_cli = fabrique.ouvrir(ouverte.info.clone(), self.terminal.clone());
         let bannieres = session_cli.ouverture();
         if bannieres.len() > self.limites.taille_reponse_max {
-            self.registre.fermer(ouverte.info.id);
+            finaliser_session(
+                &self.registre,
+                self.nettoyage_cli.clone(),
+                &ouverte.info,
+                &self.suivi,
+            )
+            .await;
             session.channel_failure(channel)?;
             session.close(channel)?;
             return Ok(());
@@ -2103,6 +2213,7 @@ impl russh::server::Handler for SessionSshNetconf {
         if let Some(mut fermeture_session) = fermeture_session.take() {
             let requested = self.fermeture.clone();
             let registre = self.registre.clone();
+            let suivi = self.suivi.clone();
             let traitement = self.nettoyage_cli.clone();
             let info_fermeture = info.clone();
             let handle = session.handle();
@@ -2112,7 +2223,7 @@ impl russh::server::Handler for SessionSshNetconf {
                     let _garde = rpc.lock().await;
                     if !requested.swap(true, Ordering::AcqRel) {
                         let _ = handle.close(channel).await;
-                        finaliser_session(&registre, traitement, &info_fermeture).await;
+                        finaliser_session(&registre, traitement, &info_fermeture, &suivi).await;
                     }
                 }
             });
@@ -2121,6 +2232,7 @@ impl russh::server::Handler for SessionSshNetconf {
             let (activite, mut changements) = tokio::sync::watch::channel(());
             self.activite = Some(activite);
             let registre = self.registre.clone();
+            let suivi = self.suivi.clone();
             let traitement = self.nettoyage_cli.clone();
             let fermeture = self.fermeture.clone();
             let handle = session.handle();
@@ -2136,7 +2248,7 @@ impl russh::server::Handler for SessionSshNetconf {
                             }
                             if !fermeture.swap(true, Ordering::AcqRel) {
                                 let _ = handle.close(canal).await;
-                                finaliser_session(&registre, traitement, &info).await;
+                                finaliser_session(&registre, traitement, &info, &suivi).await;
                             }
                             break;
                         }
@@ -2507,6 +2619,8 @@ pub async fn demarrer_serveur_ssh(
         inactivity_timeout: delai_inactivite_russh(matches!(&mode, ModeSsh::Netconf(_)), limites),
         ..Default::default()
     });
+    let suivi = Arc::new(SuiviSessions::default());
+    let registre_serveur = registre.clone();
     let mut server = ServeurInterne {
         auth: authentificateur,
         mode,
@@ -2514,6 +2628,7 @@ pub async fn demarrer_serveur_ssh(
         limites: limites.clone(),
         cles_utilisateur: config.algorithmes.cles_utilisateur.clone(),
         connexions: Arc::new(CompteurConnexions::default()),
+        suivi: suivi.clone(),
     };
     let delai_poignee_main = limites.delai_poignee_main;
     let tache = tokio::spawn(async move {
@@ -2588,7 +2703,12 @@ pub async fn demarrer_serveur_ssh(
             });
         }
     });
-    Ok(ServeurSsh { adresse, tache })
+    Ok(ServeurSsh {
+        adresse,
+        tache,
+        registre: registre_serveur,
+        suivi,
+    })
 }
 
 #[cfg(test)]
@@ -2669,6 +2789,28 @@ mod tests {
             _session: &'a InfoSession,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
             Box::pin(async {})
+        }
+    }
+
+    struct RpcNettoyageCompteur(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl TraitementRpc for RpcNettoyageCompteur {
+        fn traiter_rpc<'a>(&'a self, _rpc: &'a [u8], _session: &'a InfoSession) -> FuturRpc<'a> {
+            Box::pin(async {
+                ReponseRpc {
+                    xml: b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><ok/></rpc-reply>".to_vec(),
+                    fermer_session: false,
+                }
+            })
+        }
+
+        fn session_fermee<'a>(
+            &'a self,
+            _session: &'a InfoSession,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            Box::pin(async move {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            })
         }
     }
 
@@ -2766,6 +2908,13 @@ mod tests {
     async fn serveur_ssh_test(
         limites: LimitesPortes,
     ) -> (super::ServeurSsh, Arc<RegistreSessions>, PathBuf) {
+        serveur_ssh_test_avec_traitement(limites, Arc::new(RpcSshTest)).await
+    }
+
+    async fn serveur_ssh_test_avec_traitement(
+        limites: LimitesPortes,
+        traitement: Arc<dyn TraitementRpc>,
+    ) -> (super::ServeurSsh, Arc<RegistreSessions>, PathBuf) {
         let (chemin, _) = cle_hote_test();
         let mut config = super::ConfigSsh::nouvelle(
             SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -2781,7 +2930,7 @@ mod tests {
         let serveur = super::demarrer_serveur_ssh(
             &config,
             Arc::new(AuthSshTest),
-            super::SousSysteme::Netconf(Arc::new(RpcSshTest)),
+            super::SousSysteme::Netconf(traitement),
             registre.clone(),
             &limites,
         )
@@ -2902,6 +3051,32 @@ mod tests {
         assert_eq!(registre.nombre(), 1);
         assert!(!handle.is_closed());
         serveur.arreter().await;
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    // exigence: RFC6241-2.1-MUST-2
+    #[tokio::test]
+    async fn arreter_ferme_une_session_ssh_et_attend_son_nettoyage() {
+        let nettoyages = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let traitement: Arc<dyn TraitementRpc> = Arc::new(RpcNettoyageCompteur(nettoyages.clone()));
+        let (serveur, registre, chemin) =
+            serveur_ssh_test_avec_traitement(LimitesPortes::default(), traitement).await;
+        let handle = client_ssh_test(serveur.adresse_locale().port()).await;
+        ouvrir_netconf_test(&handle).await;
+        let echeance = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < echeance && registre.nombre() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            registre.nombre(),
+            1,
+            "la session SSH NETCONF doit être ouverte"
+        );
+
+        serveur.arreter().await;
+
+        assert_eq!(nettoyages.load(std::sync::atomic::Ordering::Acquire), 1);
+        assert_eq!(registre.nombre(), 0);
         let _ = std::fs::remove_file(chemin);
     }
 
@@ -3421,7 +3596,13 @@ mod tests {
             session_absente: std::sync::atomic::AtomicBool::new(false),
         });
 
-        finaliser_session(&registre, Some(traitement.clone()), &session.info).await;
+        finaliser_session(
+            &registre,
+            Some(traitement.clone()),
+            &session.info,
+            &super::SuiviSessions::default(),
+        )
+        .await;
 
         assert_eq!(registre.nombre(), 0);
         assert!(
@@ -3451,7 +3632,15 @@ mod tests {
             let registre = registre.clone();
             let traitement = traitement.clone();
             let info = session.info.clone();
-            async move { finaliser_session(&registre, Some(traitement), &info).await }
+            async move {
+                finaliser_session(
+                    &registre,
+                    Some(traitement),
+                    &info,
+                    &super::SuiviSessions::default(),
+                )
+                .await
+            }
         });
         tokio::task::yield_now().await;
         assert!(traitement.debut.load(std::sync::atomic::Ordering::Acquire));
@@ -3480,7 +3669,13 @@ mod tests {
         let fabrique: Arc<dyn super::FabriqueSessionCli> =
             Arc::new(FabriqueCliTest(appels.clone()));
         let traitement: Arc<dyn TraitementRpc> = Arc::new(super::NettoyageFabriqueCli(fabrique));
-        finaliser_session(&registre, Some(traitement), &session.info).await;
+        finaliser_session(
+            &registre,
+            Some(traitement),
+            &session.info,
+            &super::SuiviSessions::default(),
+        )
+        .await;
         assert_eq!(appels.load(std::sync::atomic::Ordering::Acquire), 1);
         assert_eq!(registre.nombre(), 0);
     }
