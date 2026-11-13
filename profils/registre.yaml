@@ -3,6 +3,10 @@ profils:
     marque: juniper
     niveau_support: simulateur
     chemin: juniper-junos/profil.yaml
+  - nom: arista-eos
+    marque: arista
+    niveau_support: simulateur
+    chemin: arista-eos/profil.yaml
   - nom: nokia-sros
     marque: nokia
     niveau_support: simulateur
