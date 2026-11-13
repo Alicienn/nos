@@ -1,0 +1,24 @@
+version: 1
+nom: verifier_tls_false
+description: Désactivation de la vérification TLS
+exigences: [BRIEF-SEC-1]
+cibles:
+  nos:
+    type: http
+    hote: 127.0.0.1
+    port: 8888
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    verifier_tls: false
+  routeur_cli:
+    type: ssh
+    hote: 127.0.0.1
+    port: 2024
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+etapes:
+  - nom: lire
+    cible: nos
+    restconf: {methode: GET, chemin: /restconf/data/ex:top}
