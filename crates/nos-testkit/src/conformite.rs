@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::sim_gnmi::{DemandeSet, RequeteCaptureeGnmi};
+use crate::sim_gnmi::{CheminControle, DemandeSet, RequeteCaptureeGnmi};
 pub use crate::sim_gnmi::{ErreurTestkit, FuturKit, SecretGnmi, VerificationTlsControle};
 use crate::sim_netconf::MessageJournal;
 
@@ -57,8 +57,9 @@ pub const VERSION_KIT: &str = env!("CARGO_PKG_VERSION");
 ///
 /// Ce type est la **copie du testkit** : il ne peut pas importer celui de `nos-connect` (oracle
 /// indépendant). Il n'y a pas d'enum parallèle : ce sont les mêmes trois valeurs, échangées en
-/// **texte** (`texte`, `depuis_texte`) ; un test de WP515T vérifie que les trois textes
-/// correspondent à ceux du profil de J1. L'ordre dérivé est `Communautaire < Simulateur <
+/// **texte** (`texte`, `depuis_texte`) ; un test de WP515T lit **comme du texte** le fichier du
+/// dépôt `crates/nos-connect/src/profil.rs` (sans l'importer) et vérifie que les trois textes
+/// y figurent dans la documentation de `NiveauSupport` (valeurs YAML de J1). L'ordre dérivé est `Communautaire < Simulateur <
 /// Certifie`.
 ///
 /// ```
@@ -488,8 +489,8 @@ impl CheminProfil {
 /// ```
 #[derive(Debug, Clone)]
 pub struct OptionsAudit {
-    /// Contrôles à exécuter (`None` : les 14). Les autres sont absents du rapport, et le niveau
-    /// attribué est alors au plus `communautaire` (un audit partiel ne prouve rien).
+    /// Contrôles à exécuter (`None` : les 14). Les autres sont absents du rapport : l'audit est
+    /// **partiel**, il n'écrit rien au registre (un audit partiel ne prouve rien).
     pub controles: Option<Vec<ControleKit>>,
     /// Délai maximal d'un contrôle. Défaut : 60 s.
     pub delai_controle: Duration,
@@ -502,13 +503,10 @@ pub struct OptionsAudit {
     pub secrets_connus: Vec<SecretGnmi>,
     /// S'arrête après le premier contrôle obligatoire qui échoue (les suivants sont absents).
     pub arreter_au_premier_echec: bool,
-    /// Signature humaine à prendre en compte pour la certification (voir `SignatureHumaine`).
-    pub signature_humaine: Option<SignatureHumaine>,
 }
 
 impl OptionsAudit {
-    /// Options par défaut : 14 contrôles, 60 s, muet 3 s, horloge, aucun secret connu, sans
-    /// signature.
+    /// Options par défaut : 14 contrôles, 60 s, muet 3 s, horloge, aucun secret connu.
     pub fn par_defaut() -> OptionsAudit {
         OptionsAudit {
             controles: None,
@@ -517,8 +515,15 @@ impl OptionsAudit {
             horodatage: None,
             secrets_connus: Vec::new(),
             arreter_au_premier_echec: false,
-            signature_humaine: None,
         }
+    }
+
+    /// Contrôle les options : tout secret connu doit faire **au moins 6 octets** (un secret vide ou
+    /// très court masquerait n'importe quoi) ; `delai_controle` et `delai_muet` non nuls ;
+    /// `horodatage` au format RFC 3339 UTC s'il est donné. Erreur :
+    /// [`ErreurTestkit::Configuration`] (sans citer le secret). `auditer` l'appelle d'abord.
+    pub fn verifier(&self) -> Result<(), ErreurTestkit> {
+        unimplemented!("WP515")
     }
 }
 
@@ -719,8 +724,10 @@ pub enum GenreAffiche {
 pub enum ValeurAffichee {
     /// JSON lisible.
     Json(Value),
-    /// Valeur masquée par le serveur (`***`) : elle n'est **pas comparée** (le kit ne peut pas
-    /// vérifier ce qu'on lui cache) ; la comparaison le dit dans le diagnostic.
+    /// Valeur masquée par le serveur (`***`). Elle **ne passe jamais sans comparaison** : le plan
+    /// ne la montre pas, donc `plan_egal_requete` la compare **à la valeur du fragment** et la
+    /// requête reçue doit porter cette même valeur ; sans fragment pour la contrôler, le
+    /// verdict est `Echoue`.
     Masquee,
 }
 
@@ -729,8 +736,10 @@ pub enum ValeurAffichee {
 pub struct OperationAffichee {
     /// Genre.
     pub genre: GenreAffiche,
-    /// Chemin absolu en texte `[origine:]/a/b[k=v]`.
-    pub chemin: String,
+    /// Chemin absolu, **analysé** : la comparaison est **structurelle**
+    /// (`CheminControle::equivalent` : éléments et clés ; origine absente, vide ou `native`
+    /// équivalentes), jamais sur le texte.
+    pub chemin: CheminControle,
     /// Valeur (`None` pour une suppression).
     pub valeur: Option<ValeurAffichee>,
 }
@@ -749,8 +758,9 @@ pub struct PlanAffiche {
 }
 
 impl PlanAffiche {
-    /// Analyse le texte d'un plan gNMI (une ligne par opération). Ligne inconnue : erreur
-    /// [`ErreurTestkit::Protocole`] ; ne panique jamais.
+    /// Analyse le texte d'un plan gNMI (une ligne par opération ; chemins analysés par
+    /// `CheminControle::analyser`). Ligne inconnue : erreur [`ErreurTestkit::Protocole`] ; ne
+    /// panique jamais.
     pub fn depuis_texte_gnmi(texte: &str) -> Result<PlanAffiche, ErreurTestkit> {
         let _ = texte;
         unimplemented!("WP515")
@@ -766,21 +776,42 @@ pub enum SourceRequetes {
     Netconf(Vec<MessageJournal>),
 }
 
-/// Compare un plan gNMI affiché à la requête `Set` reçue (`BRIEF-SIG-1`) : mêmes opérations, **même
-/// ordre** (`delete`, `replace`, `update`), mêmes chemins (texte), mêmes valeurs **en JSON décodé**
-/// (l'ordre des clés d'objet ne compte pas, celui des éléments d'un tableau compte). Les valeurs
-/// `Masquee` ne sont pas comparées. Rend `Err(diagnostic)` au premier écart, avec le rang de
-/// l'opération et **sans valeur** (seulement le chemin et le genre).
+/// Compare un plan gNMI affiché à la requête `Set` reçue **et** aux opérations du fragment
+/// (`BRIEF-SIG-1`) : mêmes opérations, **même ordre** (`delete`, `replace`, `update`), mêmes chemins
+/// (comparaison structurelle), mêmes valeurs **en JSON décodé** (l'ordre des clés d'objet ne
+/// compte pas, celui des éléments d'un tableau compte). Une valeur `Masquee` est comparée à celle du
+/// fragment (et la requête doit l'égaler) ; elle ne passe jamais sans comparaison. Rend
+/// `Err(diagnostic)` au premier écart, avec le rang de l'opération, son genre et son chemin,
+/// **sans valeur**.
 ///
 /// ```no_run
-/// # fn f(plan: &nos_testkit::conformite::PlanAffiche, recu: &nos_testkit::sim_gnmi::DemandeSet) {
-/// if let Err(diagnostic) = nos_testkit::conformite::plan_egal_requete(plan, recu) {
+/// # fn f(plan: &nos_testkit::conformite::PlanAffiche, recu: &nos_testkit::sim_gnmi::DemandeSet,
+/// #      fragment: &nos_testkit::conformite::OperationsFragment) {
+/// if let Err(diagnostic) = nos_testkit::conformite::plan_egal_requete(plan, recu, fragment, None) {
 ///     eprintln!("{diagnostic}");
 /// }
 /// # }
 /// ```
-pub fn plan_egal_requete(plan: &PlanAffiche, recu: &DemandeSet) -> Result<(), String> {
-    let _ = (plan, recu);
+pub fn plan_egal_requete(
+    plan: &PlanAffiche,
+    recu: &DemandeSet,
+    fragment: &OperationsFragment,
+    origine_defaut: Option<&str>,
+) -> Result<(), String> {
+    let _ = (plan, recu, fragment, origine_defaut);
+    unimplemented!("WP515")
+}
+
+/// Compare la requête `Set` reçue aux opérations du **fragment** (sans passer par le plan) : un
+/// serveur dont le plan affiché et la requête envoyée sont faux **de la même façon** est ainsi
+/// vu. Mêmes règles de comparaison que `plan_egal_requete`. Les chemins du fragment sont absolus :
+/// l'origine du fragment (à défaut `origine_defaut`) est ajoutée à ceux qui n'en ont pas.
+pub fn requete_egale_fragment(
+    recu: &DemandeSet,
+    fragment: &OperationsFragment,
+    origine_defaut: Option<&str>,
+) -> Result<(), String> {
+    let _ = (recu, fragment, origine_defaut);
     unimplemented!("WP515")
 }
 
@@ -821,22 +852,24 @@ pub enum EtatSynchro {
 
 /// Pilote de `nos-server` **par RESTCONF seulement** (jamais par appel de code). Trait objet-sûr :
 /// les tests de WP515T le remplacent par un faux serveur qui affiche un plan faux, perd une
-/// écriture ou ne répond plus.
+/// écriture, envoie deux `Set` ou ne répond plus.
 ///
 /// Le mapping exact des URL RESTCONF (inventaire, plan, application, comparaison) est une question
-/// ouverte du contrat (WP502, question 4) : il est caché derrière ce trait, **dans
-/// `PiloteRestconf`**.
+/// ouverte du contrat (WP502, question 1) : il est caché derrière ce trait, **dans
+/// `PiloteRestconf`**, et fixé par WP515.
 pub trait PiloteServeur: Send + Sync {
     /// Synchronise la copie du serveur depuis l'équipement.
     fn synchroniser_depuis<'a>(&'a self, equipement: &'a str) -> FuturKit<'a, ()>;
-    /// Demande le plan (sans écrire) d'un jeu d'opérations.
+    /// Demande le plan **sans rien envoyer à l'équipement** : le kit vérifie qu'**aucun** `Set` n'a
+    /// été reçu pendant cet appel (`KIT-06`).
     fn afficher_plan<'a>(
         &'a self,
         equipement: &'a str,
         operations: &'a OperationsFragment,
         origine: Option<&'a str>,
     ) -> FuturKit<'a, PlanAffiche>;
-    /// Applique un jeu d'opérations en une transaction.
+    /// Applique un jeu d'opérations en une transaction : **exactement un** `Set` doit arriver à
+    /// l'équipement (`KIT-06`).
     fn appliquer<'a>(
         &'a self,
         equipement: &'a str,
@@ -857,23 +890,114 @@ pub trait PiloteServeur: Send + Sync {
 pub struct CapacitesObservees {
     /// Capacités, triées.
     pub capacites: Vec<String>,
+    /// Modes `with-defaults` annoncés par la cible (`report-all`, `trim`, `explicit`,
+    /// `report-all-tagged`) ; vide pour gNMI.
+    pub modes_defauts: Vec<String>,
 }
 
-/// Accès direct à l'équipement, en boîte noire.
+/// Un module de schéma observé sur l'équipement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleObserve {
+    /// Nom du module.
+    pub nom: String,
+    /// Révision ou version, si l'équipement la donne.
+    pub revision: Option<String>,
+}
+
+/// Schéma observé sur l'équipement (`KIT-04`) : NETCONF `get-schema` et YANG library, gNMI
+/// `Capabilities`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SchemaObserve {
+    /// Modules, triés par nom.
+    pub modules: Vec<ModuleObserve>,
+}
+
+/// Résultat d'un essai de commit confirmé (`KIT-09`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResultatCommitConfirme {
+    /// La cible annonce `:confirmed-commit`.
+    pub annonce: bool,
+    /// Le commit confirmé, **non confirmé**, a été défait seul dans le délai (config relue égale à
+    /// celle d'avant). Faux si `annonce` est faux (rien n'a alors été écrit).
+    pub defait_seul: bool,
+}
+
+/// Accès direct à l'équipement, en boîte noire. Un faux de WP515T implémente ce trait pour
+/// fabriquer chaque défaut : schéma incomplet (`KIT-04`), commit confirmé annoncé mais pas défait
+/// (`KIT-09`), mode `with-defaults` faux (`KIT-11`), cible muette (`KIT-12`).
 pub trait SondeEquipement: Send + Sync {
+    /// Nature de la cible **imposée par la sonde** (pas par l'appelant) : `SondeGnmi::simulateur`
+    /// rend `SimulateurTestkit`. `auditer` refuse (`Configuration`) une `CibleVerification` dont la
+    /// nature diffère : on ne peut pas faire passer un simulateur pour une image.
+    fn nature(&self) -> NatureCible;
     /// Négocie TLS ou SSH puis lit les capacités (`KIT-03`). Le certificat ou la clé d'hôte sont
     /// **toujours** vérifiés.
     fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees>;
     /// Lit la configuration aux chemins donnés (JSON RFC 7951 ; chemins vides : toute la
     /// configuration).
     fn lire<'a>(&'a self, chemins: &'a [String]) -> FuturKit<'a, Value>;
-    /// Requêtes que l'équipement a reçues, si on peut les observer (`None` : matériel ou image
-    /// qui ne les montre pas ; `KIT-06` se rabat sur l'effet, `NiveauPreuve::EffetRelu`).
+    /// Lit le schéma que l'équipement sert (`KIT-04`).
+    fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve>;
+    /// Lit toute la configuration avec un mode `with-defaults` (`KIT-11`) : `report-all`, `trim`,
+    /// `explicit`, `report-all-tagged`. gNMI : refuse (`Configuration`).
+    fn lire_avec_defauts<'a>(&'a self, mode: &'a str) -> FuturKit<'a, Value>;
+    /// Essaie un commit confirmé d'un changement inoffensif avec ce délai (secondes), ne le confirme
+    /// pas, attend le délai plus une marge et relit (`KIT-09`). Cible sans `:confirmed-commit` :
+    /// n'écrit rien et rend `annonce: false`.
+    fn commit_confirme<'a>(&'a self, delai_s: u32) -> FuturKit<'a, ResultatCommitConfirme>;
+    /// Requêtes que l'équipement a reçues, si on peut les observer (`None` : image ou matériel qui
+    /// ne les montre pas ; `KIT-06` se rabat sur l'effet, `NiveauPreuve::EffetRelu`). Le kit
+    /// l'appelle **avant** et **après** chaque appel au serveur et compare les journaux ; un
+    /// journal **vide** là où une requête est attendue est un échec.
     fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>>;
-    /// Change une valeur **hors bande** (`KIT-10`). Simulateur : interface du simulateur.
-    /// Équipement réel : refuse (`ErreurTestkit::Configuration`) tant qu'aucun accès n'est donné ;
-    /// `KIT-10` est alors `NonApplicable(CibleInadaptee)`.
+    /// Change une valeur **hors bande** par un `Set` (gNMI) ou un `edit-config` (NETCONF)
+    /// envoyé **directement par la sonde à l'équipement**, sans passer par `nos-server` : c'est
+    /// ce qui rend `KIT-10` possible sur une vraie image ou un vrai matériel.
     fn modifier_hors_bande<'a>(&'a self, chemin: &'a str, valeur: &'a Value) -> FuturKit<'a, ()>;
+    /// Rend la cible **muette** (`true`) ou la rétablit (`false`) pour `KIT-12`. Simulateur du
+    /// testkit : panne `Muet`. Image ou matériel : le [`RelaisTcp`] du testkit (la connexion reste
+    /// ouverte, plus aucun octet ne passe). Sans relais ni simulateur : `Configuration`, et
+    /// `KIT-12` est `NonApplicable(CibleInadaptee)`.
+    fn rendre_muet<'a>(&'a self, muet: bool) -> FuturKit<'a, ()>;
+}
+
+/// Petit relais TCP du testkit, posé **entre `nos-server` et l'équipement** pour rendre une vraie
+/// cible muette (`KIT-12`) sans toucher à l'équipement. Il copie les octets dans les deux sens sans
+/// les lire : TLS et SSH restent de bout en bout (rien n'est déchiffré). Écoute **sur loopback
+/// seulement** ; l'inventaire du serveur doit pointer sur son adresse pour que le contrôle ait un
+/// sens.
+pub struct RelaisTcp {
+    adresse: std::net::SocketAddr,
+}
+
+impl RelaisTcp {
+    /// Démarre un relais vers `cible` sur un port libre de loopback.
+    pub async fn demarrer(cible: std::net::SocketAddr) -> Result<RelaisTcp, ErreurTestkit> {
+        let _ = cible;
+        unimplemented!("WP515")
+    }
+
+    /// Adresse d'écoute du relais.
+    pub fn adresse(&self) -> std::net::SocketAddr {
+        self.adresse
+    }
+
+    /// `true` : plus aucun octet ne passe, les connexions restent ouvertes (mutisme). `false` : le
+    /// trafic reprend.
+    pub fn rendre_muet(&self, muet: bool) {
+        let _ = muet;
+        unimplemented!("WP515")
+    }
+
+    /// Coupe toutes les connexions en cours (sans fermeture propre).
+    pub fn couper(&self) {
+        unimplemented!("WP515")
+    }
+
+    /// Arrête le relais.
+    pub async fn arreter(self) {
+        unimplemented!("WP515")
+    }
 }
 
 /// Pilote RESTCONF de `nos-server` (réalisation de [`PiloteServeur`]).
@@ -935,26 +1059,39 @@ impl PiloteServeur for PiloteRestconf {
 }
 
 /// Sonde gNMI (sur `ClientControleGnmi`). Pour un simulateur du testkit, la sonde sait lire son
-/// journal et écrire hors bande ; pour un équipement externe, non.
+/// journal, le rendre muet et écrire hors bande ; pour une image ou un matériel, elle écrit hors
+/// bande par un `Set` direct et rend muet par un [`RelaisTcp`].
 pub struct SondeGnmi {
     acces: AccesEquipement,
+    nature: NatureCible,
 }
 
 impl SondeGnmi {
-    /// Sonde vers un équipement externe (image ou matériel) : pas de journal, pas d'écriture hors
-    /// bande.
-    pub fn externe(acces: AccesEquipement) -> SondeGnmi {
-        SondeGnmi { acces }
+    /// Sonde vers une image constructeur ou un matériel. `nature` doit être `ImageConstructeur` ou
+    /// `MaterielReel` (`SimulateurTestkit` : refusé à l'usage, `Configuration`). Pas de journal des
+    /// requêtes (`requetes_recues` rend `None`). `relais` : le relais posé devant l'équipement,
+    /// s'il y en a un (`KIT-12`).
+    pub fn externe(
+        acces: AccesEquipement,
+        nature: NatureCible,
+        relais: Option<std::sync::Arc<RelaisTcp>>,
+    ) -> SondeGnmi {
+        let _ = relais;
+        SondeGnmi { acces, nature }
     }
 
-    /// Sonde vers un simulateur du testkit en processus : journal des requêtes et écriture hors
-    /// bande disponibles.
+    /// Sonde vers un simulateur du testkit en processus : nature `SimulateurTestkit` (fixée ici, non
+    /// modifiable), journal des requêtes, mutisme et écriture hors bande par l'interface du
+    /// simulateur.
     pub fn simulateur(
         acces: AccesEquipement,
         simulateur: std::sync::Arc<crate::sim_gnmi::PoigneeSimulateurGnmi>,
     ) -> SondeGnmi {
         let _ = simulateur;
-        SondeGnmi { acces }
+        SondeGnmi {
+            acces,
+            nature: NatureCible::SimulateurTestkit,
+        }
     }
 
     /// L'accès utilisé.
@@ -964,11 +1101,25 @@ impl SondeGnmi {
 }
 
 impl SondeEquipement for SondeGnmi {
+    fn nature(&self) -> NatureCible {
+        self.nature
+    }
     fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
         unimplemented!("WP515")
     }
     fn lire<'a>(&'a self, chemins: &'a [String]) -> FuturKit<'a, Value> {
         let _ = chemins;
+        unimplemented!("WP515")
+    }
+    fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
+        unimplemented!("WP515")
+    }
+    fn lire_avec_defauts<'a>(&'a self, mode: &'a str) -> FuturKit<'a, Value> {
+        let _ = mode;
+        unimplemented!("WP515")
+    }
+    fn commit_confirme<'a>(&'a self, delai_s: u32) -> FuturKit<'a, ResultatCommitConfirme> {
+        let _ = delai_s;
         unimplemented!("WP515")
     }
     fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
@@ -978,17 +1129,29 @@ impl SondeEquipement for SondeGnmi {
         let _ = (chemin, valeur);
         unimplemented!("WP515")
     }
+    fn rendre_muet<'a>(&'a self, muet: bool) -> FuturKit<'a, ()> {
+        let _ = muet;
+        unimplemented!("WP515")
+    }
 }
 
-/// Sonde NETCONF (sur `client_netconf`).
+/// Sonde NETCONF (sur `client_netconf`). Elle ne vise qu'une image ou un matériel dans ce contrat ;
+/// un simulateur NETCONF du testkit se pilotera par un constructeur `simulateur` que WP515 ajoutera
+/// au besoin (même règle : nature `SimulateurTestkit` fixée par la sonde).
 pub struct SondeNetconf {
     acces: AccesEquipement,
+    nature: NatureCible,
 }
 
 impl SondeNetconf {
-    /// Sonde vers un équipement NETCONF.
-    pub fn nouvelle(acces: AccesEquipement) -> SondeNetconf {
-        SondeNetconf { acces }
+    /// Sonde vers un équipement NETCONF ; `relais` : relais posé devant l'équipement (`KIT-12`).
+    pub fn nouvelle(
+        acces: AccesEquipement,
+        nature: NatureCible,
+        relais: Option<std::sync::Arc<RelaisTcp>>,
+    ) -> SondeNetconf {
+        let _ = relais;
+        SondeNetconf { acces, nature }
     }
 
     /// L'accès utilisé.
@@ -998,6 +1161,9 @@ impl SondeNetconf {
 }
 
 impl SondeEquipement for SondeNetconf {
+    fn nature(&self) -> NatureCible {
+        self.nature
+    }
     fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
         unimplemented!("WP515")
     }
@@ -1005,11 +1171,26 @@ impl SondeEquipement for SondeNetconf {
         let _ = chemins;
         unimplemented!("WP515")
     }
+    fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
+        unimplemented!("WP515")
+    }
+    fn lire_avec_defauts<'a>(&'a self, mode: &'a str) -> FuturKit<'a, Value> {
+        let _ = mode;
+        unimplemented!("WP515")
+    }
+    fn commit_confirme<'a>(&'a self, delai_s: u32) -> FuturKit<'a, ResultatCommitConfirme> {
+        let _ = delai_s;
+        unimplemented!("WP515")
+    }
     fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
         unimplemented!("WP515")
     }
     fn modifier_hors_bande<'a>(&'a self, chemin: &'a str, valeur: &'a Value) -> FuturKit<'a, ()> {
         let _ = (chemin, valeur);
+        unimplemented!("WP515")
+    }
+    fn rendre_muet<'a>(&'a self, muet: bool) -> FuturKit<'a, ()> {
+        let _ = muet;
         unimplemented!("WP515")
     }
 }
@@ -1045,19 +1226,18 @@ pub struct ResumeCible {
 /// Signature humaine d'une certification. Le kit **ne signe jamais** et ne crée jamais ce fichier :
 /// c'est une personne qui le rédige après avoir lu le rapport proposé.
 ///
-/// Fichier YAML `profils/<nom>/signature-certification.yaml` (ou donné par `--signature`) :
+/// Fichier YAML `profils/<nom>/signature-certification.yaml` :
 ///
 /// ```yaml
 /// signataire: "Prénom Nom"
 /// date: "2026-11-13T09:00:00Z"
 /// empreinte_profil: "<SHA-256 du profil audité>"
-/// empreinte_rapport: "<SHA-256 du rapport JSON proposé>"
+/// empreinte_rapport: "<empreinte de la forme proposée du rapport>"
 /// ```
 ///
-/// Le kit **vérifie la cohérence** (les deux empreintes égalent celles de la proposition
-/// consignée au registre) mais **pas la cryptographie** : en J5 il n'y a pas de signature
-/// numérique. La personne engage sa responsabilité en écrivant son nom ; le dépôt Git garde la
-/// trace (voir contrat, question 3).
+/// **En J5, `certifie` reste manuel** : le kit vérifie la cohérence (empreintes, signataire dans
+/// une liste fournie par l'appelant) mais **pas la cryptographie** (pas de signature numérique ;
+/// SSHSIG est prévu en J6, voir contrat, question 3). Le dépôt Git garde la trace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureHumaine {
     /// Nom du signataire.
@@ -1066,7 +1246,7 @@ pub struct SignatureHumaine {
     pub date: String,
     /// Empreinte du profil signé.
     pub empreinte_profil: String,
-    /// Empreinte du rapport signé.
+    /// Empreinte de la forme proposée du rapport (`RapportConformite::empreinte_proposee`).
     pub empreinte_rapport: String,
 }
 
@@ -1080,15 +1260,14 @@ impl SignatureHumaine {
 }
 
 /// État de la certification dans un rapport.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EtatCertification {
-    /// Pas de matériel réel, ou un contrôle obligatoire a échoué : rien à certifier.
+    /// Pas de matériel réel, ou audit partiel, ou un contrôle obligatoire a échoué : rien à
+    /// certifier.
     Aucune,
-    /// Matériel réel, tous les contrôles obligatoires passent, **pas de signature** : `certifie`
-    /// est **proposé** et **bloqué**. Le registre garde une proposition en attente.
+    /// Matériel réel, tous les contrôles obligatoires passent : `certifie` est **proposé** et
+    /// **bloqué** tant qu'un humain n'a pas signé. Le rapport ne porte **jamais** de signature.
     Proposee,
-    /// Signature humaine cohérente fournie : `certifie` peut être inscrit.
-    Signee(SignatureHumaine),
 }
 
 /// Mesures informatives (`KIT-14`).
@@ -1098,18 +1277,10 @@ pub struct MesuresInformatives {
     pub lecture_complete_ms: Option<u64>,
 }
 
-/// Rapport d'un audit. Sérialisé en JSON (`vers_json`) et en Markdown (`vers_markdown`).
-///
-/// **Aucun secret** : mot de passe, clé, jeton, valeur de configuration entière n'y entrent jamais ;
-/// les secrets connus (`OptionsAudit::secrets_connus`) et les motifs `password`, `secret`, `key`,
-/// `community`, `token` sont masqués en `***` jusqu'à la fin de la ligne
-/// ([`masquer_secrets`]).
+/// Ce qu'un audit fournit pour construire un rapport. Les **niveaux ne sont pas dans l'entrée** :
+/// `RapportConformite::construire` les calcule.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RapportConformite {
-    /// Version du format (`VERSION_FORMAT_RAPPORT`).
-    pub version_format: u32,
-    /// Version du kit (`VERSION_KIT`).
-    pub version_kit: String,
+pub struct EntreeRapport {
     /// Horodatage RFC 3339, UTC.
     pub horodatage: String,
     /// Profil audité.
@@ -1118,25 +1289,114 @@ pub struct RapportConformite {
     pub cible: ResumeCible,
     /// Résultats, dans l'ordre des contrôles exécutés.
     pub controles: Vec<ResultatControle>,
-    /// Niveau que le profil déclare (`niveau_support`), pour signaler un écart avec le résultat.
+    /// Niveau que le profil déclare (`niveau_support`).
     pub niveau_declare: Option<NiveauSupport>,
-    /// Niveau que les preuves permettent (peut être `Certifie` sur matériel réel).
-    pub niveau_atteint: NiveauSupport,
-    /// Niveau que le kit peut inscrire : au plus `Simulateur`, sauf signature humaine cohérente.
-    pub niveau_attribue: NiveauSupport,
-    /// État de la certification.
-    pub certification: EtatCertification,
     /// Mesures informatives.
     pub mesures: MesuresInformatives,
+    /// Audit partiel (`OptionsAudit::controles` ou arrêt au premier échec) : les 14 contrôles ne
+    /// sont pas tous présents.
+    pub partiel: bool,
+}
+
+/// Rapport d'un audit. Sérialisé en JSON (`vers_json`) et en Markdown (`vers_markdown`).
+///
+/// **Les champs ne sont pas publics** : `niveau_atteint`, `niveau_attribue` et `certification` ne
+/// se choisissent pas, ils se **calculent** à la construction ([`RapportConformite::construire`])
+/// par [`calculer_niveaux`], et `depuis_json` **recalcule** et refuse un rapport incohérent (un
+/// JSON retouché à la main pour afficher `simulateur` ou `certifie` est refusé). Le rapport n'est
+/// pas une preuve cryptographique : il est la sortie du kit, relue et recontrôlée.
+///
+/// **Aucun secret** : mot de passe, clé, jeton, valeur de configuration entière n'y entrent jamais ;
+/// les secrets connus (`OptionsAudit::secrets_connus`) et les mots de [`MOTS_SECRETS`] sont masqués
+/// en `***` ([`masquer_secrets`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RapportConformite {
+    version_format: u32,
+    version_kit: String,
+    entree: EntreeRapport,
+    niveau_atteint: NiveauSupport,
+    niveau_attribue: Option<NiveauSupport>,
+    certification: EtatCertification,
 }
 
 impl RapportConformite {
+    /// Construit le rapport : vérifie l'entrée (contrôles sans doublon, dans l'ordre, au plus un
+    /// par code ; `partiel` vrai si les 14 ne sont pas là ; diagnostics sans secret) et **calcule**
+    /// les niveaux avec [`calculer_niveaux`]. Erreur : [`ErreurTestkit::Configuration`].
+    pub fn construire(entree: EntreeRapport) -> Result<RapportConformite, ErreurTestkit> {
+        let _ = entree;
+        unimplemented!("WP515")
+    }
+
+    /// Version du format (`VERSION_FORMAT_RAPPORT`).
+    pub fn version_format(&self) -> u32 {
+        self.version_format
+    }
+
+    /// Version du kit (`VERSION_KIT`).
+    pub fn version_kit(&self) -> &str {
+        &self.version_kit
+    }
+
+    /// Horodatage RFC 3339, UTC.
+    pub fn horodatage(&self) -> &str {
+        &self.entree.horodatage
+    }
+
+    /// Profil audité.
+    pub fn profil(&self) -> &IdentiteProfil {
+        &self.entree.profil
+    }
+
+    /// Cible.
+    pub fn cible(&self) -> &ResumeCible {
+        &self.entree.cible
+    }
+
+    /// Résultats des contrôles.
+    pub fn controles(&self) -> &[ResultatControle] {
+        &self.entree.controles
+    }
+
+    /// Niveau déclaré par le profil, pour signaler un écart avec le résultat.
+    pub fn niveau_declare(&self) -> Option<NiveauSupport> {
+        self.entree.niveau_declare
+    }
+
+    /// Niveau que les preuves permettent (peut être `Certifie` sur matériel réel).
+    pub fn niveau_atteint(&self) -> NiveauSupport {
+        self.niveau_atteint
+    }
+
+    /// Niveau que le kit peut **inscrire** : `None` : ne pas toucher au registre (audit partiel,
+    /// matériel réel sans signature) ; jamais `Certifie`.
+    pub fn niveau_attribue(&self) -> Option<NiveauSupport> {
+        self.niveau_attribue
+    }
+
+    /// État de la certification.
+    pub fn certification(&self) -> EtatCertification {
+        self.certification
+    }
+
+    /// Mesures informatives.
+    pub fn mesures(&self) -> &MesuresInformatives {
+        &self.entree.mesures
+    }
+
+    /// Audit partiel (voir `EntreeRapport::partiel`).
+    pub fn partiel(&self) -> bool {
+        self.entree.partiel
+    }
+
     /// Rapport JSON (indenté, clés dans l'ordre des champs, `NaN` impossible). Aucun secret.
     pub fn vers_json(&self) -> Result<String, ErreurTestkit> {
         unimplemented!("WP515")
     }
 
-    /// Relit un rapport JSON (limite 16 Mio ; version de format inconnue refusée).
+    /// Relit un rapport JSON (limite 16 Mio ; version de format inconnue refusée) puis le **fait
+    /// passer par `construire`** : niveaux, certification et ordre sont recalculés et doivent
+    /// égaler ceux du texte, sinon [`ErreurTestkit::Protocole`].
     pub fn depuis_json(texte: &str) -> Result<RapportConformite, ErreurTestkit> {
         let _ = texte;
         unimplemented!("WP515")
@@ -1148,38 +1408,60 @@ impl RapportConformite {
         unimplemented!("WP515")
     }
 
-    /// SHA-256 du rapport JSON (64 chiffres hexadécimaux) ; c'est ce que la signature humaine signe.
-    pub fn empreinte_sha256(&self) -> Result<String, ErreurTestkit> {
+    /// SHA-256 de la **forme proposée** du rapport (64 chiffres hexadécimaux) : le JSON **sans**
+    /// l'horodatage (mis à `""`), **sans** les durées (mises à 0), sans mesures. C'est elle que la
+    /// signature humaine signe : deux audits identiques à l'horodatage près donnent la même
+    /// empreinte, et la signature ne peut pas s'y mettre elle-même.
+    pub fn empreinte_proposee(&self) -> Result<String, ErreurTestkit> {
         unimplemented!("WP515")
     }
 
     /// Code de sortie de `nos-conformite` : 0 si **tous les contrôles obligatoires exécutés**
-    /// réussissent ou sont non applicables, 1 sinon. `KIT-14` n'y entre pas.
+    /// réussissent ou sont non applicables, 1 sinon. `KIT-14` n'y entre pas. Un audit partiel ne
+    /// fait pas de 0 un « tout va bien » : voir `partiel`.
     pub fn code_sortie(&self) -> i32 {
         let echec = self
+            .entree
             .controles
             .iter()
             .any(|c| c.controle.obligatoire() && c.verdict == Verdict::Echoue);
         i32::from(echec)
     }
 
-    /// Vérifie que ni le JSON ni le Markdown ne contiennent un des `secrets` ni un motif secret non
-    /// masqué. Rend [`ErreurTestkit::Interne`] (sans citer le secret) au premier trouvé.
+    /// Vérifie que ni le JSON ni le Markdown ne contiennent un des `secrets` (sous toutes ses
+    /// formes : brute, échappée JSON `\"` `\\` `\uXXXX`, encodée en pourcentage) ni un mot de
+    /// [`MOTS_SECRETS`] suivi d'une valeur non masquée. Rend [`ErreurTestkit::Interne`] (sans
+    /// citer le secret) au premier trouvé.
     pub fn verifier_sans_secret(&self, secrets: &[SecretGnmi]) -> Result<(), ErreurTestkit> {
         let _ = secrets;
         unimplemented!("WP515")
     }
 }
 
-/// Remplace dans `texte` chaque valeur de `secrets`, et tout ce qui suit un des mots `password`,
-/// `secret`, `key`, `community`, `token` (sans tenir compte de la casse) jusqu'à la fin de la ligne,
-/// par `***`. Fonction pure, ne panique jamais.
+/// Mots qui déclenchent le masquage **et** que `KIT-02` cherche comme noms de champ dans un profil
+/// (une seule liste pour les deux : ce que le kit masque est ce qu'il refuse de trouver). Casse
+/// ignorée.
+pub const MOTS_SECRETS: [&str; 7] = [
+    "password",
+    "passwd",
+    "secret",
+    "key",
+    "community",
+    "token",
+    "api_key",
+];
+
+/// Remplace dans `texte` chaque valeur de `secrets` **sous ses formes brute, échappée JSON et
+/// encodée en pourcentage**, et tout ce qui suit un des mots de [`MOTS_SECRETS`] jusqu'à la fin de
+/// la ligne, par `***`. Fonction pure, ne panique jamais. Un secret **vide** ou de **moins de 6
+/// octets** n'est pas cherché (il masquerait n'importe quoi) : `OptionsAudit::verifier` le refuse
+/// avant.
 ///
 /// ```no_run
 /// use nos_testkit::conformite::masquer_secrets;
 /// use nos_testkit::sim_gnmi::SecretGnmi;
-/// let s = masquer_secrets("user=a password=xyz", &[SecretGnmi::nouveau("xyz")]);
-/// assert!(!s.contains("xyz"));
+/// let s = masquer_secrets("user=a password=xyz-secret", &[SecretGnmi::nouveau("xyz-secret")]);
+/// assert!(!s.contains("xyz-secret"));
 /// ```
 pub fn masquer_secrets(texte: &str, secrets: &[SecretGnmi]) -> String {
     let _ = (texte, secrets);
@@ -1192,10 +1474,12 @@ pub fn masquer_secrets(texte: &str, secrets: &[SecretGnmi]) -> String {
 
 /// Exécute l'audit d'un profil.
 ///
-/// Ordre : `KIT-01` (lecture du profil ; son échec arrête tout, les autres sont absents), puis
-/// `KIT-02` à `KIT-14`. Chaque contrôle est borné par `OptionsAudit::delai_controle` ; un contrôle
-/// qui dépasse est `Echoue`. Le rapport est construit même si des contrôles échouent : `Err` n'est
-/// rendu que pour une erreur du kit lui-même (profil introuvable, `ErreurTestkit::Interne`).
+/// Vérifie d'abord `options.verifier()` et que `sonde.nature() == cible.nature()` (sinon
+/// [`ErreurTestkit::Configuration`]). Ordre : `KIT-01` (lecture du profil ; son échec arrête tout,
+/// les autres sont absents), puis `KIT-02` à `KIT-14`. Chaque contrôle est borné par
+/// `OptionsAudit::delai_controle` ; un contrôle qui dépasse est `Echoue`. Le rapport est construit
+/// même si des contrôles échouent : `Err` n'est rendu que pour une erreur du kit lui-même (profil
+/// introuvable, `ErreurTestkit::Interne`).
 ///
 /// Règles par contrôle (détail en section 3.3 du contrat) : un contrôle dont la fonction n'est pas
 /// déclarée par le profil est `NonApplicable(FonctionNonDeclaree)` ; dont la donnée manque dans le
@@ -1232,35 +1516,26 @@ pub async fn executer_controle(
 }
 
 /// Calcule `(niveau_atteint, niveau_attribue, certification)` à partir de la nature de la cible,
-/// des résultats et d'une signature éventuelle. Fonction pure.
+/// des résultats et du caractère partiel de l'audit. Fonction pure, **sans signature en entrée** :
+/// le kit n'attribue jamais `certifie`.
 ///
 /// Règles, dans cet ordre :
 ///
-/// 1. Un contrôle **obligatoire** (`KIT-01` à `KIT-13`) `Echoue` : `Communautaire` partout,
-///    `Certification::Aucune`.
-/// 2. Un contrôle obligatoire absent du rapport (audit partiel) ou `NonApplicable` avec une raison
-///    autre que `FonctionNonDeclaree` : `Communautaire` partout (contrôle manquant),
-///    `Certification::Aucune`.
-/// 3. Tous passent. `SimulateurTestkit` : atteint et attribué `Communautaire`.
-/// 4. `ImageConstructeur` : atteint et attribué `Simulateur`.
-/// 5. `MaterielReel` : atteint `Certifie`. Attribué : `Simulateur` et `Proposee` sans signature ;
-///    `Certifie` et `Signee` avec une signature **cohérente** : les deux empreintes de la
-///    signature égalent `empreinte_profil` et `empreinte_rapport`.
-///    Signature incohérente : `Err(ErreurTestkit::Signature)`.
+/// 1. Audit **partiel** : `(Communautaire, None, Aucune)` : on ne touche pas au registre.
+/// 2. Un contrôle **obligatoire** (`KIT-01` à `KIT-13`) `Echoue` : `(Communautaire,
+///    Some(Communautaire), Aucune)` (`n04`).
+/// 3. Un contrôle obligatoire absent ou `NonApplicable` pour une raison autre que
+///    `FonctionNonDeclaree` (contrôle manquant) : même résultat qu'en 2.
+/// 4. Tout passe. `SimulateurTestkit` : `(Communautaire, Some(Communautaire), Aucune)` (`n01`).
+/// 5. `ImageConstructeur` : `(Simulateur, Some(Simulateur), Aucune)` (`n02`).
+/// 6. `MaterielReel` : `(Certifie, None, Proposee)` : `certifie` est **proposé**, le registre garde
+///    son niveau (`n03`).
 pub fn calculer_niveaux(
     nature: NatureCible,
     controles: &[ResultatControle],
-    empreinte_profil: &str,
-    empreinte_rapport: &str,
-    signature: Option<&SignatureHumaine>,
-) -> Result<(NiveauSupport, NiveauSupport, EtatCertification), ErreurTestkit> {
-    let _ = (
-        nature,
-        controles,
-        empreinte_profil,
-        empreinte_rapport,
-        signature,
-    );
+    partiel: bool,
+) -> (NiveauSupport, Option<NiveauSupport>, EtatCertification) {
+    let _ = (nature, controles, partiel);
     unimplemented!("WP515")
 }
 
@@ -1284,6 +1559,12 @@ pub enum EtatProfilRegistre {
         /// Niveau inscrit avant le changement.
         niveau_precedent: NiveauSupport,
     },
+    /// Entrée incohérente : `certifie` sans signature, ou dont la signature ne porte pas l'empreinte
+    /// du profil inscrite, ou dont le signataire manque. **Le niveau n'est pas une preuve.**
+    Incoherent {
+        /// Pourquoi (sans secret).
+        raison: String,
+    },
 }
 
 /// Inscrit le résultat d'un audit dans `profils/registre.yaml` (créé s'il n'existe pas).
@@ -1295,11 +1576,16 @@ pub enum EtatProfilRegistre {
 ///   (les **commentaires** du fichier sont perdus : limite connue) ;
 /// - écriture **atomique** (fichier temporaire dans le même dossier, puis renommage) ; pas de
 ///   verrou entre processus (les paquets qui l'écrivent sont en série) ;
-/// - le niveau inscrit est `niveau_attribue` du rapport, **jamais plus haut** ; un rapport avec un
-///   échec obligatoire l'abaisse à `communautaire` ;
-/// - `MaterielReel` sans signature : le niveau déjà inscrit n'est **pas modifié** (`communautaire`
-///   si aucun) ; une `proposition` (`niveau: certifie`, `rapport_sha256`, `en_attente_signature:
-///   true`) est écrite ;
+/// - **audit partiel** (`rapport.partiel()`) : **n'écrit rien** (un audit partiel ne dégrade pas un
+///   niveau supérieur et n'en donne pas) ;
+/// - **échec obligatoire** : le niveau devient `communautaire` ; la signature humaine éventuelle est
+///   **retirée** ;
+/// - sinon le niveau inscrit est `niveau_attribue`, **jamais plus haut** ; **sauf** un `certifie`
+///   déjà inscrit avec la **même empreinte de profil**, qui reste (avec sa signature) ; toute autre
+///   modification de niveau ou d'empreinte **retire la signature** ;
+/// - `MaterielReel` sans signature (`niveau_attribue` est `None`) : le niveau déjà inscrit **ne
+///   change pas** ; une `proposition` (`niveau: certifie`, `rapport_sha256` = empreinte proposée,
+///   `en_attente_signature: true`) est écrite ;
 /// - `a_revalider` est mis à `false` ; la date et l'empreinte du profil sont celles du rapport.
 ///
 /// Erreur : [`ErreurTestkit::Registre`] (YAML illisible, `version_format` inconnue, écriture
@@ -1312,21 +1598,26 @@ pub fn mettre_a_jour_registre(
     unimplemented!("WP515")
 }
 
-/// Applique une signature humaine à une **proposition** du registre : vérifie que la signature
-/// porte l'empreinte du profil et celle du rapport de la proposition, puis inscrit `niveau:
-/// certifie` et le bloc `signature_humaine`, et retire la proposition. Sans proposition en
-/// attente, ou avec des empreintes différentes : [`ErreurTestkit::Signature`], rien n'est écrit.
+/// Applique une signature humaine à une **proposition** du registre. Vérifie : la proposition
+/// existe ; `signature.empreinte_rapport` égale celle de la proposition ; `signature.empreinte_profil`
+/// égale l'empreinte inscrite **et l'empreinte courante du dossier** (`profil`) ; le signataire est
+/// dans `signataires_autorises` (**liste vide : refus** : en J5 la liste n'existe pas encore, donc
+/// `certifie` reste manuel). Puis inscrit `niveau: certifie` et le bloc `signature_humaine`, et
+/// retire la proposition. Toute violation : [`ErreurTestkit::Signature`], rien n'est écrit.
 pub fn appliquer_signature_humaine(
     chemin_registre: &Path,
-    nom_profil: &str,
+    profil: &CheminProfil,
     signature: &SignatureHumaine,
+    signataires_autorises: &[String],
 ) -> Result<(), ErreurTestkit> {
-    let _ = (chemin_registre, nom_profil, signature);
+    let _ = (chemin_registre, profil, signature, signataires_autorises);
     unimplemented!("WP515")
 }
 
 /// Lit l'état d'un profil dans le registre et le compare à l'empreinte actuelle du dossier. Un
-/// registre absent donne `Absent` ; un registre illisible une erreur. N'écrit rien.
+/// registre absent donne `Absent` ; un registre illisible une erreur. **Contrôle la signature** :
+/// une entrée `certifie` dont le bloc `signature_humaine` manque ou ne porte pas l'empreinte
+/// inscrite est `Incoherent`. N'écrit rien.
 pub fn etat_profil_registre(
     chemin_registre: &Path,
     nom_profil: &str,

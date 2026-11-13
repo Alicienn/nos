@@ -282,8 +282,15 @@ pub struct ElementControle {
 /// Un chemin gNMI : origine facultative et liste de `PathElem` (la racine est une liste vide).
 ///
 /// `Display` : `[origine:]/a/b[k=v]` ; les caractères `\`, `]` et `/` d'une valeur de clé sont
-/// précédés de `\` ; la racine s'écrit `/`. C'est le **même texte** que celui du plan affiché par
-/// `nos-connect` (`BRIEF-SIG-1`) : le kit compare des chemins en texte.
+/// précédés de `\` ; la racine s'écrit `/` ; une origine absente, vide ou `native` est **omise**
+/// (comme `OrigineGnmi::Native` de `nos-connect`) ; les clés sont écrites dans l'ordre alphabétique
+/// de leur nom (le `BTreeMap` de `nos-connect`, clé `.` pour une entrée de liste de feuilles). C'est
+/// le même texte que celui du plan affiché par `nos-connect`, mais **le kit ne compare jamais le
+/// texte** : il compare les chemins **structurellement** ([`CheminControle::equivalent`]).
+///
+/// **Noms qualifiés** : pour l'origine `rfc7951`, le nom d'un élément est qualifié par le **nom du
+/// module** au premier pas et à chaque changement de module (`ietf-interfaces:interfaces`) ; pour
+/// `openconfig` et pour l'origine native, le nom est **local**, sans module (WP501, 2.1).
 ///
 /// ```
 /// use nos_testkit::sim_gnmi::{CheminControle, ElementControle};
@@ -307,6 +314,25 @@ pub struct CheminControle {
 }
 
 impl CheminControle {
+    /// Égalité **structurelle** : mêmes éléments (nom, clés) dans le même ordre, et origines
+    /// équivalentes (`None`, `""` et `native` désignent la même origine). Ne compare pas le texte.
+    ///
+    /// ```
+    /// use nos_testkit::sim_gnmi::CheminControle;
+    /// let a = CheminControle { origine: Some("native".into()), elements: vec![] };
+    /// let b = CheminControle { origine: None, elements: vec![] };
+    /// assert!(a.equivalent(&b));
+    /// ```
+    pub fn equivalent(&self, autre: &CheminControle) -> bool {
+        fn origine(c: &CheminControle) -> &str {
+            match c.origine.as_deref() {
+                Some("native") | None => "",
+                Some(o) => o,
+            }
+        }
+        origine(self) == origine(autre) && self.elements == autre.elements
+    }
+
     /// Analyse le texte `[origine:]/a/b[k=v]` (mêmes règles d'échappement que `Display`).
     ///
     /// Les jokers `*` et `...` sont reconnus. Un texte non analysable (crochet non fermé, élément
@@ -326,7 +352,11 @@ impl CheminControle {
 
 impl fmt::Display for CheminControle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(origine) = self.origine.as_deref().filter(|o| !o.is_empty()) {
+        if let Some(origine) = self
+            .origine
+            .as_deref()
+            .filter(|o| !o.is_empty() && *o != "native")
+        {
             write!(f, "{origine}:")?;
         }
         if self.elements.is_empty() {
@@ -436,8 +466,12 @@ impl ValeurControle {
         ValeurControle::JsonIetf(serde_json::to_vec(valeur).unwrap_or_default())
     }
 
-    /// La valeur en JSON : décode `JsonIetf` et `Json`, convertit les scalaires. Rend
-    /// [`ErreurTestkit::Protocole`] si la charge n'est pas du JSON valide.
+    /// La valeur en JSON RFC 7951 : décode `JsonIetf` et `Json` ; convertit les scalaires : `Texte`
+    /// en chaîne, `Booleen` en booléen, `Entier` et `EntierNonSigne` en **chaîne décimale**
+    /// (RFC 7951, 6.1 : les entiers de 64 bits, `int64` et `uint64`, sont des chaînes en `JSON_IETF`).
+    /// Un scalaire sert à écrire une **feuille** : sur un conteneur ou une liste, le simulateur
+    /// refuse (`INVALID_ARGUMENT`). Rend [`ErreurTestkit::Protocole`] si la charge n'est pas du JSON
+    /// valide.
     pub fn vers_json(&self) -> Result<Value, ErreurTestkit> {
         unimplemented!("WP511")
     }
@@ -816,8 +850,17 @@ pub enum TypeFeuille {
         /// Longueur maximale.
         longueur_max: Option<usize>,
     },
-    /// Entier signé dans `[min, max]`.
+    /// Entier de 32 bits au plus, dans `[min, max]` : nombre JSON en `JSON_IETF`.
     Entier {
+        /// Borne basse.
+        min: i64,
+        /// Borne haute.
+        max: i64,
+    },
+    /// Entier de 64 bits (`int64` ou `uint64`), dans `[min, max]` : **chaîne décimale** en
+    /// `JSON_IETF` (RFC 7951, 6.1) ; un nombre JSON est refusé (`INVALID_ARGUMENT`). Le magasin le
+    /// garde sous forme de chaîne.
+    Entier64 {
         /// Borne basse.
         min: i64,
         /// Borne haute.
@@ -878,23 +921,16 @@ pub enum ModeDatastore {
 
 /// Particularités d'équipement imitées (aucune particularité de marque en dur : c'est de la
 /// configuration).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParticularitesGnmi {
     /// Refuse (`INVALID_ARGUMENT`) tout chemin sans origine, ni dans le préfixe ni dans le chemin
     /// (cible « OpenConfig seulement » : `b04`).
     pub origine_obligatoire: bool,
-    /// Détails d'un `Set` en échec : résultat par opération avec rang et chemin. `false` : statut
-    /// seul, sans détails (le client ne doit alors pas inventer de rang).
+    /// Détails d'un `Set` en échec : résultat par opération avec rang et chemin, dans un
+    /// `google.rpc.Status` (voir contrat, 2.7). **`false` par défaut** : statut seul, sans détails
+    /// (le client ne doit alors pas inventer de rang) ; beaucoup d'cibles externes n'en donnent
+    /// pas.
     pub details_set_precis: bool,
-}
-
-impl Default for ParticularitesGnmi {
-    fn default() -> ParticularitesGnmi {
-        ParticularitesGnmi {
-            origine_obligatoire: false,
-            details_set_precis: true,
-        }
-    }
 }
 
 /// Défauts **volontaires** du simulateur, pour prouver que le kit de conformité les détecte
@@ -945,6 +981,12 @@ pub enum EffetGnmi {
     },
     /// Pour `Set` : **applique** la transaction, puis répond ce statut d'erreur au lieu de la
     /// réponse (résultat **incertain** pour le client : `UNAVAILABLE`, `DEADLINE_EXCEEDED`...).
+    ///
+    /// **Mensonge volontaire** : avec un code de refus définitif (par exemple `INVALID_ARGUMENT`, 3),
+    /// le simulateur dit « refusé » alors que le changement est appliqué. C'est exactement le cas où
+    /// un client qui croit la table de WP501 3.1 (« code 3 : `Inchange` ») se trompe ; il sert à
+    /// prouver que M4 relit l'équipement avant de décider. Le journal le montre
+    /// (`DecisionSimulee::Statut { appliquee: true }`).
     StatutApresApplication {
         /// Code gRPC.
         code: i32,
@@ -1000,12 +1042,17 @@ pub struct LimitesSimulateurGnmi {
     pub connexions_max: usize,
     /// Flux `Subscribe` simultanés par connexion. Défaut : 16 ; au-delà : `RESOURCE_EXHAUSTED`.
     pub flux_max: usize,
-    /// Notifications en attente par flux. Défaut : 1 024 ; au-delà, le flux se termine par
-    /// `RESOURCE_EXHAUSTED`.
-    pub file_flux_max: usize,
-    /// Entrées gardées dans le journal. Défaut : 10 000 ; au-delà, les plus anciennes sont
-    /// oubliées.
-    pub journal_max: usize,
+    /// Taille de la file d'attente d'un flux, en **octets** de notifications. Défaut : 16 Mio ;
+    /// au-delà, le flux se termine par `RESOURCE_EXHAUSTED`.
+    pub file_flux_octets_max: usize,
+    /// Taille du journal, en **octets** de messages gardés. Défaut : 64 Mio ; au-delà, les entrées
+    /// les plus anciennes sont oubliées (une seule requête de 16 Mio ne remplit donc pas la mémoire
+    /// de dizaines de fois sa taille).
+    pub journal_octets_max: usize,
+    /// Délai maximal de la poignée de main TLS ; au-delà la connexion est fermée. Défaut : 5 s.
+    pub delai_poignee_tls: Duration,
+    /// Délai d'inactivité d'une connexion sans flux ouvert ; au-delà elle est fermée. Défaut : 60 s.
+    pub delai_inactivite: Duration,
 }
 
 impl Default for LimitesSimulateurGnmi {
@@ -1016,8 +1063,10 @@ impl Default for LimitesSimulateurGnmi {
             profondeur_json_max: 64,
             connexions_max: 64,
             flux_max: 16,
-            file_flux_max: 1024,
-            journal_max: 10_000,
+            file_flux_octets_max: 16 * 1024 * 1024,
+            journal_octets_max: 64 * 1024 * 1024,
+            delai_poignee_tls: Duration::from_secs(5),
+            delai_inactivite: Duration::from_secs(60),
         }
     }
 }
@@ -1059,8 +1108,12 @@ impl Default for ReglagesSubscribe {
 pub struct ConfigSimulateurGnmi {
     /// Nom du simulateur (journaux, flottes).
     pub nom: String,
-    /// Adresse d'écoute (port 0 : choisi par le système).
+    /// Adresse d'écoute (port 0 : choisi par le système). **Loopback seulement** (`127.0.0.1` ou
+    /// `[::1]`) : `verifier` refuse toute autre adresse sauf si `autoriser_ecoute_hors_loopback`.
     pub ecoute: SocketAddr,
+    /// Autorise une écoute hors loopback (banc distribué). Défaut : `false`. Le simulateur n'a aucune
+    /// défense contre un client hostile au-delà de ses limites : ne jamais l'exposer.
+    pub autoriser_ecoute_hors_loopback: bool,
     /// Identité TLS du serveur. Il n'existe **aucun** mode sans TLS.
     pub tls: IdentiteTlsServeur,
     /// Authentification des appels.
@@ -1115,6 +1168,7 @@ impl ConfigSimulateurGnmi {
         ConfigSimulateurGnmi {
             nom: nom.to_string(),
             ecoute: SocketAddr::from(([127, 0, 0, 1], 0)),
+            autoriser_ecoute_hors_loopback: false,
             tls,
             authentification: AuthentificationGnmi::Aucune,
             version_gnmi: "0.10.0".to_string(),
@@ -1134,9 +1188,9 @@ impl ConfigSimulateurGnmi {
         }
     }
 
-    /// Contrôle la configuration sans réseau : certificat et clé lisibles, au moins un encodage,
-    /// schémas cohérents (clés de liste présentes), motifs de pannes analysables, limites non
-    /// nulles. Rend [`ErreurTestkit::Configuration`] ou [`ErreurTestkit::Tls`].
+    /// Contrôle la configuration sans réseau : adresse d'écoute loopback (sauf option), certificat et
+    /// clé lisibles, au moins un encodage, schémas cohérents (clés de liste présentes), motifs de
+    /// pannes analysables, limites et délais non nuls. Rend [`ErreurTestkit::Configuration`] ou [`ErreurTestkit::Tls`].
     pub fn verifier(&self) -> Result<(), ErreurTestkit> {
         unimplemented!("WP511")
     }
@@ -1196,7 +1250,11 @@ pub struct RequeteCaptureeGnmi {
     /// Instant de réception, en nanosecondes depuis l'époque Unix.
     pub recue_a_ns: i64,
     /// Message protobuf **exact** reçu (sans l'en-tête gRPC de 5 octets, sans métadonnées), pour
-    /// comparer avec ce que le client dit avoir envoyé.
+    /// comparer avec ce que le client dit avoir envoyé. L'exactitude est tenue par un **codec brut**
+    /// côté serveur : le service reçoit les octets du fil sans les décoder ni les ré-encoder ; le
+    /// simulateur les décode ensuite lui-même avec [`decoder_demande_set`]. La **compression gRPC
+    /// est refusée** (`grpc-encoding` autre que `identity` : `UNIMPLEMENTED`), sinon les octets
+    /// gardés ne seraient pas ceux du fil.
     pub octets: Vec<u8>,
     /// Nom d'utilisateur annoncé dans les métadonnées, s'il y en a un.
     pub utilisateur: Option<String>,
@@ -1218,9 +1276,10 @@ impl fmt::Debug for RequeteCaptureeGnmi {
 }
 
 impl RequeteCaptureeGnmi {
-    /// Décode les octets en `SetRequest` (rend `None` si `rpc` n'est pas `Set`). Utilise le
-    /// décodeur du testkit, **pas** celui de `nos-connect` : c'est ce qui rend la preuve
-    /// indépendante.
+    /// Décode les octets en `SetRequest` (rend `None` si `rpc` n'est pas `Set`). Utilise
+    /// [`decoder_demande_set`], **le même décodeur que le simulateur** (ce que le simulateur a
+    /// appliqué est ce que le kit relit), et **pas** celui de `nos-connect` : c'est ce qui rend la
+    /// preuve indépendante.
     ///
     /// ```no_run
     /// # fn f(requete: &nos_testkit::sim_gnmi::RequeteCaptureeGnmi) -> Result<(), nos_testkit::sim_gnmi::ErreurTestkit> {
@@ -1357,6 +1416,9 @@ impl PoigneeSimulateurGnmi {
 
     /// Écrit une valeur à un chemin, hors bande (voir `remplacer_donnees`). Sert au contrôle
     /// `KIT-10` (détection d'un écart hors bande). Le chemin est validé comme celui d'un `update`.
+    /// Prend le **même verrou** qu'un `Set` : deux `Set`, ou un `Set` et une écriture hors bande,
+    /// se **sérialisent** (la copie est prise sous le verrou, l'échange fait sous le verrou) : aucune
+    /// mise à jour n'est perdue.
     pub fn ecrire_hors_bande(
         &self,
         chemin: &CheminControle,
