@@ -3,7 +3,8 @@
 use std::process::ExitCode;
 
 use nos_north::commandes::{
-    aide_j2, aide_services, est_commande_service, executer_j2, executer_services,
+    aide_j2, aide_services, est_commande_service, est_commande_utilisateur, executer_j2,
+    executer_services, executer_utilisateurs,
 };
 use nos_north::tls::ConfigTls;
 use nos_server::{assemblage::Serveur, config, observabilite};
@@ -161,7 +162,7 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         .cli
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("portes.cli absente"))?;
-    let base = Serveur::ouvrir(&j4.base)?;
+    let base = std::sync::Arc::new(Serveur::ouvrir(&j4.base)?);
     base.reprendre_au_demarrage().await?;
     let base_utilisateurs = nos_north::utilisateurs::BaseUtilisateurs::ouvrir(
         &j4.base.donnees.join("utilisateurs.json"),
@@ -175,13 +176,14 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
     let authentificateur: Arc<dyn Authentificateur> = Arc::new(authentificateur);
     let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
         .ajouter_module_texte(
-            "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; }",
+            "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; container system-state { config false; leaf status { type enumeration { enum running; } } } }",
             nos_yang::contexte::FormatSource::Yang,
         )?
         .compiler()?;
-    let coeur = Arc::new(CoeurIndisponible {
-        schema: Arc::new(schema),
-    });
+    let coeur = Arc::new(nos_server::assemblage::CoeurServeur::nouveau(
+        Arc::clone(&base),
+        Arc::new(schema),
+    ));
     let mut limites = LimitesPortes::default();
     limites.taille_message_max = j4.limites.taille_max_mio.saturating_mul(1024 * 1024);
     limites.sessions_max = j4.limites.sessions_max;
@@ -310,7 +312,13 @@ async fn executer_commande(
     sortie: &mut impl std::io::Write,
     erreurs: &mut impl std::io::Write,
 ) -> u8 {
-    if est_commande_service(commande) {
+    if est_commande_utilisateur(commande) {
+        let stdin = std::io::stdin();
+        let mut entree = stdin.lock();
+        executer_utilisateurs(commande, serveur, &mut entree, sortie, erreurs)
+            .await
+            .valeur()
+    } else if est_commande_service(commande) {
         let operation = commande.get(1).map(String::as_str).unwrap_or("aide");
         let point = commande.get(2).map(String::as_str).unwrap_or("-");
         let span = observabilite::span_service(operation, point);
@@ -349,156 +357,6 @@ async fn attendre_termination() -> anyhow::Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     Ok(())
-}
-
-struct CoeurIndisponible {
-    schema: std::sync::Arc<nos_yang::contexte::ContexteYang>,
-}
-
-fn erreur_coeur<T>() -> nos_north::tls::FuturCoeur<'static, T> {
-    Box::pin(async {
-        Err(nos_north::erreurs::ErreurNord::Usage {
-            message: "opération nord indisponible dans l'assemblage J4 courant".to_owned(),
-        })
-    })
-}
-
-impl nos_north::tls::Coeur for CoeurIndisponible {
-    fn schema_serveur(&self) -> std::sync::Arc<nos_yang::contexte::ContexteYang> {
-        self.schema.clone()
-    }
-    fn schema_equipement(
-        &self,
-        _id: &nos_store::moteur::IdEquipement,
-    ) -> nos_north::tls::FuturCoeur<'_, std::sync::Arc<nos_yang::contexte::ContexteYang>> {
-        erreur_coeur()
-    }
-    fn lister_equipements(
-        &self,
-    ) -> nos_north::tls::FuturCoeur<'_, Vec<nos_store::moteur::IdEquipement>> {
-        erreur_coeur()
-    }
-    fn lire_config(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _datastore: nos_north::tls::Datastore,
-        _cible: &nos_north::tls::CibleNord,
-        _version: nos_north::tls::VersionLue,
-    ) -> nos_north::tls::FuturCoeur<'_, Option<nos_data::arbre::ArbreDonnees>> {
-        erreur_coeur()
-    }
-    fn lire_etat(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _cible: &nos_north::tls::CibleNord,
-    ) -> nos_north::tls::FuturCoeur<'_, Option<nos_data::arbre::ArbreDonnees>> {
-        erreur_coeur()
-    }
-    fn preparer_plan(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _modifications: Vec<nos_north::tls::ModificationNord>,
-    ) -> nos_north::tls::FuturCoeur<'_, nos_north::tls::PlanNord> {
-        erreur_coeur()
-    }
-    fn preparer_plan_candidate(
-        &self,
-        _identite: &nos_north::tls::Identite,
-    ) -> nos_north::tls::FuturCoeur<'_, nos_north::tls::PlanNord> {
-        erreur_coeur()
-    }
-    fn appliquer_plan(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _plan: &nos_north::tls::PlanNord,
-        _options: &nos_north::tls::OptionsCommitNord,
-    ) -> nos_north::tls::FuturCoeur<'_, nos_north::tls::ResultatCommitNord> {
-        erreur_coeur()
-    }
-    fn modifier_candidate(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _modifications: Vec<nos_north::tls::ModificationNord>,
-    ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        erreur_coeur()
-    }
-    fn valider(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _datastore: nos_north::tls::Datastore,
-    ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        erreur_coeur()
-    }
-    fn annuler_candidate(
-        &self,
-        _identite: &nos_north::tls::Identite,
-    ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        erreur_coeur()
-    }
-    fn poser_verrou(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _datastore: nos_north::tls::Datastore,
-    ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        erreur_coeur()
-    }
-    fn liberer_verrou(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _datastore: nos_north::tls::Datastore,
-    ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        erreur_coeur()
-    }
-    fn session_terminee(&self, _session: u32) -> nos_north::tls::FuturCoeur<'_, ()> {
-        erreur_coeur()
-    }
-    fn tenant_verrou(
-        &self,
-        _datastore: nos_north::tls::Datastore,
-    ) -> nos_north::tls::FuturCoeur<'_, Option<nos_north::tls::VerrouNord>> {
-        erreur_coeur()
-    }
-    fn etat_confirmation(
-        &self,
-    ) -> nos_north::tls::FuturCoeur<'_, Option<nos_north::tls::EtatConfirmationNord>> {
-        erreur_coeur()
-    }
-    fn confirmer(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _persist_id: Option<&str>,
-    ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        erreur_coeur()
-    }
-    fn annuler_confirmation(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _persist_id: Option<&str>,
-    ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        erreur_coeur()
-    }
-    fn executer_operation(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _equipement: Option<&nos_store::moteur::IdEquipement>,
-        _entree: nos_data::codec_json::ArbreOperation,
-    ) -> nos_north::tls::FuturCoeur<'_, Option<nos_data::codec_json::ArbreOperation>> {
-        erreur_coeur()
-    }
-    fn source_module(
-        &self,
-        _nom: &str,
-        _revision: Option<&str>,
-    ) -> nos_north::tls::FuturCoeur<'_, String> {
-        erreur_coeur()
-    }
-    fn historique(
-        &self,
-        _identite: &nos_north::tls::Identite,
-        _limite: usize,
-    ) -> nos_north::tls::FuturCoeur<'_, Vec<nos_store::historique::ResumeCommit>> {
-        erreur_coeur()
-    }
 }
 
 #[cfg(test)]
