@@ -1,0 +1,16 @@
+module ex-description {
+  yang-version 1.1;
+  namespace "urn:nos:test:ex-description";
+  prefix exd;
+  description "Module de test des descriptions (contenu inventé).";
+  container boite {
+    description "Une boîte de test. Deuxième phrase.";
+    leaf nom {
+      type string;
+      description "Nom de la boîte.";
+    }
+    leaf sans {
+      type string;
+    }
+  }
+}

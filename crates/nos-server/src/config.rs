@@ -25,6 +25,10 @@ pub struct Configuration {
     pub metriques: Option<SocketAddr>,
     /// Destination Prometheus textfile.
     pub metriques_fichier: Option<PathBuf>,
+    /// Dossier de paquets NSO chargé au démarrage.
+    pub paquets: Option<PathBuf>,
+    /// Fichier du substitut déclaratif chargé au démarrage.
+    pub substitut: Option<PathBuf>,
 }
 
 /// Réglages J2 résolus avec la priorité option, variable d'environnement, défaut.
@@ -64,6 +68,8 @@ impl Default for Configuration {
             otlp: None,
             metriques: None,
             metriques_fichier: None,
+            paquets: None,
+            substitut: None,
         }
     }
 }
@@ -94,6 +100,8 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     let mut commande = Vec::new();
     let mut metriques_cli = None;
     let mut otlp_cli = None;
+    let mut paquets_cli = None;
+    let mut substitut_cli = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -105,6 +113,8 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
             | "--delai-verrou"
             | "--parallelisme"
             | "--metriques-fichier"
+            | "--paquets"
+            | "--substitut"
             | "--config"
             | "--donnees"
             | "--cache-schemas"
@@ -131,6 +141,14 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
                     }
                     verifier_url_otlp(valeur)?;
                     otlp_cli = Some(valeur.clone());
+                } else if option == "--paquets" {
+                    if paquets_cli.replace(PathBuf::from(valeur)).is_some() {
+                        anyhow::bail!("l'option --paquets est donnée deux fois");
+                    }
+                } else if option == "--substitut" {
+                    if substitut_cli.replace(PathBuf::from(valeur)).is_some() {
+                        anyhow::bail!("l'option --substitut est donnée deux fois");
+                    }
                 } else if matches!(
                     option,
                     "--config" | "--donnees" | "--cache-schemas" | "--profils"
@@ -159,6 +177,22 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     }
     if let Some(endpoint) = otlp_cli {
         configuration.otlp = Some(endpoint);
+    }
+    configuration.paquets = paquets_cli.or_else(|| env::var_os("NOS_PAQUETS").map(PathBuf::from));
+    configuration.substitut = substitut_cli.or_else(|| {
+        env::var_os("NOS_SUBSTITUT").map(PathBuf::from).or_else(|| {
+            let chemin = PathBuf::from("exemples/l3vpn-j3/substitut.yaml");
+            (configuration.paquets.is_some() && chemin.is_file()).then_some(chemin)
+        })
+    });
+    if let Some(dossier) = configuration.paquets.as_deref() {
+        let metadata = std::fs::metadata(dossier)
+            .with_context(|| format!("lecture du dossier --paquets {}", dossier.display()))?;
+        if !metadata.is_dir() {
+            anyhow::bail!("--paquets doit désigner un dossier : {}", dossier.display());
+        }
+        std::fs::read_dir(dossier)
+            .with_context(|| format!("dossier --paquets illisible : {}", dossier.display()))?;
     }
     Ok((configuration, reste.to_vec()))
 }
@@ -235,6 +269,10 @@ where
         otlp,
         metriques,
         metriques_fichier,
+        paquets: None,
+        substitut: PathBuf::from("exemples/l3vpn-j3/substitut.yaml")
+            .is_file()
+            .then(|| PathBuf::from("exemples/l3vpn-j3/substitut.yaml")),
     })
 }
 
@@ -488,5 +526,143 @@ mod tests {
     fn endpoint_otlp_invalide_cite_la_valeur() {
         let erreur = verifier_url_otlp("pas-une-url").expect_err("URL invalide refusée");
         assert!(erreur.to_string().contains("pas-une-url"));
+    }
+
+    #[test]
+    fn options_paquets_substitut_et_erreurs_de_reglages_sont_couvertes() {
+        let dossier_test =
+            std::env::temp_dir().join(format!("nos-config-paquets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier_test);
+        std::fs::create_dir_all(dossier_test.join("pkgs")).expect("dossier paquets créé");
+        let args = [
+            "--paquets",
+            dossier_test.join("pkgs").to_str().expect("chemin UTF-8"),
+            "--substitut",
+            "s.yaml",
+            "--donnees",
+            "db",
+            "service",
+            "lister",
+        ]
+        .map(str::to_owned);
+        let (config, commande) = charger_j2(&args).expect("options J3 analysées");
+        assert_eq!(config.paquets, Some(dossier_test.join("pkgs")));
+        assert_eq!(config.substitut, Some(PathBuf::from("s.yaml")));
+        assert_eq!(config.donnees, PathBuf::from("db"));
+        assert_eq!(commande, vec!["service", "lister"]);
+        for args in [
+            vec!["--paquets".to_owned()],
+            vec![
+                "--paquets".to_owned(),
+                "a".to_owned(),
+                "--paquets".to_owned(),
+                "b".to_owned(),
+            ],
+            vec![
+                "--substitut".to_owned(),
+                "a".to_owned(),
+                "--substitut".to_owned(),
+                "b".to_owned(),
+            ],
+            vec!["--donnees".to_owned(), "--profils".to_owned()],
+            vec![
+                "--metriques".to_owned(),
+                "127.0.0.1:0".to_owned(),
+                "--metriques".to_owned(),
+                "127.0.0.1:1".to_owned(),
+            ],
+            vec!["--metriques".to_owned(), "0.0.0.0:9464".to_owned()],
+        ] {
+            assert!(charger_j2(&args).is_err());
+        }
+        assert!(
+            charger_j2(&[
+                String::from("--paquets"),
+                dossier_test.join("absent").to_string_lossy().into_owned(),
+            ])
+            .is_err()
+        );
+        let fichier = dossier_test.join("pas-un-dossier");
+        std::fs::write(&fichier, "contenu").expect("fichier temporaire créé");
+        assert!(
+            charger_j2(&[
+                String::from("--paquets"),
+                fichier.to_string_lossy().into_owned()
+            ])
+            .is_err()
+        );
+        let (avec_j2, _) = charger_j2(&[
+            String::from("--parallelisme"),
+            String::from("3"),
+            String::from("service"),
+            String::from("lister"),
+        ])
+        .expect("option J2 transmise au parseur global");
+        assert_eq!(avec_j2.transactions.parallelisme, 3);
+        assert!(
+            charger_j2(&[
+                String::from("--otlp"),
+                String::from("https://collector.example"),
+                String::from("--otlp"),
+                String::from("https://collector.example"),
+            ])
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dossier_test);
+        let globales = OptionsGlobalesJ2::default();
+        for (nom, valeur) in [
+            ("NOS_DELAI_PREPARATION", "0"),
+            ("NOS_DELAI_DECISION", "x"),
+            ("NOS_DELAI_CONFIRMATION", "-1"),
+            ("NOS_DELAI_VERROU", "0"),
+            ("NOS_PARALLELISME", "1025"),
+        ] {
+            assert!(
+                depuis_globales(&globales, env_map(&[(nom, valeur), ("HOME", "/tmp/home")]))
+                    .is_err()
+            );
+        }
+        assert!(cache_par_defaut(&mut env_map(&[])).is_err());
+        assert_eq!(
+            cache_par_defaut(&mut env_map(&[("XDG_CACHE_HOME", "/cache")])).expect("XDG accepté"),
+            PathBuf::from("/cache/nos/schemas")
+        );
+        assert!(otlp_endpoint(Some("file:///secret".into())).is_err());
+        assert_eq!(
+            otlp_endpoint(Some("https://collector.example".into()))
+                .expect("URL https acceptée")
+                .as_deref(),
+            Some("https://collector.example")
+        );
+        assert!(
+            depuis_globales(
+                &globales,
+                env_map(&[("NOS_METRIQUES", "host:9464"), ("HOME", "/tmp/home")])
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn charger_retourne_les_arguments_de_commande_apres_les_options_globales() {
+        let racine =
+            std::env::temp_dir().join(format!("nos-config-charger-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&racine);
+        std::fs::create_dir_all(&racine).expect("dossier temporaire créé");
+        let args = [
+            "--donnees".to_owned(),
+            racine.join("donnees").to_string_lossy().into_owned(),
+            "--cache-schemas".to_owned(),
+            racine.join("cache").to_string_lossy().into_owned(),
+            "--profils".to_owned(),
+            "profils".to_owned(),
+            "service".to_owned(),
+            "lister".to_owned(),
+        ];
+        let (configuration, reste) = charger(&args).expect("options globales valides");
+        assert_eq!(configuration.donnees, racine.join("donnees"));
+        assert_eq!(reste, &["service".to_owned(), "lister".to_owned()]);
+        assert!(charger(&["--delai-verrou".to_owned(), "invalide".to_owned()]).is_err());
+        let _ = std::fs::remove_dir_all(racine);
     }
 }
