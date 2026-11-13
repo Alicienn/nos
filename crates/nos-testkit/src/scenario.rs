@@ -1684,6 +1684,7 @@ fn lire_attendu(
             "duree_max_ms",
         ]),
         Some("gnmi") => cles.extend([
+            "ok",
             "valeurs",
             "code_grpc",
             "message_grpc_contient",
