@@ -45,6 +45,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use nos_data::chemin::{CheminDonnees, Etape, Predicat};
 use nos_data::codec_xml::{
     Enveloppe, OptionsDecodage, OptionsEncodage, decoder_edition_xml, encoder_xml,
 };
@@ -116,7 +117,6 @@ struct NoeudXml {
     nom: String,
     ns: String,
     texte: String,
-    xml: String,
     attrs: Vec<(String, String)>,
     enfants: Vec<NoeudXml>,
 }
@@ -175,24 +175,40 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                     }
                     n.attrs.push((k, v));
                 }
-                if n.ns.is_empty() {
-                    n.ns = pile.last().map(|p| p.ns.clone()).unwrap_or_default();
-                }
-                n.xml.push('<');
-                n.xml.push_str(&name);
-                for (k, v) in &n.attrs {
-                    n.xml.push_str(&format!(" {k}=\"{}\"", echapper(v)));
-                }
-                n.xml.push('>');
+                let prefix = name.split_once(':').map(|(p, _)| p);
+                let declaration = prefix.map(|p| format!("xmlns:{p}"));
+                n.ns = declaration
+                    .as_ref()
+                    .and_then(|key| n.attrs.iter().find(|(k, _)| k == key))
+                    .or_else(|| {
+                        declaration.as_ref().and_then(|key| {
+                            pile.iter()
+                                .rev()
+                                .find_map(|parent| parent.attrs.iter().find(|(k, _)| k == key))
+                        })
+                    })
+                    .or_else(|| n.attrs.iter().find(|(k, _)| k == "xmlns"))
+                    .or_else(|| {
+                        pile.last()
+                            .and_then(|p| p.attrs.iter().find(|(k, _)| k == "xmlns"))
+                    })
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| pile.last().map(|p| p.ns.clone()).unwrap_or_default());
                 if empty {
-                    n.xml.push_str(&format!("</{name}>"));
                     if let Some(parent) = pile.last_mut() {
-                        parent.xml.push_str(&n.xml);
                         parent.enfants.push(n);
                     } else {
                         racine = Some(n);
                     }
                 } else {
+                    if pile.len() >= 256 {
+                        return Err(protocole(
+                            EtiquetteErreur::TooBig,
+                            "profondeur XML maximale dépassée",
+                            None,
+                            vec![],
+                        ));
+                    }
                     pile.push(n);
                 }
             }
@@ -200,19 +216,16 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                 let s = t.xml_content(quick_xml::XmlVersion::Implicit1_0);
                 if let Some(n) = pile.last_mut() {
                     n.texte.push_str(s.as_ref());
-                    n.xml.push_str(&echapper(s.as_ref()));
                 }
             }
             Ok(Event::CData(t)) => {
                 let s = t.as_ref();
                 if let Some(n) = pile.last_mut() {
                     n.texte.push_str(s);
-                    n.xml.push_str(&echapper(s));
                 }
             }
-            Ok(Event::End(e)) => {
-                let name = e.name().as_ref().to_owned();
-                let Some(mut n) = pile.pop() else {
+            Ok(Event::End(_)) => {
+                let Some(n) = pile.pop() else {
                     return Err(protocole(
                         EtiquetteErreur::MalformedMessage,
                         "fermeture XML inattendue",
@@ -220,9 +233,7 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                         vec![],
                     ));
                 };
-                n.xml.push_str(&format!("</{name}>"));
                 if let Some(parent) = pile.last_mut() {
-                    parent.xml.push_str(&n.xml);
                     parent.enfants.push(n);
                 } else {
                     racine = Some(n);
@@ -337,6 +348,8 @@ pub enum OperationNetconf {
         operation_par_defaut: String,
         /// `test-option` : `test-then-set` (défaut), `set` ou `test-only`.
         option_test: String,
+        /// `error-option` ; seule `rollback-on-error` est prise en charge.
+        option_erreur: String,
     },
     /// `copy-config`.
     CopyConfig {
@@ -458,10 +471,9 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
             vec![],
         ));
     }
-    if !attributs_rpc
-        .iter()
-        .any(|(k, v)| k == "xmlns" && v == "urn:ietf:params:xml:ns:netconf:base:1.0")
-    {
+    if !attributs_rpc.iter().any(|(k, v)| {
+        (k == "xmlns" || k.starts_with("xmlns:")) && v == "urn:ietf:params:xml:ns:netconf:base:1.0"
+    }) {
         return Err(protocole(
             EtiquetteErreur::UnknownNamespace,
             "espace de noms NETCONF inconnu",
@@ -491,7 +503,7 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
     })?;
     let nom = op.nom.clone();
     let op_ns = op.ns.clone();
-    let op_xml = op.xml.clone();
+    let op_xml = serialiser_noeud(op);
     let champs = &op.enfants;
     let netconf = "urn:ietf:params:xml:ns:netconf:base:1.0";
     let operation =
@@ -512,14 +524,15 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
                 xml: TexteXml(op_xml),
             }
         } else {
-            let arg = |n: &str| champs.iter().find(|e| e.nom == n).map(|e| e.texte.as_str());
+            let arg = |n: &str| champs.iter().find(|e| e.nom == n).map(|e| e.texte.trim());
             match nom.as_str() {
                 "get" => OperationNetconf::Get {
                     filtre: parse_filtre(
                         champs
                             .iter()
                             .find(|e| e.nom == "filter")
-                            .map(|e| e.xml.as_str()),
+                            .map(serialiser_noeud)
+                            .as_deref(),
                     )?,
                     avec_defauts: parse_defauts(arg("with-defaults"))?,
                 },
@@ -529,7 +542,8 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
                         champs
                             .iter()
                             .find(|e| e.nom == "filter")
-                            .map(|e| e.xml.as_str()),
+                            .map(serialiser_noeud)
+                            .as_deref(),
                     )?,
                     avec_defauts: parse_defauts(arg("with-defaults"))?,
                 },
@@ -543,11 +557,10 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
                             .unwrap_or_default(),
                     ),
                     operation_par_defaut: arg("default-operation").unwrap_or("merge").to_owned(),
-                    option_test: format!(
-                        "{}|{}",
-                        arg("test-option").unwrap_or("test-then-set"),
-                        arg("error-option").unwrap_or("rollback-on-error")
-                    ),
+                    option_test: arg("test-option").unwrap_or("test-then-set").to_owned(),
+                    option_erreur: arg("error-option")
+                        .unwrap_or("rollback-on-error")
+                        .to_owned(),
                 },
                 "copy-config" => OperationNetconf::CopyConfig {
                     cible: parse_magasin(op, "target")?,
@@ -559,7 +572,17 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
                 "commit" => OperationNetconf::Commit {
                     confirme: champs.iter().any(|e| e.nom == "confirmed"),
                     delai_secondes: arg("confirm-timeout")
-                        .and_then(|v| v.parse().ok())
+                        .map(|v| {
+                            v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                                protocole(
+                                    EtiquetteErreur::InvalidValue,
+                                    "confirm-timeout doit être un entier positif",
+                                    None,
+                                    vec![],
+                                )
+                            })
+                        })
+                        .transpose()?
                         .unwrap_or(600),
                     persist: arg("persist").map(str::to_owned),
                     persist_id: arg("persist-id").map(str::to_owned),
@@ -711,7 +734,7 @@ fn config_interieur(config: &NoeudXml) -> String {
         .collect();
     let mut result = String::new();
     for child in &config.enfants {
-        let mut xml = child.xml.clone();
+        let mut xml = serialiser_noeud(child);
         if let Some(pos) = xml.find('>') {
             let head = &xml[..pos];
             let additions = declarations
@@ -724,6 +747,31 @@ fn config_interieur(config: &NoeudXml) -> String {
         result.push_str(&xml);
     }
     result
+}
+
+fn serialiser_noeud(n: &NoeudXml) -> String {
+    let mut s = format!("<{}", n.nom);
+    if !n.ns.is_empty() {
+        s.push_str(&format!(" xmlns=\"{}\"", echapper(&n.ns)));
+    } else {
+        s.push_str(" xmlns=\"\"");
+    }
+    for (k, v) in &n.attrs {
+        if k != "xmlns" {
+            s.push_str(&format!(" {k}=\"{}\"", echapper(v)));
+        }
+    }
+    if n.enfants.is_empty() && n.texte.is_empty() {
+        s.push_str("/>");
+        return s;
+    }
+    s.push('>');
+    s.push_str(&echapper(&n.texte));
+    for enfant in &n.enfants {
+        s.push_str(&serialiser_noeud(enfant));
+    }
+    s.push_str(&format!("</{}>", n.nom));
+    s
 }
 
 fn xml_noeud(n: &NoeudXml, enfants: Vec<String>) -> String {
@@ -752,29 +800,50 @@ fn xml_noeud(n: &NoeudXml, enfants: Vec<String>) -> String {
 fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
     let (_, _, data_roots) = lire_xml(xml.as_bytes())?;
     let (root, attrs, children) = lire_xml(filtre.as_bytes())?;
-    let ns = attrs
-        .iter()
-        .find(|(k, _)| k == "xmlns")
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default();
-    let pattern = NoeudXml {
-        nom: root,
-        ns,
-        attrs,
-        texte: String::new(),
-        xml: filtre.to_owned(),
-        enfants: children,
+    let patterns = if root == "__subtree" {
+        children
+    } else {
+        let ns = attrs
+            .iter()
+            .find(|(k, _)| k == "xmlns")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        vec![NoeudXml {
+            nom: root,
+            ns,
+            attrs,
+            texte: String::new(),
+            enfants: children,
+        }]
     };
     let mut rendered = Vec::new();
-    for data in &data_roots {
-        if let Some(x) = filtrer_noeud(data, &pattern) {
-            rendered.push(x)
+    for pattern in &patterns {
+        for data in &data_roots {
+            if let Some(x) = filtrer_noeud(data, pattern) {
+                rendered.push(x)
+            }
         }
     }
     if rendered.is_empty() {
-        rendered.push(xml_noeud(&pattern, Vec::new()));
+        rendered.extend(
+            patterns
+                .iter()
+                .map(|pattern| xml_noeud(pattern, Vec::new())),
+        );
     }
     Ok(format!("<data>{}</data>", rendered.join("")))
+}
+
+fn contient_monitoring(n: &NoeudXml) -> bool {
+    n.ns == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
+        && matches!(n.nom.as_str(), "netconf-state" | "get-schema")
+        || n.enfants.iter().any(contient_monitoring)
+}
+
+fn filtre_monitoring(filtre: &str) -> bool {
+    lire_xml(filtre.as_bytes())
+        .ok()
+        .is_some_and(|(_, _, racines)| racines.iter().any(contient_monitoring))
 }
 
 fn fusionner_etat(xml: &str, etat: &str) -> Result<String, ErreurNord> {
@@ -786,24 +855,11 @@ fn fusionner_etat(xml: &str, etat: &str) -> Result<String, ErreurNord> {
             .find(|n| n.nom == state.nom && n.ns == state.ns)
         {
             existing.enfants.extend(state.enfants);
-            let children = existing.enfants.iter().map(|c| c.xml.clone()).collect();
-            existing.xml = xml_noeud(existing, children);
         } else if let Some(parent) = data
             .iter_mut()
             .find(|n| n.ns == state.ns && n.nom != "devices")
         {
-            let mut parent = parent.clone();
             parent.enfants.push(state);
-            parent.xml = xml_noeud(
-                &parent,
-                parent.enfants.iter().map(|c| c.xml.clone()).collect(),
-            );
-            if let Some(slot) = data
-                .iter_mut()
-                .find(|n| n.nom == parent.nom && n.ns == parent.ns)
-            {
-                *slot = parent;
-            }
         } else {
             data.push(state);
         }
@@ -818,12 +874,11 @@ fn fusionner_etat(xml: &str, etat: &str) -> Result<String, ErreurNord> {
         ns,
         attrs,
         texte: String::new(),
-        xml: String::new(),
         enfants: Vec::new(),
     };
     Ok(xml_noeud(
         &wrapper,
-        data.iter().map(|n| n.xml.clone()).collect(),
+        data.iter().map(serialiser_noeud).collect(),
     ))
 }
 
@@ -853,7 +908,7 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
         }
     }
     if filter.enfants.is_empty() && filter.texte.trim().is_empty() {
-        return Some(data.xml.clone());
+        return Some(serialiser_noeud(data));
     }
     if filter.enfants.is_empty() {
         return (data.enfants.is_empty() && data.texte == filter.texte)
@@ -870,86 +925,57 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
     (!kept.is_empty()).then(|| xml_noeud(data, kept))
 }
 
-fn filtrer_xpath_xml(xml: &str, chemins: &[String]) -> Result<String, ErreurNord> {
+fn filtrer_xpath_xml(xml: &str, chemins: &[CheminDonnees]) -> Result<String, ErreurNord> {
     let (_, _, roots) = lire_xml(xml.as_bytes())?;
     let mut rendered = Vec::new();
+    let mut emitted = std::collections::HashSet::new();
     for chemin in chemins {
-        let steps: Vec<_> = chemin
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                let (nom, preds) = if let Some((n, p)) = s.split_once('[') {
-                    (n, p.trim_end_matches(']'))
-                } else {
-                    (s, "")
-                };
-                let nom = nom.rsplit(':').next().unwrap_or(nom).to_owned();
-                let pred = if preds.is_empty() {
-                    None
-                } else {
-                    preds
-                        .split('=')
-                        .collect::<Vec<_>>()
-                        .get(1)
-                        .map(|v| v.trim().trim_matches('\'').trim_matches('"').to_owned())
-                        .map(|v| {
-                            (
-                                preds
-                                    .split('=')
-                                    .next()
-                                    .unwrap_or("")
-                                    .rsplit(':')
-                                    .next()
-                                    .unwrap_or("")
-                                    .to_owned(),
-                                v,
-                            )
-                        })
-                };
-                (nom, pred)
-            })
-            .collect();
+        let steps = chemin.etapes();
         if steps.is_empty() {
             continue;
         }
         for root in &roots {
-            if let Some(s) = selection_xpath(root, &steps, 0)
-                && !rendered.contains(&s)
+            if let Some(s) = selection_xpath(root, steps, 0)
+                && emitted.insert(s.clone())
             {
-                rendered.push(s)
+                rendered.push(s);
             }
         }
     }
     Ok(format!("<data>{}</data>", rendered.join("")))
 }
 
-fn selection_xpath(
-    n: &NoeudXml,
-    steps: &[(String, Option<(String, String)>)],
-    index: usize,
-) -> Option<String> {
-    let (nom, pred) = steps.get(index)?;
-    if &n.nom != nom {
+fn selection_xpath(n: &NoeudXml, steps: &[Etape], index: usize) -> Option<String> {
+    let etape = steps.get(index)?;
+    if n.nom != etape.nom {
         return None;
     }
-    if let Some((key, value)) = pred
-        && !n.enfants.iter().any(|c| c.nom == *key && c.texte == *value)
-    {
-        return None;
+    match &etape.predicat {
+        Predicat::Cles(cles)
+            if cles.iter().any(|(key, value)| {
+                !n.enfants.iter().any(|c| c.nom == *key && c.texte == *value)
+            }) =>
+        {
+            return None;
+        }
+        Predicat::Valeur(value) if n.texte != *value => return None,
+        _ => {}
     }
     if index + 1 == steps.len() {
-        return Some(n.xml.clone());
+        return Some(serialiser_noeud(n));
     }
     let mut kept = Vec::new();
     for child in &n.enfants {
         if let Some(s) = selection_xpath(child, steps, index + 1) {
-            kept.push(s)
+            kept.push(s);
         }
     }
-    if let Some((key, _)) = pred {
-        for child in &n.enfants {
-            if child.nom == *key {
-                kept.push(child.xml.clone())
+    if let Predicat::Cles(cles) = &etape.predicat {
+        for (key, value) in cles {
+            for child in &n.enfants {
+                if child.nom == *key && child.texte == *value {
+                    kept.push(serialiser_noeud(child));
+                }
             }
         }
     }
@@ -961,21 +987,70 @@ fn normaliser_config_defauts(
     schema: &nos_yang::contexte::ContexteYang,
     operation_par_defaut: &str,
 ) -> Result<String, ErreurNord> {
-    let (nom, attrs, enfants) = lire_xml(config.as_bytes())?;
-    let ns = attrs
+    let wrapped = format!("<netconf-config>{config}</netconf-config>");
+    let (_, _, enfants) = lire_xml(wrapped.as_bytes())?;
+    let mut rendered = String::new();
+    for enfant in &enfants {
+        let mut noeud = enfant.clone();
+        if operation_par_defaut == "replace" && !has_operation(&noeud) {
+            noeud
+                .attrs
+                .push(("nc:operation".to_owned(), operation_par_defaut.to_owned()));
+            if !noeud.attrs.iter().any(|(k, _)| k == "xmlns:nc") {
+                noeud.attrs.push((
+                    "xmlns:nc".to_owned(),
+                    "urn:ietf:params:xml:ns:netconf:base:1.0".to_owned(),
+                ));
+            }
+        }
+        rendered.push_str(&normaliser_noeud_defauts(
+            &noeud,
+            schema,
+            "",
+            operation_par_defaut,
+        )?);
+    }
+    if enfants.len() == 1 {
+        Ok(rendered)
+    } else {
+        Ok(format!(
+            "<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{rendered}</config>"
+        ))
+    }
+}
+
+fn has_operation(n: &NoeudXml) -> bool {
+    n.attrs
         .iter()
-        .find(|(k, _)| k == "xmlns")
-        .map(|(_, v)| v.clone())
+        .any(|(k, _)| k.ends_with(":operation") || k == "operation")
+}
+
+fn contient_operation(n: &NoeudXml) -> bool {
+    has_operation(n) || n.enfants.iter().any(contient_operation)
+}
+
+fn chemin_config_existant(
+    n: &NoeudXml,
+    parent: &str,
+    schema: &nos_yang::contexte::ContexteYang,
+    arbre: &nos_data::arbre::ArbreDonnees,
+) -> bool {
+    let module = schema
+        .module_par_espace_de_noms(&n.ns)
+        .map(|m| m.nom)
         .unwrap_or_default();
-    let root = NoeudXml {
-        nom,
-        ns,
-        attrs,
-        texte: String::new(),
-        xml: config.to_owned(),
-        enfants,
+    let chemin = if parent.is_empty() {
+        format!("/{module}:{}", n.nom)
+    } else {
+        format!("{parent}/{}", n.nom)
     };
-    normaliser_noeud_defauts(&root, schema, "", operation_par_defaut)
+    let Some(chemin_donnees) = CheminDonnees::analyser(&chemin).ok() else {
+        return false;
+    };
+    arbre.obtenir(&chemin_donnees).is_some()
+        && n.enfants
+            .iter()
+            .all(|enfant| chemin_config_existant(enfant, &chemin, schema, arbre))
 }
 
 fn normaliser_noeud_defauts(
@@ -1032,7 +1107,6 @@ fn normaliser_noeud_defauts(
         nom: n.nom.clone(),
         ns: n.ns.clone(),
         texte: n.texte.clone(),
-        xml: String::new(),
         attrs: n
             .attrs
             .iter()
@@ -1142,9 +1216,10 @@ fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
         .map(|(_, v)| v.as_str())
         .unwrap_or("subtree");
     match ty {
-        "subtree" => Ok(Some(Filtre::Sujet(
-            children.first().map(|e| e.xml.clone()).unwrap_or_default(),
-        ))),
+        "subtree" => Ok(Some(Filtre::Sujet(format!(
+            "<__subtree>{}</__subtree>",
+            children.iter().map(serialiser_noeud).collect::<String>()
+        )))),
         "xpath" => {
             if !children.is_empty() {
                 return Err(protocole(
@@ -1184,10 +1259,10 @@ fn parse_magasin(n: &NoeudXml, name: &str) -> Result<Magasin, ErreurNord> {
             vec![],
         )
     })?;
-    if let Some(d) = w.enfants.first() {
+    if let Some(c) = w.enfants.iter().find(|e| e.nom == "config") {
+        Ok(Magasin::Config(TexteXml(serialiser_noeud(c))))
+    } else if let Some(d) = w.enfants.first() {
         parse_ds(Some(&d.nom)).map(Magasin::Datastore)
-    } else if let Some(c) = w.enfants.iter().find(|e| e.nom == "config") {
-        Ok(Magasin::Config(TexteXml(c.xml.clone())))
     } else if w.nom == "source" && w.attrs.iter().any(|(k, _)| k == "url") {
         Err(protocole(
             EtiquetteErreur::OperationNotSupported,
@@ -1321,7 +1396,9 @@ impl TraitementRpc for OperationsNetconf {
         session: &'a InfoSession,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            let _ = self.contexte.coeur.session_terminee(session.id).await;
+            if let Err(erreur) = self.contexte.coeur.session_terminee(session.id).await {
+                tracing::error!(%erreur, session_id = session.id, "échec du nettoyage de session NETCONF");
+            }
         })
     }
 }
@@ -1333,6 +1410,28 @@ impl OperationsNetconf {
         op: &OperationNetconf,
     ) -> Result<String, ErreurNord> {
         let coeur = &self.contexte.coeur;
+        let action = match op {
+            OperationNetconf::Get { .. }
+            | OperationNetconf::GetConfig { .. }
+            | OperationNetconf::GetSchema { .. } => crate::tls::ActionAcces::Lecture,
+            OperationNetconf::EditConfig { .. }
+            | OperationNetconf::CopyConfig { .. }
+            | OperationNetconf::DeleteConfig
+            | OperationNetconf::Commit { .. }
+            | OperationNetconf::DiscardChanges
+            | OperationNetconf::Lock(_)
+            | OperationNetconf::Unlock(_)
+            | OperationNetconf::CancelCommit { .. }
+            | OperationNetconf::Validate(_) => crate::tls::ActionAcces::Ecriture,
+            OperationNetconf::KillSession(_) | OperationNetconf::Yang { .. } => {
+                crate::tls::ActionAcces::Execution
+            }
+            OperationNetconf::CloseSession => return Ok("<ok/>".into()),
+        };
+        let cible_acces = crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
+        coeur
+            .autoriser(identite, action, &cible_acces)
+            .map_err(|_| protocole(EtiquetteErreur::AccessDenied, "accès refusé", None, vec![]))?;
         match op {
             OperationNetconf::Get { avec_defauts, .. }
             | OperationNetconf::GetConfig {
@@ -1344,7 +1443,7 @@ impl OperationsNetconf {
                     OperationNetconf::Get { filtre, .. }
                     | OperationNetconf::GetConfig { filtre, .. } => filtre.as_ref(),
                     _ => None,
-                } && f.contains("netconf-state")
+                } && filtre_monitoring(f)
                 {
                     return Ok(self.reponse_monitoring(f));
                 }
@@ -1367,11 +1466,25 @@ impl OperationsNetconf {
                     | OperationNetconf::GetConfig { filtre, .. } => filtre.as_ref(),
                     _ => None,
                 };
+                let mode = match avec_defauts.unwrap_or(ModeDefautsNetconf::Explicit) {
+                    ModeDefautsNetconf::Explicit => ModeDefauts::Explicite,
+                    ModeDefautsNetconf::ReportAll => ModeDefauts::RapporterTout,
+                    ModeDefautsNetconf::Trim => ModeDefauts::Reduire,
+                    ModeDefautsNetconf::ReportAllTagged => ModeDefauts::RapporterToutMarque,
+                };
                 if let Some(Filtre::XPath(expression)) = filtre {
-                    let Some(arbre) = conf.as_ref() else {
-                        return Ok("<data/>".into());
-                    };
                     let schema = coeur.schema_serveur();
+                    let arbre = conf
+                        .as_ref()
+                        .cloned()
+                        .unwrap_or_else(|| nos_data::arbre::ArbreDonnees::nouveau(schema.clone()));
+                    let arbre_mode = match mode {
+                        ModeDefauts::RapporterTout | ModeDefauts::RapporterToutMarque => {
+                            forme_complete(&arbre)
+                        }
+                        ModeDefauts::Reduire => forme_reduite(&arbre),
+                        ModeDefauts::Explicite => forme_explicite(&arbre),
+                    };
                     let prefixes = schema
                         .modules()
                         .into_iter()
@@ -1384,9 +1497,9 @@ impl OperationsNetconf {
                             vec![],
                         )
                     })?;
-                    let resultat = expression
+                    let mut resultat = expression
                         .evaluer_noeuds(&ContexteXPath::nouveau(
-                            arbre,
+                            &arbre_mode,
                             &nos_data::chemin::CheminDonnees::racine(),
                         ))
                         .map_err(|_| {
@@ -1397,24 +1510,50 @@ impl OperationsNetconf {
                                 vec![],
                             )
                         })?;
-                    let xml = encoder_xml(
-                        arbre,
+                    let mut xml = encoder_xml(
+                        &arbre_mode,
                         &OptionsEncodage {
                             enveloppe: Some(Enveloppe::Data),
+                            marquer_defauts: *avec_defauts
+                                == Some(ModeDefautsNetconf::ReportAllTagged),
                             ..OptionsEncodage::default()
                         },
                     );
-                    return filtrer_xpath_xml(
-                        &xml,
-                        &resultat.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                    );
+                    if matches!(op, OperationNetconf::Get { .. })
+                        && let Some(etat) = coeur.lire_etat(identite, &cible).await?
+                    {
+                        let etat = if mode == ModeDefauts::Reduire {
+                            forme_reduite(&etat)
+                        } else {
+                            etat
+                        };
+                        resultat.extend(
+                            expression
+                                .evaluer_noeuds(&ContexteXPath::nouveau(
+                                    &etat,
+                                    &nos_data::chemin::CheminDonnees::racine(),
+                                ))
+                                .map_err(|_| {
+                                    protocole(
+                                        EtiquetteErreur::InvalidValue,
+                                        "le filtre XPath doit rendre un ensemble de nœuds",
+                                        None,
+                                        vec![],
+                                    )
+                                })?,
+                        );
+                        let etat_xml = encoder_xml(
+                            &etat,
+                            &OptionsEncodage {
+                                marquer_defauts: *avec_defauts
+                                    == Some(ModeDefautsNetconf::ReportAllTagged),
+                                ..OptionsEncodage::default()
+                            },
+                        );
+                        xml = fusionner_etat(&xml, &etat_xml)?;
+                    }
+                    return filtrer_xpath_xml(&xml, &resultat);
                 }
-                let mode = match avec_defauts.unwrap_or(ModeDefautsNetconf::Explicit) {
-                    ModeDefautsNetconf::Explicit => ModeDefauts::Explicite,
-                    ModeDefautsNetconf::ReportAll => ModeDefauts::RapporterTout,
-                    ModeDefautsNetconf::Trim => ModeDefauts::Reduire,
-                    ModeDefautsNetconf::ReportAllTagged => ModeDefauts::RapporterToutMarque,
-                };
                 let mut xml = conf
                     .map(|a| {
                         let arbre = match mode {
@@ -1464,6 +1603,7 @@ impl OperationsNetconf {
                 config,
                 operation_par_defaut,
                 option_test,
+                option_erreur,
                 ..
             } => {
                 if operation_par_defaut != "merge"
@@ -1477,10 +1617,8 @@ impl OperationsNetconf {
                         vec![],
                     ));
                 }
-                let mut options = option_test.split('|');
-                let test_option = options.next().unwrap_or("test-then-set");
-                let error_option = options.next().unwrap_or("rollback-on-error");
-                if error_option != "rollback-on-error" {
+                let test_option = option_test.as_str();
+                if option_erreur != "rollback-on-error" {
                     return Err(protocole(
                         EtiquetteErreur::OperationNotSupported,
                         "seul rollback-on-error est pris en charge",
@@ -1499,10 +1637,41 @@ impl OperationsNetconf {
                         vec![],
                     ));
                 }
-                let (racine, _, racines) = lire_xml(config.0.as_bytes())?;
+                let (racine, attributs_config, racines) = lire_xml(config.0.as_bytes())?;
                 let mut modifications = Vec::new();
                 if racine == "devices" {
                     for device in racines.iter().filter(|e| e.nom == "device") {
+                        let operation = device
+                            .attrs
+                            .iter()
+                            .find(|(k, _)| k.ends_with(":operation") || k == "operation")
+                            .map(|(_, v)| v.as_str());
+                        if matches!(operation, Some("delete" | "remove")) {
+                            let ns = attributs_config
+                                .iter()
+                                .find(|(k, _)| k == "xmlns")
+                                .map(|(_, v)| v.as_str())
+                                .unwrap_or_default();
+                            let payload = format!(
+                                "<devices xmlns=\"{}\">{}</devices>",
+                                echapper(ns),
+                                serialiser_noeud(device)
+                            );
+                            let schema = coeur.schema_serveur();
+                            let normalise =
+                                normaliser_config_defauts(&payload, &schema, operation_par_defaut)?;
+                            let edition = decoder_edition_xml(
+                                &schema,
+                                normalise.as_bytes(),
+                                &OptionsDecodage::default(),
+                            )
+                            .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                            modifications.push(ModificationNord {
+                                equipement: None,
+                                cible: CibleModification::Edition(edition),
+                            });
+                            continue;
+                        }
                         let name = device
                             .enfants
                             .iter()
@@ -1528,9 +1697,58 @@ impl OperationsNetconf {
                                     vec![],
                                 )
                             })?;
-                        let id = nos_store::moteur::IdEquipement::nouveau(name)
-                            .map_err(|e| ErreurNord::Stockage(Box::new(e)))?;
+                        let id = nos_store::moteur::IdEquipement::nouveau(name).map_err(|_| {
+                            protocole(
+                                EtiquetteErreur::InvalidValue,
+                                "nom d'équipement invalide",
+                                None,
+                                vec![],
+                            )
+                        })?;
                         let schema = coeur.schema_equipement(&id).await?;
+                        let cible_equipement = crate::tls::CibleNord::Equipement {
+                            id: id.clone(),
+                            chemin: CheminDonnees::racine(),
+                        };
+                        coeur
+                            .autoriser(
+                                identite,
+                                crate::tls::ActionAcces::Ecriture,
+                                &cible_equipement,
+                            )
+                            .map_err(|_| {
+                                protocole(
+                                    EtiquetteErreur::AccessDenied,
+                                    "accès refusé",
+                                    None,
+                                    vec![],
+                                )
+                            })?;
+                        if operation_par_defaut == "none"
+                            && !cfg.enfants.iter().any(contient_operation)
+                        {
+                            let arbre = coeur
+                                .lire_config(
+                                    identite,
+                                    *cible,
+                                    &cible_equipement,
+                                    crate::tls::VersionLue::Courante,
+                                )
+                                .await?;
+                            if !arbre.as_ref().is_some_and(|arbre| {
+                                cfg.enfants
+                                    .iter()
+                                    .all(|n| chemin_config_existant(n, "", &schema, arbre))
+                            }) {
+                                return Err(protocole(
+                                    EtiquetteErreur::DataMissing,
+                                    "un ancêtre de l'édition d'équipement est absent",
+                                    None,
+                                    vec![],
+                                ));
+                            }
+                            continue;
+                        }
                         let payload = normaliser_config_defauts(
                             &config_interieur(cfg),
                             &schema,
@@ -1552,6 +1770,38 @@ impl OperationsNetconf {
                     }
                 } else {
                     let schema = coeur.schema_serveur();
+                    if operation_par_defaut == "none" {
+                        let _ = normaliser_config_defauts(&config.0, &schema, "none")?;
+                        let wrapped = format!("<netconf-config>{}</netconf-config>", config.0);
+                        let (_, _, racines) = lire_xml(wrapped.as_bytes())?;
+                        if !racines.iter().any(contient_operation) {
+                            let nord = crate::tls::CibleNord::Serveur(
+                                nos_data::chemin::CheminDonnees::racine(),
+                            );
+                            let arbre = coeur
+                                .lire_config(
+                                    identite,
+                                    *cible,
+                                    &nord,
+                                    crate::tls::VersionLue::Courante,
+                                )
+                                .await?;
+                            let present = arbre.as_ref().is_some_and(|arbre| {
+                                racines
+                                    .iter()
+                                    .all(|n| chemin_config_existant(n, "", &schema, arbre))
+                            });
+                            if !present {
+                                return Err(protocole(
+                                    EtiquetteErreur::DataMissing,
+                                    "un ancêtre de l'édition est absent",
+                                    None,
+                                    vec![],
+                                ));
+                            }
+                            return Ok("<ok/>".into());
+                        }
+                    }
                     let payload =
                         normaliser_config_defauts(&config.0, &schema, operation_par_defaut)?;
                     let ed = decoder_edition_xml(
@@ -1563,31 +1813,14 @@ impl OperationsNetconf {
                         },
                     )
                     .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
-                    let cible_modification = if operation_par_defaut == "merge" {
-                        CibleModification::Edition(ed)
-                    } else {
-                        let nord = crate::tls::CibleNord::Serveur(
-                            nos_data::chemin::CheminDonnees::racine(),
-                        );
-                        let mut arbre = coeur
-                            .lire_config(identite, *cible, &nord, crate::tls::VersionLue::Courante)
-                            .await?
-                            .unwrap_or_else(|| {
-                                nos_data::arbre::ArbreDonnees::nouveau(schema.clone())
-                            });
-                        let mode = match operation_par_defaut.as_str() {
-                            "none" => nos_data::fusion::OperationParDefaut::Aucune,
-                            "replace" => nos_data::fusion::OperationParDefaut::Remplacement,
-                            _ => nos_data::fusion::OperationParDefaut::Fusion,
-                        };
-                        nos_data::fusion::appliquer_edition(&mut arbre, &ed, mode)
-                            .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
-                        CibleModification::Voulue(arbre)
-                    };
+                    let cible_modification = CibleModification::Edition(ed);
                     modifications.push(ModificationNord {
                         equipement: None,
                         cible: cible_modification,
                     });
+                }
+                if modifications.is_empty() {
+                    return Ok("<ok/>".into());
                 }
                 if test_option == "test-only" {
                     let _ = coeur.preparer_plan(identite, modifications).await?;
@@ -1611,7 +1844,23 @@ impl OperationsNetconf {
             } => {
                 if !confirme && coeur.etat_confirmation().await?.is_some() {
                     coeur.confirmer(identite, persist_id.as_deref()).await?;
+                    let plan = coeur.preparer_plan_candidate(identite).await?;
+                    coeur
+                        .appliquer_plan(
+                            identite,
+                            &plan,
+                            &OptionsCommitNord::nouvelles("netconf commit"),
+                        )
+                        .await?;
                     return Ok("<ok/>".into());
+                }
+                if !confirme && persist_id.is_some() {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "persist-id sans commit confirmé en cours",
+                        None,
+                        vec![],
+                    ));
                 }
                 let plan = coeur.preparer_plan_candidate(identite).await?;
                 let mut opt = OptionsCommitNord::nouvelles("netconf commit");
@@ -1629,11 +1878,26 @@ impl OperationsNetconf {
                 Ok("<ok/>".into())
             }
             OperationNetconf::Validate(store) => {
-                let ds = match store {
-                    Magasin::Datastore(d) => *d,
-                    Magasin::Config(_) => Datastore::Running,
-                };
-                coeur.valider(identite, ds).await?;
+                match store {
+                    Magasin::Datastore(ds) => coeur.valider(identite, *ds).await?,
+                    Magasin::Config(xml) => {
+                        let schema = coeur.schema_serveur();
+                        let edition = decoder_edition_xml(
+                            &schema,
+                            xml.0.as_bytes(),
+                            &OptionsDecodage {
+                                attribut_defaut: true,
+                                ..OptionsDecodage::default()
+                            },
+                        )
+                        .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                        let modification = ModificationNord {
+                            equipement: None,
+                            cible: CibleModification::Edition(edition),
+                        };
+                        let _ = coeur.preparer_plan(identite, vec![modification]).await?;
+                    }
+                }
                 Ok("<ok/>".into())
             }
             OperationNetconf::DeleteConfig => Err(protocole(
@@ -1662,6 +1926,11 @@ impl OperationsNetconf {
                 };
                 let cible_nord =
                     crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
+                coeur
+                    .autoriser(identite, crate::tls::ActionAcces::Lecture, &cible_nord)
+                    .map_err(|_| {
+                        protocole(EtiquetteErreur::AccessDenied, "accès refusé", None, vec![])
+                    })?;
                 let arbre = coeur
                     .lire_config(
                         identite,
@@ -1805,5 +2074,70 @@ mod tests {
         let xml = reponse_erreur(&[("message-id".into(), "9".into())], &error);
         assert!(xml.contains("<error-app-tag>bad-value</error-app-tag>"));
         assert!(xml.contains("message-id=\"9\""));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn rpc_profond_avec_gros_texte_reste_borne() {
+        let mut rpc = String::from(
+            "<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"d\"><get><filter type=\"subtree\">",
+        );
+        for _ in 0..1000 {
+            rpc.push_str("<n>");
+        }
+        rpc.push_str(&"x".repeat(15 * 1024 * 1024));
+        for _ in 0..1000 {
+            rpc.push_str("</n>");
+        }
+        rpc.push_str("</filter></get></rpc>");
+        let debut = std::time::Instant::now();
+        let resultat = analyser_rpc(rpc.as_bytes());
+        assert!(matches!(
+            resultat,
+            Err(ErreurNord::Protocole {
+                etiquette: EtiquetteErreur::TooBig,
+                ..
+            })
+        ));
+        assert!(debut.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    // exigence: RFC6241-6.2.1-MUST-2
+    #[test]
+    fn rpc_prefixed_and_subtree_filter_keeps_every_branch() {
+        let rpc = br#"<nc:rpc xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="f"><nc:get-config><nc:source><nc:running/></nc:source><nc:filter type="subtree"><x:a xmlns:x="urn:a"><x:b/><x:c/></x:a></nc:filter></nc:get-config></nc:rpc>"#;
+        let request = analyser_rpc(rpc).expect("RPC préfixée et complète");
+        let OperationNetconf::GetConfig {
+            filtre: Some(Filtre::Sujet(filtre)),
+            ..
+        } = request.operation
+        else {
+            panic!("get-config avec filtre attendu");
+        };
+        assert!(filtre.contains("<b"));
+        assert!(filtre.contains("<c"));
+    }
+
+    // exigence: RFC6241-8.4.1-MUST-1
+    #[test]
+    fn rpc_parametres_sont_separes_et_espaces_ignores() {
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="p"><edit-config><target><running/></target><test-option> set </test-option><error-option> rollback-on-error </error-option><config><a/></config></edit-config></rpc>"#;
+        let request = analyser_rpc(rpc).expect("options NETCONF valides");
+        assert!(matches!(
+            request.operation,
+            OperationNetconf::EditConfig {
+                option_test,
+                option_erreur,
+                ..
+            } if option_test == "set" && option_erreur == "rollback-on-error"
+        ));
+        let invalid = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="p"><commit><confirm-timeout>abc</confirm-timeout></commit></rpc>"#;
+        assert!(matches!(
+            analyser_rpc(invalid),
+            Err(ErreurNord::Protocole {
+                etiquette: EtiquetteErreur::InvalidValue,
+                ..
+            })
+        ));
     }
 }
