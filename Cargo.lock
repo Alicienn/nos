@@ -3307,6 +3307,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "axum",
+ "hyper-util",
  "nos-connect",
  "nos-data",
  "nos-devices",
@@ -3321,8 +3322,10 @@ dependencies = [
  "russh",
  "rustls",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "x509-parser",
@@ -3349,10 +3352,13 @@ dependencies = [
  "prometheus",
  "proptest",
  "rcgen",
+ "serde",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -3368,6 +3374,7 @@ dependencies = [
  "nos-txn",
  "nos-yang",
  "proptest",
+ "quick-xml",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3408,10 +3415,13 @@ dependencies = [
  "quick-xml",
  "rcgen",
  "russh",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tonic",
  "tonic-build",
  "tracing",
@@ -5280,6 +5290,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c7bc40d0e5a97695bb96e27995cd3a08538541b0a846f65bba7a359f36700d4"
+dependencies = [
+ "rustls",
+ "rustls-pki-types",
+ "tokio",
 ]
 
 [[package]]
