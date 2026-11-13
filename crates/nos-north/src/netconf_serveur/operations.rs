@@ -115,15 +115,22 @@ impl std::fmt::Debug for TexteXml {
 #[derive(Default, Clone)]
 struct NoeudXml {
     nom: String,
-    ns: String,
+    prefixe_nom: Option<String>,
+    ns: std::sync::Arc<str>,
     texte: String,
-    attrs: Vec<(String, String)>,
-    declarations_ns: std::collections::HashMap<String, String>,
+    attrs: Vec<(String, std::sync::Arc<str>)>,
+    declarations_ns: std::collections::HashMap<String, std::sync::Arc<str>>,
+    declarations_ancetres: Vec<(String, std::sync::Arc<str>)>,
     cles_instance: Vec<(String, String)>,
     enfants: Vec<NoeudXml>,
 }
 
-type ResultatLectureXml = (String, Vec<(String, String)>, Vec<NoeudXml>, String);
+type ResultatLectureXml = (
+    String,
+    Vec<(String, std::sync::Arc<str>)>,
+    Vec<NoeudXml>,
+    String,
+);
 
 fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
     let source = std::str::from_utf8(octets).map_err(|_| {
@@ -138,6 +145,7 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
     r.config_mut().trim_text(false);
     let mut pile: Vec<NoeudXml> = Vec::new();
     let mut racine = None;
+    let mut heritage_config_effectue = false;
     loop {
         match r.read_event() {
             Ok(ev @ (Event::Start(_) | Event::Empty(_))) => {
@@ -149,6 +157,7 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                 let name = e.name().as_ref().to_owned();
                 let mut n = NoeudXml {
                     nom: name.rsplit(':').next().unwrap_or(&name).to_owned(),
+                    prefixe_nom: name.split_once(':').map(|(prefixe, _)| prefixe.to_owned()),
                     ..NoeudXml::default()
                 };
                 for a in e.attributes() {
@@ -172,64 +181,87 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                             )
                         })?
                         .into_owned();
-                    if k == "xmlns" {
-                        n.ns = v.clone();
-                    }
-                    n.attrs.push((k, v));
+                    n.attrs.push((k, std::sync::Arc::from(v)));
                 }
-                n.declarations_ns
-                    .extend(n.attrs.iter().filter_map(|(key, value)| {
-                        let prefix = if key == "xmlns" {
-                            Some(String::new())
-                        } else {
-                            key.strip_prefix("xmlns:").map(str::to_owned)
-                        }?;
-                        Some((prefix, value.clone()))
-                    }));
+                for (key, value) in &n.attrs {
+                    let prefix = if key == "xmlns" {
+                        Some(String::new())
+                    } else {
+                        key.strip_prefix("xmlns:").map(str::to_owned)
+                    };
+                    if let Some(prefix) = prefix {
+                        n.declarations_ns
+                            .insert(prefix, std::sync::Arc::clone(value));
+                    }
+                }
+                if n.nom == "config"
+                    && pile.len() == 2
+                    && pile[0].nom == "rpc"
+                    && pile[1].nom == "edit-config"
+                    && !heritage_config_effectue
+                {
+                    heritage_config_effectue = true;
+                    let mut prefixes_vus = std::collections::HashSet::new();
+                    for parent in pile.iter().rev() {
+                        for (prefixe, espace) in &parent.declarations_ns {
+                            if prefixes_vus.insert(prefixe.clone())
+                                && !n.declarations_ns.contains_key(prefixe)
+                            {
+                                n.declarations_ancetres
+                                    .push((prefixe.clone(), std::sync::Arc::clone(espace)));
+                            }
+                        }
+                    }
+                }
                 let prefix = name.split_once(':').map(|(p, _)| p);
                 let declaration = prefix.map(|p| format!("xmlns:{p}"));
                 n.ns = if let Some(declaration) = declaration {
                     n.attrs
                         .iter()
                         .find(|(key, _)| key == &declaration)
-                        .map(|(_, value)| value.clone())
+                        .map(|(_, value)| std::sync::Arc::clone(value))
                         .or_else(|| {
                             let prefix = declaration.strip_prefix("xmlns:").unwrap_or_default();
                             pile.iter()
                                 .rev()
                                 .find_map(|parent| parent.declarations_ns.get(prefix).cloned())
                         })
-                        .unwrap_or_default()
+                        .unwrap_or_else(|| std::sync::Arc::from(""))
                 } else {
                     n.attrs
                         .iter()
                         .find(|(key, _)| key == "xmlns")
-                        .map(|(_, value)| value.clone())
+                        .map(|(_, value)| std::sync::Arc::clone(value))
                         .or_else(|| {
                             pile.iter()
                                 .rev()
                                 .find_map(|parent| parent.declarations_ns.get("").cloned())
                         })
-                        .unwrap_or_default()
+                        .unwrap_or_else(|| std::sync::Arc::from(""))
                 };
                 // Ne conserve que les déclarations de préfixe utilisées sur cet élément.
                 // Les déclarations héritées sont résolues de l'ancêtre le plus proche et ajoutées
                 // seulement si un attribut préfixé doit être sérialisé avec cet élément.
-                let prefixes_utilises: Vec<String> = n
+                let prefixes_utilises: std::collections::BTreeSet<String> = n
                     .attrs
                     .iter()
                     .filter_map(|(key, _)| key.split_once(':').map(|(prefix, _)| prefix.to_owned()))
                     .filter(|prefix| prefix != "xmlns")
                     .collect();
+                let mut prefixes_declares: std::collections::HashSet<String> = n
+                    .attrs
+                    .iter()
+                    .filter_map(|(key, _)| key.strip_prefix("xmlns:").map(str::to_owned))
+                    .collect();
                 for prefix in prefixes_utilises {
                     let declaration = format!("xmlns:{prefix}");
-                    if !n.attrs.iter().any(|(key, _)| key == &declaration)
+                    if prefixes_declares.insert(prefix.clone())
                         && let Some(value) = pile
                             .iter()
                             .rev()
                             .find_map(|parent| parent.declarations_ns.get(&prefix))
                     {
-                        n.attrs.push((declaration, value.clone()));
+                        n.attrs.push((declaration, std::sync::Arc::clone(value)));
                     }
                 }
                 if empty {
@@ -364,8 +396,9 @@ fn attributs_rpc_bruts(octets: &[u8]) -> Vec<(String, String)> {
     }
 }
 
-/// Source ou cible d'une opération (`<config>` en ligne est permis pour `edit-config` et `copy-config`
-/// vers `candidate` ; `url` est refusé).
+/// Source ou cible d'une opération (`<config>` en ligne est analysé pour `edit-config` et pour les
+/// formes RFC de `copy-config`, mais l'exécution de cette dernière forme reste non prise en charge ;
+/// `url` est refusé).
 ///
 /// ```
 /// use nos_north::netconf_serveur::operations::Magasin;
@@ -541,7 +574,8 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
         ));
     }
     if !attributs_rpc.iter().any(|(k, v)| {
-        (k == "xmlns" || k.starts_with("xmlns:")) && v == "urn:ietf:params:xml:ns:netconf:base:1.0"
+        (k == "xmlns" || k.starts_with("xmlns:"))
+            && v.as_ref() == "urn:ietf:params:xml:ns:netconf:base:1.0"
     }) {
         return Err(protocole(
             EtiquetteErreur::UnknownNamespace,
@@ -572,126 +606,132 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
     })?;
     let nom = op.nom.clone();
     let op_ns = op.ns.clone();
-    let op_xml = serialiser_noeud(op);
     let champs = &op.enfants;
     let netconf = "urn:ietf:params:xml:ns:netconf:base:1.0";
-    let operation =
-        if nom == "get-schema" && op_ns == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring" {
-            let arg = |n: &str| {
-                op.enfants
-                    .iter()
-                    .find(|e| e.nom == n)
-                    .map(|e| e.texte.trim().to_owned())
-            };
-            OperationNetconf::GetSchema {
-                identifiant: arg("identifier").unwrap_or_default(),
-                version: arg("version"),
-                format: arg("format"),
-            }
-        } else if op_ns != netconf && !op_ns.is_empty() {
-            OperationNetconf::Yang {
-                xml: TexteXml(op_xml),
-            }
-        } else {
-            let arg = |n: &str| champs.iter().find(|e| e.nom == n).map(|e| e.texte.trim());
-            match nom.as_str() {
-                "get" => OperationNetconf::Get {
-                    filtre: parse_filtre(
-                        champs
-                            .iter()
-                            .find(|e| e.nom == "filter")
-                            .map(serialiser_noeud)
-                            .as_deref(),
-                    )?,
-                    avec_defauts: parse_defauts(arg("with-defaults"))?,
-                },
-                "get-config" => OperationNetconf::GetConfig {
-                    source: parse_store(op, "source")?,
-                    filtre: parse_filtre(
-                        champs
-                            .iter()
-                            .find(|e| e.nom == "filter")
-                            .map(serialiser_noeud)
-                            .as_deref(),
-                    )?,
-                    avec_defauts: parse_defauts(arg("with-defaults"))?,
-                },
-                "edit-config" => OperationNetconf::EditConfig {
-                    cible: parse_store(op, "target")?,
-                    config: TexteXml(
-                        champs
-                            .iter()
-                            .find(|e| e.nom == "config")
-                            .map(config_interieur)
-                            .unwrap_or_default(),
-                    ),
-                    operation_par_defaut: arg("default-operation").unwrap_or("merge").to_owned(),
-                    option_test: arg("test-option").unwrap_or("test-then-set").to_owned(),
-                    option_erreur: arg("error-option")
-                        .unwrap_or("rollback-on-error")
-                        .to_owned(),
-                },
-                "copy-config" => OperationNetconf::CopyConfig {
-                    cible: parse_magasin(op, "target")?,
-                    source: parse_magasin(op, "source")?,
-                },
-                "delete-config" => OperationNetconf::DeleteConfig,
-                "lock" => OperationNetconf::Lock(parse_store(op, "target")?),
-                "unlock" => OperationNetconf::Unlock(parse_store(op, "target")?),
-                "commit" => OperationNetconf::Commit {
-                    confirme: champs.iter().any(|e| e.nom == "confirmed"),
-                    delai_secondes: arg("confirm-timeout")
-                        .map(|v| {
-                            v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
-                                protocole(
-                                    EtiquetteErreur::InvalidValue,
-                                    "confirm-timeout doit être un entier positif",
-                                    None,
-                                    vec![],
-                                )
-                            })
+    let operation = if nom == "get-schema"
+        && op_ns.as_ref() == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
+    {
+        let arg = |n: &str| {
+            op.enfants
+                .iter()
+                .find(|e| e.nom == n)
+                .map(|e| e.texte.trim().to_owned())
+        };
+        OperationNetconf::GetSchema {
+            identifiant: arg("identifier").unwrap_or_default(),
+            version: arg("version"),
+            format: arg("format"),
+        }
+    } else if op_ns.as_ref() != netconf && !op_ns.is_empty() {
+        OperationNetconf::Yang {
+            xml: TexteXml(serialiser_noeud_rpc_borne(op, octets.len())?),
+        }
+    } else {
+        let arg = |n: &str| champs.iter().find(|e| e.nom == n).map(|e| e.texte.trim());
+        match nom.as_str() {
+            "get" => OperationNetconf::Get {
+                filtre: parse_filtre(
+                    champs
+                        .iter()
+                        .find(|e| e.nom == "filter")
+                        .map(|node| {
+                            serialiser_noeud_borne(node, octets.len(), FormatSerialisation::Filtre)
                         })
                         .transpose()?
-                        .unwrap_or(600),
-                    persist: arg("persist").map(str::to_owned),
-                    persist_id: arg("persist-id").map(str::to_owned),
-                },
-                "cancel-commit" => OperationNetconf::CancelCommit {
-                    persist_id: arg("persist-id").map(str::to_owned),
-                },
-                "discard-changes" => OperationNetconf::DiscardChanges,
-                "validate" => OperationNetconf::Validate(parse_magasin(op, "source")?),
-                "close-session" => OperationNetconf::CloseSession,
-                "kill-session" => OperationNetconf::KillSession(
-                    arg("session-id")
-                        .and_then(|v| v.parse().ok())
-                        .ok_or_else(|| {
+                        .as_deref(),
+                )?,
+                avec_defauts: parse_defauts(arg("with-defaults"))?,
+            },
+            "get-config" => OperationNetconf::GetConfig {
+                source: parse_store(op, "source")?,
+                filtre: parse_filtre(
+                    champs
+                        .iter()
+                        .find(|e| e.nom == "filter")
+                        .map(|node| {
+                            serialiser_noeud_borne(node, octets.len(), FormatSerialisation::Filtre)
+                        })
+                        .transpose()?
+                        .as_deref(),
+                )?,
+                avec_defauts: parse_defauts(arg("with-defaults"))?,
+            },
+            "edit-config" => OperationNetconf::EditConfig {
+                cible: parse_store(op, "target")?,
+                config: TexteXml(match champs.iter().find(|e| e.nom == "config") {
+                    Some(config) => config_interieur(config, octets.len())?,
+                    None => String::new(),
+                }),
+                operation_par_defaut: arg("default-operation").unwrap_or("merge").to_owned(),
+                option_test: arg("test-option").unwrap_or("test-then-set").to_owned(),
+                option_erreur: arg("error-option")
+                    .unwrap_or("rollback-on-error")
+                    .to_owned(),
+            },
+            "copy-config" => OperationNetconf::CopyConfig {
+                cible: parse_magasin(op, "target", octets.len())?,
+                source: parse_magasin(op, "source", octets.len())?,
+            },
+            "delete-config" => OperationNetconf::DeleteConfig,
+            "lock" => OperationNetconf::Lock(parse_store(op, "target")?),
+            "unlock" => OperationNetconf::Unlock(parse_store(op, "target")?),
+            "commit" => OperationNetconf::Commit {
+                confirme: champs.iter().any(|e| e.nom == "confirmed"),
+                delai_secondes: arg("confirm-timeout")
+                    .map(|v| {
+                        v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
                             protocole(
                                 EtiquetteErreur::InvalidValue,
-                                "session-id invalide",
+                                "confirm-timeout doit être un entier positif",
                                 None,
                                 vec![],
                             )
-                        })?,
-                ),
-                "get-schema" => OperationNetconf::GetSchema {
-                    identifiant: arg("identifier").unwrap_or("").to_owned(),
-                    version: arg("version").map(str::to_owned),
-                    format: arg("format").map(str::to_owned),
-                },
-                _ => {
-                    return Err(protocole(
-                        EtiquetteErreur::UnknownElement,
-                        "opération NETCONF inconnue",
-                        None,
-                        vec![],
-                    ));
-                }
+                        })
+                    })
+                    .transpose()?
+                    .unwrap_or(600),
+                persist: arg("persist").map(str::to_owned),
+                persist_id: arg("persist-id").map(str::to_owned),
+            },
+            "cancel-commit" => OperationNetconf::CancelCommit {
+                persist_id: arg("persist-id").map(str::to_owned),
+            },
+            "discard-changes" => OperationNetconf::DiscardChanges,
+            "validate" => OperationNetconf::Validate(parse_magasin(op, "source", octets.len())?),
+            "close-session" => OperationNetconf::CloseSession,
+            "kill-session" => OperationNetconf::KillSession(
+                arg("session-id")
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| {
+                        protocole(
+                            EtiquetteErreur::InvalidValue,
+                            "session-id invalide",
+                            None,
+                            vec![],
+                        )
+                    })?,
+            ),
+            "get-schema" => OperationNetconf::GetSchema {
+                identifiant: arg("identifier").unwrap_or("").to_owned(),
+                version: arg("version").map(str::to_owned),
+                format: arg("format").map(str::to_owned),
+            },
+            _ => {
+                return Err(protocole(
+                    EtiquetteErreur::UnknownElement,
+                    "opération NETCONF inconnue",
+                    None,
+                    vec![],
+                ));
             }
-        };
+        }
+    };
     Ok(RequeteRpc {
-        id_message: id,
-        attributs: attributs_rpc,
+        id_message: id.to_string(),
+        attributs: attributs_rpc
+            .into_iter()
+            .map(|(k, v)| (k, v.to_string()))
+            .collect(),
         operation,
     })
 }
@@ -795,94 +835,325 @@ fn echapper(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn config_interieur(config: &NoeudXml) -> String {
-    let declarations: Vec<_> = config
-        .attrs
-        .iter()
-        .filter(|(k, _)| k == "xmlns" || k.starts_with("xmlns:"))
-        .collect();
+fn limite_serialisation(taille_message: usize) -> usize {
+    taille_message.saturating_mul(4).max(32 * 1024 * 1024)
+}
+
+#[derive(Clone, Copy)]
+enum FormatSerialisation {
+    Filtre,
+    Configuration,
+}
+
+fn config_interieur(config: &NoeudXml, taille_message: usize) -> Result<String, ErreurNord> {
+    let limite = limite_serialisation(taille_message);
+    let mut declarations = std::collections::BTreeMap::<String, &str>::new();
+    for (prefixe, espace) in &config.declarations_ancetres {
+        declarations.insert(prefixe.clone(), espace);
+    }
+    for (nom, espace) in &config.attrs {
+        if nom == "xmlns" {
+            declarations.insert(String::new(), espace);
+        } else if let Some(prefixe) = nom.strip_prefix("xmlns:") {
+            declarations.insert(prefixe.to_owned(), espace);
+        }
+    }
+
     let mut result = String::new();
     for child in &config.enfants {
-        let mut xml = serialiser_noeud(child);
-        if let Some(pos) = xml.find('>') {
-            let head = &xml[..pos];
-            let additions = declarations
-                .iter()
-                .filter(|(k, _)| !head.contains(&format!("{k}=\"")))
-                .map(|(k, v)| format!(" {k}=\"{}\"", echapper(v)))
-                .collect::<String>();
-            let insertion = if pos > 0 && xml.as_bytes().get(pos - 1) == Some(&b'/') {
-                pos - 1
+        let prefixes = prefixes_herites_utilises(child);
+        let locales: std::collections::HashSet<&str> = child
+            .attrs
+            .iter()
+            .filter(|(nom, _)| nom == "xmlns" || nom.starts_with("xmlns:"))
+            .map(|(nom, _)| nom.as_str())
+            .collect();
+        let additions: Vec<(String, &str)> = prefixes
+            .into_iter()
+            .filter_map(|prefixe| {
+                let nom = if prefixe.is_empty() {
+                    "xmlns".to_owned()
+                } else {
+                    format!("xmlns:{prefixe}")
+                };
+                (!locales.contains(nom.as_str()))
+                    .then(|| declarations.get(&prefixe).map(|espace| (prefixe, *espace)))
+                    .flatten()
+            })
+            .collect();
+        serialiser_noeud_limite(
+            child,
+            &mut result,
+            limite,
+            &additions,
+            "",
+            FormatSerialisation::Configuration,
+            None,
+        )?;
+    }
+    Ok(result)
+}
+
+fn prefixes_herites_utilises(racine: &NoeudXml) -> std::collections::BTreeSet<String> {
+    fn visiter(
+        noeud: &NoeudXml,
+        prefixes_locaux: &mut std::collections::HashSet<String>,
+        utilises: &mut std::collections::BTreeSet<String>,
+    ) {
+        let mut ajoutes = Vec::new();
+        for (nom, _) in &noeud.attrs {
+            let prefixe = if nom == "xmlns" {
+                Some(String::new())
             } else {
-                pos
+                nom.strip_prefix("xmlns:").map(str::to_owned)
             };
-            xml.insert_str(insertion, &additions);
+            if let Some(prefixe) = prefixe
+                && prefixes_locaux.insert(prefixe.clone())
+            {
+                ajoutes.push(prefixe);
+            }
         }
-        result.push_str(&xml);
-    }
-    result
-}
-
-fn serialiser_noeud(n: &NoeudXml) -> String {
-    let mut s = String::new();
-    serialiser_noeud_dans(n, &mut s);
-    s
-}
-
-fn serialiser_noeud_dans(n: &NoeudXml, s: &mut String) {
-    s.push('<');
-    s.push_str(&n.nom);
-    if !n.ns.is_empty() {
-        s.push_str(" xmlns=\"");
-        s.push_str(&echapper(&n.ns));
-        s.push('"');
-    } else {
-        s.push_str(" xmlns=\"\"");
-    }
-    for (k, v) in &n.attrs {
-        if k != "xmlns" {
-            s.push(' ');
-            s.push_str(k);
-            s.push_str("=\"");
-            s.push_str(&echapper(v));
-            s.push('"');
+        if let Some(prefixe) = &noeud.prefixe_nom
+            && !prefixes_locaux.contains(prefixe)
+        {
+            utilises.insert(prefixe.clone());
         }
-    }
-    if n.enfants.is_empty() && n.texte.is_empty() {
-        s.push_str("/>");
-        return;
-    }
-    s.push('>');
-    s.push_str(&echapper(&n.texte));
-    for enfant in &n.enfants {
-        serialiser_noeud_dans(enfant, s);
-    }
-    s.push_str("</");
-    s.push_str(&n.nom);
-    s.push('>');
-}
-
-fn xml_noeud(n: &NoeudXml, enfants: Vec<String>) -> String {
-    let mut s = format!("<{}", n.nom);
-    if !n.ns.is_empty() {
-        s.push_str(&format!(" xmlns=\"{}\"", echapper(&n.ns)));
-    }
-    for (k, v) in &n.attrs {
-        if k != "xmlns" {
-            s.push_str(&format!(" {k}=\"{}\"", echapper(v)));
+        for (nom, _) in &noeud.attrs {
+            if let Some((prefixe, _)) = nom.split_once(':')
+                && prefixe != "xmlns"
+                && !prefixes_locaux.contains(prefixe)
+            {
+                utilises.insert(prefixe.to_owned());
+            }
+        }
+        let mut caracteres = noeud.texte.char_indices().peekable();
+        while let Some((debut, premier)) = caracteres.next() {
+            if !premier.is_alphabetic() && premier != '_' {
+                continue;
+            }
+            let mut fin = debut + premier.len_utf8();
+            while let Some((index, caractere)) = caracteres.peek()
+                && (caractere.is_alphanumeric() || matches!(caractere, '_' | '-' | '.'))
+            {
+                fin = *index + caractere.len_utf8();
+                caracteres.next();
+            }
+            if caracteres
+                .peek()
+                .is_some_and(|(_, caractere)| *caractere == ':')
+            {
+                let prefixe = &noeud.texte[debut..fin];
+                if !prefixes_locaux.contains(prefixe) {
+                    utilises.insert(prefixe.to_owned());
+                }
+            }
+        }
+        for enfant in &noeud.enfants {
+            visiter(enfant, prefixes_locaux, utilises);
+        }
+        for prefixe in ajoutes {
+            prefixes_locaux.remove(&prefixe);
         }
     }
-    if enfants.is_empty() && n.texte.is_empty() {
-        s.push_str("/>");
-        return s;
+
+    let mut utilises = std::collections::BTreeSet::new();
+    visiter(racine, &mut std::collections::HashSet::new(), &mut utilises);
+    utilises
+}
+
+fn serialiser_noeud_limite(
+    n: &NoeudXml,
+    sortie: &mut String,
+    limite: usize,
+    ajouts_racine: &[(String, &str)],
+    espace_parent: &str,
+    format: FormatSerialisation,
+    enfants_rendus: Option<&[String]>,
+) -> Result<(), ErreurNord> {
+    enum Evenement<'a> {
+        Noeud {
+            noeud: &'a NoeudXml,
+            espace_parent: &'a str,
+            ajouts: &'a [(String, &'a str)],
+            rendus: Option<&'a [String]>,
+        },
+        Fin(&'a str),
     }
-    s.push('>');
-    s.push_str(&echapper(&n.texte));
-    for e in enfants {
-        s.push_str(&e)
+
+    let mut pile = vec![Evenement::Noeud {
+        noeud: n,
+        espace_parent,
+        ajouts: ajouts_racine,
+        rendus: enfants_rendus,
+    }];
+    while let Some(evenement) = pile.pop() {
+        let Evenement::Noeud {
+            noeud,
+            espace_parent,
+            ajouts,
+            rendus,
+        } = evenement
+        else {
+            if let Evenement::Fin(nom) = evenement {
+                append_borne(sortie, "</", limite)?;
+                append_borne(sortie, nom, limite)?;
+                append_borne(sortie, ">", limite)?;
+            }
+            continue;
+        };
+        append_borne(sortie, "<", limite)?;
+        append_borne(sortie, &noeud.nom, limite)?;
+        if noeud.ns.as_ref() != espace_parent || matches!(format, FormatSerialisation::Filtre) {
+            append_borne(sortie, " xmlns=\"", limite)?;
+            append_echappe_borne(sortie, &noeud.ns, limite)?;
+            append_borne(sortie, "\"", limite)?;
+        }
+        for (k, v) in &noeud.attrs {
+            if k != "xmlns" {
+                append_borne(sortie, " ", limite)?;
+                append_borne(sortie, k, limite)?;
+                append_borne(sortie, "=\"", limite)?;
+                append_echappe_borne(sortie, v, limite)?;
+                append_borne(sortie, "\"", limite)?;
+            }
+        }
+        for (prefixe, espace) in ajouts {
+            append_borne(sortie, " xmlns", limite)?;
+            if !prefixe.is_empty() {
+                append_borne(sortie, ":", limite)?;
+                append_borne(sortie, prefixe, limite)?;
+            }
+            append_borne(sortie, "=\"", limite)?;
+            append_echappe_borne(sortie, espace, limite)?;
+            append_borne(sortie, "\"", limite)?;
+        }
+        let sans_enfants = rendus.map_or(noeud.enfants.is_empty(), <[String]>::is_empty);
+        if sans_enfants && noeud.texte.is_empty() {
+            append_borne(sortie, "/>", limite)?;
+            continue;
+        }
+        append_borne(sortie, ">", limite)?;
+        append_echappe_borne(sortie, &noeud.texte, limite)?;
+        if let Some(fragments) = rendus {
+            for fragment in fragments {
+                append_borne(sortie, fragment, limite)?;
+            }
+            append_borne(sortie, "</", limite)?;
+            append_borne(sortie, &noeud.nom, limite)?;
+            append_borne(sortie, ">", limite)?;
+        } else {
+            pile.push(Evenement::Fin(&noeud.nom));
+            for enfant in noeud.enfants.iter().rev() {
+                pile.push(Evenement::Noeud {
+                    noeud: enfant,
+                    espace_parent: &noeud.ns,
+                    ajouts: &[],
+                    rendus: None,
+                });
+            }
+        }
     }
-    s.push_str(&format!("</{}>", n.nom));
-    s
+    Ok(())
+}
+
+fn append_borne(sortie: &mut String, valeur: &str, limite: usize) -> Result<(), ErreurNord> {
+    if sortie
+        .len()
+        .checked_add(valeur.len())
+        .is_none_or(|taille| taille > limite)
+    {
+        return Err(protocole(
+            EtiquetteErreur::TooBig,
+            "configuration XML sérialisée trop volumineuse",
+            None,
+            vec![],
+        ));
+    }
+    sortie.push_str(valeur);
+    Ok(())
+}
+
+fn ajouter_fragment_xml(
+    fragments: &mut Vec<String>,
+    taille: &mut usize,
+    fragment: String,
+) -> Result<(), ErreurNord> {
+    let limite = limite_serialisation(16 * 1024 * 1024);
+    let prochaine_taille = taille.checked_add(fragment.len()).filter(|n| *n <= limite);
+    let Some(prochaine_taille) = prochaine_taille else {
+        return Err(protocole(
+            EtiquetteErreur::TooBig,
+            "configuration XML sérialisée trop volumineuse",
+            None,
+            vec![],
+        ));
+    };
+    fragments.push(fragment);
+    *taille = prochaine_taille;
+    Ok(())
+}
+
+fn append_echappe_borne(
+    sortie: &mut String,
+    valeur: &str,
+    limite: usize,
+) -> Result<(), ErreurNord> {
+    for caractere in valeur.chars() {
+        let echappe = match caractere {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&apos;",
+            _ => {
+                let mut tampon = [0; 4];
+                append_borne(sortie, caractere.encode_utf8(&mut tampon), limite)?;
+                continue;
+            }
+        };
+        append_borne(sortie, echappe, limite)?;
+    }
+    Ok(())
+}
+
+fn serialiser_noeud_borne(
+    n: &NoeudXml,
+    taille_message: usize,
+    format: FormatSerialisation,
+) -> Result<String, ErreurNord> {
+    let mut sortie = String::new();
+    serialiser_noeud_limite(
+        n,
+        &mut sortie,
+        limite_serialisation(taille_message),
+        &[],
+        "",
+        format,
+        None,
+    )?;
+    Ok(sortie)
+}
+
+fn serialiser_noeud(n: &NoeudXml) -> Result<String, ErreurNord> {
+    serialiser_noeud_borne(n, 16 * 1024 * 1024, FormatSerialisation::Filtre)
+}
+
+fn serialiser_noeud_rpc_borne(n: &NoeudXml, taille_message: usize) -> Result<String, ErreurNord> {
+    serialiser_noeud_borne(n, taille_message, FormatSerialisation::Configuration)
+}
+
+fn xml_noeud(n: &NoeudXml, enfants: Vec<String>) -> Result<String, ErreurNord> {
+    let mut sortie = String::new();
+    serialiser_noeud_limite(
+        n,
+        &mut sortie,
+        limite_serialisation(16 * 1024 * 1024),
+        &[],
+        "",
+        FormatSerialisation::Configuration,
+        Some(&enfants),
+    )?;
+    Ok(sortie)
 }
 
 fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
@@ -906,25 +1177,34 @@ fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
         }]
     };
     let mut rendered = Vec::new();
+    let mut taille_rendered = 0;
     for pattern in &patterns {
         for data in &data_roots {
-            if let Some(x) = filtrer_noeud(data, pattern) {
-                rendered.push(x)
+            if let Some(x) = filtrer_noeud(data, pattern)? {
+                ajouter_fragment_xml(&mut rendered, &mut taille_rendered, x)?;
             }
         }
     }
     if rendered.is_empty() {
-        rendered.extend(
-            patterns
-                .iter()
-                .map(|pattern| xml_noeud(pattern, Vec::new())),
-        );
+        for pattern in &patterns {
+            ajouter_fragment_xml(
+                &mut rendered,
+                &mut taille_rendered,
+                xml_noeud(pattern, Vec::new())?,
+            )?;
+        }
     }
-    Ok(format!("<data>{}</data>", rendered.join("")))
+    xml_noeud(
+        &NoeudXml {
+            nom: "data".to_owned(),
+            ..NoeudXml::default()
+        },
+        rendered,
+    )
 }
 
 fn contient_monitoring(n: &NoeudXml) -> bool {
-    n.ns == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
+    n.ns.as_ref() == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
         && matches!(n.nom.as_str(), "netconf-state" | "get-schema")
         || n.enfants.iter().any(contient_monitoring)
 }
@@ -966,15 +1246,17 @@ fn fusionner_etat(xml: &str, etat: &str) -> Result<String, ErreurNord> {
         enfants: Vec::new(),
         ..NoeudXml::default()
     };
-    Ok(xml_noeud(
-        &wrapper,
-        data.iter().map(serialiser_noeud).collect(),
-    ))
+    let mut rendus = Vec::new();
+    let mut taille_rendus = 0;
+    for noeud in &data {
+        ajouter_fragment_xml(&mut rendus, &mut taille_rendus, serialiser_noeud(noeud)?)?;
+    }
+    xml_noeud(&wrapper, rendus)
 }
 
-fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
+fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Result<Option<String>, ErreurNord> {
     if data.nom != filter.nom || (!filter.ns.is_empty() && data.ns != filter.ns) {
-        return None;
+        return Ok(None);
     }
     let attrs: Vec<_> = filter
         .attrs
@@ -982,7 +1264,7 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
         .filter(|(k, _)| k != "xmlns" && !k.starts_with("xmlns:"))
         .collect();
     if !attrs.is_empty() {
-        return None;
+        return Ok(None);
     }
     for content in filter
         .enfants
@@ -994,7 +1276,7 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
             .iter()
             .any(|d| d.nom == content.nom && d.texte == content.texte)
         {
-            return None;
+            return Ok(None);
         }
     }
     let content_match = filter.enfants.iter().any(|f| {
@@ -1010,27 +1292,35 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
         .iter()
         .all(|f| f.enfants.is_empty() && !f.texte.trim().is_empty());
     if content_match && contenu_seul {
-        return Some(serialiser_noeud(data));
+        return serialiser_noeud(data).map(Some);
     }
     if filter.enfants.is_empty() && filter.texte.trim().is_empty() {
-        return Some(serialiser_noeud(data));
+        return serialiser_noeud(data).map(Some);
     }
     if filter.enfants.is_empty() {
-        return (data.enfants.is_empty() && data.texte == filter.texte)
-            .then(|| xml_noeud(data, Vec::new()));
+        return if data.enfants.is_empty() && data.texte == filter.texte {
+            xml_noeud(data, Vec::new()).map(Some)
+        } else {
+            Ok(None)
+        };
     }
     let mut kept = Vec::new();
+    let mut taille_kept = 0;
     for f in &filter.enfants {
         for d in &data.enfants {
-            if let Some(s) = filtrer_noeud(d, f) {
-                kept.push(s)
+            if let Some(s) = filtrer_noeud(d, f)? {
+                ajouter_fragment_xml(&mut kept, &mut taille_kept, s)?;
             }
         }
     }
-    (!kept.is_empty()).then(|| xml_noeud(data, kept))
+    if kept.is_empty() {
+        Ok(None)
+    } else {
+        xml_noeud(data, kept).map(Some)
+    }
 }
 
-type CleFusionXPath = (String, String, Vec<(String, String)>);
+type CleFusionXPath = (std::sync::Arc<str>, String, Vec<(String, String)>);
 
 fn filtrer_xpath_xml(
     xml: &str,
@@ -1047,7 +1337,7 @@ fn filtrer_xpath_xml(
             continue;
         }
         for root in &roots {
-            if let Some(s) = selection_xpath(root, steps, 0, modules) {
+            if let Some(s) = selection_xpath(root, steps, 0, modules)? {
                 let (name, attrs, children, texte) = lire_xml(s.as_bytes())?;
                 let ns = attrs
                     .iter()
@@ -1078,10 +1368,22 @@ fn filtrer_xpath_xml(
             }
         }
     }
-    Ok(format!(
-        "<data>{}</data>",
-        rendered.iter().map(serialiser_noeud).collect::<String>()
-    ))
+    let mut fragments = Vec::new();
+    let mut taille_fragments = 0;
+    for node in &rendered {
+        ajouter_fragment_xml(
+            &mut fragments,
+            &mut taille_fragments,
+            serialiser_noeud(node)?,
+        )?;
+    }
+    xml_noeud(
+        &NoeudXml {
+            nom: "data".to_owned(),
+            ..NoeudXml::default()
+        },
+        fragments,
+    )
 }
 
 fn fusionner_noeud(destination: &mut NoeudXml, source: NoeudXml) {
@@ -1126,15 +1428,17 @@ fn selection_xpath(
     steps: &[Etape],
     index: usize,
     modules: &std::collections::HashMap<String, String>,
-) -> Option<String> {
-    let etape = steps.get(index)?;
+) -> Result<Option<String>, ErreurNord> {
+    let Some(etape) = steps.get(index) else {
+        return Ok(None);
+    };
     if n.nom != etape.nom
         || etape
             .module
             .as_ref()
-            .is_some_and(|module| modules.get(module).is_some_and(|ns| n.ns != *ns))
+            .is_some_and(|module| modules.get(module).is_some_and(|ns| n.ns.as_ref() != ns))
     {
-        return None;
+        return Ok(None);
     }
     match &etape.predicat {
         Predicat::Cles(cles)
@@ -1142,30 +1446,31 @@ fn selection_xpath(
                 !n.enfants.iter().any(|c| c.nom == *key && c.texte == *value)
             }) =>
         {
-            return None;
+            return Ok(None);
         }
-        Predicat::Valeur(value) if n.texte != *value => return None,
+        Predicat::Valeur(value) if n.texte != *value => return Ok(None),
         _ => {}
     }
     if index + 1 == steps.len() {
-        return Some(serialiser_noeud(n));
+        return serialiser_noeud(n).map(Some);
     }
     let mut kept = Vec::new();
+    let mut taille_kept = 0;
     for child in &n.enfants {
-        if let Some(s) = selection_xpath(child, steps, index + 1, modules) {
-            kept.push(s);
+        if let Some(s) = selection_xpath(child, steps, index + 1, modules)? {
+            ajouter_fragment_xml(&mut kept, &mut taille_kept, s)?;
         }
     }
     if let Predicat::Cles(cles) = &etape.predicat {
         for (key, value) in cles {
             for child in &n.enfants {
                 if child.nom == *key && child.texte == *value {
-                    kept.push(serialiser_noeud(child));
+                    ajouter_fragment_xml(&mut kept, &mut taille_kept, serialiser_noeud(child)?)?;
                 }
             }
         }
     }
-    Some(xml_noeud(n, kept))
+    xml_noeud(n, kept).map(Some)
 }
 
 fn normaliser_config_defauts(
@@ -1176,25 +1481,36 @@ fn normaliser_config_defauts(
     let wrapped = format!("<netconf-config>{config}</netconf-config>");
     let (_, _, enfants, _) = lire_xml(wrapped.as_bytes())?;
     let mut rendered = String::new();
+    // Règle A : la somme des racines est bornée elle aussi (chaque racine l'était, pas leur cumul).
+    let limite = limite_serialisation(config.len());
     for enfant in &enfants {
         let mut noeud = enfant.clone();
         if operation_par_defaut == "replace" && !has_operation(&noeud) {
-            noeud
-                .attrs
-                .push(("nc:operation".to_owned(), operation_par_defaut.to_owned()));
+            noeud.attrs.push((
+                "nc:operation".to_owned(),
+                std::sync::Arc::from(operation_par_defaut),
+            ));
             if !noeud.attrs.iter().any(|(k, _)| k == "xmlns:nc") {
                 noeud.attrs.push((
                     "xmlns:nc".to_owned(),
-                    "urn:ietf:params:xml:ns:netconf:base:1.0".to_owned(),
+                    std::sync::Arc::from("urn:ietf:params:xml:ns:netconf:base:1.0"),
                 ));
             }
         }
-        rendered.push_str(&normaliser_noeud_defauts(
-            &noeud,
-            schema,
-            "",
-            operation_par_defaut,
-        )?);
+        let fragment = normaliser_noeud_defauts(&noeud, schema, "", operation_par_defaut)?;
+        if rendered
+            .len()
+            .checked_add(fragment.len())
+            .is_none_or(|total| total > limite)
+        {
+            return Err(protocole(
+                EtiquetteErreur::TooBig,
+                "configuration XML normalisée trop volumineuse",
+                None,
+                vec![],
+            ));
+        }
+        rendered.push_str(&fragment);
     }
     if enfants.len() == 1 {
         Ok(rendered)
@@ -1260,9 +1576,9 @@ fn normaliser_noeud_defauts(
             .attrs
             .iter()
             .find(|(k, _)| k == "nc:operation")
-            .map(|(_, v)| v.as_str())
+            .map(|(_, v)| v.as_ref())
             .unwrap_or(operation_par_defaut);
-        if !matches!(lexical.as_str(), "true" | "1")
+        if !matches!(lexical.as_ref(), "true" | "1")
             || !matches!(operation, "create" | "merge" | "replace")
         {
             return Err(protocole(
@@ -1303,11 +1619,12 @@ fn normaliser_noeud_defauts(
         ..NoeudXml::default()
     };
     let mut rendered = Vec::new();
+    let mut taille_rendered = 0;
     for child in &n.enfants {
         let s = normaliser_noeud_defauts(child, schema, &chemin, operation_par_defaut)?;
-        rendered.push(s);
+        ajouter_fragment_xml(&mut rendered, &mut taille_rendered, s)?;
     }
-    Ok(xml_noeud(&clone, rendered))
+    xml_noeud(&clone, rendered)
 }
 fn protocole(
     tag: EtiquetteErreur,
@@ -1411,13 +1728,21 @@ fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
     let ty = attrs
         .iter()
         .find(|(k, _)| k == "type")
-        .map(|(_, v)| v.as_str())
+        .map(|(_, v)| v.as_ref())
         .unwrap_or("subtree");
     match ty {
-        "subtree" => Ok(Some(Filtre::Sujet(format!(
-            "<__subtree>{}</__subtree>",
-            children.iter().map(serialiser_noeud).collect::<String>()
-        )))),
+        "subtree" => {
+            let subtree = NoeudXml {
+                nom: "__subtree".to_owned(),
+                enfants: children,
+                ..NoeudXml::default()
+            };
+            Ok(Some(Filtre::Sujet(serialiser_noeud_borne(
+                &subtree,
+                xml.len(),
+                FormatSerialisation::Filtre,
+            )?)))
+        }
         "xpath" => {
             if !children.is_empty() {
                 return Err(protocole(
@@ -1430,7 +1755,7 @@ fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
             attrs
                 .iter()
                 .find(|(k, _)| k == "select")
-                .map(|(_, v)| Ok(Some(Filtre::XPath(v.clone()))))
+                .map(|(_, v)| Ok(Some(Filtre::XPath(v.to_string()))))
                 .unwrap_or_else(|| {
                     Err(protocole(
                         EtiquetteErreur::MissingAttribute,
@@ -1448,7 +1773,7 @@ fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
         )),
     }
 }
-fn parse_magasin(n: &NoeudXml, name: &str) -> Result<Magasin, ErreurNord> {
+fn parse_magasin(n: &NoeudXml, name: &str, taille_message: usize) -> Result<Magasin, ErreurNord> {
     let w = n.enfants.iter().find(|e| e.nom == name).ok_or_else(|| {
         protocole(
             EtiquetteErreur::MissingElement,
@@ -1458,7 +1783,11 @@ fn parse_magasin(n: &NoeudXml, name: &str) -> Result<Magasin, ErreurNord> {
         )
     })?;
     if let Some(c) = w.enfants.iter().find(|e| e.nom == "config") {
-        Ok(Magasin::Config(TexteXml(serialiser_noeud(c))))
+        Ok(Magasin::Config(TexteXml(serialiser_noeud_borne(
+            c,
+            taille_message,
+            FormatSerialisation::Configuration,
+        )?)))
     } else if let Some(d) = w.enfants.first() {
         parse_ds(Some(&d.nom)).map(Magasin::Datastore)
     } else if w.nom == "source" && w.attrs.iter().any(|(k, _)| k == "url") {
@@ -1867,7 +2196,7 @@ impl OperationsNetconf {
                             .attrs
                             .iter()
                             .find(|(k, _)| k.ends_with(":operation") || k == "operation")
-                            .map(|(_, v)| v.as_str());
+                            .map(|(_, v)| v.as_ref());
                         if matches!(operation, Some("delete" | "remove")) {
                             let name = device
                                 .enfants
@@ -1905,12 +2234,12 @@ impl OperationsNetconf {
                             let ns = attributs_config
                                 .iter()
                                 .find(|(k, _)| k == "xmlns")
-                                .map(|(_, v)| v.as_str())
+                                .map(|(_, v)| v.as_ref())
                                 .unwrap_or_default();
                             let payload = format!(
                                 "<devices xmlns=\"{}\">{}</devices>",
                                 echapper(ns),
-                                serialiser_noeud(device)
+                                serialiser_noeud(device)?
                             );
                             let schema = coeur.schema_serveur();
                             let normalise =
@@ -1998,7 +2327,7 @@ impl OperationsNetconf {
                             continue;
                         }
                         let payload = normaliser_config_defauts(
-                            &config_interieur(cfg),
+                            &config_interieur(cfg, config.0.len())?,
                             &schema,
                             operation_par_defaut,
                         )?;
@@ -2335,7 +2664,7 @@ mod tests {
     fn lire_xml_resout_le_prefixe_redclare_par_l_ancetre_le_plus_proche() {
         let (_, _, roots, _) =
             lire_xml(br#"<a xmlns:p="X"><b xmlns:p="Y"><p:c/></b></a>"#).expect("XML correct");
-        assert_eq!(roots[0].enfants[0].ns, "Y");
+        assert_eq!(roots[0].enfants[0].ns.as_ref(), "Y");
     }
 
     #[test]
@@ -2360,28 +2689,488 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn rpc_edit_config_limite_les_declarations_heritees_aux_prefixes_utilises() {
+        let (ops, session) = operations_rpc_test();
+        let mut rpc =
+            String::from(r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1""#);
+        for index in 0..15_000 {
+            rpc.push_str(&format!(" xmlns:p{index}=\"urn:p{index}\""));
+        }
+        rpc.push_str("<edit-config><target><candidate/></target><config>");
+        for index in 0..20_000 {
+            rpc.push_str(&format!(
+                "<item xmlns=\"urn:test\"><name>item-{index}</name><type>p0:ethernet</type></item>"
+            ));
+        }
+        rpc.push_str("</config></edit-config></rpc>");
+        assert!(
+            rpc.len() < 16 * 1024 * 1024,
+            "requête hors limite de charge"
+        );
+
+        let debut = std::time::Instant::now();
+        let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+        let duree = debut.elapsed();
+        println!("traiter_rpc 15 000 préfixes + 20 000 racines: {duree:?}");
+        println!("taille réponse traiter_rpc: {} octets", response.xml.len());
+        assert!(duree < std::time::Duration::from_secs(30));
+        assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
+        assert!(response.xml.len() < 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn rpc_edit_config_mille_interfaces_ne_depasse_pas_le_plafond_de_sortie() {
+        let (ops, session) = operations_rpc_test_avec_capture();
+        let mut rpc = String::from(
+            r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:x="urn:base" message-id="1"><edit-config><target><candidate/></target><config xmlns="urn:test">"#,
+        );
+        for index in 0..1_000 {
+            rpc.push_str(&format!(
+                "<item><name>interface-{index:04}</name><type>x:ethernet</type></item>"
+            ));
+        }
+        rpc.push_str("</config></edit-config></rpc>");
+        assert!(rpc.len() < 64 * 1024, "requête réaliste trop volumineuse");
+
+        let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(
+            text.contains("<ok/>") || text.contains("<ok />"),
+            "réponse : {text}"
+        );
+        assert!(
+            !text.contains("<error-tag>too-big</error-tag>"),
+            "réponse : {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rpc_edit_config_accepte_beaucoup_de_noeuds_sous_uri_ietf_interfaces() {
+        const URI: &str = "urn:ietf:params:xml:ns:yang:ietf-interfaces";
+        for nombre in [1_000, 6_000] {
+            let (ops, session) = operations_rpc_test_avec_capture();
+            let mut rpc = format!(
+                r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><edit-config><target><candidate/></target><config xmlns="{URI}">"#
+            );
+            for index in 0..nombre {
+                rpc.push_str(&format!("<i><n>if{index}</n></i>"));
+            }
+            rpc.push_str("</config></edit-config></rpc>");
+            if nombre == 6_000 {
+                assert!(rpc.len() >= 105 * 1024 && rpc.len() <= 130 * 1024);
+            }
+            let debut = std::time::Instant::now();
+            let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+            println!(
+                "traiter_rpc {nombre} nœuds sous URI ietf-interfaces: {:?}",
+                debut.elapsed()
+            );
+            let text = String::from_utf8_lossy(&response.xml);
+            assert!(text.contains("<rpc-reply"), "réponse : {text}");
+            assert!(
+                text.contains("<ok") || text.contains("<ok />"),
+                "edit-config de {nombre} interfaces refusé : {text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rpc_traiter_rpc_borne_les_config_freres_et_hors_edit_config() {
+        let (ops, session) = operations_rpc_test();
+        let mut declarations = String::new();
+        for index in 0..15_000 {
+            declarations.push_str(&format!(" xmlns:p{index}=\"urn:p{index}\""));
+        }
+        let mut direct = format!(
+            r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"{declarations}><edit-config><target><candidate/></target>"#
+        );
+        for _ in 0..100_000 {
+            direct.push_str("<config/>");
+        }
+        direct.push_str("</edit-config></rpc>");
+        let debut = std::time::Instant::now();
+        let response = ops.traiter_rpc(direct.as_bytes(), &session).await;
+        let duree_direct = debut.elapsed();
+        println!("traiter_rpc 100 000 config frères + 15 000 préfixes: {duree_direct:?}");
+        assert!(duree_direct < std::time::Duration::from_secs(30));
+        assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
+
+        let mut filtre = format!(
+            r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="2"{declarations}><get><filter type="subtree">"#
+        );
+        for _ in 0..100_000 {
+            filtre.push_str("<edit-config><config/></edit-config>");
+        }
+        filtre.push_str("</filter></get></rpc>");
+        let debut = std::time::Instant::now();
+        let response = ops.traiter_rpc(filtre.as_bytes(), &session).await;
+        let duree_filtre = debut.elapsed();
+        println!("traiter_rpc 100 000 edit-config sous filter + 15 000 préfixes: {duree_filtre:?}");
+        assert!(duree_filtre < std::time::Duration::from_secs(30));
+        assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
+    }
+
+    #[tokio::test]
+    async fn rpc_traiter_rpc_refuse_rapidement_les_filtres_et_config_inline_trop_grands() {
+        let uri = "u".repeat(8 * 1024 * 1024);
+        let filter = |op: &str, message_id: &str| {
+            let source = if op == "get-config" {
+                "<source><running/></source>"
+            } else {
+                ""
+            };
+            let mut rpc = format!(
+                r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:p0="{uri}" message-id="{message_id}"><{op}>{source}<filter type="subtree">"#
+            );
+            for _ in 0..100_000 {
+                rpc.push_str("<p0:a/>");
+            }
+            rpc.push_str("</filter></");
+            rpc.push_str(op);
+            rpc.push_str("></rpc>");
+            rpc
+        };
+        let cases = [filter("get", "1"), filter("get-config", "2"), {
+            let mut rpc = format!(
+                r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:p0="{uri}" message-id="3"><copy-config><target><candidate/></target><source><config>"#
+            );
+            for _ in 0..100_000 {
+                rpc.push_str("<p0:a/>");
+            }
+            rpc.push_str("</config></source></copy-config></rpc>");
+            rpc
+        }];
+        for rpc in cases {
+            let (ops, session) = operations_rpc_test();
+            let debut = std::time::Instant::now();
+            let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+            let duree = debut.elapsed();
+            println!("traiter_rpc requête à expansion hostile: {duree:?}");
+            assert!(duree < std::time::Duration::from_secs(30));
+            assert!(rpc.len() < 11 * 1024 * 1024);
+            assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
+            let text = String::from_utf8_lossy(&response.xml);
+            assert!(
+                text.contains("<error-tag>too-big</error-tag>"),
+                "réponse : {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_interieur_accepte_plusieurs_milliers_de_noeuds_minuscules_sous_uri_reelle() {
+        const URI: &str = "urn:ietf:params:xml:ns:yang:ietf-interfaces";
+        let config = NoeudXml {
+            nom: "config".to_owned(),
+            attrs: vec![("xmlns".to_owned(), std::sync::Arc::from(URI))],
+            enfants: (0..6_000)
+                .map(|_| NoeudXml {
+                    nom: "a".to_owned(),
+                    ns: std::sync::Arc::from(URI),
+                    ..NoeudXml::default()
+                })
+                .collect(),
+            ..NoeudXml::default()
+        };
+        let xml = config_interieur(&config, 6_000 * 4).expect("la configuration reste sous 32 Mio");
+        assert_eq!(
+            xml.matches("<a xmlns=\"urn:ietf:params:xml:ns:yang:ietf-interfaces\"/>")
+                .count(),
+            6_000
+        );
+    }
+
+    #[test]
+    fn normaliser_config_defauts_borne_la_somme_des_racines() {
+        // Retouche de l'orchestrateur après la contre-relecture de la 10e passe : chaque racine était
+        // bornée, pas leur cumul. Douze racines dont l'URI de 1 Kio est recopiée sur 3 000 feuilles
+        // donnent ~36 Mio pour ~150 Ko d'entrée : refus `too-big` au lieu d'une sortie de plusieurs Go.
+        let uri = format!("urn:test:{}", "x".repeat(1024));
+        let schema = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top { leaf a { type string; } } }",
+                FormatSource::Yang,
+            )
+            .and_then(ConstructeurContexte::compiler)
+            .unwrap_or_else(|e| panic!("schéma de test : {e:?}"));
+        let racine = format!("<top xmlns=\"{uri}\">{}</top>", "<a/>".repeat(3_000));
+        let config = racine.repeat(12);
+        let resultat = normaliser_config_defauts(&config, &schema, "merge");
+        assert!(
+            matches!(&resultat, Err(e) if format!("{e:?}").contains("TooBig")),
+            "{:?}",
+            resultat.as_ref().map(String::len)
+        );
+        // Une seule racine reste acceptée.
+        assert!(normaliser_config_defauts(&racine, &schema, "merge").is_ok());
+    }
+
+    #[tokio::test]
+    async fn rpc_traiter_rpc_resout_chaque_prefixe_d_un_instance_identifier() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top { leaf ref { type instance-identifier; } list item { key name; leaf name { type string; } } } }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let modifications_recues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: ArbreDonnees::nouveau(schema),
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: Some(Arc::clone(&modifications_recues)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ex="urn:test" message-id="1"><edit-config><target><candidate/></target><config><top xmlns="urn:test"><ref>/ex:top/ex:item[ex:name='a']</ref></top></config></edit-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(text.contains("<ok"), "réponse RPC : {text}");
+        let recues = modifications_recues.lock().expect("verrou test");
+        assert_eq!(
+            recues.len(),
+            1,
+            "la valeur instance-identifier a atteint le cœur"
+        );
+    }
+
+    fn operations_rpc_test() -> (OperationsNetconf, InfoSession) {
+        operations_rpc_test_interne(false)
+    }
+
+    fn operations_rpc_test_avec_capture() -> (OperationsNetconf, InfoSession) {
+        operations_rpc_test_interne(true)
+    }
+
+    fn operations_rpc_test_interne(capturer: bool) -> (OperationsNetconf, InfoSession) {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module identity-base { yang-version 1.1; namespace \"urn:base\"; prefix b; identity hardware; identity ethernet { base hardware; } }",
+                    FormatSource::Yang,
+                )
+                .and_then(|builder| {
+                    builder.ajouter_module_texte(
+                        "module ietf-interfaces { yang-version 1.1; namespace \"urn:ietf:params:xml:ns:yang:ietf-interfaces\"; prefix if; list i { key n; leaf n { type string; } } }",
+                        FormatSource::Yang,
+                    )
+                })
+                .and_then(|builder| {
+                    builder.ajouter_module_texte(
+                        "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; import identity-base { prefix b; } list item { key name; leaf name { type string; } leaf type { type identityref { base b:hardware; } } } }",
+                        FormatSource::Yang,
+                    )
+                })
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: ArbreDonnees::nouveau(schema),
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: capturer.then(|| Arc::new(std::sync::Mutex::new(Vec::new()))),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-charge",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        (ops, session)
+    }
+
     #[test]
     fn config_interieur_declare_les_espaces_dans_un_element_vide() {
         let config = NoeudXml {
             nom: "config".to_owned(),
             attrs: vec![
-                ("xmlns".to_owned(), "urn:test".to_owned()),
-                ("xmlns:nc".to_owned(), "urn:operation".to_owned()),
+                ("xmlns".to_owned(), std::sync::Arc::from("urn:test")),
+                ("xmlns:nc".to_owned(), std::sync::Arc::from("urn:operation")),
             ],
             enfants: vec![NoeudXml {
                 nom: "top".to_owned(),
-                ns: "urn:test".to_owned(),
-                attrs: vec![("nc:operation".to_owned(), "delete".to_owned())],
+                ns: std::sync::Arc::from("urn:test"),
+                attrs: vec![("nc:operation".to_owned(), std::sync::Arc::from("delete"))],
                 ..NoeudXml::default()
             }],
             ..NoeudXml::default()
         };
-        let inner = config_interieur(&config);
+        let inner = config_interieur(&config, 1024).expect("configuration dans la limite");
         assert!(
             inner.contains("xmlns=\"urn:test\" nc:operation=\"delete\" xmlns:nc=\"urn:operation\"")
         );
         assert!(!inner.contains("/> xmlns"));
         assert!(lire_xml(inner.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn serialiser_noeud_limite_ne_redeclare_pas_un_espace_herite() {
+        let config = NoeudXml {
+            enfants: vec![NoeudXml {
+                nom: "interface".to_owned(),
+                ns: std::sync::Arc::from("urn:test"),
+                enfants: vec![NoeudXml {
+                    nom: "mtu".to_owned(),
+                    ns: std::sync::Arc::from("urn:test"),
+                    texte: "1".to_owned(),
+                    ..NoeudXml::default()
+                }],
+                ..NoeudXml::default()
+            }],
+            ..NoeudXml::default()
+        };
+        let inner = config_interieur(&config, 1024).expect("configuration dans la limite");
+        assert_eq!(
+            inner,
+            "<interface xmlns=\"urn:test\"><mtu>1</mtu></interface>"
+        );
+
+        let sans_espace = NoeudXml {
+            enfants: vec![NoeudXml {
+                nom: "mtu".to_owned(),
+                ..NoeudXml::default()
+            }],
+            ..NoeudXml::default()
+        };
+        assert_eq!(
+            config_interieur(&sans_espace, 1024).expect("configuration sans espace"),
+            "<mtu/>"
+        );
+    }
+
+    #[test]
+    fn config_interieur_trie_les_declarations_heritees_par_prefixe() {
+        let declarations = ["j", "b", "h", "a", "z", "d", "f", "c", "i", "e"]
+            .into_iter()
+            .map(|prefixe| {
+                (
+                    prefixe.to_owned(),
+                    std::sync::Arc::from(format!("urn:{prefixe}")),
+                )
+            })
+            .collect();
+        let config = NoeudXml {
+            declarations_ancetres: declarations,
+            enfants: vec![NoeudXml {
+                nom: "top".to_owned(),
+                ns: std::sync::Arc::from("urn:test"),
+                texte: "j:item /b:other /h:item /a:item /z:item /d:item /f:item /c:item /i:item /e:item".to_owned(),
+                ..NoeudXml::default()
+            }],
+            ..NoeudXml::default()
+        };
+        let inner = config_interieur(&config, 1024).expect("configuration dans la limite");
+        assert!(
+            inner.find("xmlns:a").expect("préfixe a") < inner.find("xmlns:z").expect("préfixe z")
+        );
+        assert_eq!(inner.matches("xmlns:").count(), 10);
+    }
+
+    #[tokio::test]
+    async fn rpc_edit_config_transmet_au_coeur_le_prefixe_identityref_herite_du_rpc() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module identity-base { yang-version 1.1; namespace \"urn:base\"; prefix b; identity hardware; identity ethernet { base hardware; } }",
+                    FormatSource::Yang,
+                )
+                .and_then(|builder| {
+                    builder.ajouter_module_texte(
+                        "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; import identity-base { prefix b; } container top { leaf type { type identityref { base b:hardware; } } } }",
+                        FormatSource::Yang,
+                    )
+                })
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let modifications_recues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: ArbreDonnees::nouveau(schema),
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: Some(Arc::clone(&modifications_recues)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:x="urn:base" message-id="1"><edit-config><target><candidate/></target><config><top xmlns="urn:test"><type>x:ethernet</type></top></config></edit-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(text.contains("<ok"), "réponse RPC : {text}");
+        let rpc_redclare = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:x="urn:wrong" message-id="2"><edit-config xmlns:x="urn:base"><target><candidate/></target><config><top xmlns="urn:test"><type>x:ethernet</type></top></config></edit-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc_redclare, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(text.contains("<ok"), "préfixe redéclaré dans RPC : {text}");
+        let recues = modifications_recues.lock().expect("verrou test");
+        assert_eq!(
+            recues.as_slice(),
+            ["identity-base:ethernet", "identity-base:ethernet"]
+        );
     }
 
     #[test]
@@ -2402,7 +3191,7 @@ mod tests {
             };
         }
         let debut = std::time::Instant::now();
-        let xml = serialiser_noeud(&node);
+        let xml = serialiser_noeud(&node).expect("noeud dans la limite de sérialisation");
         println!(
             "sérialisation 255 niveaux + {} octets: {:?}",
             text.len(),
@@ -2422,6 +3211,7 @@ mod tests {
         confirmation_en_cours: bool,
         confirmations: Arc<AtomicUsize>,
         preparations_candidate: Arc<AtomicUsize>,
+        modifications_recues: Option<Arc<std::sync::Mutex<Vec<String>>>>,
     }
 
     fn erreur_non_utilisee() -> ErreurNord {
@@ -2517,8 +3307,24 @@ mod tests {
         fn modifier_candidate(
             &self,
             _: &Identite,
-            _: Vec<crate::tls::ModificationNord>,
+            modifications: Vec<crate::tls::ModificationNord>,
         ) -> FuturCoeur<'_, ()> {
+            if let Some(recues) = &self.modifications_recues
+                && let Ok(mut recues) = recues.lock()
+            {
+                for modification in modifications {
+                    if let nos_txn::plan::CibleModification::Edition(edition) = modification.cible {
+                        for racine in edition.racines {
+                            for enfant in racine.enfants {
+                                if let Some(valeur) = enfant.valeur {
+                                    recues.push(valeur.canonique());
+                                }
+                            }
+                        }
+                    }
+                }
+                return Box::pin(std::future::ready(Ok(())));
+            }
             Box::pin(std::future::ready(Err(erreur_non_utilisee())))
         }
 
@@ -2674,6 +3480,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2727,6 +3534,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2780,6 +3588,7 @@ mod tests {
             confirmation_en_cours: true,
             confirmations: Arc::clone(&confirmations),
             preparations_candidate: Arc::clone(&preparations_candidate),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2854,6 +3663,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2924,6 +3734,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2996,6 +3807,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -3071,6 +3883,7 @@ mod tests {
                 confirmation_en_cours: false,
                 confirmations: Arc::new(AtomicUsize::new(0)),
                 preparations_candidate: Arc::new(AtomicUsize::new(0)),
+                modifications_recues: None,
             });
             let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
                 coeur,
@@ -3100,6 +3913,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -3139,6 +3953,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            modifications_recues: None,
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
