@@ -1,0 +1,23 @@
+version: 1
+nom: cli_ssh_sans_lignes
+description: Champ obligatoire lignes absent
+exigences: [BRIEF-TEST-4]
+cibles:
+  nos:
+    type: http
+    hote: 127.0.0.1
+    port: 8888
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  routeur_cli:
+    type: ssh
+    hote: 127.0.0.1
+    port: 2024
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+etapes:
+  - nom: configurer
+    cible: routeur_cli
+    cli_ssh: {delai_s: 10}

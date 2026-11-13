@@ -2163,6 +2163,8 @@ mod tests {
             .rpc(&a, &get_config("running", "<filter type=\"xpath\"/>"))
             .await;
         attend_erreur(&r, &["missing-attribute"]);
+        assert!(!r.est_ok(), "pas de <ok/> avec une erreur : {}", r.brut);
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6241-8.9.5.1-MUST-2
@@ -2175,6 +2177,8 @@ mod tests {
         );
         let r = banc.rpc(&a, &get_config("running", &filtre)).await;
         attend_erreur(&r, &["invalid-value", "bad-element"]);
+        assert!(!r.est_ok(), "pas de <ok/> avec une erreur : {}", r.brut);
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6241-8.9.1-MUST-1, RFC6241-8.9.5.1-MUST-3
@@ -3914,6 +3918,11 @@ mod tests {
                 .await;
             attend_erreur(&r, &["invalid-value"]);
         }
+        let r = banc
+            .rpc(&a, &get_config_defauts("bogus", &filtre_top("<nom/>")))
+            .await;
+        assert!(!r.est_ok(), "pas de <ok/> avec une erreur : {}", r.brut);
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-2.3.3-MUST-1
@@ -3929,6 +3938,8 @@ mod tests {
             )
             .await;
         attend_erreur(&r, &["data-exists"]);
+        assert!(!r.est_ok(), "pas de <ok/> avec une erreur : {}", r.brut);
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-2.3.3-MUST-2
@@ -3978,6 +3989,8 @@ mod tests {
             )
             .await;
         attend_erreur(&r, &["data-missing"]);
+        assert!(!r.est_ok(), "pas de <ok/> avec une erreur : {}", r.brut);
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-2.3.3-MUST-5, RFC6243-4.5.1-MUST-6, RFC6243-4.5.2-MUST-4
@@ -4045,6 +4058,8 @@ mod tests {
             )
             .await;
         attend_erreur(&r, &["invalid-value"]);
+        assert!(!r.est_ok(), "pas de <ok/> avec une erreur : {}", r.brut);
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-4.5.2-MUST-8, RFC6243-4.5.2-MUST-9, RFC6243-4.5.2-MUST-10
@@ -4106,6 +4121,8 @@ mod tests {
             )
             .await;
         attend_erreur(&r, &["data-exists"]);
+        assert!(!r.est_ok(), "pas de <ok/> avec une erreur : {}", r.brut);
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-4.5.2-MUST-1, RFC6243-4.5.2-MUST-2, RFC6243-4.5.2-MUST-3
