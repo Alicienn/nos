@@ -163,17 +163,49 @@ fn executer(args: Vec<String>) -> Result<i32, ErreurTestkit> {
         return Ok(3);
     }
     let mut options = OptionsAudit::par_defaut();
+    let mut secrets_courts = Vec::new();
     if let Some(variable) = &access.variable_mot_de_passe
         && let Ok(secret) = std::env::var(variable)
-        && secret.len() >= 6
+        && !secret.is_empty()
     {
-        options
-            .secrets_connus
-            .push(nos_testkit::sim_gnmi::SecretGnmi::nouveau(secret));
+        if secret.len() >= 6 {
+            options
+                .secrets_connus
+                .push(nos_testkit::sim_gnmi::SecretGnmi::nouveau(secret));
+        } else {
+            secrets_courts.push(secret);
+        }
+    }
+    if !variable_jeton.is_empty()
+        && let Ok(secret) = std::env::var(&variable_jeton)
+        && !secret.is_empty()
+    {
+        if secret.len() >= 6 {
+            options
+                .secrets_connus
+                .push(nos_testkit::sim_gnmi::SecretGnmi::nouveau(secret));
+        } else {
+            secrets_courts.push(secret);
+        }
     }
     let audit = runtime.block_on(auditer(&profil, &target, sonde.as_ref(), &pilote, &options))?;
+    let capacites_apres_audit = runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), sonde.capacites()).await
+    });
+    if !matches!(capacites_apres_audit, Ok(Ok(_))) {
+        eprintln!(
+            "nos-conformite : configuration : sonde de la cible indisponible après audit ; registre non modifié"
+        );
+        return Ok(4);
+    }
     if let Some(path) = rapport {
-        ecrire_rapports(&path, &audit.vers_json()?, &audit.vers_markdown())?;
+        let mut json = audit.vers_json()?;
+        let mut markdown = audit.vers_markdown();
+        for secret in &secrets_courts {
+            json = json.replace(secret, "***");
+            markdown = markdown.replace(secret, "***");
+        }
+        ecrire_rapports(&path, &json, &markdown)?;
     }
     if let Some(path) = registre {
         mettre_a_jour_registre(&path, &audit)?;

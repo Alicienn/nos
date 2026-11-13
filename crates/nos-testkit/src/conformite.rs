@@ -510,7 +510,7 @@ pub struct OptionsAudit {
     pub delai_muet: Duration,
     /// Horodatage imposé (RFC 3339, UTC), pour un rapport reproductible. `None` : l'horloge.
     pub horodatage: Option<String>,
-    /// Valeurs secrètes connues (mots de passe de test) : elles sont **recherchées et masquées**
+    /// Valeurs secrètes connues (mots de passe et jetons) : elles sont **recherchées et masquées**
     /// dans tout ce que le kit écrit (`KIT-02` les cherche dans le profil).
     pub secrets_connus: Vec<SecretGnmi>,
     /// S'arrête après le premier contrôle obligatoire qui échoue (les suivants sont absents).
@@ -530,8 +530,8 @@ impl OptionsAudit {
         }
     }
 
-    /// Contrôle les options : tout secret connu doit faire **au moins 6 octets** (un secret vide ou
-    /// très court masquerait n'importe quoi) ; `delai_controle` et `delai_muet` non nuls ;
+    /// Contrôle les options : tout secret connu doit faire **au moins 6 octets** ;
+    /// `delai_controle` et `delai_muet` non nuls ;
     /// `horodatage` au format RFC 3339 UTC s'il est donné. Erreur :
     /// [`ErreurTestkit::Configuration`] (sans citer le secret). `auditer` l'appelle d'abord.
     pub fn verifier(&self) -> Result<(), ErreurTestkit> {
@@ -1969,6 +1969,92 @@ fn donnees_reponse_netconf(reponse: &crate::client_netconf::ReponseRpc) -> Optio
         .map(noeud_xml_en_json)
 }
 
+fn trouver_feuille(valeur: &Value, nom: &str) -> Option<(String, String)> {
+    fn visiter(valeur: &Value, nom: &str, chemin: &mut Vec<String>) -> Option<String> {
+        match valeur {
+            Value::Object(objet) => {
+                for (cle, enfant) in objet {
+                    chemin.push(cle.clone());
+                    if cle == nom
+                        && let Some(texte) = enfant.as_str()
+                    {
+                        return Some(texte.to_owned());
+                    }
+                    if let Some(trouve) = visiter(enfant, nom, chemin) {
+                        return Some(trouve);
+                    }
+                    chemin.pop();
+                }
+            }
+            Value::Array(elements) => {
+                for element in elements {
+                    if let Some(trouve) = visiter(element, nom, chemin) {
+                        return Some(trouve);
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+    let mut chemin = Vec::new();
+    let valeur = visiter(valeur, nom, &mut chemin)?;
+    Some((format!("/{}", chemin.join("/")), valeur))
+}
+
+fn rpc_edit_config_feuille(chemin: &str, valeur: &str) -> String {
+    let elements: Vec<_> = chemin
+        .split('/')
+        .filter(|element| !element.is_empty())
+        .collect();
+    let mut contenu = valeur.to_owned();
+    for (rang, element) in elements.iter().enumerate().rev() {
+        let namespace = if rang == 0 {
+            " xmlns=\"urn:ietf:params:xml:ns:yang:ietf-system\""
+        } else {
+            ""
+        };
+        contenu = format!("<{element}{namespace}>{contenu}</{element}>");
+    }
+    format!("<edit-config><target><candidate/></target><config>{contenu}</config></edit-config>")
+}
+
+async fn restaurer_hostname(
+    session: &mut crate::client_netconf::SessionNetconf,
+    chemin: &str,
+    valeur: &str,
+) -> Result<(), ErreurTestkit> {
+    let copie = session
+        .copy_config(crate::sim_store::Datastore::Candidate, "<running/>")
+        .await
+        .map_err(|_| protocole("restauration NETCONF impossible"))?;
+    if !copie.ok {
+        return Err(protocole("restauration NETCONF impossible"));
+    }
+    let valeur = valeur
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;");
+    let edition = rpc_edit_config_feuille(chemin, &valeur);
+    let reponse = session
+        .rpc(&edition)
+        .await
+        .map_err(|_| protocole("restauration NETCONF impossible"))?;
+    if !reponse.ok {
+        return Err(protocole("restauration NETCONF impossible"));
+    }
+    let reponse = session
+        .rpc("<commit/>")
+        .await
+        .map_err(|_| protocole("restauration NETCONF impossible"))?;
+    if !reponse.ok {
+        return Err(protocole("restauration NETCONF impossible"));
+    }
+    Ok(())
+}
+
 /// Sonde NETCONF (sur `client_netconf`). Elle ne vise qu'une image ou un matériel dans ce contrat ;
 /// un simulateur NETCONF du testkit se pilotera par un constructeur `simulateur` que WP515 ajoutera
 /// au besoin (même règle : nature `SimulateurTestkit` fixée par la sonde).
@@ -2129,10 +2215,7 @@ impl SondeEquipement for SondeNetconf {
                     raison: "configuration absente avant commit confirmé".into(),
                 }
             })?;
-            let Some(hostname) = avant
-                .pointer("/system/config/hostname")
-                .and_then(Value::as_str)
-            else {
+            let Some((chemin_hostname, hostname)) = trouver_feuille(&avant, "hostname") else {
                 return Ok(ResultatCommitConfirme {
                     annonce: true,
                     defait_seul: false,
@@ -2160,9 +2243,7 @@ impl SondeEquipement for SondeNetconf {
                 .replace('>', "&gt;")
                 .replace('"', "&quot;")
                 .replace('\'', "&apos;");
-            let edition = format!(
-                "<edit-config><target><candidate/></target><config><system xmlns=\"urn:ietf:params:xml:ns:yang:ietf-system\"><config><hostname>{echappe}</hostname></config></system></config></edit-config>"
-            );
+            let edition = rpc_edit_config_feuille(&chemin_hostname, &echappe);
             let resultat_edition = session.rpc(&edition).await;
             if !resultat_edition.as_ref().is_ok_and(|r| r.ok) {
                 let _ = session
@@ -2186,18 +2267,29 @@ impl SondeEquipement for SondeNetconf {
                     defait_seul: false,
                 });
             }
-            tokio::time::sleep(Duration::from_secs(u64::from(delai_s) + 1)).await;
-            let apres = match session
+            let immediat = session
                 .get_config(crate::sim_store::Datastore::Running, None)
                 .await
-            {
-                Ok(r) => donnees_reponse_netconf(&r),
-                Err(_) => None,
-            };
+                .ok()
+                .and_then(|r| donnees_reponse_netconf(&r));
+            let effet_confirme = immediat
+                .as_ref()
+                .and_then(|v| valeur_chemin(v, &chemin_hostname))
+                == Some(&Value::String(probe.clone()));
+            tokio::time::sleep(Duration::from_secs(u64::from(delai_s) + 1)).await;
+            let apres = session
+                .get_config(crate::sim_store::Datastore::Running, None)
+                .await
+                .ok()
+                .and_then(|r| donnees_reponse_netconf(&r));
+            let defait = effet_confirme && apres.as_ref() == Some(&avant);
+            if apres.as_ref() != Some(&avant) {
+                let _ = restaurer_hostname(&mut session, &chemin_hostname, &hostname).await;
+            }
             let _ = session.close_session().await;
             Ok(ResultatCommitConfirme {
                 annonce: true,
-                defait_seul: apres.as_ref() == Some(&avant),
+                defait_seul: defait,
             })
         })
     }
@@ -2666,9 +2758,8 @@ fn diagnostic_contient_champ_sensible_non_masque(texte: &str) -> bool {
 
 /// Remplace dans `texte` chaque valeur de `secrets` **sous ses formes brute, échappée JSON et
 /// encodée en pourcentage**, et tout ce qui suit un des mots de [`MOTS_SECRETS`] jusqu'à la fin de
-/// la ligne, par `***`. Fonction pure, ne panique jamais. Un secret **vide** ou de **moins de 6
-/// octets** n'est pas cherché (il masquerait n'importe quoi) : `OptionsAudit::verifier` le refuse
-/// avant.
+/// la ligne, par `***`. Fonction pure, ne panique jamais. Un secret vide ou de moins de 6 octets
+/// n'est pas cherché (il masquerait trop facilement du texte banal).
 ///
 /// ```no_run
 /// use nos_testkit::conformite::masquer_secrets;
@@ -4047,7 +4138,9 @@ pub fn mettre_a_jour_registre(
     {
         return Ok(());
     }
-    if rapport.certification() == EtatCertification::Proposee {
+    if rapport.certification() == EtatCertification::Proposee
+        && rapport.niveau_atteint() == NiveauSupport::Certifie
+    {
         let rapport_hash = rapport.empreinte_proposee()?;
         let mut entry = existing
             .unwrap_or_else(|| entree_registre_json(rapport, NiveauSupport::Communautaire, None));
@@ -4886,6 +4979,104 @@ mod tests {
         }
     }
 
+    struct SondeWithDefaults {
+        rendu_trim: Value,
+    }
+
+    impl SondeEquipement for SondeWithDefaults {
+        fn nature(&self) -> NatureCible {
+            NatureCible::ImageConstructeur
+        }
+        fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
+            Box::pin(async {
+                Ok(CapacitesObservees {
+                    capacites: Vec::new(),
+                    modes_defauts: vec!["trim".into(), "report-all".into()],
+                })
+            })
+        }
+        fn lire<'a>(&'a self, _: &'a [String]) -> FuturKit<'a, Value> {
+            erreur_inerte()
+        }
+        fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
+            erreur_inerte()
+        }
+        fn lire_avec_defauts<'a>(&'a self, mode: &'a str) -> FuturKit<'a, Value> {
+            Box::pin(async move {
+                Ok(if mode == "trim" {
+                    self.rendu_trim.clone()
+                } else {
+                    serde_json::json!({"system":{"config":{"hostname":"edge"},"state":{"uptime":1}}})
+                })
+            })
+        }
+        fn commit_confirme<'a>(&'a self, _: u32) -> FuturKit<'a, ResultatCommitConfirme> {
+            erreur_inerte()
+        }
+        fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
+            erreur_inerte()
+        }
+        fn modifier_hors_bande<'a>(&'a self, _: &'a str, _: &'a Value) -> FuturKit<'a, ()> {
+            erreur_inerte()
+        }
+        fn rendre_muet<'a>(&'a self, _: bool) -> FuturKit<'a, ()> {
+            erreur_inerte()
+        }
+    }
+
+    #[tokio::test]
+    async fn kit11_valide_et_refuse_selon_le_rendu_trim_reel() {
+        let dossier = std::env::temp_dir().join(format!(
+            "kit11-modes-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("horloge")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dossier).expect("dossier temporaire");
+        let nom = dossier.file_name().and_then(|x| x.to_str()).expect("nom");
+        std::fs::write(
+            dossier.join("profil.yaml"),
+            format!(
+                "nom: {nom}\nmarque: test\ntransport: {{ type: netconf }}\nmode_defauts: trim\n"
+            ),
+        )
+        .expect("profil");
+        let cible = CibleVerification::ImageConstructeur {
+            image: "image-test".into(),
+            acces: AccesEquipement::nouveau("edge", TransportCible::Netconf, "127.0.0.1:830"),
+        };
+        let mut options = OptionsAudit::par_defaut();
+        options.controles = Some(vec![ControleKit::Kit11]);
+        let trim = serde_json::json!({"system":{"config":{"hostname":"edge"}}});
+        let conforme = auditer(
+            &CheminProfil::nouveau(&dossier),
+            &cible,
+            &SondeWithDefaults {
+                rendu_trim: trim.clone(),
+            },
+            &ServeurInerte,
+            &options,
+        )
+        .await
+        .expect("audit KIT-11 conforme");
+        assert_eq!(conforme.controles()[0].verdict, Verdict::Reussi);
+        let invalide = auditer(
+            &CheminProfil::nouveau(&dossier),
+            &cible,
+            &SondeWithDefaults {
+                rendu_trim: serde_json::json!({"system":{"config":{"hostname":"edge"},"state":{"uptime":1}}}),
+            },
+            &ServeurInerte,
+            &options,
+        )
+        .await
+        .expect("audit KIT-11 invalide");
+        assert_eq!(invalide.controles()[0].verdict, Verdict::Echoue);
+        std::fs::remove_dir_all(dossier).expect("nettoyage");
+    }
+
     #[test]
     fn profil_rejette_nom_different_du_dossier() {
         let dossier = std::env::temp_dir().join(format!(
@@ -4928,6 +5119,125 @@ mod tests {
         assert!(!text.contains("abc"));
         assert!(!text.contains("visible"));
         assert!(!text.contains("mot-passe-test-6"));
+    }
+
+    #[test]
+    fn le_masquage_couvre_aussi_les_mots_de_passe_courts_connus() {
+        assert_eq!(masquer_secrets("password=abc", &[]), "password=***");
+    }
+
+    #[test]
+    fn chemin_de_hostname_est_lu_dans_le_modele_observe() {
+        let configuration = serde_json::json!({
+            "constructeur": { "systeme": { "config": { "hostname": "edge-1" } } }
+        });
+        let (chemin, valeur) = trouver_feuille(&configuration, "hostname").expect("hostname");
+        assert_eq!(chemin, "/constructeur/systeme/config/hostname");
+        assert_eq!(valeur, "edge-1");
+        assert!(rpc_edit_config_feuille(&chemin, "edge-1").contains("<constructeur"));
+    }
+
+    fn rapport_avec_nature_et_echec(nature: NatureCible, echec: bool) -> RapportConformite {
+        let controles = ControleKit::tous()
+            .into_iter()
+            .map(|controle| ResultatControle {
+                controle,
+                verdict: if echec && controle == ControleKit::Kit01 {
+                    Verdict::Echoue
+                } else {
+                    Verdict::Reussi
+                },
+                raison_non_applicable: None,
+                niveau_preuve: None,
+                duree_ms: 1,
+                diagnostic: "test".into(),
+                preuves: Vec::new(),
+            })
+            .collect();
+        RapportConformite::construire(EntreeRapport {
+            horodatage: "2026-11-13T09:00:00Z".into(),
+            profil: IdentiteProfil {
+                nom: "fixture".into(),
+                chemin: "profils/fixture".into(),
+                empreinte_sha256: "a".repeat(64),
+            },
+            cible: ResumeCible {
+                nature,
+                transport: TransportCible::Gnmi,
+                adresse: "127.0.0.1:9339".into(),
+                reference: Some("image:1".into()),
+            },
+            controles,
+            niveau_declare: None,
+            mesures: MesuresInformatives::default(),
+            partiel: false,
+        })
+        .expect("rapport de test valide")
+    }
+
+    #[test]
+    fn registre_conserve_certifie_uniquement_si_niveau_atteint_le_permet() {
+        for (echec, niveau_attendu, signature_attendue) in
+            [(false, "certifie", true), (true, "communautaire", false)]
+        {
+            let dossier = std::env::temp_dir().join(format!(
+                "registre-niveau-{}-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .expect("horloge")
+                    .as_nanos(),
+                echec
+            ));
+            std::fs::create_dir_all(&dossier).expect("dossier temporaire");
+            let chemin = dossier.join("registre.yaml");
+            std::fs::write(
+                &chemin,
+                format!(
+                    "version_format: 1\nprofils:\n  fixture:\n    niveau: certifie\n    empreinte_profil: {}\n    signature_humaine: {{ signataire: humain, empreinte_profil: {} }}\n",
+                    "a".repeat(64),
+                    "a".repeat(64)
+                ),
+            )
+            .expect("registre initial");
+            let rapport = rapport_avec_nature_et_echec(NatureCible::ImageConstructeur, echec);
+            mettre_a_jour_registre(&chemin, &rapport).expect("mise à jour du registre");
+            let registre: Value =
+                yaml_serde::from_str(&std::fs::read_to_string(&chemin).expect("registre relu"))
+                    .expect("YAML valide");
+            let entree = &registre["profils"]["fixture"];
+            assert_eq!(entree["niveau"], niveau_attendu);
+            assert_eq!(
+                entree.get("signature_humaine").is_some(),
+                signature_attendue
+            );
+            std::fs::remove_dir_all(dossier).expect("nettoyage");
+        }
+    }
+
+    #[test]
+    fn empreinte_de_proposition_est_recalculee_depuis_le_rapport_a_jour() {
+        let dossier = std::env::temp_dir().join(format!(
+            "registre-proposition-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("horloge")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dossier).expect("dossier temporaire");
+        let chemin = dossier.join("registre.yaml");
+        std::fs::write(&chemin, "version_format: 1\nprofils: {}\n").expect("registre vide");
+        let rapport = rapport_avec_nature_et_echec(NatureCible::MaterielReel, false);
+        mettre_a_jour_registre(&chemin, &rapport).expect("proposition inscrite");
+        let registre: Value =
+            yaml_serde::from_str(&std::fs::read_to_string(&chemin).expect("registre relu"))
+                .expect("YAML valide");
+        assert_eq!(
+            registre["profils"]["fixture"]["proposition"]["rapport_sha256"],
+            rapport.empreinte_proposee().expect("empreinte actuelle")
+        );
+        std::fs::remove_dir_all(dossier).expect("nettoyage");
     }
 
     #[test]
