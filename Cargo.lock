@@ -3352,11 +3352,13 @@ dependencies = [
  "prometheus",
  "proptest",
  "rcgen",
+ "serde",
  "tokio",
  "tokio-rustls",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "yaml_serde",
 ]
 
 [[package]]
