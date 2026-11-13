@@ -56,6 +56,7 @@ message GetRequest {
   repeated Path path = 2;
   DataType type = 3;
   Encoding encoding = 5;
+  reserved 4;
   enum DataType { ALL = 0; CONFIG = 1; STATE = 2; OPERATIONAL = 3; }
 }
 message GetResponse { repeated Notification notification = 1; Error error = 2; }
@@ -82,24 +83,26 @@ message UpdateResult {
 message Error { uint32 code = 1; string message = 2; bytes data = 3; }
 message SubscribeRequest {
   oneof request { SubscriptionList subscribe = 1; Poll poll = 3; }
+  reserved 4;
 }
 message SubscribeResponse {
-  oneof response { Notification update = 1; bool sync = 3; Error error = 4; }
+  oneof response { Notification update = 1; bool sync_response = 3; Error error = 4; }
 }
 message SubscriptionList {
   Path prefix = 1;
   repeated Subscription subscription = 2;
-  Mode mode = 3;
-  bool updates_only = 4;
-  Encoding encoding = 5;
+  reserved 3;
+  Mode mode = 5;
+  Encoding encoding = 8;
+  bool updates_only = 9;
   enum Mode { STREAM = 0; ONCE = 1; POLL = 2; }
 }
 message Subscription {
   Path path = 1;
-  uint64 sample_interval = 2;
-  bool suppress_redundant = 3;
-  uint64 heartbeat_interval = 4;
-  Mode mode = 5;
-  enum Mode { TARGET_DEFINED = 0; ON_CHANGE = 1; SAMPLE = 2; }
+  SubscriptionMode mode = 2;
+  uint64 sample_interval = 3;
+  bool suppress_redundant = 4;
+  uint64 heartbeat_interval = 5;
 }
 message Poll {}
+enum SubscriptionMode { TARGET_DEFINED = 0; ON_CHANGE = 1; SAMPLE = 2; }
