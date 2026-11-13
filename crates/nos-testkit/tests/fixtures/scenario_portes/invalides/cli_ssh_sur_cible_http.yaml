@@ -1,0 +1,23 @@
+version: 1
+nom: cli_ssh_sur_cible_http
+description: Étape cli_ssh sur une cible de type http
+exigences: [BRIEF-TEST-4]
+cibles:
+  nos:
+    type: http
+    hote: 127.0.0.1
+    port: 8888
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  routeur_cli:
+    type: ssh
+    hote: 127.0.0.1
+    port: 2024
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+etapes:
+  - nom: configurer
+    cible: nos
+    cli_ssh: {lignes: [configure], delai_s: 10}
