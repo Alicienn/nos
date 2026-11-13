@@ -606,7 +606,6 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
     })?;
     let nom = op.nom.clone();
     let op_ns = op.ns.clone();
-    let op_xml = serialiser_noeud_rpc_borne(op, octets.len())?;
     let champs = &op.enfants;
     let netconf = "urn:ietf:params:xml:ns:netconf:base:1.0";
     let operation = if nom == "get-schema"
@@ -625,7 +624,7 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
         }
     } else if op_ns.as_ref() != netconf && !op_ns.is_empty() {
         OperationNetconf::Yang {
-            xml: TexteXml(op_xml),
+            xml: TexteXml(serialiser_noeud_rpc_borne(op, octets.len())?),
         }
     } else {
         let arg = |n: &str| champs.iter().find(|e| e.nom == n).map(|e| e.texte.trim());
@@ -635,7 +634,10 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
                     champs
                         .iter()
                         .find(|e| e.nom == "filter")
-                        .map(serialiser_noeud)
+                        .map(|node| {
+                            serialiser_noeud_borne(node, octets.len(), FormatSerialisation::Filtre)
+                        })
+                        .transpose()?
                         .as_deref(),
                 )?,
                 avec_defauts: parse_defauts(arg("with-defaults"))?,
@@ -646,7 +648,10 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
                     champs
                         .iter()
                         .find(|e| e.nom == "filter")
-                        .map(serialiser_noeud)
+                        .map(|node| {
+                            serialiser_noeud_borne(node, octets.len(), FormatSerialisation::Filtre)
+                        })
+                        .transpose()?
                         .as_deref(),
                 )?,
                 avec_defauts: parse_defauts(arg("with-defaults"))?,
@@ -664,8 +669,8 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
                     .to_owned(),
             },
             "copy-config" => OperationNetconf::CopyConfig {
-                cible: parse_magasin(op, "target")?,
-                source: parse_magasin(op, "source")?,
+                cible: parse_magasin(op, "target", octets.len())?,
+                source: parse_magasin(op, "source", octets.len())?,
             },
             "delete-config" => OperationNetconf::DeleteConfig,
             "lock" => OperationNetconf::Lock(parse_store(op, "target")?),
@@ -692,7 +697,7 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
                 persist_id: arg("persist-id").map(str::to_owned),
             },
             "discard-changes" => OperationNetconf::DiscardChanges,
-            "validate" => OperationNetconf::Validate(parse_magasin(op, "source")?),
+            "validate" => OperationNetconf::Validate(parse_magasin(op, "source", octets.len())?),
             "close-session" => OperationNetconf::CloseSession,
             "kill-session" => OperationNetconf::KillSession(
                 arg("session-id")
@@ -830,14 +835,18 @@ fn echapper(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+fn limite_serialisation(taille_message: usize) -> usize {
+    taille_message.saturating_mul(4).max(32 * 1024 * 1024)
+}
+
+#[derive(Clone, Copy)]
+enum FormatSerialisation {
+    Filtre,
+    Configuration,
+}
+
 fn config_interieur(config: &NoeudXml, taille_message: usize) -> Result<String, ErreurNord> {
-    const MARGE_FIXE: usize = 64 * 1024;
-    // En détachant le contenu de `<config>`, une URI héritée doit être répétée sur les éléments
-    // frères qui la réutilisent. Cette expansion reste bornée par une constante du message.
-    let limite = taille_message
-        .checked_mul(4)
-        .and_then(|taille| taille.checked_add(MARGE_FIXE))
-        .unwrap_or(usize::MAX);
+    let limite = limite_serialisation(taille_message);
     let mut declarations = std::collections::BTreeMap::<String, &str>::new();
     for (prefixe, espace) in &config.declarations_ancetres {
         declarations.insert(prefixe.clone(), espace);
@@ -872,7 +881,15 @@ fn config_interieur(config: &NoeudXml, taille_message: usize) -> Result<String, 
                     .flatten()
             })
             .collect();
-        serialiser_noeud_limite(child, &mut result, limite, &additions, "")?;
+        serialiser_noeud_limite(
+            child,
+            &mut result,
+            limite,
+            &additions,
+            "",
+            FormatSerialisation::Configuration,
+            None,
+        )?;
     }
     Ok(result)
 }
@@ -950,44 +967,93 @@ fn serialiser_noeud_limite(
     limite: usize,
     ajouts_racine: &[(String, &str)],
     espace_parent: &str,
+    format: FormatSerialisation,
+    enfants_rendus: Option<&[String]>,
 ) -> Result<(), ErreurNord> {
-    append_borne(sortie, "<", limite)?;
-    append_borne(sortie, &n.nom, limite)?;
-    if n.ns.as_ref() != espace_parent {
-        append_borne(sortie, " xmlns=\"", limite)?;
-        append_echappe_borne(sortie, &n.ns, limite)?;
-        append_borne(sortie, "\"", limite)?;
+    enum Evenement<'a> {
+        Noeud {
+            noeud: &'a NoeudXml,
+            espace_parent: &'a str,
+            ajouts: &'a [(String, &'a str)],
+            rendus: Option<&'a [String]>,
+        },
+        Fin(&'a str),
     }
-    for (k, v) in &n.attrs {
-        if k != "xmlns" {
-            append_borne(sortie, " ", limite)?;
-            append_borne(sortie, k, limite)?;
-            append_borne(sortie, "=\"", limite)?;
-            append_echappe_borne(sortie, v, limite)?;
+
+    let mut pile = vec![Evenement::Noeud {
+        noeud: n,
+        espace_parent,
+        ajouts: ajouts_racine,
+        rendus: enfants_rendus,
+    }];
+    while let Some(evenement) = pile.pop() {
+        let Evenement::Noeud {
+            noeud,
+            espace_parent,
+            ajouts,
+            rendus,
+        } = evenement
+        else {
+            if let Evenement::Fin(nom) = evenement {
+                append_borne(sortie, "</", limite)?;
+                append_borne(sortie, nom, limite)?;
+                append_borne(sortie, ">", limite)?;
+            }
+            continue;
+        };
+        append_borne(sortie, "<", limite)?;
+        append_borne(sortie, &noeud.nom, limite)?;
+        if noeud.ns.as_ref() != espace_parent || matches!(format, FormatSerialisation::Filtre) {
+            append_borne(sortie, " xmlns=\"", limite)?;
+            append_echappe_borne(sortie, &noeud.ns, limite)?;
             append_borne(sortie, "\"", limite)?;
         }
-    }
-    for (prefixe, espace) in ajouts_racine {
-        append_borne(sortie, " xmlns", limite)?;
-        if !prefixe.is_empty() {
-            append_borne(sortie, ":", limite)?;
-            append_borne(sortie, prefixe, limite)?;
+        for (k, v) in &noeud.attrs {
+            if k != "xmlns" {
+                append_borne(sortie, " ", limite)?;
+                append_borne(sortie, k, limite)?;
+                append_borne(sortie, "=\"", limite)?;
+                append_echappe_borne(sortie, v, limite)?;
+                append_borne(sortie, "\"", limite)?;
+            }
         }
-        append_borne(sortie, "=\"", limite)?;
-        append_echappe_borne(sortie, espace, limite)?;
-        append_borne(sortie, "\"", limite)?;
+        for (prefixe, espace) in ajouts {
+            append_borne(sortie, " xmlns", limite)?;
+            if !prefixe.is_empty() {
+                append_borne(sortie, ":", limite)?;
+                append_borne(sortie, prefixe, limite)?;
+            }
+            append_borne(sortie, "=\"", limite)?;
+            append_echappe_borne(sortie, espace, limite)?;
+            append_borne(sortie, "\"", limite)?;
+        }
+        let sans_enfants = rendus.map_or(noeud.enfants.is_empty(), <[String]>::is_empty);
+        if sans_enfants && noeud.texte.is_empty() {
+            append_borne(sortie, "/>", limite)?;
+            continue;
+        }
+        append_borne(sortie, ">", limite)?;
+        append_echappe_borne(sortie, &noeud.texte, limite)?;
+        if let Some(fragments) = rendus {
+            for fragment in fragments {
+                append_borne(sortie, fragment, limite)?;
+            }
+            append_borne(sortie, "</", limite)?;
+            append_borne(sortie, &noeud.nom, limite)?;
+            append_borne(sortie, ">", limite)?;
+        } else {
+            pile.push(Evenement::Fin(&noeud.nom));
+            for enfant in noeud.enfants.iter().rev() {
+                pile.push(Evenement::Noeud {
+                    noeud: enfant,
+                    espace_parent: &noeud.ns,
+                    ajouts: &[],
+                    rendus: None,
+                });
+            }
+        }
     }
-    if n.enfants.is_empty() && n.texte.is_empty() {
-        return append_borne(sortie, "/>", limite);
-    }
-    append_borne(sortie, ">", limite)?;
-    append_echappe_borne(sortie, &n.texte, limite)?;
-    for enfant in &n.enfants {
-        serialiser_noeud_limite(enfant, sortie, limite, &[], &n.ns)?;
-    }
-    append_borne(sortie, "</", limite)?;
-    append_borne(sortie, &n.nom, limite)?;
-    append_borne(sortie, ">", limite)
+    Ok(())
 }
 
 fn append_borne(sortie: &mut String, valeur: &str, limite: usize) -> Result<(), ErreurNord> {
@@ -1004,6 +1070,26 @@ fn append_borne(sortie: &mut String, valeur: &str, limite: usize) -> Result<(), 
         ));
     }
     sortie.push_str(valeur);
+    Ok(())
+}
+
+fn ajouter_fragment_xml(
+    fragments: &mut Vec<String>,
+    taille: &mut usize,
+    fragment: String,
+) -> Result<(), ErreurNord> {
+    let limite = limite_serialisation(16 * 1024 * 1024);
+    let prochaine_taille = taille.checked_add(fragment.len()).filter(|n| *n <= limite);
+    let Some(prochaine_taille) = prochaine_taille else {
+        return Err(protocole(
+            EtiquetteErreur::TooBig,
+            "configuration XML sérialisée trop volumineuse",
+            None,
+            vec![],
+        ));
+    };
+    fragments.push(fragment);
+    *taille = prochaine_taille;
     Ok(())
 }
 
@@ -1030,76 +1116,44 @@ fn append_echappe_borne(
     Ok(())
 }
 
-fn serialiser_noeud(n: &NoeudXml) -> String {
-    let mut s = String::new();
-    serialiser_noeud_dans(n, &mut s);
-    s
-}
-
-fn serialiser_noeud_rpc_borne(n: &NoeudXml, taille_message: usize) -> Result<String, ErreurNord> {
-    let limite = taille_message
-        .checked_mul(2)
-        .and_then(|taille| taille.checked_add(64 * 1024))
-        .unwrap_or(usize::MAX);
+fn serialiser_noeud_borne(
+    n: &NoeudXml,
+    taille_message: usize,
+    format: FormatSerialisation,
+) -> Result<String, ErreurNord> {
     let mut sortie = String::new();
-    serialiser_noeud_limite(n, &mut sortie, limite, &[], "")?;
+    serialiser_noeud_limite(
+        n,
+        &mut sortie,
+        limite_serialisation(taille_message),
+        &[],
+        "",
+        format,
+        None,
+    )?;
     Ok(sortie)
 }
 
-fn serialiser_noeud_dans(n: &NoeudXml, s: &mut String) {
-    s.push('<');
-    s.push_str(&n.nom);
-    if !n.ns.is_empty() {
-        s.push_str(" xmlns=\"");
-        s.push_str(&echapper(&n.ns));
-        s.push('"');
-    } else {
-        s.push_str(" xmlns=\"\"");
-    }
-    for (k, v) in &n.attrs {
-        if k != "xmlns" {
-            s.push(' ');
-            s.push_str(k);
-            s.push_str("=\"");
-            s.push_str(&echapper(v));
-            s.push('"');
-        }
-    }
-    if n.enfants.is_empty() && n.texte.is_empty() {
-        s.push_str("/>");
-        return;
-    }
-    s.push('>');
-    s.push_str(&echapper(&n.texte));
-    for enfant in &n.enfants {
-        serialiser_noeud_dans(enfant, s);
-    }
-    s.push_str("</");
-    s.push_str(&n.nom);
-    s.push('>');
+fn serialiser_noeud(n: &NoeudXml) -> Result<String, ErreurNord> {
+    serialiser_noeud_borne(n, 16 * 1024 * 1024, FormatSerialisation::Filtre)
 }
 
-fn xml_noeud(n: &NoeudXml, enfants: Vec<String>) -> String {
-    let mut s = format!("<{}", n.nom);
-    if !n.ns.is_empty() {
-        s.push_str(&format!(" xmlns=\"{}\"", echapper(&n.ns)));
-    }
-    for (k, v) in &n.attrs {
-        if k != "xmlns" {
-            s.push_str(&format!(" {k}=\"{}\"", echapper(v)));
-        }
-    }
-    if enfants.is_empty() && n.texte.is_empty() {
-        s.push_str("/>");
-        return s;
-    }
-    s.push('>');
-    s.push_str(&echapper(&n.texte));
-    for e in enfants {
-        s.push_str(&e)
-    }
-    s.push_str(&format!("</{}>", n.nom));
-    s
+fn serialiser_noeud_rpc_borne(n: &NoeudXml, taille_message: usize) -> Result<String, ErreurNord> {
+    serialiser_noeud_borne(n, taille_message, FormatSerialisation::Configuration)
+}
+
+fn xml_noeud(n: &NoeudXml, enfants: Vec<String>) -> Result<String, ErreurNord> {
+    let mut sortie = String::new();
+    serialiser_noeud_limite(
+        n,
+        &mut sortie,
+        limite_serialisation(16 * 1024 * 1024),
+        &[],
+        "",
+        FormatSerialisation::Configuration,
+        Some(&enfants),
+    )?;
+    Ok(sortie)
 }
 
 fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
@@ -1123,21 +1177,30 @@ fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
         }]
     };
     let mut rendered = Vec::new();
+    let mut taille_rendered = 0;
     for pattern in &patterns {
         for data in &data_roots {
-            if let Some(x) = filtrer_noeud(data, pattern) {
-                rendered.push(x)
+            if let Some(x) = filtrer_noeud(data, pattern)? {
+                ajouter_fragment_xml(&mut rendered, &mut taille_rendered, x)?;
             }
         }
     }
     if rendered.is_empty() {
-        rendered.extend(
-            patterns
-                .iter()
-                .map(|pattern| xml_noeud(pattern, Vec::new())),
-        );
+        for pattern in &patterns {
+            ajouter_fragment_xml(
+                &mut rendered,
+                &mut taille_rendered,
+                xml_noeud(pattern, Vec::new())?,
+            )?;
+        }
     }
-    Ok(format!("<data>{}</data>", rendered.join("")))
+    xml_noeud(
+        &NoeudXml {
+            nom: "data".to_owned(),
+            ..NoeudXml::default()
+        },
+        rendered,
+    )
 }
 
 fn contient_monitoring(n: &NoeudXml) -> bool {
@@ -1183,15 +1246,17 @@ fn fusionner_etat(xml: &str, etat: &str) -> Result<String, ErreurNord> {
         enfants: Vec::new(),
         ..NoeudXml::default()
     };
-    Ok(xml_noeud(
-        &wrapper,
-        data.iter().map(serialiser_noeud).collect(),
-    ))
+    let mut rendus = Vec::new();
+    let mut taille_rendus = 0;
+    for noeud in &data {
+        ajouter_fragment_xml(&mut rendus, &mut taille_rendus, serialiser_noeud(noeud)?)?;
+    }
+    xml_noeud(&wrapper, rendus)
 }
 
-fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
+fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Result<Option<String>, ErreurNord> {
     if data.nom != filter.nom || (!filter.ns.is_empty() && data.ns != filter.ns) {
-        return None;
+        return Ok(None);
     }
     let attrs: Vec<_> = filter
         .attrs
@@ -1199,7 +1264,7 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
         .filter(|(k, _)| k != "xmlns" && !k.starts_with("xmlns:"))
         .collect();
     if !attrs.is_empty() {
-        return None;
+        return Ok(None);
     }
     for content in filter
         .enfants
@@ -1211,7 +1276,7 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
             .iter()
             .any(|d| d.nom == content.nom && d.texte == content.texte)
         {
-            return None;
+            return Ok(None);
         }
     }
     let content_match = filter.enfants.iter().any(|f| {
@@ -1227,24 +1292,32 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
         .iter()
         .all(|f| f.enfants.is_empty() && !f.texte.trim().is_empty());
     if content_match && contenu_seul {
-        return Some(serialiser_noeud(data));
+        return serialiser_noeud(data).map(Some);
     }
     if filter.enfants.is_empty() && filter.texte.trim().is_empty() {
-        return Some(serialiser_noeud(data));
+        return serialiser_noeud(data).map(Some);
     }
     if filter.enfants.is_empty() {
-        return (data.enfants.is_empty() && data.texte == filter.texte)
-            .then(|| xml_noeud(data, Vec::new()));
+        return if data.enfants.is_empty() && data.texte == filter.texte {
+            xml_noeud(data, Vec::new()).map(Some)
+        } else {
+            Ok(None)
+        };
     }
     let mut kept = Vec::new();
+    let mut taille_kept = 0;
     for f in &filter.enfants {
         for d in &data.enfants {
-            if let Some(s) = filtrer_noeud(d, f) {
-                kept.push(s)
+            if let Some(s) = filtrer_noeud(d, f)? {
+                ajouter_fragment_xml(&mut kept, &mut taille_kept, s)?;
             }
         }
     }
-    (!kept.is_empty()).then(|| xml_noeud(data, kept))
+    if kept.is_empty() {
+        Ok(None)
+    } else {
+        xml_noeud(data, kept).map(Some)
+    }
 }
 
 type CleFusionXPath = (std::sync::Arc<str>, String, Vec<(String, String)>);
@@ -1264,7 +1337,7 @@ fn filtrer_xpath_xml(
             continue;
         }
         for root in &roots {
-            if let Some(s) = selection_xpath(root, steps, 0, modules) {
+            if let Some(s) = selection_xpath(root, steps, 0, modules)? {
                 let (name, attrs, children, texte) = lire_xml(s.as_bytes())?;
                 let ns = attrs
                     .iter()
@@ -1295,10 +1368,22 @@ fn filtrer_xpath_xml(
             }
         }
     }
-    Ok(format!(
-        "<data>{}</data>",
-        rendered.iter().map(serialiser_noeud).collect::<String>()
-    ))
+    let mut fragments = Vec::new();
+    let mut taille_fragments = 0;
+    for node in &rendered {
+        ajouter_fragment_xml(
+            &mut fragments,
+            &mut taille_fragments,
+            serialiser_noeud(node)?,
+        )?;
+    }
+    xml_noeud(
+        &NoeudXml {
+            nom: "data".to_owned(),
+            ..NoeudXml::default()
+        },
+        fragments,
+    )
 }
 
 fn fusionner_noeud(destination: &mut NoeudXml, source: NoeudXml) {
@@ -1343,15 +1428,17 @@ fn selection_xpath(
     steps: &[Etape],
     index: usize,
     modules: &std::collections::HashMap<String, String>,
-) -> Option<String> {
-    let etape = steps.get(index)?;
+) -> Result<Option<String>, ErreurNord> {
+    let Some(etape) = steps.get(index) else {
+        return Ok(None);
+    };
     if n.nom != etape.nom
         || etape
             .module
             .as_ref()
             .is_some_and(|module| modules.get(module).is_some_and(|ns| n.ns.as_ref() != ns))
     {
-        return None;
+        return Ok(None);
     }
     match &etape.predicat {
         Predicat::Cles(cles)
@@ -1359,30 +1446,31 @@ fn selection_xpath(
                 !n.enfants.iter().any(|c| c.nom == *key && c.texte == *value)
             }) =>
         {
-            return None;
+            return Ok(None);
         }
-        Predicat::Valeur(value) if n.texte != *value => return None,
+        Predicat::Valeur(value) if n.texte != *value => return Ok(None),
         _ => {}
     }
     if index + 1 == steps.len() {
-        return Some(serialiser_noeud(n));
+        return serialiser_noeud(n).map(Some);
     }
     let mut kept = Vec::new();
+    let mut taille_kept = 0;
     for child in &n.enfants {
-        if let Some(s) = selection_xpath(child, steps, index + 1, modules) {
-            kept.push(s);
+        if let Some(s) = selection_xpath(child, steps, index + 1, modules)? {
+            ajouter_fragment_xml(&mut kept, &mut taille_kept, s)?;
         }
     }
     if let Predicat::Cles(cles) = &etape.predicat {
         for (key, value) in cles {
             for child in &n.enfants {
                 if child.nom == *key && child.texte == *value {
-                    kept.push(serialiser_noeud(child));
+                    ajouter_fragment_xml(&mut kept, &mut taille_kept, serialiser_noeud(child)?)?;
                 }
             }
         }
     }
-    Some(xml_noeud(n, kept))
+    xml_noeud(n, kept).map(Some)
 }
 
 fn normaliser_config_defauts(
@@ -1521,11 +1609,12 @@ fn normaliser_noeud_defauts(
         ..NoeudXml::default()
     };
     let mut rendered = Vec::new();
+    let mut taille_rendered = 0;
     for child in &n.enfants {
         let s = normaliser_noeud_defauts(child, schema, &chemin, operation_par_defaut)?;
-        rendered.push(s);
+        ajouter_fragment_xml(&mut rendered, &mut taille_rendered, s)?;
     }
-    Ok(xml_noeud(&clone, rendered))
+    xml_noeud(&clone, rendered)
 }
 fn protocole(
     tag: EtiquetteErreur,
@@ -1632,10 +1721,18 @@ fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
         .map(|(_, v)| v.as_ref())
         .unwrap_or("subtree");
     match ty {
-        "subtree" => Ok(Some(Filtre::Sujet(format!(
-            "<__subtree>{}</__subtree>",
-            children.iter().map(serialiser_noeud).collect::<String>()
-        )))),
+        "subtree" => {
+            let subtree = NoeudXml {
+                nom: "__subtree".to_owned(),
+                enfants: children,
+                ..NoeudXml::default()
+            };
+            Ok(Some(Filtre::Sujet(serialiser_noeud_borne(
+                &subtree,
+                xml.len(),
+                FormatSerialisation::Filtre,
+            )?)))
+        }
         "xpath" => {
             if !children.is_empty() {
                 return Err(protocole(
@@ -1666,7 +1763,7 @@ fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
         )),
     }
 }
-fn parse_magasin(n: &NoeudXml, name: &str) -> Result<Magasin, ErreurNord> {
+fn parse_magasin(n: &NoeudXml, name: &str, taille_message: usize) -> Result<Magasin, ErreurNord> {
     let w = n.enfants.iter().find(|e| e.nom == name).ok_or_else(|| {
         protocole(
             EtiquetteErreur::MissingElement,
@@ -1676,7 +1773,11 @@ fn parse_magasin(n: &NoeudXml, name: &str) -> Result<Magasin, ErreurNord> {
         )
     })?;
     if let Some(c) = w.enfants.iter().find(|e| e.nom == "config") {
-        Ok(Magasin::Config(TexteXml(serialiser_noeud(c))))
+        Ok(Magasin::Config(TexteXml(serialiser_noeud_borne(
+            c,
+            taille_message,
+            FormatSerialisation::Configuration,
+        )?)))
     } else if let Some(d) = w.enfants.first() {
         parse_ds(Some(&d.nom)).map(Magasin::Datastore)
     } else if w.nom == "source" && w.attrs.iter().any(|(k, _)| k == "url") {
@@ -2128,7 +2229,7 @@ impl OperationsNetconf {
                             let payload = format!(
                                 "<devices xmlns=\"{}\">{}</devices>",
                                 echapper(ns),
-                                serialiser_noeud(device)
+                                serialiser_noeud(device)?
                             );
                             let schema = coeur.schema_serveur();
                             let normalise =
@@ -2701,30 +2802,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rpc_traiter_rpc_partage_un_uri_geant_sur_cent_mille_elements_prefixes() {
+    async fn rpc_traiter_rpc_refuse_rapidement_les_filtres_et_config_inline_trop_grands() {
         let uri = "u".repeat(8 * 1024 * 1024);
-        for elements in ["<p0:a/>", "<a p0:x=\"1\"/>"] {
-            let (ops, session) = operations_rpc_test();
+        let filter = |op: &str, message_id: &str| {
+            let source = if op == "get-config" {
+                "<source><running/></source>"
+            } else {
+                ""
+            };
             let mut rpc = format!(
-                r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:p0="{uri}" message-id="1"><get/>"#
+                r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:p0="{uri}" message-id="{message_id}"><{op}>{source}<filter type="subtree">"#
             );
             for _ in 0..100_000 {
-                rpc.push_str(elements);
+                rpc.push_str("<p0:a/>");
             }
-            rpc.push_str("</rpc>");
+            rpc.push_str("</filter></");
+            rpc.push_str(op);
+            rpc.push_str("></rpc>");
+            rpc
+        };
+        let cases = [filter("get", "1"), filter("get-config", "2"), {
+            let mut rpc = format!(
+                r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:p0="{uri}" message-id="3"><copy-config><target><candidate/></target><source><config>"#
+            );
+            for _ in 0..100_000 {
+                rpc.push_str("<p0:a/>");
+            }
+            rpc.push_str("</config></source></copy-config></rpc>");
+            rpc
+        }];
+        for rpc in cases {
+            let (ops, session) = operations_rpc_test();
             let debut = std::time::Instant::now();
             let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
             let duree = debut.elapsed();
-            println!("traiter_rpc 100 000 éléments {elements}: {duree:?}");
+            println!("traiter_rpc requête à expansion hostile: {duree:?}");
             assert!(duree < std::time::Duration::from_secs(30));
             assert!(rpc.len() < 11 * 1024 * 1024);
             assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
             let text = String::from_utf8_lossy(&response.xml);
             assert!(
-                !text.contains("<error-tag>too-big</error-tag>"),
-                "l’URI partagé n’est pas plafonné comme une série de copies : {text}"
+                text.contains("<error-tag>too-big</error-tag>"),
+                "réponse : {text}"
             );
         }
+    }
+
+    #[test]
+    fn config_interieur_accepte_plusieurs_milliers_de_noeuds_minuscules_sous_uri_reelle() {
+        const URI: &str = "urn:ietf:params:xml:ns:yang:ietf-interfaces";
+        let config = NoeudXml {
+            nom: "config".to_owned(),
+            attrs: vec![("xmlns".to_owned(), std::sync::Arc::from(URI))],
+            enfants: (0..6_000)
+                .map(|_| NoeudXml {
+                    nom: "a".to_owned(),
+                    ns: std::sync::Arc::from(URI),
+                    ..NoeudXml::default()
+                })
+                .collect(),
+            ..NoeudXml::default()
+        };
+        let xml = config_interieur(&config, 6_000 * 4).expect("la configuration reste sous 32 Mio");
+        assert_eq!(
+            xml.matches("<a xmlns=\"urn:ietf:params:xml:ns:yang:ietf-interfaces\"/>")
+                .count(),
+            6_000
+        );
     }
 
     #[tokio::test]
@@ -3012,7 +3156,7 @@ mod tests {
             };
         }
         let debut = std::time::Instant::now();
-        let xml = serialiser_noeud(&node);
+        let xml = serialiser_noeud(&node).expect("noeud dans la limite de sérialisation");
         println!(
             "sérialisation 255 niveaux + {} octets: {:?}",
             text.len(),
