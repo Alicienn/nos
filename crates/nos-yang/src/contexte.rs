@@ -961,6 +961,22 @@ impl ContexteYang {
             .collect()
     }
 
+    /// Les `rpc` de premier niveau des modules **implémentés** (même ordre que
+    /// [`ContexteYang::racines`] : nom de module, puis ordre de définition).
+    ///
+    /// ```no_run
+    /// # fn exemple(ctx: &nos_yang::contexte::ContexteYang) {
+    /// for r in ctx.rpcs() { println!("{}:{}", r.module(), r.nom()); }
+    /// # }
+    /// ```
+    pub fn rpcs(&self) -> Vec<NoeudSchema<'_>> {
+        self.schema
+            .rpcs
+            .iter()
+            .map(|&r| NoeudSchema::nouveau(self, r))
+            .collect()
+    }
+
     /// L'identité `module:nom` (nom du module qui la définit), ou `None` si elle n'existe pas.
     ///
     /// ```no_run

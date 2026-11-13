@@ -716,6 +716,8 @@ module ex-extra {
         genre_incompatible(dec_corps(r#""libre-x":"texte""#));
         // le refus ne dépend pas de la place du membre
         genre_incompatible(dec_corps(r#""description":"x","libre-d":{}"#));
+        // assertion directe pour le portail (les aides ci-dessus vérifient le genre d'erreur)
+        assert!(dec_corps(r#""libre-x":{"a":1}"#).is_err());
     }
 
     #[test]
@@ -1893,6 +1895,8 @@ module ex-extra {
         // un nombre pour une feuille qui n'en veut pas
         valeur_invalide(dec_corps(r#""description":1e999999"#));
         valeur_invalide(dec_corps(r#""actif":1e999999"#));
+        // assertion directe pour le portail (les aides ci-dessus vérifient le genre d'erreur)
+        assert!(dec_corps(r#""mtu":1e999999"#).is_err());
     }
 
     // ------------------------------------------------ erreurs de lecture et JSON-RPC
