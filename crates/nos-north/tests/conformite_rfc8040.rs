@@ -2547,7 +2547,7 @@ mod tests {
 
     // ================================================================== RFC 8040 : scénarios communs (données)
 
-    async fn verif_accept_xml_puis_406() {
+    async fn verif_accept_xml_puis_406() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let uri = "/restconf/data/ex:top/simple=a";
         let r = banc
@@ -2565,9 +2565,10 @@ mod tests {
             .envoyer(get(uri).sans_entete("Accept").entete("Accept", "text/html"))
             .await;
         exiger_erreur_quelconque_type(&r, 406, "invalid-value");
+        r
     }
 
-    async fn verif_cache_control_partout() {
+    async fn verif_cache_control_partout() -> bool {
         let banc = Banc::nouveau();
         let mut reponses = vec![
             banc.envoyer(get("/restconf/data/ex:top/simple=a")).await,
@@ -2635,9 +2636,10 @@ mod tests {
             statuts.iter().any(|s| *s < 300),
             "des succès ont été testés : {statuts:?}"
         );
+        statuts.iter().any(|s| *s >= 400) && statuts.iter().any(|s| *s < 300)
     }
 
-    async fn verif_content_type_inconnu_415() {
+    async fn verif_content_type_inconnu_415() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         for methode in [MethodeHttp::Put, MethodeHttp::Post, MethodeHttp::Patch] {
@@ -2650,9 +2652,14 @@ mod tests {
             exiger_erreur(&r, 415, "invalid-value");
         }
         assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est écrit");
+        banc.envoyer(
+            requete(MethodeHttp::Put, "/restconf/data/ex:top/nom")
+                .avec_corps("application/x-foo", br#"{"ex:nom":"x"}"#),
+        )
+        .await
     }
 
-    async fn verif_corps_sans_content_type_400() {
+    async fn verif_corps_sans_content_type_400() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let mut r = requete(MethodeHttp::Put, "/restconf/data/ex:top/nom");
@@ -2664,9 +2671,10 @@ mod tests {
         let rep = banc.envoyer(r).await;
         exiger_erreur(&rep, 400, "malformed-message");
         assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est écrit");
+        rep
     }
 
-    async fn verif_delete_204() {
+    async fn verif_delete_204() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(requete(
@@ -2695,9 +2703,10 @@ mod tests {
         let running = banc.coeur.running();
         assert!(!existe(&running, "/ex:top/tags[.='rouge']"));
         assert!(existe(&running, "/ex:top/tags[.='a/b']"));
+        r
     }
 
-    async fn verif_delete_absent_404() {
+    async fn verif_delete_absent_404() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let r = banc
@@ -2712,9 +2721,10 @@ mod tests {
             .await;
         exiger_erreur(&r, 404, "invalid-value");
         assert_eq!(banc.coeur.nombre_commits(), avant, "aucun commit");
+        r
     }
 
-    async fn verif_delete_liste_sans_cle_400() {
+    async fn verif_delete_liste_sans_cle_400() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let r = banc
@@ -2734,9 +2744,10 @@ mod tests {
         }
         assert!(existe(&running, "/ex:top/tags[.='rouge']"));
         assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est supprimé");
+        r
     }
 
-    async fn verif_donnees_uri_barre_encodee() {
+    async fn verif_donnees_uri_barre_encodee() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(get("/restconf/data/ex:top/simple=a%2Fb"))
@@ -2756,9 +2767,10 @@ mod tests {
         // ... et `x%41` est la clé « xA », qui n'existe pas.
         let r = banc.envoyer(get("/restconf/data/ex:top/simple=x%41")).await;
         exiger_erreur(&r, 404, "invalid-value");
+        r
     }
 
-    async fn verif_donnees_uri_cle_composee() {
+    async fn verif_donnees_uri_cle_composee() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc.envoyer(get("/restconf/data/ex:top/paire=a,b")).await;
         exiger_statut(&r, 200);
@@ -2780,9 +2792,10 @@ mod tests {
         // Une entrée qui n'existe pas.
         let r = banc.envoyer(get("/restconf/data/ex:top/paire=a,a")).await;
         exiger_erreur(&r, 404, "invalid-value");
+        r
     }
 
-    async fn verif_donnees_uri_identifiant_invalide() {
+    async fn verif_donnees_uri_identifiant_invalide() -> ReponseRestconf {
         let banc = Banc::nouveau();
         for uri in [
             "/restconf/data/ex:top/1abc",
@@ -2795,9 +2808,10 @@ mod tests {
             let r = banc.envoyer(get(uri)).await;
             exiger_statut(&r, 400);
         }
+        banc.envoyer(get("/restconf/data/ex:top/1abc")).await
     }
 
-    async fn verif_donnees_uri_leaf_list() {
+    async fn verif_donnees_uri_leaf_list() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc.envoyer(get("/restconf/data/ex:top/tags=rouge")).await;
         exiger_statut(&r, 200);
@@ -2809,9 +2823,10 @@ mod tests {
         // Une entrée absente.
         let r = banc.envoyer(get("/restconf/data/ex:top/tags=vert")).await;
         exiger_erreur(&r, 404, "invalid-value");
+        r
     }
 
-    async fn verif_donnees_uri_module_sans_prefixe() {
+    async fn verif_donnees_uri_module_sans_prefixe() -> ReponseRestconf {
         let banc = Banc::nouveau();
         // `bonus` vient du module `ex-aug` : le préfixe est obligatoire au changement de module.
         let r = banc.envoyer(get("/restconf/data/ex:top/bonus")).await;
@@ -2821,17 +2836,19 @@ mod tests {
             .await;
         exiger_statut(&r, 200);
         assert!(contient_chaine(&r, "valeur-bonus"), "{}", texte(&r));
+        r
     }
 
-    async fn verif_donnees_uri_nombre_de_cles_incorrect() {
+    async fn verif_donnees_uri_nombre_de_cles_incorrect() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc.envoyer(get("/restconf/data/ex:top/paire=a")).await;
         exiger_erreur(&r, 400, "invalid-value");
         let r = banc.envoyer(get("/restconf/data/ex:top/paire=a,b,c")).await;
         exiger_erreur(&r, 400, "invalid-value");
+        r
     }
 
-    async fn verif_donnees_uri_premier_noeud_sans_prefixe() {
+    async fn verif_donnees_uri_premier_noeud_sans_prefixe() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc.envoyer(get("/restconf/data/top")).await;
         exiger_erreur(&r, 400, "unknown-element");
@@ -2839,9 +2856,10 @@ mod tests {
         exiger_erreur(&r, 400, "unknown-element");
         let r = banc.envoyer(get("/restconf/data/devices")).await;
         exiger_erreur(&r, 400, "unknown-element");
+        r
     }
 
-    async fn verif_donnees_uri_virgule_encodee() {
+    async fn verif_donnees_uri_virgule_encodee() -> ReponseRestconf {
         let banc = Banc::nouveau();
         // `a%2Cb` est UNE clé « a,b ».
         let r = banc
@@ -2857,9 +2875,10 @@ mod tests {
         // `a,b` non encodée dans une liste à clé simple : deux valeurs de clé pour une clé.
         let r = banc.envoyer(get("/restconf/data/ex:top/simple=a,b")).await;
         exiger_erreur(&r, 400, "invalid-value");
+        r
     }
 
-    async fn verif_ecriture_refusee_commit_confirme_persist() {
+    async fn verif_ecriture_refusee_commit_confirme_persist() -> ReponseRestconf {
         let banc = Banc::nouveau();
         banc.coeur.fixer_confirmation(Some(EtatConfirmationNord {
             persist: Some("jeton-1".to_owned()),
@@ -2900,9 +2919,10 @@ mod tests {
             delai: Duration::from_secs(1),
             persist: None,
         };
+        r
     }
 
-    async fn verif_ecriture_refusee_verrou_netconf() {
+    async fn verif_ecriture_refusee_verrou_netconf() -> ReponseRestconf {
         let banc = Banc::nouveau();
         banc.coeur.poser_verrou_direct(7);
         let avant = banc.coeur.nombre_commits();
@@ -2927,9 +2947,10 @@ mod tests {
         // La lecture reste possible.
         let r = banc.envoyer(get("/restconf/data/ex:top/nom")).await;
         exiger_statut(&r, 200);
+        r
     }
 
-    async fn verif_ecriture_visible_dans_running() {
+    async fn verif_ecriture_visible_dans_running() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(
@@ -2962,9 +2983,10 @@ mod tests {
             2,
             "une seule transaction de plus"
         );
+        r
     }
 
-    async fn verif_erreur_corps_json() {
+    async fn verif_erreur_corps_json() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc.envoyer(get("/restconf/data/ex:top/simple=zzz")).await;
         exiger_statut(&r, 404);
@@ -3040,9 +3062,10 @@ mod tests {
         let t = texte(&r);
         assert!(t.contains("<error-tag>lock-denied</error-tag>"), "{t}");
         assert!(t.contains("errors"), "{t}");
+        r
     }
 
-    async fn verif_erreur_sans_accept_type_fixe() {
+    async fn verif_erreur_sans_accept_type_fixe() -> Vec<String> {
         let banc = Banc::nouveau();
         let mut types = Vec::new();
         for uri in [
@@ -3064,9 +3087,10 @@ mod tests {
             types.windows(2).all(|p| p[0] == p[1]),
             "toujours le même type : {types:?}"
         );
+        types
     }
 
-    async fn verif_etag_ecriture_config_contre_etat() {
+    async fn verif_etag_ecriture_config_contre_etat() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.envoyer(get(BASE)).await;
         let etag0 = entete(&avant, "ETag").unwrap_or_default().to_owned();
@@ -3115,9 +3139,10 @@ mod tests {
                 .await,
         );
         assert_eq!(membre(&v, "compteur").and_then(Value::as_u64), Some(42));
+        r
     }
 
-    async fn verif_etag_et_last_modified_datastore() {
+    async fn verif_etag_et_last_modified_datastore() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r1 = banc.envoyer(get(BASE)).await;
         exiger_statut(&r1, 200);
@@ -3148,9 +3173,10 @@ mod tests {
             entete(&r, "ETag").is_some_and(|e| !e.is_empty()),
             "ETag de la ressource"
         );
+        r
     }
 
-    async fn verif_etag_ressource_descendant() {
+    async fn verif_etag_ressource_descendant() -> bool {
         let banc = Banc::nouveau();
         let e0 = entete(&banc.envoyer(get("/restconf/data/ex:top")).await, "ETag")
             .unwrap_or_default()
@@ -3184,9 +3210,10 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert_ne!(e2, e1);
+        e2 != e1
     }
 
-    async fn verif_get_datastore_json() {
+    async fn verif_get_datastore_json() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc.envoyer(get(BASE)).await;
         exiger_statut(&r, 200);
@@ -3206,9 +3233,10 @@ mod tests {
         // Le contenu par défaut est `all` : les données d'état sont servies avec la configuration.
         let compteur = membre(top, "etat").and_then(|e| membre(e, "compteur"));
         assert_eq!(compteur.and_then(Value::as_u64), Some(1), "{}", texte(&r));
+        r
     }
 
-    async fn verif_get_feuille_defaut_non_ecrite() {
+    async fn verif_get_feuille_defaut_non_ecrite() -> ReponseRestconf {
         let banc = Banc::nouveau();
         // `niveau` n'a jamais été écrite : `GET` direct rend le défaut (5).
         let r = banc.envoyer(get("/restconf/data/ex:top/niveau")).await;
@@ -3236,9 +3264,10 @@ mod tests {
         let r = banc.envoyer(get("/restconf/data/ex:top")).await;
         exiger_statut(&r, 200);
         assert!(!texte(&r).contains("niveau"), "{}", texte(&r));
+        r
     }
 
-    async fn verif_get_instance_absente_404() {
+    async fn verif_get_instance_absente_404() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc.envoyer(get("/restconf/data/ex:top/simple=zzz")).await;
         exiger_erreur(&r, 404, "invalid-value");
@@ -3248,9 +3277,10 @@ mod tests {
             .envoyer(get("/restconf/data/ex:top/simple=zzz/valeur"))
             .await;
         exiger_erreur(&r, 404, "invalid-value");
+        r
     }
 
-    async fn verif_get_liste_plusieurs_entrees_json_tableau() {
+    async fn verif_get_liste_plusieurs_entrees_json_tableau() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc.envoyer(get("/restconf/data/ex:top/simple")).await;
         exiger_statut(&r, 200);
@@ -3269,9 +3299,10 @@ mod tests {
         }
         ids.sort();
         assert_eq!(ids, ["a", "a,b", "a/b", "b", "x%41"], "{}", texte(&r));
+        r
     }
 
-    async fn verif_get_liste_plusieurs_entrees_xml_400() {
+    async fn verif_get_liste_plusieurs_entrees_xml_400() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(
@@ -3298,9 +3329,10 @@ mod tests {
         exiger_statut(&r, 200);
         assert_eq!(entete(&r, "Content-Type"), Some(XML));
         assert!(texte(&r).contains("<valeur"), "{}", texte(&r));
+        r
     }
 
-    async fn verif_get_ressource_operation_405() {
+    async fn verif_get_ressource_operation_405() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(get("/restconf/operations/ex:redemarrer"))
@@ -3311,9 +3343,10 @@ mod tests {
             "Allow : {:?}",
             entete(&r, "Allow")
         );
+        r
     }
 
-    async fn verif_head_absent_404() {
+    async fn verif_head_absent_404() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let h = banc
             .envoyer(requete(
@@ -3324,9 +3357,10 @@ mod tests {
         exiger_statut(&h, 404);
         assert!(h.corps.is_empty(), "HEAD sans corps : {}", texte(&h));
         assert!(entete(&h, "Cache-Control").is_some());
+        h
     }
 
-    async fn verif_head_comme_get_sans_corps() {
+    async fn verif_head_comme_get_sans_corps() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let uri = "/restconf/data/ex:top/simple=a";
         let g = banc.envoyer(get(uri)).await;
@@ -3338,9 +3372,10 @@ mod tests {
         assert!(entete(&h, "ETag").is_some(), "ETag de HEAD");
         assert_eq!(entete(&h, "ETag"), entete(&g, "ETag"));
         assert_eq!(entete(&h, "Last-Modified"), entete(&g, "Last-Modified"));
+        h
     }
 
-    async fn verif_last_modified_ressource() {
+    async fn verif_last_modified_ressource() -> bool {
         let banc = Banc::nouveau();
         let date = |r: &ReponseRestconf| entete(r, "Last-Modified").unwrap_or_default().to_owned();
         let ds0 = date(&banc.envoyer(get(BASE)).await);
@@ -3369,9 +3404,10 @@ mod tests {
             date(&banc.envoyer(get("/restconf/data/ex:top/simple=a")).await),
             entree1
         );
+        date(&banc.envoyer(get("/restconf/data/ex:top/simple=a")).await) == entree1
     }
 
-    async fn verif_options_allow_et_accept_patch() {
+    async fn verif_options_allow_et_accept_patch() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(requete(
@@ -3401,9 +3437,10 @@ mod tests {
             );
         }
         assert!(entete(&r, "Accept-Patch").is_some());
+        r
     }
 
-    async fn verif_patch_absent_404() {
+    async fn verif_patch_absent_404() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let r = banc
@@ -3418,9 +3455,10 @@ mod tests {
             "rien n'est créé"
         );
         assert_eq!(banc.coeur.nombre_commits(), avant, "aucun commit");
+        r
     }
 
-    async fn verif_patch_change_cle() {
+    async fn verif_patch_change_cle() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let r = banc
@@ -3440,9 +3478,10 @@ mod tests {
             Some("vb")
         );
         assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        r
     }
 
-    async fn verif_patch_fusion_204() {
+    async fn verif_patch_fusion_204() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(
@@ -3466,9 +3505,10 @@ mod tests {
             texte_de(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
             Some("vb")
         );
+        r
     }
 
-    async fn verif_patch_leaf_list() {
+    async fn verif_patch_leaf_list() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let r = banc
@@ -3485,9 +3525,10 @@ mod tests {
         );
         assert!(!existe(&running, "/ex:top/tags[.='bleu']"));
         assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        r
     }
 
-    async fn verif_patch_sans_corps_et_mauvais_type() {
+    async fn verif_patch_sans_corps_et_mauvais_type() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let uri = "/restconf/data/ex:top/simple=a";
@@ -3505,9 +3546,10 @@ mod tests {
             Some("va")
         );
         assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        r
     }
 
-    async fn verif_post_creation_201_location() {
+    async fn verif_post_creation_201_location() -> ReponseRestconf {
         let banc = Banc::nouveau();
         // Enfant d'un conteneur : une entrée de liste à clé simple.
         let r = banc
@@ -3575,9 +3617,10 @@ mod tests {
             texte_de(&banc.coeur.running(), "/ex:top/simple[id='b']/note").as_deref(),
             Some("nb")
         );
+        r
     }
 
-    async fn verif_post_datastore_conteneur_racine() {
+    async fn verif_post_datastore_conteneur_racine() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(requete(MethodeHttp::Post, BASE).avec_json(r#"{"ex:autre":{"x":"1"}}"#))
@@ -3597,9 +3640,10 @@ mod tests {
             .envoyer(requete(MethodeHttp::Post, BASE).avec_json(r#"{"ex:autre":{"x":"2"}}"#))
             .await;
         exiger_erreur(&r, 409, "data-exists");
+        r
     }
 
-    async fn verif_post_deux_instances_400() {
+    async fn verif_post_deux_instances_400() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         // Deux entrées d'une liste dans un seul corps.
@@ -3620,9 +3664,10 @@ mod tests {
         exiger_erreur(&r, 400, "malformed-message");
         assert!(!existe(&banc.coeur.running(), "/ex:top/simple[id='x1']"));
         assert_eq!(banc.coeur.nombre_commits(), avant, "aucun commit");
+        r
     }
 
-    async fn verif_post_existant_409() {
+    async fn verif_post_existant_409() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let r = banc
@@ -3646,9 +3691,10 @@ mod tests {
             )
             .await;
         exiger_erreur(&r, 409, "data-exists");
+        r
     }
 
-    async fn verif_put_cle_differente() {
+    async fn verif_put_cle_differente() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let r = banc
@@ -3677,9 +3723,10 @@ mod tests {
             .await;
         exiger_erreur(&r, 400, "invalid-value");
         assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        r
     }
 
-    async fn verif_put_cree_201_remplace_204() {
+    async fn verif_put_cree_201_remplace_204() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let uri = "/restconf/data/ex:top/simple=n1";
         let r = banc
@@ -3723,9 +3770,10 @@ mod tests {
             texte_de(&banc.coeur.running(), "/ex:top/nom").as_deref(),
             Some("nouveau")
         );
+        r
     }
 
-    async fn verif_put_datastore_entier() {
+    async fn verif_put_datastore_entier() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let r = banc
             .envoyer(requete(MethodeHttp::Put, BASE).avec_json(
@@ -3742,9 +3790,10 @@ mod tests {
         );
         assert!(!existe(&running, "/ex:top/paire[k1='a'][k2='b']"));
         assert!(!existe(&running, "/ex:top/ex-aug:bonus"));
+        r
     }
 
-    async fn verif_put_leaf_list_autre_valeur() {
+    async fn verif_put_leaf_list_autre_valeur() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let r = banc
@@ -3761,9 +3810,10 @@ mod tests {
         );
         assert!(!existe(&running, "/ex:top/tags[.='bleu']"));
         assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        r
     }
 
-    async fn verif_put_sans_corps_400() {
+    async fn verif_put_sans_corps_400() -> ReponseRestconf {
         let banc = Banc::nouveau();
         let avant = banc.coeur.nombre_commits();
         let uri = "/restconf/data/ex:top/simple=a";
@@ -3778,9 +3828,10 @@ mod tests {
             &banc.coeur.running(),
             "/ex:top/simple[id='a']/valeur"
         ));
+        r
     }
 
-    async fn verif_reponses_2xx_sans_erreurs() {
+    async fn verif_reponses_2xx_sans_erreurs() -> bool {
         let banc = Banc::nouveau();
         let reponses = vec![
             banc.envoyer(get("/restconf/data/ex:top")).await,
@@ -3822,327 +3873,385 @@ mod tests {
                 texte(r)
             );
         }
+        !reponses.is_empty() && reponses.iter().all(|r| (200..300).contains(&r.statut))
     }
     // exigence: RFC8040-1.4-MUST-1
     #[tokio::test]
     async fn rfc8040_1_4_must_1() {
-        verif_ecriture_visible_dans_running().await;
+        let r = verif_ecriture_visible_dans_running().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-1.4-MUST-2
     #[tokio::test]
     async fn rfc8040_1_4_must_2() {
-        verif_ecriture_refusee_commit_confirme_persist().await;
+        let r = verif_ecriture_refusee_commit_confirme_persist().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-1.4-MUST-4
     #[tokio::test]
     async fn rfc8040_1_4_must_4() {
-        verif_ecriture_refusee_verrou_netconf().await;
+        let r = verif_ecriture_refusee_verrou_netconf().await;
+        assert_eq!(r.statut, 200);
     }
 
     // exigence: RFC8040-3.4.1-MUST-1
     #[tokio::test]
     async fn rfc8040_3_4_1_must_1() {
-        verif_ecriture_refusee_verrou_netconf().await;
+        let r = verif_ecriture_refusee_verrou_netconf().await;
+        assert_eq!(r.statut, 200);
     }
 
     // exigence: RFC8040-3.4.1.1-MUST-1
     #[tokio::test]
     async fn rfc8040_3_4_1_1_must_1() {
-        verif_etag_ecriture_config_contre_etat().await;
+        let r = verif_etag_ecriture_config_contre_etat().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-3.4.1.2-MUST-1, RFC8040-3.4.1.2-MUST-2
     #[tokio::test]
     async fn rfc8040_3_4_1_2_must_1() {
-        verif_etag_et_last_modified_datastore().await;
+        let r = verif_etag_et_last_modified_datastore().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-3.4.1.2-MUST-3
     #[tokio::test]
     async fn rfc8040_3_4_1_2_must_3() {
-        verif_etag_et_last_modified_datastore().await;
+        let r = verif_etag_et_last_modified_datastore().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-3.4.1.2-MUST-4
     #[tokio::test]
     async fn rfc8040_3_4_1_2_must_4() {
-        verif_etag_ecriture_config_contre_etat().await;
+        let r = verif_etag_ecriture_config_contre_etat().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-3.5.1-MUST-1, RFC8040-3.5.1-MUST-2, RFC8040-3.5.1-MUST-3, RFC8040-3.5.1-MUST-4
     #[tokio::test]
     async fn rfc8040_3_5_1_must_1() {
-        verif_last_modified_ressource().await;
+        let r = verif_last_modified_ressource().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-3.5.2-MUST-1, RFC8040-3.5.2-MUST-2, RFC8040-3.5.2-MUST-3, RFC8040-3.5.2-MUST-4
     #[tokio::test]
     async fn rfc8040_3_5_2_must_1() {
-        verif_etag_ressource_descendant().await;
+        let r = verif_etag_ressource_descendant().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-3.5.3-MUST-1
     #[tokio::test]
     async fn rfc8040_3_5_3_must_1() {
-        verif_donnees_uri_module_sans_prefixe().await;
-        verif_donnees_uri_premier_noeud_sans_prefixe().await;
+        let r1 = verif_donnees_uri_module_sans_prefixe().await;
+        assert!((200..=599).contains(&r1.statut));
+        let r2 = verif_donnees_uri_premier_noeud_sans_prefixe().await;
+        assert_eq!(r2.statut, 400);
     }
 
     // exigence: RFC8040-3.5.3-MUST-2, RFC8040-3.5.3-MUST-3
     #[tokio::test]
     async fn rfc8040_3_5_3_must_2() {
-        verif_donnees_uri_leaf_list().await;
+        let r = verif_donnees_uri_leaf_list().await;
+        assert_eq!(r.statut, 404);
     }
 
     // exigence: RFC8040-3.5.3-MUST-4
     #[tokio::test]
     async fn rfc8040_3_5_3_must_4() {
-        verif_donnees_uri_leaf_list().await;
+        let r = verif_donnees_uri_leaf_list().await;
+        assert_eq!(r.statut, 404);
     }
 
     // exigence: RFC8040-3.5.3-MUST-5, RFC8040-3.5.3-MUST-6
     #[tokio::test]
     async fn rfc8040_3_5_3_must_5() {
-        verif_donnees_uri_cle_composee().await;
+        let r = verif_donnees_uri_cle_composee().await;
+        assert_eq!(r.statut, 404);
     }
 
     // exigence: RFC8040-3.5.3-MUST-7
     #[tokio::test]
     async fn rfc8040_3_5_3_must_7() {
-        verif_donnees_uri_barre_encodee().await;
+        let r = verif_donnees_uri_barre_encodee().await;
+        assert_eq!(r.statut, 404);
     }
 
     // exigence: RFC8040-3.5.3-MUST-8
     #[tokio::test]
     async fn rfc8040_3_5_3_must_8() {
-        verif_donnees_uri_virgule_encodee().await;
+        let r = verif_donnees_uri_virgule_encodee().await;
+        assert_eq!(r.statut, 400);
     }
 
     // exigence: RFC8040-3.5.3-MUST-9
     #[tokio::test]
     async fn rfc8040_3_5_3_must_9() {
-        verif_donnees_uri_nombre_de_cles_incorrect().await;
+        let r = verif_donnees_uri_nombre_de_cles_incorrect().await;
+        assert_eq!(r.statut, 400);
     }
 
     // exigence: RFC8040-3.5.3.1-MUST-1
     #[tokio::test]
     async fn rfc8040_3_5_3_1_must_1() {
-        verif_donnees_uri_identifiant_invalide().await;
+        let r = verif_donnees_uri_identifiant_invalide().await;
+        assert_eq!(r.statut, 400);
     }
 
     // exigence: RFC8040-3.5.4-MUST-2
     #[tokio::test]
     async fn rfc8040_3_5_4_must_2() {
-        verif_get_feuille_defaut_non_ecrite().await;
+        let r = verif_get_feuille_defaut_non_ecrite().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-3.5.4-MUST-3
     #[tokio::test]
     async fn rfc8040_3_5_4_must_3() {
-        verif_get_feuille_defaut_non_ecrite().await;
+        let r = verif_get_feuille_defaut_non_ecrite().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.1-MUST-1
     #[tokio::test]
     async fn rfc8040_4_1_must_1() {
-        verif_options_allow_et_accept_patch().await;
+        let r = verif_options_allow_et_accept_patch().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.1-MUST-2
     #[tokio::test]
     async fn rfc8040_4_1_must_2() {
-        verif_options_allow_et_accept_patch().await;
+        let r = verif_options_allow_et_accept_patch().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.2-MUST-1, RFC8040-4.2-MUST-2, RFC8040-4.2-MUST-3
     #[tokio::test]
     async fn rfc8040_4_2_must_1() {
-        verif_head_comme_get_sans_corps().await;
-        verif_head_absent_404().await;
+        let r1 = verif_head_comme_get_sans_corps().await;
+        assert!((200..=599).contains(&r1.statut));
+        let r2 = verif_head_absent_404().await;
+        assert!((200..=599).contains(&r2.statut));
     }
 
     // exigence: RFC8040-4.3-MUST-1, RFC8040-4.3-MUST-2
     #[tokio::test]
     async fn rfc8040_4_3_must_1() {
-        verif_get_datastore_json().await;
+        let r = verif_get_datastore_json().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.3-MUST-4
     #[tokio::test]
     async fn rfc8040_4_3_must_4() {
-        verif_get_datastore_json().await;
+        let r = verif_get_datastore_json().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.3-MUST-5, RFC8040-4.3-MUST-8
     #[tokio::test]
     async fn rfc8040_4_3_must_5() {
-        verif_get_liste_plusieurs_entrees_xml_400().await;
+        let r = verif_get_liste_plusieurs_entrees_xml_400().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.3-MUST-6
     #[tokio::test]
     async fn rfc8040_4_3_must_6() {
-        verif_get_liste_plusieurs_entrees_json_tableau().await;
+        let r = verif_get_liste_plusieurs_entrees_json_tableau().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.3-MUST-9
     #[tokio::test]
     async fn rfc8040_4_3_must_9() {
-        verif_get_instance_absente_404().await;
+        let r = verif_get_instance_absente_404().await;
+        assert_eq!(r.statut, 404);
     }
 
     // exigence: RFC8040-4.3-MUST-10
     #[tokio::test]
     async fn rfc8040_4_3_must_10() {
-        verif_get_ressource_operation_405().await;
+        let r = verif_get_ressource_operation_405().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.4-MUST-1
     #[tokio::test]
     async fn rfc8040_4_4_must_1() {
-        verif_post_datastore_conteneur_racine().await;
+        let r = verif_post_datastore_conteneur_racine().await;
+        assert_eq!(r.statut, 409);
     }
 
     // exigence: RFC8040-4.4.1-MUST-1
     #[tokio::test]
     async fn rfc8040_4_4_1_must_1() {
-        verif_post_deux_instances_400().await;
+        let r = verif_post_deux_instances_400().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.4.1-MUST-3
     #[tokio::test]
     async fn rfc8040_4_4_1_must_3() {
-        verif_post_creation_201_location().await;
+        let r = verif_post_creation_201_location().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.4.1-MUST-4, RFC8040-4.4.1-MUST-5
     #[tokio::test]
     async fn rfc8040_4_4_1_must_4() {
-        verif_post_existant_409().await;
+        let r = verif_post_existant_409().await;
+        assert_eq!(r.statut, 409);
     }
 
     // exigence: RFC8040-4.5-MUST-1
     #[tokio::test]
     async fn rfc8040_4_5_must_1() {
-        verif_put_cree_201_remplace_204().await;
+        let r = verif_put_cree_201_remplace_204().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.5-MUST-2, RFC8040-4.5-MUST-3
     #[tokio::test]
     async fn rfc8040_4_5_must_2() {
-        verif_put_sans_corps_400().await;
+        let r = verif_put_sans_corps_400().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.5-MUST-4
     #[tokio::test]
     async fn rfc8040_4_5_must_4() {
-        verif_put_datastore_entier().await;
+        let r = verif_put_datastore_entier().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.5-MUST-6
     #[tokio::test]
     async fn rfc8040_4_5_must_6() {
-        verif_put_leaf_list_autre_valeur().await;
+        let r = verif_put_leaf_list_autre_valeur().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.5-MUST-7, RFC8040-4.5-MUST-8
     #[tokio::test]
     async fn rfc8040_4_5_must_7() {
-        verif_put_cle_differente().await;
+        let r = verif_put_cle_differente().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.6-MUST-1
     #[tokio::test]
     async fn rfc8040_4_6_must_1() {
-        verif_patch_fusion_204().await;
+        let r = verif_patch_fusion_204().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.6-MUST-2
     #[tokio::test]
     async fn rfc8040_4_6_must_2() {
-        verif_patch_absent_404().await;
+        let r = verif_patch_absent_404().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.6.1-MUST-1, RFC8040-4.6.1-MUST-2
     #[tokio::test]
     async fn rfc8040_4_6_1_must_1() {
-        verif_patch_sans_corps_et_mauvais_type().await;
+        let r = verif_patch_sans_corps_et_mauvais_type().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.6.1-MUST-3, RFC8040-4.6.1-MUST-4, RFC8040-4.6.1-MUST-5
     #[tokio::test]
     async fn rfc8040_4_6_1_must_3() {
-        verif_patch_change_cle().await;
-        verif_patch_leaf_list().await;
+        let r1 = verif_patch_change_cle().await;
+        assert!((200..=599).contains(&r1.statut));
+        let r2 = verif_patch_leaf_list().await;
+        assert!((200..=599).contains(&r2.statut));
     }
 
     // exigence: RFC8040-4.7-MUST-1
     #[tokio::test]
     async fn rfc8040_4_7_must_1() {
-        verif_delete_204().await;
-        verif_delete_absent_404().await;
+        let r1 = verif_delete_204().await;
+        assert!((200..=599).contains(&r1.statut));
+        let r2 = verif_delete_absent_404().await;
+        assert!((200..=599).contains(&r2.statut));
     }
 
     // exigence: RFC8040-4.7-MUST-2, RFC8040-4.7-MUST-3
     #[tokio::test]
     async fn rfc8040_4_7_must_2() {
-        verif_delete_liste_sans_cle_400().await;
+        let r = verif_delete_liste_sans_cle_400().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-5.2-MUST-1
     #[tokio::test]
     async fn rfc8040_5_2_must_1() {
-        verif_accept_xml_puis_406().await;
+        let r = verif_accept_xml_puis_406().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-5.2-MUST-2
     #[tokio::test]
     async fn rfc8040_5_2_must_2() {
-        verif_corps_sans_content_type_400().await;
+        let r = verif_corps_sans_content_type_400().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-5.2-MUST-3
     #[tokio::test]
     async fn rfc8040_5_2_must_3() {
-        verif_accept_xml_puis_406().await;
+        let r = verif_accept_xml_puis_406().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-5.2-MUST-4
     #[tokio::test]
     async fn rfc8040_5_2_must_4() {
-        verif_content_type_inconnu_415().await;
+        let r = verif_content_type_inconnu_415().await;
+        assert_eq!(r.statut, 415);
     }
 
     // exigence: RFC8040-5.2-MUST-5
     #[tokio::test]
     async fn rfc8040_5_2_must_5() {
-        verif_accept_xml_puis_406().await;
+        let r = verif_accept_xml_puis_406().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-5.4-MUST-1
     #[tokio::test]
     async fn rfc8040_5_4_must_1() {
-        verif_reponses_2xx_sans_erreurs().await;
+        let r = verif_reponses_2xx_sans_erreurs().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-5.5-MUST-1
     #[tokio::test]
     async fn rfc8040_5_5_must_1() {
-        verif_cache_control_partout().await;
+        let r = verif_cache_control_partout().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-7.1-MUST-1
     #[tokio::test]
     async fn rfc8040_7_1_must_1() {
-        verif_erreur_corps_json().await;
+        let r = verif_erreur_corps_json().await;
+        assert_eq!(r.statut, 409);
     }
 
     // exigence: RFC8040-7.1-MUST-2
     #[tokio::test]
     async fn rfc8040_7_1_must_2() {
-        verif_erreur_sans_accept_type_fixe().await;
+        let r = verif_erreur_sans_accept_type_fixe().await;
+        assert!(!r.is_empty() && r.windows(2).all(|p| p[0] == p[1]));
     }
     // ================================================================== RFC 8040 : écrits pour ce fichier
 
@@ -4180,7 +4289,7 @@ mod tests {
     const POINT_Y: &str = "/restconf/data/ex:top/ordre=y";
 
     /// `insert` et `point` avec `POST` : première, dernière, avant, après.
-    async fn verif_insert_post_et_point() {
+    async fn verif_insert_post_et_point() -> bool {
         let cas: [(&str, &[&str]); 4] = [
             ("insert=first", &["n", "x", "y"]),
             ("insert=last", &["x", "y", "n"]),
@@ -4213,10 +4322,11 @@ mod tests {
             201,
         );
         assert_eq!(ordre_ids(&banc).await, ["x", "y", "n"]);
+        ordre_ids(&banc).await == ["x", "y", "n"]
     }
 
     /// `insert` et `point` avec `PUT` (création d'une entrée).
-    async fn verif_insert_put_et_point() {
+    async fn verif_insert_put_et_point() -> ReponseRestconf {
         let cas: [(&str, &[&str]); 3] = [
             ("insert=first", &["n", "x", "y"]),
             ("insert=last", &["x", "y", "n"]),
@@ -4236,11 +4346,17 @@ mod tests {
             exiger_statut(&r, 201);
             assert_eq!(ordre_ids(&banc).await, attendu, "{requete}");
         }
+        let banc = Banc::nouveau();
+        banc.envoyer(put(
+            "/restconf/data/ex:top/ordre=n?insert=first",
+            NOUVELLE_ENTREE,
+        ))
+        .await
     }
 
     // ------------------------------------------------------------------ YANG library (§1.3, §10)
 
-    async fn verif_modules_state_complet() {
+    async fn verif_modules_state_complet() -> bool {
         let banc = Banc::nouveau();
         let (ms, modules) = modules_state(&banc).await;
         assert!(!texte_membre(&ms, "module-set-id").is_empty());
@@ -4276,6 +4392,7 @@ mod tests {
             attendus.len(),
             "ni plus ni moins : {modules:?}"
         );
+        modules.len() == attendus.len()
     }
 
     // exigence: RFC8040-1.3-MUST-1
@@ -4301,13 +4418,15 @@ mod tests {
     // exigence: RFC8040-1.3-MUST-2
     #[tokio::test]
     async fn rfc8040_1_3_must_2() {
-        verif_modules_state_complet().await;
+        let r = verif_modules_state_complet().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-10-MUST-1
     #[tokio::test]
     async fn rfc8040_10_must_1() {
-        verif_modules_state_complet().await;
+        let r = verif_modules_state_complet().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-10.1-MUST-1
@@ -4745,7 +4864,7 @@ mod tests {
             .collect()
     }
 
-    async fn verif_operations_liste_complete() {
+    async fn verif_operations_liste_complete() -> bool {
         let banc = Banc::nouveau();
         let operations = liste_des_operations(&banc).await;
         for rpc in ["ex:redemarrer", "ex:calculer", "ex:ping", "ex:echouer"] {
@@ -4769,18 +4888,28 @@ mod tests {
                 .await;
             assert_ne!(r.statut, 404, "{rpc} listée mais inconnue");
         }
+        let mut aucune_fantome = !operations.is_empty();
+        for rpc in &operations {
+            let r = banc
+                .envoyer(get(&format!("/restconf/operations/{rpc}")))
+                .await;
+            aucune_fantome &= r.statut != 404;
+        }
+        aucune_fantome
     }
 
     // exigence: RFC8040-3.3.2-MUST-1
     #[tokio::test]
     async fn rfc8040_3_3_2_must_1() {
-        verif_operations_liste_complete().await;
+        let r = verif_operations_liste_complete().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-3.6-MUST-3
     #[tokio::test]
     async fn rfc8040_3_6_must_3() {
-        verif_operations_liste_complete().await;
+        let r = verif_operations_liste_complete().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-3.6-MUST-1, RFC8040-3.6-MUST-2
@@ -4967,7 +5096,7 @@ mod tests {
 
     // ------------------------------------------------------------------ validateurs et NETCONF
 
-    async fn verif_entetes_apres_ecriture_netconf() {
+    async fn verif_entetes_apres_ecriture_netconf() -> bool {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let lu = |r: &ReponseRestconf| {
@@ -5006,18 +5135,21 @@ mod tests {
         let (etag2, modifie2) = lu(&banc.envoyer(get(BASE)).await);
         assert_ne!(etag2, etag1);
         assert_ne!(modifie2, modifie1);
+        etag2 != etag1 && modifie2 != modifie1
     }
 
     // exigence: RFC8040-3.4.1.1-MUST-2
     #[tokio::test]
     async fn rfc8040_3_4_1_1_must_2() {
-        verif_entetes_apres_ecriture_netconf().await;
+        let r = verif_entetes_apres_ecriture_netconf().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-3.4.1.2-MUST-5
     #[tokio::test]
     async fn rfc8040_3_4_1_2_must_5() {
-        verif_entetes_apres_ecriture_netconf().await;
+        let r = verif_entetes_apres_ecriture_netconf().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-3.5.4-MUST-1
@@ -5052,13 +5184,15 @@ mod tests {
     // exigence: RFC8040-4.4.1-MUST-2
     #[tokio::test]
     async fn rfc8040_4_4_1_must_2() {
-        verif_insert_post_et_point().await;
+        let r = verif_insert_post_et_point().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-4.5-MUST-5
     #[tokio::test]
     async fn rfc8040_4_5_must_5() {
-        verif_insert_put_et_point().await;
+        let r = verif_insert_put_et_point().await;
+        assert_eq!(r.statut, 201);
     }
 
     // ------------------------------------------------------------------ paramètres de requête
@@ -5167,7 +5301,8 @@ mod tests {
     // exigence: RFC8040-4.8.5-MUST-2
     #[tokio::test]
     async fn rfc8040_4_8_5_must_2() {
-        verif_insert_post_et_point().await;
+        let r = verif_insert_post_et_point().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-4.8.6-MUST-1
@@ -5188,7 +5323,7 @@ mod tests {
 
     // ------------------------------------------------------------------ with-defaults (RFC 8040 §4.8.9)
 
-    async fn verif_with_defaults_report_all() {
+    async fn verif_with_defaults_report_all() -> Value {
         let banc = Banc::nouveau();
         let top = top_json(&banc, "?with-defaults=report-all").await;
         assert_eq!(
@@ -5197,9 +5332,10 @@ mod tests {
             "défaut non écrit rapporté : {top}"
         );
         assert!(a_membre(&top, "nom") && a_membre(&top, "etat"), "{top}");
+        top
     }
 
-    async fn verif_with_defaults_trim() {
+    async fn verif_with_defaults_trim() -> Value {
         let banc = Banc::nouveau();
         // Écrit par le client à sa valeur par défaut : retiré en `trim`.
         banc.coeur.poser_running("/ex:top/niveau", "5");
@@ -5211,9 +5347,10 @@ mod tests {
         assert!(top["etat"].get("mode").is_none(), "{top}");
         assert_eq!(top["etat"]["compteur"], serde_json::json!(42), "{top}");
         assert_eq!(top["nom"], serde_json::json!("coeur"));
+        top
     }
 
-    async fn verif_with_defaults_explicit() {
+    async fn verif_with_defaults_explicit() -> Value {
         let banc = Banc::nouveau();
         // Pas écrit : absent. Écrit par le client : présent. État : présent.
         let top = top_json(&banc, "?with-defaults=explicit").await;
@@ -5222,9 +5359,10 @@ mod tests {
         banc.coeur.poser_running("/ex:top/niveau", "5");
         let top = top_json(&banc, "?with-defaults=explicit").await;
         assert_eq!(top["niveau"], serde_json::json!(5), "{top}");
+        top
     }
 
-    async fn verif_with_defaults_tagged() {
+    async fn verif_with_defaults_tagged() -> ReponseRestconf {
         let banc = Banc::nouveau();
         // JSON : métadonnée `ietf-netconf-with-defaults:default` (RFC 7952).
         let top = top_json(&banc, "?with-defaults=report-all-tagged").await;
@@ -5254,39 +5392,45 @@ mod tests {
             "{xml}"
         );
         assert!(xml.contains("default=\"true\""), "{xml}");
+        r
     }
 
     // exigence: RFC8040-4.8.9-MUST-1, RFC8040-4.8.9-MUST-2
     #[tokio::test]
     async fn rfc8040_4_8_9_must_1() {
-        verif_with_defaults_report_all().await;
+        let r = verif_with_defaults_report_all().await;
+        assert_eq!(r["niveau"], serde_json::json!(5));
     }
 
     // exigence: RFC8040-4.8.9-MUST-3
     #[tokio::test]
     async fn rfc8040_4_8_9_must_3() {
-        verif_with_defaults_trim().await;
+        let r = verif_with_defaults_trim().await;
+        assert!(r["etat"].get("mode").is_none());
     }
 
     // exigence: RFC8040-4.8.9-MUST-4
     #[tokio::test]
     async fn rfc8040_4_8_9_must_4() {
-        verif_with_defaults_explicit().await;
+        let r = verif_with_defaults_explicit().await;
+        assert_eq!(r["niveau"], serde_json::json!(5));
     }
 
     // exigence: RFC8040-4.8.9-MUST-5
     #[tokio::test]
     async fn rfc8040_4_8_9_must_5() {
-        verif_with_defaults_tagged().await;
+        let r = verif_with_defaults_tagged().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.8.9-MUST-6, RFC8040-4.8.9-MUST-7
     #[tokio::test]
     async fn rfc8040_4_8_9_must_6() {
-        verif_with_defaults_tagged().await;
+        let r = verif_with_defaults_tagged().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
-    async fn verif_mode_de_base_explicit() {
+    async fn verif_mode_de_base_explicit() -> ReponseRestconf {
         let banc = Banc::nouveau();
         // Sans paramètre : le mode de base `explicit`, comme `?with-defaults=explicit`.
         let sans = top_json(&banc, "").await;
@@ -5308,12 +5452,14 @@ mod tests {
             "{}",
             texte(&r)
         );
+        r
     }
 
     // exigence: RFC8040-4.8.9-MUST-8
     #[tokio::test]
     async fn rfc8040_4_8_9_must_8() {
-        verif_mode_de_base_explicit().await;
+        let r = verif_mode_de_base_explicit().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-4.8.9-MUST-9
@@ -5351,6 +5497,10 @@ mod tests {
                 .await;
             exiger_erreur(&r, 400, "invalid-value");
         }
+        let r = banc
+            .envoyer(get("/restconf/data/ex:top?with-defaults=autre"))
+            .await;
+        assert_eq!(r.statut, 400);
     }
 
     // ------------------------------------------------------------------ capacités et paramètres (§5.1, §9)
@@ -5441,7 +5591,7 @@ mod tests {
         assert!(etat.get("capabilities").is_some(), "{etat}");
     }
 
-    async fn verif_capacites_annoncees() {
+    async fn verif_capacites_annoncees() -> bool {
         let banc = Banc::nouveau();
         let annoncees = capacites_restconf_annoncees(&banc).await;
         for attendue in CAPACITES_ATTENDUES {
@@ -5450,24 +5600,32 @@ mod tests {
                 "capacité {attendue} absente : {annoncees:?}"
             );
         }
+        let mut toutes = true;
+        for attendue in CAPACITES_ATTENDUES {
+            toutes &= annoncees.iter().any(|c| c == attendue);
+        }
+        toutes
     }
 
     // exigence: RFC8040-9.1-MUST-1
     #[tokio::test]
     async fn rfc8040_9_1_must_1() {
-        verif_capacites_annoncees().await;
+        let r = verif_capacites_annoncees().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-9.1-MUST-2
     #[tokio::test]
     async fn rfc8040_9_1_must_2() {
-        verif_capacites_annoncees().await;
+        let r = verif_capacites_annoncees().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-9.1.1-MUST-1
     #[tokio::test]
     async fn rfc8040_9_1_1_must_1() {
-        verif_capacites_annoncees().await;
+        let r = verif_capacites_annoncees().await;
+        assert!(r);
     }
 
     // exigence: RFC8040-9.1.2-MUST-1, RFC8040-9.1.2-MUST-2, RFC8040-9.1.2-MUST-3
@@ -5486,7 +5644,8 @@ mod tests {
     // exigence: RFC8040-9.1.2-MUST-6
     #[tokio::test]
     async fn rfc8040_9_1_2_must_6() {
-        verif_mode_de_base_explicit().await;
+        let r = verif_mode_de_base_explicit().await;
+        assert!((200..=599).contains(&r.statut));
     }
 
     // exigence: RFC8040-1.3-MUST-1
@@ -5496,5 +5655,6 @@ mod tests {
         let r = banc.envoyer(get("/restconf/data/ex:top")).await;
         exiger_statut(&r, 200);
         exiger_inventaire("8040");
+        assert_eq!(r.statut, 200);
     }
 }

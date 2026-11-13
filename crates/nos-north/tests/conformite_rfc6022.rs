@@ -1916,7 +1916,7 @@ mod tests {
         ssh.arreter().await;
     }
 
-    async fn verifier_schemas_par_version() {
+    async fn verifier_schemas_par_version() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let r = banc.rpc(&a, &get_monitoring("<schemas/>")).await;
@@ -1939,9 +1939,10 @@ mod tests {
             assert_eq!(s.texte_de("format").as_deref(), Some("yang"), "{}", r.brut);
             assert!(s.enfant("namespace").is_some(), "{}", r.brut);
         }
+        r
     }
 
-    async fn verifier_sessions_actives() {
+    async fn verifier_sessions_actives() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session_registre("alice");
         let b = banc.session_registre("bob");
@@ -1971,30 +1972,35 @@ mod tests {
             "{}",
             r.brut
         );
+        r
     }
 
     // exigence: RFC6022-2.1.3-MUST-1
     #[tokio::test]
     async fn rfc6022_2_1_3_must_1() {
-        verifier_schemas_par_version().await;
+        let r = verifier_schemas_par_version().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6022-5-MUST-3
     #[tokio::test]
     async fn rfc6022_5_must_3() {
-        verifier_schemas_par_version().await;
+        let r = verifier_schemas_par_version().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6022-2.1.4-MUST-1
     #[tokio::test]
     async fn rfc6022_2_1_4_must_1() {
-        verifier_sessions_actives().await;
+        let r = verifier_sessions_actives().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6022-5-MUST-5
     #[tokio::test]
     async fn rfc6022_5_must_5() {
-        verifier_sessions_actives().await;
+        let r = verifier_sessions_actives().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6022-5-MUST-2

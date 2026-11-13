@@ -2320,7 +2320,7 @@ mod tests {
 
     // ================================================================== RFC 6241 : scénarios communs
 
-    async fn verif_cancel_commit_persist_id_faux() {
+    async fn verif_cancel_commit_persist_id_faux() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let b = banc.session(102, "bob");
@@ -2362,9 +2362,10 @@ mod tests {
             banc.coeur.valeur_running("/ex:top/nom").as_deref(),
             Some("coeur")
         );
+        r
     }
 
-    async fn verif_cancel_commit_sans_persist_id() {
+    async fn verif_cancel_commit_sans_persist_id() -> Rep {
         let ssh = BancSsh::demarrer().await;
         let mut a = ssh.connecter("alice").await;
         let mut b = ssh.connecter("bob").await;
@@ -2391,9 +2392,10 @@ mod tests {
         );
         assert!(!ssh.banc.coeur.confirmation_en_attente());
         ssh.arreter().await;
+        r
     }
 
-    async fn verif_commit_confirme_persist_id() {
+    async fn verif_commit_confirme_persist_id() -> Rep {
         let ssh = BancSsh::demarrer().await;
         let mut a = ssh.connecter("alice").await;
         let mut b = ssh.connecter("bob").await;
@@ -2422,9 +2424,10 @@ mod tests {
             Some("essai")
         );
         ssh.arreter().await;
+        r
     }
 
-    async fn verif_commit_confirme_redemarrage() {
+    async fn verif_commit_confirme_redemarrage() -> bool {
         // Sans persist : l'arrêt du serveur ferme les sessions, le commit non confirmé est annulé.
         let ssh = BancSsh::demarrer().await;
         let mut a = ssh.connecter("alice").await;
@@ -2481,9 +2484,10 @@ mod tests {
             Some("coeur")
         );
         let _ = std::fs::remove_dir_all(&dossier);
+        coeur.valeur_running("/ex:top/nom").as_deref() == Some("coeur")
     }
 
-    async fn verif_commit_confirme_retour_apres_delai() {
+    async fn verif_commit_confirme_retour_apres_delai() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         attend_ok(
@@ -2529,9 +2533,10 @@ mod tests {
         assert_eq!(banc.coeur.mtu_equipement("sim1").as_deref(), Some("1500"));
         assert!(!banc.coeur.confirmation_en_attente());
         assert_eq!(banc.coeur.retours(), 1);
+        r
     }
 
-    async fn verif_commit_confirme_sans_persist_meme_session() {
+    async fn verif_commit_confirme_sans_persist_meme_session() -> Rep {
         let ssh = BancSsh::demarrer().await;
         let mut a = ssh.connecter("alice").await;
         let mut b = ssh.connecter("bob").await;
@@ -2558,9 +2563,10 @@ mod tests {
         );
         assert_eq!(ssh.banc.coeur.retours(), 0);
         ssh.arreter().await;
+        r
     }
 
-    async fn verif_commit_confirme_session_fermee() {
+    async fn verif_commit_confirme_session_fermee() -> bool {
         let ssh = BancSsh::demarrer().await;
         // Sans persist : la fermeture de la session restaure la config.
         let mut a = ssh.connecter("alice").await;
@@ -2617,10 +2623,12 @@ mod tests {
             ssh.banc.coeur.valeur_running("/ex:top/nom").as_deref(),
             Some("coeur")
         );
+        let resultat = ssh.banc.coeur.valeur_running("/ex:top/nom").as_deref() == Some("coeur");
         ssh.arreter().await;
+        resultat
     }
 
-    async fn verif_commit_echec_equipement() {
+    async fn verif_commit_echec_equipement() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         banc.coeur.refuser_equipement("sim2");
@@ -2647,9 +2655,10 @@ mod tests {
         assert_eq!(banc.coeur.mtu_equipement("sim1").as_deref(), Some("1500"));
         assert_eq!(banc.coeur.mtu_equipement("sim2").as_deref(), Some("1500"));
         assert!(banc.coeur.appliques().is_empty());
+        r
     }
 
-    async fn verif_commit_reussi() {
+    async fn verif_commit_reussi() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         attend_ok(
@@ -2688,9 +2697,10 @@ mod tests {
             "{}",
             r.brut
         );
+        r
     }
 
-    async fn verif_commit_verrou_autre_session() {
+    async fn verif_commit_verrou_autre_session() -> Rep {
         for ds in ["running", "candidate"] {
             let banc = Banc::nouveau();
             let a = banc.session(101, "alice");
@@ -2719,9 +2729,19 @@ mod tests {
                 "verrou sur {ds}"
             );
         }
+        let banc = Banc::nouveau();
+        let a = banc.session(101, "alice");
+        let b = banc.session(102, "bob");
+        attend_ok(
+            &banc
+                .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
+                .await,
+        );
+        attend_ok(&banc.rpc(&b, &lock("running")).await);
+        banc.rpc(&a, "<commit/>").await
     }
 
-    async fn verif_copy_config_meme_source_et_cible() {
+    async fn verif_copy_config_meme_source_et_cible() -> bool {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         for ds in ["running", "candidate"] {
@@ -2736,9 +2756,10 @@ mod tests {
             attend_erreur(&r, &["invalid-value"]);
         }
         assert_eq!(banc.coeur.nombre_appels("appliquer_plan"), 0);
+        banc.coeur.nombre_appels("appliquer_plan") == 0
     }
 
-    async fn verif_edit_config_namespace_inconnu_et_valeur_invalide() {
+    async fn verif_edit_config_namespace_inconnu_et_valeur_invalide() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let r = banc
@@ -2762,9 +2783,10 @@ mod tests {
         );
         assert!(banc.coeur.valeur_running("/ex:top/niveau").is_none());
         assert_eq!(banc.coeur.nombre_appels("appliquer_plan"), 0);
+        r
     }
 
-    async fn verif_erreur_app_tag_du_modele_prioritaire() {
+    async fn verif_erreur_app_tag_du_modele_prioritaire() -> Rep {
         // Partie 1 : un rapport de validation dont le `must` porte un error-app-tag du modèle.
         let rapport = RapportValidation {
             erreurs: vec![ErreurValidation {
@@ -2794,9 +2816,10 @@ mod tests {
         let r = banc.rpc(&a, &edit_top("running", "", "<b>0</b>")).await;
         assert_eq!(r.app_tag().as_deref(), Some("b-trop-petit"), "{}", r.brut);
         assert_eq!(banc.coeur.valeur_running("/ex:top/b").as_deref(), Some("2"));
+        r
     }
 
-    async fn verif_erreur_rpc_error_complet() {
+    async fn verif_erreur_rpc_error_complet() -> bool {
         // Partie 1 : la fonction pure écrit tous les champs et recopie tous les attributs du <rpc>.
         let attributs = vec![
             ("message-id".to_owned(), "7".to_owned()),
@@ -2899,9 +2922,16 @@ mod tests {
             ),
             "{direct:?}"
         );
+        matches!(
+            direct,
+            Err(ErreurNord::Protocole {
+                etiquette: EtiquetteErreur::MissingAttribute,
+                ..
+            })
+        )
     }
 
-    async fn verif_filtre_contenu_avec_enfants() {
+    async fn verif_filtre_contenu_avec_enfants() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // `item` porte du texte ET un élément enfant : ce n'est pas un nœud de correspondance mais un
@@ -2919,9 +2949,10 @@ mod tests {
             .filter_map(|i| i.texte_de("mtu"))
             .collect();
         assert_eq!(mtus, vec!["1500", "9000", "1500"], "{}", r.brut);
+        r
     }
 
-    async fn verif_filtre_contenu_espaces_seuls() {
+    async fn verif_filtre_contenu_espaces_seuls() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // « nom » ne contient que des espaces : nœud de sélection, pas une correspondance de contenu.
@@ -2935,9 +2966,10 @@ mod tests {
             "{}",
             r.brut
         );
+        r
     }
 
-    async fn verif_filtre_correspondance_attribut() {
+    async fn verif_filtre_correspondance_attribut() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // Une donnée YANG n'a aucun attribut XML : un filtre qui en exige un ne retient aucune entrée.
@@ -2957,9 +2989,10 @@ mod tests {
             .rpc(&a, &get_config("running", &filtre_top("<item/>")))
             .await;
         assert_eq!(r.racine.descendants("item").len(), 3, "{}", r.brut);
+        r
     }
 
-    async fn verif_filtre_sans_espace_de_noms() {
+    async fn verif_filtre_sans_espace_de_noms() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let filtre = "<filter type=\"subtree\"><top xmlns=\"\"><nom/></top></filter>";
@@ -2968,9 +3001,10 @@ mod tests {
         let top = top_de(&r);
         assert_eq!(top.espace, NS_EX, "le module qui définit top : {}", r.brut);
         assert_eq!(top.texte_de("nom").as_deref(), Some("coeur"));
+        r
     }
 
-    async fn verif_filtre_vide_aucune_donnee() {
+    async fn verif_filtre_vide_aucune_donnee() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let r = banc
@@ -2983,9 +3017,10 @@ mod tests {
             "filtre vide : aucune donnée : {}",
             r.brut
         );
+        r
     }
 
-    async fn verif_kill_session_pendant_commit_confirme() {
+    async fn verif_kill_session_pendant_commit_confirme() -> Rep {
         let ssh = BancSsh::demarrer().await;
         let mut a = ssh.connecter("alice").await;
         let mut b = ssh.connecter("bob").await;
@@ -3018,9 +3053,10 @@ mod tests {
         );
         assert!(!ssh.banc.coeur.confirmation_en_attente());
         ssh.arreter().await;
+        r
     }
 
-    async fn verif_lock_bloque_les_autres_ecritures() {
+    async fn verif_lock_bloque_les_autres_ecritures() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let b = banc.session(102, "bob");
@@ -3065,9 +3101,10 @@ mod tests {
             banc.coeur.valeur_running("/ex:top/nom").as_deref(),
             Some("alice")
         );
+        r
     }
 
-    async fn verif_lock_candidate_modifie_refuse() {
+    async fn verif_lock_candidate_modifie_refuse() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let b = banc.session(102, "bob");
@@ -3083,9 +3120,10 @@ mod tests {
         let r = banc.rpc(&b, &lock("candidate")).await;
         attend_erreur(&r, &["lock-denied"]);
         assert!(banc.coeur.verrou(Datastore::Candidate).is_none());
+        r
     }
 
-    async fn verif_lock_libere_a_la_fin_de_session() {
+    async fn verif_lock_libere_a_la_fin_de_session() -> bool {
         let ssh = BancSsh::demarrer().await;
         // Fermeture propre : close-session.
         let mut a = ssh.connecter("alice").await;
@@ -3128,10 +3166,12 @@ mod tests {
             .await,
             "les sessions fermées quittent le registre"
         );
+        let resultat = ssh.banc.contexte.sessions.nombre() == 0;
         ssh.arreter().await;
+        resultat
     }
 
-    async fn verif_lock_refuse_si_deja_tenu() {
+    async fn verif_lock_refuse_si_deja_tenu() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let b = banc.session(102, "bob");
@@ -3149,9 +3189,10 @@ mod tests {
             r.brut
         );
         assert!(!r.brut.contains("<ok"), "{}", r.brut);
+        r
     }
 
-    async fn verif_unlock_ok_et_non_tenu() {
+    async fn verif_unlock_ok_et_non_tenu() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let b = banc.session(102, "bob");
@@ -3168,9 +3209,10 @@ mod tests {
         // Verrou non tenu : operation-failed.
         let r = banc.rpc(&a, &unlock("running")).await;
         attend_erreur(&r, &["operation-failed"]);
+        r
     }
 
-    async fn verif_xpath_ancetres_et_cles() {
+    async fn verif_xpath_ancetres_et_cles() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let filtre = format!(
@@ -3202,9 +3244,10 @@ mod tests {
             r.brut
         );
         assert!(items[0].enfant("desc").is_none(), "{}", r.brut);
+        r
     }
 
-    async fn verif_xpath_filtre_non_vide() {
+    async fn verif_xpath_filtre_non_vide() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let filtre = format!(
@@ -3212,9 +3255,10 @@ mod tests {
         );
         let r = banc.rpc(&a, &get_config("running", &filtre)).await;
         attend_erreur(&r, &["invalid-value", "bad-element"]);
+        r
     }
 
-    async fn verif_xpath_resultat_non_ensemble() {
+    async fn verif_xpath_resultat_non_ensemble() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         for expression in ["count(/ex:top/ex:item)", "string(/ex:top/ex:nom)", "1 + 1"] {
@@ -3228,200 +3272,237 @@ mod tests {
             format!("<filter type=\"xpath\" select=\"/ex:top/ex:nom\" xmlns:ex=\"{NS_EX}\"/>");
         let r = banc.rpc(&a, &get_config("running", &filtre)).await;
         assert!(r.erreurs().is_empty(), "{}", r.brut);
+        r
     }
 
-    async fn verif_xpath_sans_select() {
+    async fn verif_xpath_sans_select() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let r = banc
             .rpc(&a, &get_config("running", "<filter type=\"xpath\"/>"))
             .await;
         attend_erreur(&r, &["missing-attribute"]);
+        r
     }
     // exigence: RFC6241-2.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_2_1_must_2() {
-        verif_lock_libere_a_la_fin_de_session().await;
+        let r = verif_lock_libere_a_la_fin_de_session().await;
+        assert!(r);
     }
 
     // exigence: RFC6241-4.3-MUST-1
     #[tokio::test]
     async fn rfc6241_4_3_must_1() {
-        verif_erreur_rpc_error_complet().await;
+        let r = verif_erreur_rpc_error_complet().await;
+        assert!(r);
     }
 
     // exigence: RFC6241-4.3-MUST-3
     #[tokio::test]
     async fn rfc6241_4_3_must_3() {
-        verif_erreur_app_tag_du_modele_prioritaire().await;
+        let r = verif_erreur_app_tag_du_modele_prioritaire().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-6.2.1-MUST-1
     #[tokio::test]
     async fn rfc6241_6_2_1_must_1() {
-        verif_filtre_vide_aucune_donnee().await;
+        let r = verif_filtre_vide_aucune_donnee().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-6.2.1-MUST-2
     #[tokio::test]
     async fn rfc6241_6_2_1_must_2() {
-        verif_filtre_sans_espace_de_noms().await;
+        let r = verif_filtre_sans_espace_de_noms().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-6.2.2-MUST-1
     #[tokio::test]
     async fn rfc6241_6_2_2_must_1() {
-        verif_filtre_correspondance_attribut().await;
+        let r = verif_filtre_correspondance_attribut().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-6.2.5-MUST-1
     #[tokio::test]
     async fn rfc6241_6_2_5_must_1() {
-        verif_filtre_contenu_avec_enfants().await;
+        let r = verif_filtre_contenu_avec_enfants().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-6.2.5-MUST-2
     #[tokio::test]
     async fn rfc6241_6_2_5_must_2() {
-        verif_filtre_contenu_espaces_seuls().await;
+        let r = verif_filtre_contenu_espaces_seuls().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-7.2-MUST-1, RFC6241-7.2-MUST-2
     #[tokio::test]
     async fn rfc6241_7_2_must_1() {
-        verif_edit_config_namespace_inconnu_et_valeur_invalide().await;
+        let r = verif_edit_config_namespace_inconnu_et_valeur_invalide().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-7.3-MUST-1
     #[tokio::test]
     async fn rfc6241_7_3_must_1() {
-        verif_copy_config_meme_source_et_cible().await;
+        let r = verif_copy_config_meme_source_et_cible().await;
+        assert!(r);
     }
 
     // exigence: RFC6241-7.5-MUST-1
     #[tokio::test]
     async fn rfc6241_7_5_must_1() {
-        verif_lock_refuse_si_deja_tenu().await;
+        let r = verif_lock_refuse_si_deja_tenu().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-7.5-MUST-2
     #[tokio::test]
     async fn rfc6241_7_5_must_2() {
-        verif_lock_bloque_les_autres_ecritures().await;
+        let r = verif_lock_bloque_les_autres_ecritures().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-7.5-MUST-4
     #[tokio::test]
     async fn rfc6241_7_5_must_4() {
-        verif_lock_candidate_modifie_refuse().await;
+        let r = verif_lock_candidate_modifie_refuse().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-7.5-MUST-5
     #[tokio::test]
     async fn rfc6241_7_5_must_5() {
-        verif_lock_refuse_si_deja_tenu().await;
+        let r = verif_lock_refuse_si_deja_tenu().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-7.6-MUST-1
     #[tokio::test]
     async fn rfc6241_7_6_must_1() {
-        verif_unlock_ok_et_non_tenu().await;
+        let r = verif_unlock_ok_et_non_tenu().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6241-7.9-MUST-1
     #[tokio::test]
     async fn rfc6241_7_9_must_1() {
-        verif_kill_session_pendant_commit_confirme().await;
+        let r = verif_kill_session_pendant_commit_confirme().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.3.4.1-MUST-1
     #[tokio::test]
     async fn rfc6241_8_3_4_1_must_1() {
-        verif_commit_echec_equipement().await;
+        let r = verif_commit_echec_equipement().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.3.4.1-MUST-2
     #[tokio::test]
     async fn rfc6241_8_3_4_1_must_2() {
-        verif_commit_reussi().await;
+        let r = verif_commit_reussi().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.3.4.1-MUST-3
     #[tokio::test]
     async fn rfc6241_8_3_4_1_must_3() {
-        verif_commit_verrou_autre_session().await;
+        let r = verif_commit_verrou_autre_session().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6241-8.4.1-MUST-1
     #[tokio::test]
     async fn rfc6241_8_4_1_must_1() {
-        verif_commit_confirme_retour_apres_delai().await;
+        let r = verif_commit_confirme_retour_apres_delai().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.4.1-MUST-2
     #[tokio::test]
     async fn rfc6241_8_4_1_must_2() {
-        verif_commit_confirme_sans_persist_meme_session().await;
+        let r = verif_commit_confirme_sans_persist_meme_session().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.4.1-MUST-3
     #[tokio::test]
     async fn rfc6241_8_4_1_must_3() {
-        verif_commit_confirme_persist_id().await;
+        let r = verif_commit_confirme_persist_id().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.4.1-MUST-4
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_4_1_must_4() {
-        verif_commit_confirme_session_fermee().await;
+        let r = verif_commit_confirme_session_fermee().await;
+        assert!(r);
     }
 
     // exigence: RFC6241-8.4.1-MUST-5
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_4_1_must_5() {
-        verif_commit_confirme_redemarrage().await;
+        let r = verif_commit_confirme_redemarrage().await;
+        assert!(r);
     }
 
     // exigence: RFC6241-8.4.4.1-MUST-1
     #[tokio::test]
     async fn rfc6241_8_4_4_1_must_1() {
-        verif_cancel_commit_sans_persist_id().await;
+        let r = verif_cancel_commit_sans_persist_id().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.4.4.1-MUST-2
     #[tokio::test]
     async fn rfc6241_8_4_4_1_must_2() {
-        verif_cancel_commit_persist_id_faux().await;
+        let r = verif_cancel_commit_persist_id_faux().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.9.1-MUST-1
     #[tokio::test]
     async fn rfc6241_8_9_1_must_1() {
-        verif_xpath_resultat_non_ensemble().await;
+        let r = verif_xpath_resultat_non_ensemble().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.9.5.1-MUST-1
     #[tokio::test]
     async fn rfc6241_8_9_5_1_must_1() {
-        verif_xpath_sans_select().await;
+        let r = verif_xpath_sans_select().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6241-8.9.5.1-MUST-2
     #[tokio::test]
     async fn rfc6241_8_9_5_1_must_2() {
-        verif_xpath_filtre_non_vide().await;
+        let r = verif_xpath_filtre_non_vide().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6241-8.9.5.1-MUST-3, RFC6241-8.9.5.1-MUST-4
     #[tokio::test]
     async fn rfc6241_8_9_5_1_must_3() {
-        verif_xpath_ancetres_et_cles().await;
+        let r = verif_xpath_ancetres_et_cles().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6241-8.9.5.1-MUST-5, RFC6241-8.9.5.1-MUST-6
     #[tokio::test]
     async fn rfc6241_8_9_5_1_must_5() {
-        verif_xpath_ancetres_et_cles().await;
+        let r = verif_xpath_ancetres_et_cles().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
     // ================================================================== RFC 6241 : session, hello, messages
 
@@ -3508,7 +3589,7 @@ mod tests {
     }
 
     /// Trois `<rpc>` dans la même écriture : effets et réponses dans l'ordre.
-    async fn verif_trois_rpc_dans_l_ordre() {
+    async fn verif_trois_rpc_dans_l_ordre() -> bool {
         let ssh = BancSsh::demarrer().await;
         let mut brut = ssh.dialogue("alice", &[BASE_10]).await;
         let mut lot = Vec::new();
@@ -3538,25 +3619,30 @@ mod tests {
             ssh.banc.coeur.valeur_running("/ex:top/nom").as_deref(),
             Some("c")
         );
+        let resultat = ssh.banc.coeur.valeur_running("/ex:top/nom").as_deref() == Some("c");
         ssh.arreter().await;
+        resultat
     }
 
     // exigence: RFC6241-2.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_2_1_must_1() {
-        verif_trois_rpc_dans_l_ordre().await;
+        let r = verif_trois_rpc_dans_l_ordre().await;
+        assert!(r);
     }
 
     // exigence: RFC6241-4.5-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_4_5_must_1() {
-        verif_trois_rpc_dans_l_ordre().await;
+        let r = verif_trois_rpc_dans_l_ordre().await;
+        assert!(r);
     }
 
     // exigence: RFC6241-4.5-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_4_5_must_2() {
-        verif_trois_rpc_dans_l_ordre().await;
+        let r = verif_trois_rpc_dans_l_ordre().await;
+        assert!(r);
     }
 
     // exigence: RFC6241-2.2-MUST-1
@@ -3830,7 +3916,7 @@ mod tests {
         assert!(banc.coeur.appliques().is_empty());
     }
 
-    async fn verif_attributs_rendus() {
+    async fn verif_attributs_rendus() -> Rep {
         let banc = Banc::nouveau();
         let session = banc.session(101, "alice");
         let message = format!(
@@ -3852,18 +3938,23 @@ mod tests {
         assert_eq!(rep.racine.attribut("", "message-id"), Some("8"), "{xml}");
         assert_eq!(rep.racine.attribut("urn:autre", "attr"), Some("w"), "{xml}");
         assert!(!rep.erreurs().is_empty(), "{xml}");
+        rep
     }
 
     // exigence: RFC6241-4.1-MUST-2
     #[tokio::test]
     async fn rfc6241_4_1_must_2() {
-        verif_attributs_rendus().await;
+        let r = verif_attributs_rendus().await;
+        assert_eq!(r.racine.attribut("", "message-id"), Some("8"));
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6241-4.2-MUST-1
     #[tokio::test]
     async fn rfc6241_4_2_must_1() {
-        verif_attributs_rendus().await;
+        let r = verif_attributs_rendus().await;
+        assert_eq!(r.racine.attribut("", "message-id"), Some("8"));
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6241-7.5-MUST-3

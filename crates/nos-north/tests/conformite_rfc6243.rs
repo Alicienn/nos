@@ -1928,7 +1928,7 @@ mod tests {
         )
     }
 
-    async fn verif_defaults_attribut_default_operation_effective() {
+    async fn verif_defaults_attribut_default_operation_effective() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // L'opération effective doit être create, merge ou replace : `remove` et `none` sont refusés.
@@ -1985,9 +1985,10 @@ mod tests {
             )
             .await;
         attend_erreur(&r, &["data-exists"]);
+        r
     }
 
-    async fn verif_defaults_attribut_default_true() {
+    async fn verif_defaults_attribut_default_true() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         banc.coeur.poser_running("/ex:top/niveau", "8");
@@ -2015,9 +2016,10 @@ mod tests {
             banc.coeur.valeur_running("/ex:top/niveau").as_deref(),
             Some("8")
         );
+        r
     }
 
-    async fn verif_defaults_attribut_default_valeur_egale_ou_non() {
+    async fn verif_defaults_attribut_default_valeur_egale_ou_non() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // Valeur égale au défaut : accepté.
@@ -2048,9 +2050,10 @@ mod tests {
             )
             .await;
         attend_erreur(&r, &["invalid-value"]);
+        r
     }
 
-    async fn verif_defaults_attribut_true_et_un() {
+    async fn verif_defaults_attribut_true_et_un() -> Rep {
         for lexical in ["true", "1"] {
             let banc = Banc::nouveau();
             let a = banc.session(101, "alice");
@@ -2082,9 +2085,10 @@ mod tests {
             )
             .await;
         attend_une_erreur(&r);
+        r
     }
 
-    async fn verif_defaults_capacite_dans_le_hello() {
+    async fn verif_defaults_capacite_dans_le_hello() -> Rep {
         let ssh = BancSsh::demarrer().await;
         let mut a = ssh.connecter("alice").await;
         // Le hello du serveur : l'URI de capacité exacte, avec le paramètre `basic-mode`.
@@ -2130,9 +2134,10 @@ mod tests {
             r.brut
         );
         ssh.arreter().await;
+        r
     }
 
-    async fn verif_defaults_copy_config_ignore_le_parametre() {
+    async fn verif_defaults_copy_config_ignore_le_parametre() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // candidate porte un nœud écrit par le client à son défaut.
@@ -2177,9 +2182,10 @@ mod tests {
             banc.coeur.valeur_running("/ex:top/niveau").as_deref(),
             Some("6")
         );
+        r
     }
 
-    async fn verif_defaults_create_existant_et_ecriture_du_defaut() {
+    async fn verif_defaults_create_existant_et_ecriture_du_defaut() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // `create` d'un nœud existant : erreur.
@@ -2211,9 +2217,10 @@ mod tests {
             "{}",
             r.brut
         );
+        r
     }
 
-    async fn verif_defaults_explicit() {
+    async fn verif_defaults_explicit() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let filtre = filtre_top("<niveau/>");
@@ -2244,9 +2251,10 @@ mod tests {
             .enfant("etat")
             .unwrap_or_else(|| panic!("état attendu : {}", r.brut));
         assert_eq!(etat.texte_de("mode").as_deref(), Some("auto"), "{}", r.brut);
+        r
     }
 
-    async fn verif_defaults_explicit_create_ecrit_par_le_client() {
+    async fn verif_defaults_explicit_create_ecrit_par_le_client() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         banc.coeur.poser_running("/ex:top/niveau", "5");
@@ -2257,9 +2265,10 @@ mod tests {
             )
             .await;
         attend_erreur(&r, &["data-exists"]);
+        r
     }
 
-    async fn verif_defaults_explicit_create_mis_par_le_serveur() {
+    async fn verif_defaults_explicit_create_mis_par_le_serveur() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // `niveau` n'a jamais été écrit : il n'existe que par le défaut du serveur.
@@ -2274,9 +2283,10 @@ mod tests {
             banc.coeur.valeur_running("/ex:top/niveau").as_deref(),
             Some("5")
         );
+        r
     }
 
-    async fn verif_defaults_explicit_delete_ecrit_par_le_client() {
+    async fn verif_defaults_explicit_delete_ecrit_par_le_client() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         banc.coeur.poser_running("/ex:top/niveau", "5");
@@ -2288,9 +2298,10 @@ mod tests {
             .await;
         attend_ok(&r);
         assert!(banc.coeur.valeur_running("/ex:top/niveau").is_none());
+        r
     }
 
-    async fn verif_defaults_explicit_delete_mis_par_le_serveur() {
+    async fn verif_defaults_explicit_delete_mis_par_le_serveur() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let r = banc
@@ -2300,9 +2311,10 @@ mod tests {
             )
             .await;
         attend_erreur(&r, &["data-missing"]);
+        r
     }
 
-    async fn verif_defaults_report_all() {
+    async fn verif_defaults_report_all() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let r = banc
@@ -2335,9 +2347,10 @@ mod tests {
                 .await;
             assert!(r.erreurs().is_empty(), "mode {mode} : {}", r.brut);
         }
+        r
     }
 
-    async fn verif_defaults_report_all_tagged() {
+    async fn verif_defaults_report_all_tagged() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let filtre = filtre_top("<niveau/>");
@@ -2373,9 +2386,10 @@ mod tests {
             )
             .await;
         assert!(r.erreurs().is_empty(), "{}", r.brut);
+        r
     }
 
-    async fn verif_defaults_sans_parametre_mode_de_base() {
+    async fn verif_defaults_sans_parametre_mode_de_base() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         let filtre = filtre_top("<nom/><niveau/>");
@@ -2400,9 +2414,10 @@ mod tests {
             "{}",
             r.brut
         );
+        r
     }
 
-    async fn verif_defaults_trim() {
+    async fn verif_defaults_trim() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         // Un nœud écrit par le client à son défaut n'est pas rapporté en trim.
@@ -2456,9 +2471,10 @@ mod tests {
             "{}",
             r.brut
         );
+        r
     }
 
-    async fn verif_defaults_valeur_non_prise_en_charge() {
+    async fn verif_defaults_valeur_non_prise_en_charge() -> Rep {
         let banc = Banc::nouveau();
         let a = banc.session(101, "alice");
         for valeur in ["bogus", "Trim", "report_all", ""] {
@@ -2478,6 +2494,8 @@ mod tests {
                 .await;
             attend_erreur(&r, &["invalid-value"]);
         }
+        banc.rpc(&a, &get_config_defauts("bogus", &filtre_top("<nom/>")))
+            .await
     }
 
     // exigence: RFC6243-2-MUST-1
@@ -2492,222 +2510,269 @@ mod tests {
     // exigence: RFC6243-2-MUST-1
     #[tokio::test]
     async fn rfc6243_2_must_1() {
-        verif_defaults_sans_parametre_mode_de_base().await;
+        let r = verif_defaults_sans_parametre_mode_de_base().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-2.3-MUST-1
     #[tokio::test]
     async fn rfc6243_2_3_must_1() {
-        verif_defaults_explicit().await;
+        let r = verif_defaults_explicit().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-2.3.1-MUST-1
     #[tokio::test]
     async fn rfc6243_2_3_1_must_1() {
-        verif_defaults_explicit().await;
+        let r = verif_defaults_explicit().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-2.3.1-MUST-2
     #[tokio::test]
     async fn rfc6243_2_3_1_must_2() {
-        verif_defaults_explicit().await;
+        let r = verif_defaults_explicit().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-2.3.2-MUST-1
     #[tokio::test]
     async fn rfc6243_2_3_2_must_1() {
-        verif_defaults_explicit().await;
+        let r = verif_defaults_explicit().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-2.3.3-MUST-1
     #[tokio::test]
     async fn rfc6243_2_3_3_must_1() {
-        verif_defaults_explicit_create_ecrit_par_le_client().await;
+        let r = verif_defaults_explicit_create_ecrit_par_le_client().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-2.3.3-MUST-2
     #[tokio::test]
     async fn rfc6243_2_3_3_must_2() {
-        verif_defaults_explicit_create_mis_par_le_serveur().await;
+        let r = verif_defaults_explicit_create_mis_par_le_serveur().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-2.3.3-MUST-3
     #[tokio::test]
     async fn rfc6243_2_3_3_must_3() {
-        verif_defaults_explicit_delete_ecrit_par_le_client().await;
+        let r = verif_defaults_explicit_delete_ecrit_par_le_client().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-2.3.3-MUST-4
     #[tokio::test]
     async fn rfc6243_2_3_3_must_4() {
-        verif_defaults_explicit_delete_mis_par_le_serveur().await;
+        let r = verif_defaults_explicit_delete_mis_par_le_serveur().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-2.3.3-MUST-5
     #[tokio::test]
     async fn rfc6243_2_3_3_must_5() {
-        verif_defaults_attribut_default_true().await;
+        let r = verif_defaults_attribut_default_true().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-2.3.3-MUST-6, RFC6243-2.3.3-MUST-7
     #[tokio::test]
     async fn rfc6243_2_3_3_must_6() {
-        verif_defaults_attribut_default_valeur_egale_ou_non().await;
+        let r = verif_defaults_attribut_default_valeur_egale_ou_non().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-2.3.3-MUST-8
     #[tokio::test]
     async fn rfc6243_2_3_3_must_8() {
-        verif_defaults_attribut_default_valeur_egale_ou_non().await;
+        let r = verif_defaults_attribut_default_valeur_egale_ou_non().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-3-MUST-1
     #[tokio::test]
     async fn rfc6243_3_must_1() {
-        verif_defaults_report_all().await;
+        let r = verif_defaults_report_all().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-3.1-MUST-1
     #[tokio::test]
     async fn rfc6243_3_1_must_1() {
-        verif_defaults_report_all().await;
+        let r = verif_defaults_report_all().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-3.2-MUST-1, RFC6243-3.2-MUST-2
     #[tokio::test]
     async fn rfc6243_3_2_must_1() {
-        verif_defaults_trim().await;
+        let r = verif_defaults_trim().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-3.3-MUST-1, RFC6243-3.3-MUST-2, RFC6243-3.3-MUST-3
     #[tokio::test]
     async fn rfc6243_3_3_must_1() {
-        verif_defaults_explicit().await;
+        let r = verif_defaults_explicit().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-3.4-MUST-1
     #[tokio::test]
     async fn rfc6243_3_4_must_1() {
-        verif_defaults_report_all_tagged().await;
+        let r = verif_defaults_report_all_tagged().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-3.4-MUST-2
     #[tokio::test]
     async fn rfc6243_3_4_must_2() {
-        verif_defaults_report_all_tagged().await;
+        let r = verif_defaults_report_all_tagged().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6243_4_1_must_1() {
-        verif_defaults_capacite_dans_le_hello().await;
+        let r = verif_defaults_capacite_dans_le_hello().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6243_4_1_must_2() {
-        verif_defaults_capacite_dans_le_hello().await;
+        let r = verif_defaults_capacite_dans_le_hello().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.1-MUST-3
     #[tokio::test]
     async fn rfc6243_4_1_must_3() {
-        verif_defaults_report_all_tagged().await;
+        let r = verif_defaults_report_all_tagged().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6243_4_3_must_1() {
-        verif_defaults_capacite_dans_le_hello().await;
+        let r = verif_defaults_capacite_dans_le_hello().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.3-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6243_4_3_must_2() {
-        verif_defaults_capacite_dans_le_hello().await;
+        let r = verif_defaults_capacite_dans_le_hello().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.5.1-MUST-1
     #[tokio::test]
     async fn rfc6243_4_5_1_must_1() {
-        verif_defaults_report_all().await;
+        let r = verif_defaults_report_all().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.5.1-MUST-2
     #[tokio::test]
     async fn rfc6243_4_5_1_must_2() {
-        verif_defaults_valeur_non_prise_en_charge().await;
+        let r = verif_defaults_valeur_non_prise_en_charge().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-4.5.1-MUST-3
     #[tokio::test]
     async fn rfc6243_4_5_1_must_3() {
-        verif_defaults_sans_parametre_mode_de_base().await;
+        let r = verif_defaults_sans_parametre_mode_de_base().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.5.1-MUST-4, RFC6243-4.5.1-MUST-5
     #[tokio::test]
     async fn rfc6243_4_5_1_must_4() {
-        verif_defaults_copy_config_ignore_le_parametre().await;
+        let r = verif_defaults_copy_config_ignore_le_parametre().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.5.1-MUST-6
     #[tokio::test]
     async fn rfc6243_4_5_1_must_6() {
-        verif_defaults_attribut_default_true().await;
+        let r = verif_defaults_attribut_default_true().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.5.1-MUST-7, RFC6243-4.5.1-MUST-8
     #[tokio::test]
     async fn rfc6243_4_5_1_must_7() {
-        verif_defaults_attribut_default_valeur_egale_ou_non().await;
+        let r = verif_defaults_attribut_default_valeur_egale_ou_non().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-4.5.1-MUST-9
     #[tokio::test]
     async fn rfc6243_4_5_1_must_9() {
-        verif_defaults_attribut_default_valeur_egale_ou_non().await;
+        let r = verif_defaults_attribut_default_valeur_egale_ou_non().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-4.5.2-MUST-1
     #[tokio::test]
     async fn rfc6243_4_5_2_must_1() {
-        verif_defaults_create_existant_et_ecriture_du_defaut().await;
+        let r = verif_defaults_create_existant_et_ecriture_du_defaut().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.5.2-MUST-2, RFC6243-4.5.2-MUST-3
     #[tokio::test]
     async fn rfc6243_4_5_2_must_2() {
-        verif_defaults_create_existant_et_ecriture_du_defaut().await;
+        let r = verif_defaults_create_existant_et_ecriture_du_defaut().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.5.2-MUST-4, RFC6243-4.5.2-MUST-5, RFC6243-4.5.2-MUST-6, RFC6243-4.5.2-MUST-7
     #[tokio::test]
     async fn rfc6243_4_5_2_must_4() {
-        verif_defaults_attribut_default_true().await;
+        let r = verif_defaults_attribut_default_true().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-4.5.2-MUST-8, RFC6243-4.5.2-MUST-9
     #[tokio::test]
     async fn rfc6243_4_5_2_must_8() {
-        verif_defaults_attribut_default_operation_effective().await;
+        let r = verif_defaults_attribut_default_operation_effective().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-4.5.2-MUST-10
     #[tokio::test]
     async fn rfc6243_4_5_2_must_10() {
-        verif_defaults_attribut_default_operation_effective().await;
+        let r = verif_defaults_attribut_default_operation_effective().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 
     // exigence: RFC6243-5-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6243_5_must_1() {
-        verif_defaults_capacite_dans_le_hello().await;
+        let r = verif_defaults_capacite_dans_le_hello().await;
+        assert_eq!(r.racine.nom, "rpc-reply");
     }
 
     // exigence: RFC6243-6-MUST-1
     #[tokio::test]
     async fn rfc6243_6_must_1() {
-        verif_defaults_attribut_true_et_un().await;
+        let r = verif_defaults_attribut_true_et_un().await;
+        assert!(!r.est_ok());
+        assert!(!r.erreurs().is_empty());
     }
 }
