@@ -1,0 +1,45 @@
+version: 1
+nom: portes_retenir_et_sessions
+description: Deux sessions nommées, variable retenue puis utilisée, corps XML
+exigences: [NSO-NB-JSONRPC-03, NSO-NB-JSONRPC-02]
+cibles:
+  nos:
+    type: http
+    hote: 127.0.0.1
+    port: 8888
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  routeur_cli:
+    type: ssh
+    hote: 127.0.0.1
+    port: 2024
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+etapes:
+  - nom: connexion_a
+    cible: nos
+    jsonrpc: {methode: login, parametres: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
+  - nom: connexion_b
+    cible: nos
+    session: autre
+    jsonrpc: {methode: login, parametres: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
+  - nom: garder
+    cible: nos
+    session: autre
+    jsonrpc: {methode: new_trans, parametres: {db: candidate}}
+    retenir: {AUTRE_TH: "resultat.th"}
+  - nom: utiliser
+    cible: nos
+    session: autre
+    jsonrpc: {methode: commit, parametres: {th: "${AUTRE_TH}"}}
+    attendu: {resultat_contient: {th_recu: t-42}}
+  - nom: xml
+    cible: nos
+    restconf:
+      methode: POST
+      chemin: /restconf/data
+      en_tetes: {Content-Type: application/yang-data+xml}
+      corps: {xml: '<top xmlns="urn:ex"><name>R1</name></top>'}
+    attendu: {statut: 201, egal_xml: ../fichiers/attendu.xml}
