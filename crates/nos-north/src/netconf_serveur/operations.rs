@@ -1481,6 +1481,8 @@ fn normaliser_config_defauts(
     let wrapped = format!("<netconf-config>{config}</netconf-config>");
     let (_, _, enfants, _) = lire_xml(wrapped.as_bytes())?;
     let mut rendered = String::new();
+    // Règle A : la somme des racines est bornée elle aussi (chaque racine l'était, pas leur cumul).
+    let limite = limite_serialisation(config.len());
     for enfant in &enfants {
         let mut noeud = enfant.clone();
         if operation_par_defaut == "replace" && !has_operation(&noeud) {
@@ -1495,12 +1497,20 @@ fn normaliser_config_defauts(
                 ));
             }
         }
-        rendered.push_str(&normaliser_noeud_defauts(
-            &noeud,
-            schema,
-            "",
-            operation_par_defaut,
-        )?);
+        let fragment = normaliser_noeud_defauts(&noeud, schema, "", operation_par_defaut)?;
+        if rendered
+            .len()
+            .checked_add(fragment.len())
+            .is_none_or(|total| total > limite)
+        {
+            return Err(protocole(
+                EtiquetteErreur::TooBig,
+                "configuration XML normalisée trop volumineuse",
+                None,
+                vec![],
+            ));
+        }
+        rendered.push_str(&fragment);
     }
     if enfants.len() == 1 {
         Ok(rendered)
@@ -2869,6 +2879,31 @@ mod tests {
                 .count(),
             6_000
         );
+    }
+
+    #[test]
+    fn normaliser_config_defauts_borne_la_somme_des_racines() {
+        // Retouche de l'orchestrateur après la contre-relecture de la 10e passe : chaque racine était
+        // bornée, pas leur cumul. Douze racines dont l'URI de 1 Kio est recopiée sur 3 000 feuilles
+        // donnent ~36 Mio pour ~150 Ko d'entrée : refus `too-big` au lieu d'une sortie de plusieurs Go.
+        let uri = format!("urn:test:{}", "x".repeat(1024));
+        let schema = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top { leaf a { type string; } } }",
+                FormatSource::Yang,
+            )
+            .and_then(ConstructeurContexte::compiler)
+            .unwrap_or_else(|e| panic!("schéma de test : {e:?}"));
+        let racine = format!("<top xmlns=\"{uri}\">{}</top>", "<a/>".repeat(3_000));
+        let config = racine.repeat(12);
+        let resultat = normaliser_config_defauts(&config, &schema, "merge");
+        assert!(
+            matches!(&resultat, Err(e) if format!("{e:?}").contains("TooBig")),
+            "{:?}",
+            resultat.as_ref().map(String::len)
+        );
+        // Une seule racine reste acceptée.
+        assert!(normaliser_config_defauts(&racine, &schema, "merge").is_ok());
     }
 
     #[tokio::test]
