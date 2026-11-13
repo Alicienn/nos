@@ -693,7 +693,13 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
     // facultatifs) ; avec une précondition, l'erreur est rendue au client.
     let (etag, last_modified) = match version_http(contexte, &requete.identite).await {
         Ok((version_http, last_modified)) => (
-            empreinte_http(&version_http, ressource.chemin(), &ressource, requete),
+            empreinte_http(
+                &version_http,
+                &chemin_premiere_instance_liste(&arbre, ressource.chemin())
+                    .unwrap_or_else(|| ressource.chemin().clone()),
+                &ressource,
+                requete,
+            ),
             last_modified,
         ),
         Err(e) if a_preconditions(requete) => {
@@ -3087,6 +3093,21 @@ fn empreinte_http(
     format!("\"{hex}\"")
 }
 
+fn chemin_premiere_instance_liste(
+    arbre: &nos_data::arbre::ArbreDonnees,
+    chemin: &CheminDonnees,
+) -> Option<CheminDonnees> {
+    if chemin.etapes().last()?.predicat != Predicat::Aucun {
+        return None;
+    }
+    if !schema_noeud_liste(arbre.schema(), chemin) {
+        return None;
+    }
+    chemins_cible_xml(arbre, chemin, arbre.schema())
+        .into_iter()
+        .next()
+}
+
 fn etag_condition_correspond(condition: &str, etag: &str, faible: bool) -> bool {
     condition.split(',').any(|candidate| {
         let candidate = candidate.trim();
@@ -3322,6 +3343,20 @@ async fn executer_ecriture(
     {
         return reponse_erreur(&e, SituationHttp::Generale, format);
     }
+    match ctx.coeur.etat_confirmation().await {
+        Ok(Some(_)) => {
+            return reponse_erreur(
+                &protocole(
+                    EtiquetteErreur::InUse,
+                    "écriture RESTCONF refusée pendant un commit confirmé",
+                ),
+                SituationHttp::Generale,
+                format,
+            );
+        }
+        Ok(None) => {}
+        Err(e) => return reponse_erreur(&e, SituationHttp::Generale, format),
+    }
     let modification = ModificationNord {
         equipement: cible.equipement().cloned(),
         cible: CibleModification::Voulue(voulue),
@@ -3379,10 +3414,11 @@ async fn executer_ecriture(
 mod tests {
     use super::{
         FormatCorps, allow_ressource, appliquer_corps_ecriture, autoriser_repli_racine_serveur,
-        cible_racine_lecture, date_en_secondes, date_http, decode_pct, decoder_corps,
-        doit_inclure_etat, empreinte_http, erreur_chemin_absent, etag_condition_correspond,
-        extraire_equipement, json_post_multiple, location_post, location_post_arbre, protocole,
-        reponse_erreur, selection_json_chemin, traiter, uri_vers_chemin, valider_parametres_uri,
+        chemin_premiere_instance_liste, cible_racine_lecture, date_en_secondes, date_http,
+        decode_pct, decoder_corps, doit_inclure_etat, empreinte_http, erreur_chemin_absent,
+        etag_condition_correspond, extraire_equipement, json_post_multiple, location_post,
+        location_post_arbre, protocole, reponse_erreur, selection_json_chemin, traiter,
+        uri_vers_chemin, valider_parametres_uri,
     };
     use crate::erreurs::{EtiquetteErreur, SituationHttp};
     use crate::restconf::requete::{Contenu, MethodeHttp};
@@ -3450,6 +3486,26 @@ mod tests {
         ));
         assert!(!etag_condition_correspond("W/\"abc\"", "\"abc\"", false));
         assert!(etag_condition_correspond("*", "\"abc\"", true));
+    }
+
+    #[test]
+    fn collection_liste_identifie_sa_premiere_instance_pour_l_etag() {
+        let schema = schema_test();
+        let mut arbre = nos_data::arbre::ArbreDonnees::nouveau(schema);
+        arbre
+            .constructeur()
+            .inserer("/ex-rest:top/item[id='1']/secret", Some("un"))
+            .expect("première entrée de liste valide");
+        arbre
+            .constructeur()
+            .inserer("/ex-rest:top/item[id='2']/secret", Some("deux"))
+            .expect("seconde entrée de liste valide");
+        let chemin =
+            CheminDonnees::analyser("/ex-rest:top/item").expect("chemin de collection valide");
+        assert_eq!(
+            chemin_premiere_instance_liste(&arbre, &chemin).map(|path| path.to_string()),
+            Some("/ex-rest:top/item[id='1']".to_owned())
+        );
     }
 
     // Une mauvaise forme du segment device ne doit pas élargir la détection du montage.

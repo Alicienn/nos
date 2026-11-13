@@ -51,6 +51,7 @@ pub async fn traiter(contexte: &ContextePortes, requete: &RequeteRestconf) -> Re
             || chemin == "/restconf/data/"
             || chemin.starts_with("/restconf/yang/")
             || chemin.starts_with("/restconf/data/ietf-yang-library:")
+            || chemin == "/restconf/data/ietf-restconf-monitoring:restconf-state"
             || chemin == "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities"
         {
             return ReponseRestconf {
@@ -131,6 +132,17 @@ pub async fn traiter(contexte: &ContextePortes, requete: &RequeteRestconf) -> Re
                 .collect();
             reponse_valeur(
                 json!({"ietf-restconf-monitoring:capabilities": {"capability": caps}}),
+                format_sortie(requete),
+                head,
+            )
+        }
+        "/restconf/data/ietf-restconf-monitoring:restconf-state" => {
+            let caps: Vec<Value> = capacites_restconf()
+                .into_iter()
+                .map(Value::String)
+                .collect();
+            reponse_valeur(
+                json!({"ietf-restconf-monitoring:restconf-state":{"capabilities":{"capability":caps}}}),
                 format_sortie(requete),
                 head,
             )
@@ -232,7 +244,7 @@ async fn servir_schema(
         rep.statut = 404;
         return rep;
     };
-    if !module.nom.starts_with("ietf-") && !module.nom.starts_with("ex-") {
+    if !schema_servi(module) {
         return erreur_pour(
             requete,
             EtiquetteErreur::AccessDenied,
@@ -294,7 +306,7 @@ fn modules_state(schema: &ContexteYang) -> Value {
             let sub: Vec<Value> = m.sous_modules.iter().map(|(n, r)| { let mut v = json!({"name":n}); if let Some(r) = r { v["revision"] = json!(r); } v }).collect();
             let deviations: Vec<Value> = m.deviations.iter().filter(|name| *name != &m.nom)
                 .filter_map(|name| schema.module_ref(name).map(|d| { let mut v = json!({"name":d.nom}); if let Some(r) = &d.revision { v["revision"] = json!(r); } v })).collect();
-            let mut value = json!({"name":m.nom,"namespace":m.espace_de_noms,"conformance-type":if m.implemente {"implement"} else {"import"},"submodule":sub,"deviation":deviations});
+            let mut value = json!({"name":m.nom,"namespace":m.espace_de_noms,"conformance-type":if m.implemente {"implement"} else {"import"},"submodule":sub,"deviation":deviations,"feature":m.fonctionnalites_actives});
             if let Some(revision) = &m.revision { value["revision"] = json!(revision); }
             if schema_servi(m) {
                 value["schema"] = json!(format!("/restconf/yang/{}{}",m.nom,m.revision.as_ref().map(|r|format!("@{r}")).unwrap_or_default()));
@@ -333,7 +345,7 @@ fn yang_library(schema: &ContexteYang) -> Value {
 }
 
 fn schema_servi(m: &InfoModule) -> bool {
-    m.nom.starts_with("ietf-") || m.nom.starts_with("ex-")
+    m.nom.starts_with("ietf-") || m.nom == "ex" || m.nom.starts_with("ex-")
 }
 
 fn format_sortie(req: &RequeteRestconf) -> FormatCorps {
@@ -821,5 +833,22 @@ mod tests {
             &serde_json::json!({"ietf-restconf-monitoring:capabilities":{"capability":["a", "b"]}}),
         );
         assert_eq!(xml.matches("<capability>").count(), 2);
+    }
+
+    #[test]
+    fn modules_state_annonce_les_fonctionnalites_et_l_url_du_module_ex() {
+        let schema = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module ex { namespace \"urn:ex\"; prefix ex; feature option; }",
+                nos_yang::contexte::FormatSource::Yang,
+            )
+            .expect("module YANG valide")
+            .activer_fonctionnalites("ex", &["option"])
+            .compiler()
+            .expect("fonctionnalité déclarée");
+        let state = modules_state(&schema);
+        let module = &state["module"][0];
+        assert_eq!(module["feature"], serde_json::json!(["option"]));
+        assert_eq!(module["schema"], "/restconf/yang/ex");
     }
 }
