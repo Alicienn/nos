@@ -7,7 +7,9 @@ pub mod operations;
 pub mod requete;
 
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::erreurs::{ErreurNord, SituationHttp};
@@ -53,6 +55,59 @@ async fn appliquer_delai_requete(
     }
 }
 
+struct FluxAvecPrefixe<T> {
+    flux: T,
+    prefixe: Vec<u8>,
+    position: usize,
+}
+
+impl<T> FluxAvecPrefixe<T> {
+    fn nouveau(flux: T, prefixe: Vec<u8>) -> Self {
+        Self {
+            flux,
+            prefixe,
+            position: 0,
+        }
+    }
+}
+
+impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for FluxAvecPrefixe<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.position < self.prefixe.len() {
+            let fin = self
+                .prefixe
+                .len()
+                .min(self.position.saturating_add(buf.remaining()));
+            buf.put_slice(&self.prefixe[self.position..fin]);
+            self.position = fin;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.flux).poll_read(cx, buf)
+    }
+}
+
+impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for FluxAvecPrefixe<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.flux).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.flux).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.flux).poll_shutdown(cx)
+    }
+}
+
 async fn traiter_http(
     Extension(contexte): Extension<Arc<ContextePortes>>,
     identite_certificat: Option<Extension<Identite>>,
@@ -86,6 +141,25 @@ async fn traiter_http(
             },
             431,
         );
+    }
+
+    // La ressource publique ne dépend ni de l'identité ni du corps. Répondre ici empêche un
+    // client anonyme de retenir un permis HTTPS pendant la lecture d'un corps lent ou volumineux.
+    if host_meta {
+        if matches!(
+            requete.method(),
+            &axum::http::Method::GET | &axum::http::Method::HEAD
+        ) {
+            return reponse_decouverte_publique(
+                requete.uri(),
+                requete.method() == axum::http::Method::HEAD,
+            );
+        }
+        let mut reponse = StatusCode::METHOD_NOT_ALLOWED.into_response();
+        reponse
+            .headers_mut()
+            .insert("allow", HeaderValue::from_static("GET, HEAD, OPTIONS"));
+        return reponse;
     }
 
     let identite = if host_meta {
@@ -145,7 +219,7 @@ async fn traiter_http(
         }
     };
     let Some(identite) = identite else {
-        return reponse_decouverte_publique(&parties.uri);
+        return reponse_decouverte_publique(&parties.uri, false);
     };
     let Some(methode) = requete::MethodeHttp::depuis_texte(parties.method.as_str()) else {
         let mut reponse = erreur_http(
@@ -191,13 +265,7 @@ async fn traiter_http(
         corps: corps.to_vec(),
         identite,
     };
-    let reponse = if chemin == "/.well-known/host-meta"
-        || chemin == "/restconf"
-        || chemin.starts_with("/restconf/")
-            && (chemin.contains("yang-library")
-                || chemin.contains("restconf-state")
-                || chemin.contains("/yang/"))
-    {
+    let reponse = if est_chemin_decouverte(chemin) {
         decouverte::traiter(&contexte, &req).await
     } else if chemin == "/restconf/data" || chemin.starts_with("/restconf/data/") {
         donnees::traiter(&contexte, &req).await
@@ -217,13 +285,30 @@ async fn traiter_http(
     vers_http(reponse)
 }
 
-fn reponse_decouverte_publique(uri: &axum::http::Uri) -> Response {
+fn est_chemin_decouverte(chemin: &str) -> bool {
+    matches!(
+        chemin,
+        "/restconf"
+            | "/restconf/"
+            | "/restconf/yang-library-version"
+            | "/restconf/data/ietf-yang-library:yang-library"
+            | "/restconf/data/ietf-yang-library:modules-state"
+            | "/restconf/data/ietf-restconf-monitoring:restconf-state"
+            | "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities"
+    ) || chemin.starts_with("/restconf/yang/")
+}
+
+fn reponse_decouverte_publique(uri: &axum::http::Uri, head: bool) -> Response {
     if uri.path() == "/.well-known/host-meta" {
         let body = decouverte::host_meta();
         return Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "application/xrd+xml")
-            .body(Body::from(body))
+            .body(if head {
+                Body::empty()
+            } else {
+                Body::from(body)
+            })
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
     StatusCode::UNAUTHORIZED.into_response()
@@ -261,7 +346,10 @@ fn non_authentifie() -> Response {
 }
 
 fn decoder_basic(entete: &str) -> Option<(String, String)> {
-    let encoded = entete.strip_prefix("Basic ")?;
+    let (schema, encoded) = entete.split_once(' ')?;
+    if !schema.eq_ignore_ascii_case("Basic") {
+        return None;
+    }
     if encoded.len() > 1500 || !encoded.is_ascii() {
         return None;
     }
@@ -344,7 +432,13 @@ pub async fn demarrer_https(
             tokio::select! {
                 _ = &mut rx => break,
                 accepted = listener.accept() => {
-                    let Ok((socket, peer)) = accepted else { continue };
+                    let (socket, peer) = match accepted {
+                        Ok(connection) => connection,
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                    };
                     let Ok(permit) = connexions_max.clone().try_acquire_owned() else { continue };
                     let acceptor = acceptor.clone();
                     let app = app.clone();
@@ -363,12 +457,31 @@ pub async fn demarrer_https(
                                 let service_router = app.layer(Extension(adresse_client));
                                 let service_router = if let Some(identite) = identite { service_router.layer(Extension(identite)) } else { service_router };
                                 let service = hyper_util::service::TowerToHyperService::new(service_router);
-                                let io = hyper_util::rt::TokioIo::new(stream);
-                                let mut constructeur = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-                                constructeur.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(limites.delai_lecture_entetes);
-                                let _ = constructeur.serve_connection_with_upgrades(io, service).await;
+                                if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
+                                    use tokio::io::AsyncReadExt;
+                                    const PREFACE_H2: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+                                    let mut stream = stream;
+                                    let mut prefixe = [0u8; 24];
+                                    let preambule = tokio::time::timeout(
+                                        limites.delai_lecture_entetes,
+                                        stream.read_exact(&mut prefixe),
+                                    ).await;
+                                    if !matches!(preambule, Ok(Ok(_))) || &prefixe != PREFACE_H2 {
+                                        return;
+                                    }
+                                    let io = hyper_util::rt::TokioIo::new(FluxAvecPrefixe::nouveau(stream, prefixe.to_vec()));
+                                    let mut constructeur = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+                                    constructeur.http2()
+                                        .keep_alive_interval(Some(limites.delai_lecture_entetes))
+                                        .keep_alive_timeout(limites.delai_lecture_entetes);
+                                    let _ = constructeur.serve_connection_with_upgrades(io, service).await;
+                                } else {
+                                    let io = hyper_util::rt::TokioIo::new(stream);
+                                    let mut constructeur = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+                                    constructeur.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(limites.delai_lecture_entetes);
+                                    let _ = constructeur.serve_connection_with_upgrades(io, service).await;
+                                }
                         }
-                        let _ = peer;
                     });
                 }
                 Some(_) = connexions.join_next(), if !connexions.is_empty() => {}
@@ -455,7 +568,7 @@ pub async fn demarrer_portes(
 
 #[cfg(test)]
 mod tests {
-    use super::decoder_basic;
+    use super::{decoder_basic, est_chemin_decouverte};
 
     #[test]
     fn decode_basic_valide_et_refuse_entree_hors_limite() {
@@ -464,5 +577,29 @@ mod tests {
             Some(("alice".into(), "secret".into()))
         );
         assert!(decoder_basic(&format!("Basic {}", "A".repeat(1501))).is_none());
+        assert_eq!(
+            decoder_basic("bAsIc YWxpY2U6c2VjcmV0"),
+            Some(("alice".into(), "secret".into()))
+        );
+        assert!(decoder_basic("Bearer YWxpY2U6c2VjcmV0").is_none());
+    }
+
+    #[test]
+    fn les_routes_de_decouverte_sont_des_chemins_exacts() {
+        assert!(est_chemin_decouverte(
+            "/restconf/data/ietf-yang-library:yang-library"
+        ));
+        assert!(est_chemin_decouverte(
+            "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities"
+        ));
+        assert!(est_chemin_decouverte(
+            "/restconf/yang/ietf-interfaces@2018-02-20.yang"
+        ));
+        assert!(!est_chemin_decouverte(
+            "/restconf/data/example:interface=restconf-state"
+        ));
+        assert!(!est_chemin_decouverte(
+            "/restconf/data/example:yang-library"
+        ));
     }
 }
