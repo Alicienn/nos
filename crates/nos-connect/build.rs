@@ -6,6 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build_server(false)
         .build_client(false)
         .btree_map(["."])
+        .extern_path(".google.protobuf.Any", "crate::gnmi::protocole::Any")
         .compile_protos(&["proto/gnmi.proto"], &["proto"])?;
     Ok(())
 }

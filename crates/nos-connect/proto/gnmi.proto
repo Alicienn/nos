@@ -1,27 +1,59 @@
 syntax = "proto3";
 package gnmi;
 
+import "google/protobuf/any.proto";
+
 service gNMI {
   rpc Capabilities(CapabilityRequest) returns (CapabilityResponse);
   rpc Get(GetRequest) returns (GetResponse);
   rpc Set(SetRequest) returns (SetResponse);
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
 }
-message Path { string origin = 2; repeated PathElem elem = 3; string target = 4; }
+
+message Path { reserved 1; string origin = 2; repeated PathElem elem = 3; string target = 4; }
 message PathElem { string name = 1; map<string,string> key = 2; }
-message Notification { int64 timestamp = 1; Path prefix = 2; repeated Update update = 4; repeated Path delete = 5; bool atomic = 6; }
-message Update { Path path = 1; TypedValue val = 3; uint32 duplicates = 4; }
-message TypedValue { oneof value { string string_val = 1; int64 int_val = 2; uint64 uint_val = 3; bool bool_val = 4; bytes bytes_val = 5; float float_val = 6; Decimal64 decimal_val = 7; ScalarArray leaflist_val = 8; bytes json_val = 10; bytes json_ietf_val = 11; string ascii_val = 12; bytes proto_bytes = 13; double double_val = 14; } }
+message Notification { int64 timestamp = 1; Path prefix = 2; reserved 3; repeated Update update = 4; repeated Path delete = 5; bool atomic = 6; }
+message Update { Path path = 1; reserved 2; TypedValue val = 3; uint32 duplicates = 4; }
+message TypedValue {
+  oneof value {
+    string string_val = 1;
+    int64 int_val = 2;
+    uint64 uint_val = 3;
+    bool bool_val = 4;
+    bytes bytes_val = 5;
+    float float_val = 6;
+    Decimal64 decimal_val = 7;
+    ScalarArray leaflist_val = 8;
+    google.protobuf.Any any_val = 9;
+    bytes json_val = 10;
+    bytes json_ietf_val = 11;
+    string ascii_val = 12;
+    bytes proto_bytes = 13;
+    double double_val = 14;
+  }
+}
 message Decimal64 { int64 digits = 1; uint32 precision = 2; }
 message ScalarArray { repeated TypedValue element = 1; }
-message CapabilityRequest {}
-message CapabilityResponse { repeated ModelData supported_models = 1; repeated Encoding supported_encodings = 2; string gNMI_version = 3; }
+message CapabilityRequest { repeated google.protobuf.Any extension = 1; }
+message CapabilityResponse { repeated ModelData supported_models = 1; repeated Encoding supported_encodings = 2; string gNMI_version = 3; repeated google.protobuf.Any extension = 4; }
 message ModelData { string name = 1; string organization = 2; string version = 3; }
 enum Encoding { JSON = 0; BYTES = 1; PROTO = 2; ASCII = 3; JSON_IETF = 4; }
-message GetRequest { Path prefix = 1; repeated Path path = 2; DataType type = 3; Encoding encoding = 5; }
-enum DataType { ALL = 0; CONFIG = 1; STATE = 2; OPERATIONAL = 3; }
-message GetResponse { repeated Notification notification = 1; Error error = 2; }
-message SetRequest { Path prefix = 1; repeated Path delete = 2; repeated Update replace = 3; repeated Update update = 4; repeated Update union_replace = 6; }
-message SetResponse { Path prefix = 1; repeated UpdateResult response = 2; Error message = 3; int64 timestamp = 4; }
-message UpdateResult { int64 timestamp = 1; Path path = 2; Error message = 3; Operation op = 4; }
-enum Operation { INVALID = 0; DELETE = 1; REPLACE = 2; UPDATE = 3; UNION_REPLACE = 4; }
+message GetRequest {
+  enum DataType { ALL = 0; CONFIG = 1; STATE = 2; OPERATIONAL = 3; }
+  Path prefix = 1; repeated Path path = 2; DataType type = 3; reserved 4;
+  Encoding encoding = 5; repeated ModelData use_models = 6; repeated google.protobuf.Any extension = 7;
+}
+message GetResponse { repeated Notification notification = 1; Error error = 2; repeated google.protobuf.Any extension = 3; }
+message SetRequest { Path prefix = 1; repeated Path delete = 2; repeated Update replace = 3; repeated Update update = 4; repeated google.protobuf.Any extension = 5; repeated Update union_replace = 6; }
+message SetResponse { Path prefix = 1; repeated UpdateResult response = 2; Error message = 3; int64 timestamp = 4; repeated google.protobuf.Any extension = 5; }
+message UpdateResult {
+  enum Operation { INVALID = 0; DELETE = 1; REPLACE = 2; UPDATE = 3; UNION_REPLACE = 4; }
+  int64 timestamp = 1; Path path = 2; Error message = 3; Operation op = 4;
+}
 message Error { uint32 code = 1; string message = 2; bytes data = 3; }
+message SubscribeRequest { SubscriptionList subscribe = 1; repeated google.protobuf.Any extension = 2; }
+message SubscribeResponse { oneof response { Notification update = 1; SyncResponse sync_response = 2; Error error = 3; } }
+message SyncResponse { bool response = 1; }
+message SubscriptionList { Path prefix = 1; repeated Subscription subscription = 2; repeated ModelData use_models = 3; Encoding encoding = 4; SubscriptionMode mode = 5; bool allow_aggregation = 6; bool updates_only = 7; repeated google.protobuf.Any extension = 8; }
+message Subscription { Path path = 1; SubscriptionMode mode = 2; uint64 sample_interval = 3; uint64 heartbeat_interval = 4; bool suppress_redundant = 5; }
+enum SubscriptionMode { TARGET_DEFINED = 0; ON_CHANGE = 1; SAMPLE = 2; }
