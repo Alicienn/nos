@@ -16,6 +16,14 @@
 //! Le code qui veut tester la nature de l'erreur utilise [`ErreurConnexion::cause`], qui rend
 //! la variante « de fond » que l'erreur soit enveloppée ou non.
 //!
+//! # Ajouts de J5 (WP501)
+//!
+//! Les méthodes de `ClientGnmi` suivent la même règle que `ClientNetconf` : toute erreur est
+//! enveloppée dans [`ErreurConnexion::Operation`] (`operation` : `connexion`, `capabilities`, `get`
+//! ou `set`) ; on teste la nature avec [`ErreurConnexion::cause`]. Les fonctions pures (analyse de
+//! chemins, conversions, décodage de messages) rendent l'erreur **sans** enveloppe. Les erreurs
+//! gNMI de l'équipement sont des [`ErreurConnexion::GnmiStatut`] (code gRPC conservé tel quel).
+//!
 //! ```
 //! use nos_connect::erreurs::ErreurConnexion;
 //!
@@ -54,6 +62,14 @@ fn suffixe_champ(champ: &Option<String>) -> String {
     match champ {
         Some(c) => format!(" champ « {c} »"),
         None => String::new(),
+    }
+}
+
+fn suffixe_details(details: &str) -> String {
+    if details.is_empty() {
+        String::new()
+    } else {
+        format!(" ({details})")
     }
 }
 
@@ -300,6 +316,158 @@ pub enum ErreurConnexion {
         message: String,
     },
 
+    // ----- Ajouts de J5 (contrat WP501) : gNMI, profils multi-transports, OpenConfig, plugins CLI -----
+    /// Statut gRPC d'erreur rendu par l'équipement ou par le canal gRPC (gNMI, spécification 2.5).
+    ///
+    /// `code` est le code gRPC canonique tel quel (0 à 16, voir [`codes_grpc`]) ; il est **conservé
+    /// même s'il est inconnu** (un code hors de 0 à 16 n'est pas rejeté). `message` est le texte libre
+    /// de l'équipement, `details` le contexte ajouté par le client (numéro et chemin de l'opération
+    /// fautive d'un `Set`, `résultat incertain` après une coupure). Jamais de secret.
+    #[error("gNMI : statut gRPC {code} ({}) : {message}{}", nom_code_grpc(*.code), suffixe_details(.details))]
+    GnmiStatut {
+        /// Code gRPC canonique (`UNAUTHENTICATED` = 16, `NOT_FOUND` = 5, `ABORTED` = 10...).
+        code: i32,
+        /// Message de l'équipement (ou du canal), nettoyé et borné à 512 caractères
+        /// ([`borner_message`]) : un équipement distant n'est pas fiable.
+        message: String,
+        /// Contexte ajouté par le client ; vide s'il n'y en a pas.
+        details: String,
+    },
+
+    /// Le profil ne déclare pas cette fonction (OpenConfig), ou l'équipement n'offre pas la
+    /// fonctionnalité demandée (par exemple l'encodage `JSON_IETF` absent de `Capabilities`) ; rien
+    /// n'a été envoyé.
+    #[error("profil {profil} : fonction non prise en charge : {fonction}")]
+    FonctionNonSupportee {
+        /// Nom du profil.
+        profil: String,
+        /// Fonction ou fonctionnalité refusée (`interfaces`, `encodage JSON_IETF`...).
+        fonction: String,
+    },
+
+    /// Erreur rendue par un plugin CLI, ou panique d'un plugin interceptée par le cœur.
+    #[error("plugin CLI {plugin} : {message}")]
+    ErreurPluginCli {
+        /// Nom du plugin.
+        plugin: String,
+        /// Explication, sans secret.
+        message: String,
+    },
+
+    /// Certificat TLS du serveur refusé : autorité inconnue, empreinte SHA-256 différente de celle
+    /// fixée, certificat expiré ou pas encore valide, nom ne correspondant pas. La connexion est
+    /// coupée **avant** toute authentification.
+    #[error("certificat TLS refusé : {raison}")]
+    CertificatInvalide {
+        /// Explication précise (empreinte reçue et attendue, date de fin...), sans secret.
+        raison: String,
+    },
+
+    /// Le transport demandé n'est pas disponible pour ce profil ou dans cette version
+    /// (`netconf`, `gnmi` ou `cli`).
+    #[error("transport non pris en charge : {transport}")]
+    TransportNonSupporte {
+        /// Nom du transport (`netconf`, `gnmi`, `cli`) ou valeur reçue si elle est inconnue.
+        transport: String,
+    },
+
+    /// Message gNMI (protobuf ou charge JSON) illisible, trop grand ou incohérent. L'arbre local
+    /// n'est **jamais** modifié par une réponse refusée.
+    #[error("réponse gNMI invalide : {raison}")]
+    ReponseGnmiInvalide {
+        /// Explication précise.
+        raison: String,
+    },
+
+    /// Chemin gNMI qui n'est pas analysable (texte) ou pas convertible (joker, schéma).
+    #[error("chemin gNMI invalide « {chemin} » : {raison}")]
+    CheminGnmiInvalide {
+        /// Chemin fautif, tel que reçu.
+        chemin: String,
+        /// Explication précise.
+        raison: String,
+    },
+
+    /// Un module qu'exige le profil n'est pas annoncé par l'équipement (`Capabilities`).
+    #[error("profil {profil} : module requis absent de l'équipement : {module}")]
+    ModeleAbsent {
+        /// Nom du profil.
+        profil: String,
+        /// Motif ou nom du module absent.
+        module: String,
+    },
+
+    /// Intention OpenConfig hors des limites permises (VLAN 4096, MTU 100000...). Rien n'est
+    /// construit.
+    #[error("intention {fonction} invalide : champ {champ} : {raison}")]
+    IntentionInvalide {
+        /// Fonction courante (`interfaces`, `vlan`, `bgp`, `routage-statique`).
+        fonction: String,
+        /// Champ fautif.
+        champ: String,
+        /// Explication précise (valeur reçue et plage permise).
+        raison: String,
+    },
+
+    /// Aucun plugin CLI de ce nom n'est enregistré.
+    #[error("plugin CLI inconnu : {plugin}")]
+    PluginCliInconnu {
+        /// Nom demandé.
+        plugin: String,
+    },
+
+    /// Un plugin CLI de ce nom est déjà enregistré ; l'ancien reste en place.
+    #[error("plugin CLI déjà enregistré : {plugin}")]
+    PluginCliDoublon {
+        /// Nom en double.
+        plugin: String,
+    },
+
+    /// Réponse à un `Set` inexploitable : nombre de résultats différent du nombre d'opérations,
+    /// ordre incohérent, protobuf illisible. La requête **est partie** : l'effet est
+    /// [`EffetEcriture::Incertain`].
+    #[error("réponse gNMI à un Set inexploitable : {raison}")]
+    ReponseSetInvalide {
+        /// Explication précise (par exemple « 3 résultats pour 5 opérations »).
+        raison: String,
+    },
+
+    /// Écriture CLI qui a échoué **puis** a été défaite par le retour arrière du plugin : la
+    /// configuration est celle d'avant. `cause` est l'échec d'origine (souvent
+    /// `CommandeCliRefusee`). Effet : [`EffetEcriture::Inchange`].
+    #[error("plugin CLI {plugin} : écriture annulée par retour arrière : {cause}")]
+    ApplicationCliAnnulee {
+        /// Nom du plugin.
+        plugin: String,
+        /// Échec d'origine.
+        cause: Box<ErreurConnexion>,
+    },
+
+    /// L'équipement CLI a refusé une commande ; les suivantes n'ont pas été envoyées.
+    #[error("plugin CLI {plugin} : commande {numero} refusée : {ligne} : {reponse}")]
+    CommandeCliRefusee {
+        /// Nom du plugin.
+        plugin: String,
+        /// Rang de la commande dans le plan, à partir de 1.
+        numero: usize,
+        /// Commande, **après** `masquer_ligne` (valeurs secrètes remplacées par `***`).
+        ligne: String,
+        /// Réponse de l'équipement : nettoyée ([`borner_message`]), **masquée** par `masquer_ligne`
+        /// (une réponse peut répéter la commande) et bornée à 512 caractères.
+        reponse: String,
+    },
+
+    /// L'équipement est dans un état inconnu : un échec est survenu sans retour arrière possible
+    /// (plugin sans `CapacitesRetourArriere`) ou le retour arrière a lui-même échoué. M5 doit
+    /// relire l'équipement avant toute autre écriture.
+    #[error("{equipement} : état inconnu, resynchronisation nécessaire : {raison}")]
+    EquipementDesynchronise {
+        /// Nom de l'équipement.
+        equipement: String,
+        /// Explication précise.
+        raison: String,
+    },
+
     /// Contexte ajouté par `ClientNetconf` et par la connexion SSH (opération `connexion`) :
     /// équipement et opération en cours. `source` est l'erreur de fond (jamais une autre
     /// `Operation`).
@@ -330,6 +498,197 @@ impl ErreurConnexion {
             ErreurConnexion::Operation { source, .. } => source.cause(),
             autre => autre,
         }
+    }
+}
+
+/// Noms d'opération de [`ErreurConnexion::DelaiDepasse`] qui ne modifient rien : seuls ceux-là donnent
+/// l'effet `Inchange` ; tout autre nom, connu ou non, donne `Incertain`.
+///
+/// ```
+/// assert!(nos_connect::erreurs::OPERATIONS_SANS_ECRITURE.contains(&"get"));
+/// ```
+pub const OPERATIONS_SANS_ECRITURE: [&str; 6] = [
+    "connexion",
+    "hello",
+    "capabilities",
+    "get",
+    "get-config",
+    "get-schema",
+];
+
+/// Ce que devient la configuration en service quand une **écriture** échoue ou réussit : la décision de
+/// M4 (`EffetSurEquipement::pour_echec`) se prend sur ce type, jamais sur un texte.
+///
+/// ```
+/// use nos_connect::erreurs::{EffetEcriture, ErreurConnexion};
+/// let e = ErreurConnexion::DelaiDepasse { operation: "set".to_owned(), duree: std::time::Duration::from_secs(5) };
+/// assert_eq!(e.effet_ecriture(), EffetEcriture::Incertain);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffetEcriture {
+    /// Rien n'a changé : refus avant l'envoi, ou refus définitif d'une transaction atomique.
+    Inchange,
+    /// Une requête qui modifie a pu partir sans réponse exploitable : l'équipement a pu changer ou non.
+    /// L'appelant relit avant toute autre écriture.
+    Incertain,
+    /// L'équipement a confirmé la modification. Une **erreur** ne rend jamais `Modifie` (M4 le déduit
+    /// de l'étape qui échoue, après le point d'effet) ; les **résultats** de succès le rendent
+    /// ([`crate::gnmi::SetResultat::effet`]).
+    Modifie,
+}
+
+impl ErreurConnexion {
+    /// Effet sur l'équipement d'une erreur rendue **par une écriture** (gNMI `Set`, CLI), table fixée par
+    /// le contrat WP501 (section 3). Pure, sans réseau ; M4 s'en sert pour `EffetSurEquipement`.
+    ///
+    /// | Erreur (après `cause()`) | Effet |
+    /// |---|---|
+    /// | `GnmiStatut` de code 3, 5, 6, 7, 9, 10, 11, 12, 16 (refus définitif d'une transaction atomique, `gNMI-spec-3.4.3-MUST-1`) | `Inchange` |
+    /// | `GnmiStatut` de tout autre code (1, 2, 4, 8, 13, 14, 15, inconnu) | `Incertain` |
+    /// | `DelaiDepasse` dont `operation` est **exactement** `connexion`, `hello`, `capabilities`, `get`, `get-config` ou `get-schema` (lectures et ouverture) | `Inchange` |
+    /// | `DelaiDepasse` avec **toute autre** opération (`set`, `cli`, `edit-config`, `commit`, nom inconnu) | `Incertain` (défaut prudent) |
+    /// | `ReponseSetInvalide`, `EquipementDesynchronise`, `CommandeCliRefusee` nue | `Incertain` |
+    /// | `ApplicationCliAnnulee` | `Inchange` |
+    /// | `ErreurPluginCli`, `PluginCliInconnu` (avant tout envoi) | `Inchange` |
+    /// | `CertificatInvalide`, `Reseau`, `OperationRefusee`, `FonctionNonSupportee`, `CheminGnmiInvalide`, `ReponseGnmiInvalide`, `SessionFermee` et toute autre variante | `Inchange` |
+    ///
+    /// **Coupure après l'envoi** : `Reseau` et `SessionFermee` ne décrivent qu'un échec **avant**
+    /// l'envoi (`Inchange`). Après l'envoi d'un `Set`, le client ne les rend **jamais** : une coupure,
+    /// un délai ou un statut du canal sont rendus en `GnmiStatut` (code 14 `UNAVAILABLE`, 2
+    /// `UNKNOWN`, 1, 4, 8, 13, 15 : tous `Incertain` **par le code**, le champ `details` n'est
+    /// qu'informatif) ou en `DelaiDepasse { operation: "set" }`. Après l'envoi d'une ligne CLI, le
+    /// moteur convertit toute coupure ou tout délai en `EquipementDesynchronise`. Le `Set` ne rend
+    /// `ReponseGnmiInvalide` que **avant** l'envoi ; après l'envoi, une réponse illisible est
+    /// `ReponseSetInvalide`. Après l'envoi, le moteur CLI ne rend que `EquipementDesynchronise` ou
+    /// `ApplicationCliAnnulee`.
+    ///
+    /// ```
+    /// use nos_connect::erreurs::{EffetEcriture, ErreurConnexion};
+    /// let e = ErreurConnexion::GnmiStatut { code: 3, message: "valeur".to_owned(), details: String::new() };
+    /// assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
+    /// let e = ErreurConnexion::GnmiStatut { code: 14, message: "coupure".to_owned(), details: String::new() };
+    /// assert_eq!(e.effet_ecriture(), EffetEcriture::Incertain);
+    /// ```
+    pub fn effet_ecriture(&self) -> EffetEcriture {
+        match self.cause() {
+            ErreurConnexion::GnmiStatut { code, .. } => match code {
+                3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16 => EffetEcriture::Inchange,
+                _ => EffetEcriture::Incertain,
+            },
+            ErreurConnexion::DelaiDepasse { operation, .. } => {
+                if OPERATIONS_SANS_ECRITURE.contains(&operation.as_str()) {
+                    EffetEcriture::Inchange
+                } else {
+                    EffetEcriture::Incertain
+                }
+            }
+            ErreurConnexion::ReponseSetInvalide { .. }
+            | ErreurConnexion::EquipementDesynchronise { .. }
+            | ErreurConnexion::CommandeCliRefusee { .. } => EffetEcriture::Incertain,
+            _ => EffetEcriture::Inchange,
+        }
+    }
+}
+
+/// Longueur maximale d'un message d'équipement dans une erreur, en caractères.
+///
+/// ```
+/// assert_eq!(nos_connect::erreurs::LONGUEUR_MESSAGE_MAX, 512);
+/// ```
+pub const LONGUEUR_MESSAGE_MAX: usize = 512;
+
+/// Nettoie et borne un texte venu d'un équipement avant de le mettre dans une erreur ou une trace :
+/// caractères de contrôle (dont `\n`, `\r`, ESC) remplacés par une espace, au plus
+/// [`LONGUEUR_MESSAGE_MAX`] caractères, `…` ajouté si coupé. Ne panique jamais.
+///
+/// ```
+/// use nos_connect::erreurs::borner_message;
+/// assert_eq!(borner_message("a\x1b[31mb\n"), "a [31mb ");
+/// assert!(borner_message(&"x".repeat(2000)).chars().count() <= 513);
+/// ```
+pub fn borner_message(texte: &str) -> String {
+    let mut sortie: String = texte
+        .chars()
+        .take(LONGUEUR_MESSAGE_MAX)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if texte.chars().count() > LONGUEUR_MESSAGE_MAX {
+        sortie.push('…');
+    }
+    sortie
+}
+
+/// Codes gRPC canoniques (spécification gNMI 2.5 : toute erreur gNMI est un code gRPC).
+///
+/// ```
+/// use nos_connect::erreurs::codes_grpc;
+/// assert_eq!(codes_grpc::UNAUTHENTICATED, 16);
+/// assert_eq!(codes_grpc::ABORTED, 10);
+/// ```
+pub mod codes_grpc {
+    /// `OK`.
+    pub const OK: i32 = 0;
+    /// `CANCELLED`.
+    pub const CANCELLED: i32 = 1;
+    /// `UNKNOWN`.
+    pub const UNKNOWN: i32 = 2;
+    /// `INVALID_ARGUMENT`.
+    pub const INVALID_ARGUMENT: i32 = 3;
+    /// `DEADLINE_EXCEEDED`.
+    pub const DEADLINE_EXCEEDED: i32 = 4;
+    /// `NOT_FOUND`.
+    pub const NOT_FOUND: i32 = 5;
+    /// `ALREADY_EXISTS`.
+    pub const ALREADY_EXISTS: i32 = 6;
+    /// `PERMISSION_DENIED`.
+    pub const PERMISSION_DENIED: i32 = 7;
+    /// `RESOURCE_EXHAUSTED`.
+    pub const RESOURCE_EXHAUSTED: i32 = 8;
+    /// `FAILED_PRECONDITION`.
+    pub const FAILED_PRECONDITION: i32 = 9;
+    /// `ABORTED`.
+    pub const ABORTED: i32 = 10;
+    /// `OUT_OF_RANGE`.
+    pub const OUT_OF_RANGE: i32 = 11;
+    /// `UNIMPLEMENTED`.
+    pub const UNIMPLEMENTED: i32 = 12;
+    /// `INTERNAL`.
+    pub const INTERNAL: i32 = 13;
+    /// `UNAVAILABLE`.
+    pub const UNAVAILABLE: i32 = 14;
+    /// `DATA_LOSS`.
+    pub const DATA_LOSS: i32 = 15;
+    /// `UNAUTHENTICATED`.
+    pub const UNAUTHENTICATED: i32 = 16;
+}
+
+/// Nom du code gRPC (`NOT_FOUND`...), ou `INCONNU` hors de 0 à 16.
+///
+/// ```
+/// use nos_connect::erreurs::nom_code_grpc;
+/// assert_eq!(nom_code_grpc(5), "NOT_FOUND");
+/// assert_eq!(nom_code_grpc(99), "INCONNU");
+/// ```
+pub fn nom_code_grpc(code: i32) -> &'static str {
+    match code {
+        0 => "OK",
+        1 => "CANCELLED",
+        2 => "UNKNOWN",
+        3 => "INVALID_ARGUMENT",
+        4 => "DEADLINE_EXCEEDED",
+        5 => "NOT_FOUND",
+        6 => "ALREADY_EXISTS",
+        7 => "PERMISSION_DENIED",
+        8 => "RESOURCE_EXHAUSTED",
+        9 => "FAILED_PRECONDITION",
+        10 => "ABORTED",
+        11 => "OUT_OF_RANGE",
+        12 => "UNIMPLEMENTED",
+        13 => "INTERNAL",
+        14 => "UNAVAILABLE",
+        15 => "DATA_LOSS",
+        16 => "UNAUTHENTICATED",
+        _ => "INCONNU",
     }
 }
 

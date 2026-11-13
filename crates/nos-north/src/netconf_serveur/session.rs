@@ -2016,7 +2016,10 @@ impl russh::server::Handler for SessionSshNetconf {
                 .await;
             return Ok(());
         }
-        if self.canal.is_some() {
+        // Contrat WP402 §4 : on ouvre la session, puis on refuse les requêtes qui ne sont pas le
+        // sous-système attendu. Une connexion dont la session est terminée ne peut pas en démarrer
+        // une autre : ses tâches de finalisation ont déjà consommé le signal de fermeture.
+        if self.session.is_some() || self.ferme {
             reply
                 .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
@@ -2037,6 +2040,7 @@ impl russh::server::Handler for SessionSshNetconf {
         if self.traitement.is_none()
             || name != "netconf"
             || self.session.is_some()
+            || self.ferme
             || self.canal != Some(channel)
         {
             session.data(
@@ -2163,7 +2167,11 @@ impl russh::server::Handler for SessionSshNetconf {
         channel: ChannelId,
         session: &mut SessionSsh,
     ) -> Result<(), Self::Error> {
-        if self.fabrique_cli.is_none() || self.canal != Some(channel) || self.session.is_some() {
+        if self.fabrique_cli.is_none()
+            || self.canal != Some(channel)
+            || self.session.is_some()
+            || self.ferme
+        {
             session.data(
                 channel,
                 b"shell refuse : utiliser le sous-systeme netconf.\n".to_vec(),
@@ -3043,6 +3051,69 @@ mod tests {
             "la poignée de main a résisté aux keepalive"
         );
         assert_eq!(registre.nombre(), 0);
+        serveur.arreter().await;
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    #[tokio::test]
+    async fn close_session_interdit_un_nouveau_canal_sur_la_connexion_ssh() {
+        use russh::ChannelMsg;
+
+        let (serveur, registre, chemin) = serveur_ssh_test(LimitesPortes::default()).await;
+        let handle = client_ssh_test(serveur.adresse_locale().port()).await;
+        let mut canal = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handle.channel_open_session(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("délai d'ouverture du canal de test"))
+        .unwrap_or_else(|erreur| panic!("ouverture du canal de test: {erreur}"));
+        canal
+            .request_subsystem(true, "netconf")
+            .await
+            .unwrap_or_else(|erreur| panic!("demande du sous-système NETCONF: {erreur}"));
+
+        let echeance = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < echeance && registre.nombre() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(registre.nombre(), 1, "le canal initial ouvre une session");
+        canal
+            .data_bytes(
+                b"<rpc message-id=\"1\" xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><close-session/></rpc>]]>]]>"
+                    .to_vec(),
+            )
+            .await
+            .unwrap_or_else(|erreur| panic!("envoi de close-session: {erreur}"));
+
+        let canal_ferme = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while let Some(message) = canal.wait().await {
+                if matches!(message, ChannelMsg::Close) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or_else(|_| panic!("délai de fermeture du canal NETCONF"));
+        assert!(canal_ferme, "close-session ferme le canal original");
+        assert_eq!(registre.nombre(), 0, "close-session retire la session");
+
+        let nouveau_canal = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handle.channel_open_session(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("délai du refus de nouveau canal"));
+        assert!(
+            nouveau_canal.is_err(),
+            "la connexion SSH est définitivement fermée"
+        );
+        assert_eq!(
+            registre.nombre(),
+            0,
+            "aucune session fantôme n'est inscrite"
+        );
         serveur.arreter().await;
         let _ = std::fs::remove_file(chemin);
     }

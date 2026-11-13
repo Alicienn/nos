@@ -16,7 +16,14 @@ nos-data = { path = "../nos-data" }
 russh.workspace = true
 quick-xml.workspace = true
 tokio.workspace = true
-tonic.workspace = true
+tonic = { workspace = true, features = ["tls-aws-lc"] }
+rustls.workspace = true
+x509-parser.workspace = true
+sha2.workspace = true
+tokio-rustls.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
+rustls-pki-types.workspace = true
 prost.workspace = true
 serde.workspace = true
 yaml_serde.workspace = true
@@ -30,3 +37,4 @@ tonic-build.workspace = true
 proptest.workspace = true
 tracing-subscriber.workspace = true
 nos-testkit = { path = "../nos-testkit" }
+rcgen.workspace = true

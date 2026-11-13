@@ -3417,7 +3417,7 @@ mod tests {
     }
 
     // Une date géante reçue d'un client est invalide et sera ignorée par les préconditions RFC.
-    // exigence: WP412-REVUE-T5
+    // exigence: BRIEF-TEST-7
     #[test]
     fn date_http_refuse_annees_hors_limites_sans_debordement() {
         assert_eq!(
@@ -3428,7 +3428,7 @@ mod tests {
     }
 
     // Les écritures montées lisent la racine de l'équipement concerné.
-    // exigence: WP412-REVUE-T2
+    // exigence: RFC8040-4.3-MUST-2
     #[test]
     fn cible_racine_conserve_equipement() {
         let id = IdEquipement::nouveau("r1").expect("identifiant de test valide");
@@ -3440,7 +3440,7 @@ mod tests {
     }
 
     // Les entités faibles correspondent à If-None-Match, mais pas à If-Match.
-    // exigence: WP412-REVUE-T11
+    // exigence: RFC8040-3.4.1.2-MUST-1
     #[test]
     fn etags_faibles_et_listes_conditionnelles() {
         assert!(etag_condition_correspond(
@@ -3453,7 +3453,7 @@ mod tests {
     }
 
     // Une mauvaise forme du segment device ne doit pas élargir la détection du montage.
-    // exigence: WP412-REVUE-T12
+    // exigence: RFC8040-3.5.3-MUST-1
     #[test]
     fn extraction_equipement_exige_module_ncs_et_prefixe_device() {
         assert!(extraire_equipement("/restconf/data/ncs:devices/device=r1/config").is_ok());
@@ -3473,7 +3473,7 @@ mod tests {
     }
 
     // Authentification refusée ne donne jamais un message distinctif au client.
-    // exigence: WP412-REVUE-T10
+    // exigence: RFC8040-7.1-MUST-1
     #[test]
     fn erreur_authentification_est_generique() {
         let erreur = crate::erreurs::ErreurNord::Authentification {
@@ -3486,7 +3486,7 @@ mod tests {
     }
 
     // Le format XML d'erreur conserve chemin, app-tag et info de protocole.
-    // exigence: WP412-REVUE-T12
+    // exigence: RFC8040-7.1-MUST-1
     #[test]
     fn erreur_xml_preserve_les_champs_rfc() {
         let erreur = crate::erreurs::ErreurNord::Protocole {
@@ -3505,7 +3505,7 @@ mod tests {
     }
 
     // L'extraction suit chaque niveau du chemin au lieu d'une recherche récursive par nom.
-    // exigence: WP412-REVUE-T1
+    // exigence: RFC8040-4.3-MUST-4
     #[test]
     fn selection_json_ne_prend_pas_un_membre_homonyme_chez_un_autre_parent() {
         let path = CheminDonnees::analyser("/ex:a/b/name").expect("chemin valide");
@@ -3515,7 +3515,7 @@ mod tests {
     }
 
     // Paramètres inconnus ou hors domaine : erreur de protocole 400.
-    // exigence: WP412-REVUE-T11
+    // exigence: RFC8040-4.3-MUST-1
     #[test]
     fn parametres_rfc8040_refusent_inconnus_et_valeurs_invalides() {
         assert!(valider_parametres_uri("/restconf/data?content=all", MethodeHttp::Get).is_ok());
@@ -3526,7 +3526,7 @@ mod tests {
     }
 
     // Le chemin d'instance POST extrait les clés numériques comme des valeurs lexicales YANG.
-    // exigence: WP412-REVUE-T7
+    // exigence: RFC8040-4.4.1-MUST-3
     #[test]
     fn location_post_forme_instance_a_cle_entiere() {
         let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
@@ -3866,7 +3866,7 @@ mod tests {
     }
 
     // PATCH à la racine conserve les frères absents du corps et ajoute les présents.
-    // exigence: WP412-REVUE-T1
+    // exigence: RFC8040-4.6-MUST-1
     #[test]
     fn patch_racine_fusionne_au_lieu_de_remplacer() {
         let schema = schema_test();
@@ -3895,7 +3895,7 @@ mod tests {
     }
 
     // Le XML d'une ressource imbriquée est décodé dans le contexte URI et un autre nœud est rejeté.
-    // exigence: WP412-REVUE-T2
+    // exigence: RFC8040-4.5-MUST-4
     #[test]
     fn xml_corps_put_est_ancre_sur_la_ressource_uri() {
         let schema = schema_test();
@@ -3933,7 +3933,7 @@ mod tests {
     }
 
     // Un corps XML ne peut être utilisé pour écrire un frère situé ailleurs que dans l'URI.
-    // exigence: WP412-REVUE-T3
+    // exigence: RFC8040-4.3-MUST-9
     #[test]
     fn lecture_equipement_ne_peut_utiliser_une_cible_serveur() {
         let id = IdEquipement::nouveau("r1").expect("identifiant valide");
@@ -3950,7 +3950,7 @@ mod tests {
     }
 
     // content=config exclut toujours l'état ; nonconfig sélectionne l'état seul.
-    // exigence: WP412-REVUE-T5
+    // exigence: RFC8040-4.3-MUST-1
     #[test]
     fn content_selectionne_configuration_et_etat_separement() {
         assert!(!doit_inclure_etat(Contenu::Config, false));
@@ -3960,7 +3960,8 @@ mod tests {
     }
 
     // La conversion XML contextualisée permet de calculer la Location depuis l'arbre POST.
-    // exigence: WP412-REVUE-T6
+    // exigence: RFC8040-4.4.1-MUST-3
+    // exigence: RFC8040-4.4.1-MUST-1
     #[test]
     fn post_xml_contextualise_cree_location_et_instance_unique() {
         let schema = schema_test();
@@ -3991,7 +3992,7 @@ mod tests {
     }
 
     // Les erreurs techniques n'envoient pas le détail au client ; le journal garde l'erreur.
-    // exigence: WP412-REVUE-T7
+    // exigence: RFC8040-7.1-MUST-1
     #[test]
     fn erreurs_donnees_non_validation_sont_generiques() {
         let erreur = crate::erreurs::ErreurNord::Donnees(Box::new(
@@ -4006,7 +4007,7 @@ mod tests {
     }
 
     // CheminInconnu est l'erreur de lecture qui autorise une création par PUT.
-    // exigence: WP412-REVUE-T8
+    // exigence: RFC8040-4.3-MUST-9
     #[test]
     fn chemin_inconnu_est_une_ressource_absente() {
         let missing = crate::erreurs::ErreurNord::Donnees(Box::new(
@@ -4020,7 +4021,7 @@ mod tests {
     }
 
     // Allow reflète les méthodes de la ressource qui a produit le 405.
-    // exigence: WP412-REVUE-T10
+    // exigence: RFC8040-4.1-MUST-1
     #[test]
     fn allow_est_calcule_selon_le_chemin() {
         assert_eq!(
@@ -4038,7 +4039,7 @@ mod tests {
     }
 
     // Les éléments d'erreur XML suivent l'ordre du YANG et ne contiennent pas error-severity.
-    // exigence: WP412-REVUE-T9
+    // exigence: RFC8040-7.1-MUST-1
     #[test]
     fn enveloppe_erreur_xml_suit_ordre_yang_sans_severity() {
         let erreur = crate::erreurs::ErreurNord::Protocole {
@@ -4059,7 +4060,7 @@ mod tests {
     }
 
     // Un ETag varie avec le montage, le format, content et with-defaults.
-    // exigence: WP412-REVUE-T11
+    // exigence: RFC8040-3.4.1.2-MUST-2
     #[test]
     fn etag_varie_avec_la_cible_et_la_representation() {
         let path = CheminDonnees::analyser("/ex-rest:top").expect("chemin valide");
@@ -4107,7 +4108,7 @@ mod tests {
     }
 
     // Le middleware ne prétend pas filtrer depth/fields tant que son parseur n'est pas intégré.
-    // exigence: WP412-REVUE-T4
+    // exigence: RFC8040-4.3-MUST-1
     #[test]
     fn filtres_non_appliques_sont_refuses() {
         assert!(valider_parametres_uri("/restconf/data?depth=2", MethodeHttp::Get).is_ok());
@@ -4115,7 +4116,7 @@ mod tests {
     }
 
     // Les clés d'URI sont typées/canonisées et une liste intermédiaire doit avoir ses clés.
-    // exigence: WP412-REVUE-T16
+    // exigence: RFC8040-3.5.3-MUST-9
     #[test]
     fn chemin_uri_canonise_cles_et_refuse_liste_intermediaire_sans_cle() {
         let schema = schema_test();
@@ -4152,7 +4153,7 @@ mod tests {
     }
 
     // NACM autorise la racine mais refuse le chemin de données demandé.
-    // exigence: WP412-REVUE-T13
+    // exigence: RFC8040-4.3-MUST-1
     #[tokio::test]
     async fn requete_get_refusee_par_nacm_sur_le_chemin_cible() {
         let schema = schema_test();
@@ -4173,7 +4174,7 @@ mod tests {
     }
 
     // Un PUT XML de la ressource refuse tout frère qui ne se trouve pas sous son URI.
-    // exigence: WP412-REVUE-T14
+    // exigence: RFC8040-4.5-MUST-2
     #[tokio::test]
     async fn requete_put_xml_refuse_les_ressources_soeurs_injectees() {
         let schema = schema_test();
@@ -4211,7 +4212,7 @@ mod tests {
     }
 
     // Les clés parentales ajoutées par l'enveloppe XML ne comptent pas comme enfants POST.
-    // exigence: WP412-REVUE-T16
+    // exigence: RFC8040-4.4.1-MUST-1
     #[tokio::test]
     async fn requete_post_xml_compte_les_enfants_hors_cles_parentales() {
         let schema = schema_test();
@@ -4245,7 +4246,7 @@ mod tests {
     }
 
     // Un POST ne crée pas implicitement un parent absent.
-    // exigence: WP412-REVUE-T19
+    // exigence: RFC8040-4.4-MUST-1
     #[tokio::test]
     async fn requete_post_renvoie_404_si_le_parent_nexiste_pas() {
         let schema = schema_test();
@@ -4356,7 +4357,7 @@ mod tests {
     }
 
     // Un GET XML d'une instance de liste ne compte pas ses frères hors prédicat URI.
-    // exigence: WP412-REVUE-T17
+    // exigence: RFC8040-4.3-MUST-5
     #[tokio::test]
     async fn requete_get_xml_instance_ne_compte_pas_les_freres() {
         let schema = schema_test();
@@ -4397,7 +4398,7 @@ mod tests {
     }
 
     // POST respecte If-None-Match, ignore If-Modified-Since et accepte l'ETag GET en If-Match fort.
-    // exigence: WP412-REVUE-T20
+    // exigence: RFC8040-3.4.1.2-MUST-1
     #[tokio::test]
     async fn requete_post_et_put_evaluent_les_preconditions_selon_http() {
         let schema = schema_test();
@@ -4461,7 +4462,7 @@ mod tests {
     }
 
     // Le contrôle data-exists POST utilise le chemin d'instance porté par l'arbre décodé.
-    // exigence: WP412-REVUE-T15
+    // exigence: RFC8040-4.4.1-MUST-4
     #[tokio::test]
     async fn requete_post_equipement_detecte_instance_deja_existante() {
         let schema = schema_test();
