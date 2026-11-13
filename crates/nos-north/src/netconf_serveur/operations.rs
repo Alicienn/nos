@@ -141,6 +141,15 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
     let mut pile: Vec<NoeudXml> = Vec::new();
     let mut racine = None;
     let mut heritage_config_effectue = false;
+    // Les espaces de noms hérités sont stockés dans `String` dans l'arbre. Leur copie cumulée
+    // reste bornée par la taille du message (plus la marge du sérialiseur), même si un URI géant
+    // est référencé par un grand nombre d'éléments.
+    let mut copies_espaces = 0usize;
+    let limite_copies_espaces = octets
+        .len()
+        .checked_mul(2)
+        .and_then(|taille| taille.checked_add(64 * 1024))
+        .unwrap_or(usize::MAX);
     loop {
         match r.read_event() {
             Ok(ev @ (Event::Start(_) | Event::Empty(_))) => {
@@ -176,20 +185,21 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                             )
                         })?
                         .into_owned();
-                    if k == "xmlns" {
-                        n.ns = v.clone();
-                    }
                     n.attrs.push((k, v));
                 }
-                n.declarations_ns
-                    .extend(n.attrs.iter().filter_map(|(key, value)| {
-                        let prefix = if key == "xmlns" {
-                            Some(String::new())
-                        } else {
-                            key.strip_prefix("xmlns:").map(str::to_owned)
-                        }?;
-                        Some((prefix, value.clone()))
-                    }));
+                for (key, value) in &n.attrs {
+                    let prefix = if key == "xmlns" {
+                        Some(String::new())
+                    } else {
+                        key.strip_prefix("xmlns:").map(str::to_owned)
+                    };
+                    if let Some(prefix) = prefix {
+                        n.declarations_ns.insert(
+                            prefix,
+                            copier_espace_borne(value, &mut copies_espaces, limite_copies_espaces)?,
+                        );
+                    }
+                }
                 if n.nom == "config"
                     && pile.len() == 2
                     && pile[0].nom == "rpc"
@@ -203,56 +213,75 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                             if prefixes_vus.insert(prefixe.clone())
                                 && !n.declarations_ns.contains_key(prefixe)
                             {
-                                n.declarations_ancetres
-                                    .push((prefixe.clone(), espace.clone()));
+                                n.declarations_ancetres.push((
+                                    prefixe.clone(),
+                                    copier_espace_borne(
+                                        espace,
+                                        &mut copies_espaces,
+                                        limite_copies_espaces,
+                                    )?,
+                                ));
                             }
                         }
                     }
                 }
                 let prefix = name.split_once(':').map(|(p, _)| p);
                 let declaration = prefix.map(|p| format!("xmlns:{p}"));
-                n.ns = if let Some(declaration) = declaration {
+                let espace_element = if let Some(declaration) = declaration {
                     n.attrs
                         .iter()
                         .find(|(key, _)| key == &declaration)
-                        .map(|(_, value)| value.clone())
+                        .map(|(_, value)| value.as_str())
                         .or_else(|| {
                             let prefix = declaration.strip_prefix("xmlns:").unwrap_or_default();
-                            pile.iter()
-                                .rev()
-                                .find_map(|parent| parent.declarations_ns.get(prefix).cloned())
+                            pile.iter().rev().find_map(|parent| {
+                                parent.declarations_ns.get(prefix).map(String::as_str)
+                            })
                         })
                         .unwrap_or_default()
                 } else {
                     n.attrs
                         .iter()
                         .find(|(key, _)| key == "xmlns")
-                        .map(|(_, value)| value.clone())
+                        .map(|(_, value)| value.as_str())
                         .or_else(|| {
-                            pile.iter()
-                                .rev()
-                                .find_map(|parent| parent.declarations_ns.get("").cloned())
+                            pile.iter().rev().find_map(|parent| {
+                                parent.declarations_ns.get("").map(String::as_str)
+                            })
                         })
                         .unwrap_or_default()
                 };
+                n.ns = copier_espace_borne(
+                    espace_element,
+                    &mut copies_espaces,
+                    limite_copies_espaces,
+                )?;
                 // Ne conserve que les déclarations de préfixe utilisées sur cet élément.
                 // Les déclarations héritées sont résolues de l'ancêtre le plus proche et ajoutées
                 // seulement si un attribut préfixé doit être sérialisé avec cet élément.
-                let prefixes_utilises: Vec<String> = n
+                let prefixes_utilises: std::collections::BTreeSet<String> = n
                     .attrs
                     .iter()
                     .filter_map(|(key, _)| key.split_once(':').map(|(prefix, _)| prefix.to_owned()))
                     .filter(|prefix| prefix != "xmlns")
                     .collect();
+                let mut prefixes_declares: std::collections::HashSet<String> = n
+                    .attrs
+                    .iter()
+                    .filter_map(|(key, _)| key.strip_prefix("xmlns:").map(str::to_owned))
+                    .collect();
                 for prefix in prefixes_utilises {
                     let declaration = format!("xmlns:{prefix}");
-                    if !n.attrs.iter().any(|(key, _)| key == &declaration)
+                    if prefixes_declares.insert(prefix.clone())
                         && let Some(value) = pile
                             .iter()
                             .rev()
                             .find_map(|parent| parent.declarations_ns.get(&prefix))
                     {
-                        n.attrs.push((declaration, value.clone()));
+                        n.attrs.push((
+                            declaration,
+                            copier_espace_borne(value, &mut copies_espaces, limite_copies_espaces)?,
+                        ));
                     }
                 }
                 if empty {
@@ -363,6 +392,30 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
     Ok((n.nom, n.attrs, n.enfants, n.texte))
 }
 
+fn copier_espace_borne(
+    valeur: &str,
+    copies: &mut usize,
+    limite: usize,
+) -> Result<String, ErreurNord> {
+    *copies = copies.checked_add(valeur.len()).ok_or_else(|| {
+        protocole(
+            EtiquetteErreur::TooBig,
+            "copie des espaces de noms trop volumineuse",
+            None,
+            vec![],
+        )
+    })?;
+    if *copies > limite {
+        return Err(protocole(
+            EtiquetteErreur::TooBig,
+            "copie des espaces de noms trop volumineuse",
+            None,
+            vec![],
+        ));
+    }
+    Ok(valeur.to_owned())
+}
+
 fn attributs_rpc_bruts(octets: &[u8]) -> Vec<(String, String)> {
     let Ok(source) = std::str::from_utf8(octets) else {
         return Vec::new();
@@ -387,8 +440,9 @@ fn attributs_rpc_bruts(octets: &[u8]) -> Vec<(String, String)> {
     }
 }
 
-/// Source ou cible d'une opération (`<config>` en ligne est permis pour `edit-config` et `copy-config`
-/// vers `candidate` ; `url` est refusé).
+/// Source ou cible d'une opération (`<config>` en ligne est analysé pour `edit-config` et pour les
+/// formes RFC de `copy-config`, mais l'exécution de cette dernière forme reste non prise en charge ;
+/// `url` est refusé).
 ///
 /// ```
 /// use nos_north::netconf_serveur::operations::Magasin;
@@ -595,7 +649,7 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
     })?;
     let nom = op.nom.clone();
     let op_ns = op.ns.clone();
-    let op_xml = serialiser_noeud(op);
+    let op_xml = serialiser_noeud_rpc_borne(op, octets.len())?;
     let champs = &op.enfants;
     let netconf = "urn:ietf:params:xml:ns:netconf:base:1.0";
     let operation =
@@ -855,7 +909,7 @@ fn config_interieur(config: &NoeudXml, taille_message: usize) -> Result<String, 
                     .flatten()
             })
             .collect();
-        serialiser_noeud_limite(child, &mut result, limite, &additions)?;
+        serialiser_noeud_limite(child, &mut result, limite, &additions, "")?;
     }
     Ok(result)
 }
@@ -932,15 +986,14 @@ fn serialiser_noeud_limite(
     sortie: &mut String,
     limite: usize,
     ajouts_racine: &[(String, &str)],
+    espace_parent: &str,
 ) -> Result<(), ErreurNord> {
     append_borne(sortie, "<", limite)?;
     append_borne(sortie, &n.nom, limite)?;
-    if !n.ns.is_empty() {
+    if n.ns != espace_parent {
         append_borne(sortie, " xmlns=\"", limite)?;
         append_echappe_borne(sortie, &n.ns, limite)?;
         append_borne(sortie, "\"", limite)?;
-    } else {
-        append_borne(sortie, " xmlns=\"\"", limite)?;
     }
     for (k, v) in &n.attrs {
         if k != "xmlns" {
@@ -967,7 +1020,7 @@ fn serialiser_noeud_limite(
     append_borne(sortie, ">", limite)?;
     append_echappe_borne(sortie, &n.texte, limite)?;
     for enfant in &n.enfants {
-        serialiser_noeud_limite(enfant, sortie, limite, &[])?;
+        serialiser_noeud_limite(enfant, sortie, limite, &[], &n.ns)?;
     }
     append_borne(sortie, "</", limite)?;
     append_borne(sortie, &n.nom, limite)?;
@@ -1018,6 +1071,16 @@ fn serialiser_noeud(n: &NoeudXml) -> String {
     let mut s = String::new();
     serialiser_noeud_dans(n, &mut s);
     s
+}
+
+fn serialiser_noeud_rpc_borne(n: &NoeudXml, taille_message: usize) -> Result<String, ErreurNord> {
+    let limite = taille_message
+        .checked_mul(2)
+        .and_then(|taille| taille.checked_add(64 * 1024))
+        .unwrap_or(usize::MAX);
+    let mut sortie = String::new();
+    serialiser_noeud_limite(n, &mut sortie, limite, &[], "")?;
+    Ok(sortie)
 }
 
 fn serialiser_noeud_dans(n: &NoeudXml, s: &mut String) {
@@ -2582,6 +2645,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rpc_edit_config_mille_interfaces_ne_depasse_pas_le_plafond_de_sortie() {
+        let (ops, session) = operations_rpc_test_avec_capture();
+        let mut rpc = String::from(
+            r#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:x="urn:base" message-id="1"><edit-config><target><candidate/></target><config xmlns="urn:test">"#,
+        );
+        for index in 0..1_000 {
+            rpc.push_str(&format!(
+                "<item><name>interface-{index:04}</name><type>x:ethernet</type></item>"
+            ));
+        }
+        rpc.push_str("</config></edit-config></rpc>");
+        assert!(rpc.len() < 64 * 1024, "requête réaliste trop volumineuse");
+
+        let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(
+            text.contains("<ok/>") || text.contains("<ok />"),
+            "réponse : {text}"
+        );
+        assert!(
+            !text.contains("<error-tag>too-big</error-tag>"),
+            "réponse : {text}"
+        );
+    }
+
+    #[tokio::test]
     async fn rpc_traiter_rpc_borne_les_config_freres_et_hors_edit_config() {
         let (ops, session) = operations_rpc_test();
         let mut declarations = String::new();
@@ -2695,6 +2784,14 @@ mod tests {
     }
 
     fn operations_rpc_test() -> (OperationsNetconf, InfoSession) {
+        operations_rpc_test_interne(false)
+    }
+
+    fn operations_rpc_test_avec_capture() -> (OperationsNetconf, InfoSession) {
+        operations_rpc_test_interne(true)
+    }
+
+    fn operations_rpc_test_interne(capturer: bool) -> (OperationsNetconf, InfoSession) {
         let schema = Arc::new(
             ConstructeurContexte::nouveau()
                 .ajouter_module_texte(
@@ -2718,7 +2815,7 @@ mod tests {
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
             preparations_candidate: Arc::new(AtomicUsize::new(0)),
-            modifications_recues: None,
+            modifications_recues: capturer.then(|| Arc::new(std::sync::Mutex::new(Vec::new()))),
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2768,16 +2865,52 @@ mod tests {
     }
 
     #[test]
-    fn config_interieur_trie_les_declarations_heritees_par_prefixe() {
+    fn serialiser_noeud_limite_ne_redeclare_pas_un_espace_herite() {
         let config = NoeudXml {
-            declarations_ancetres: vec![
-                ("z".to_owned(), "urn:z".to_owned()),
-                ("a".to_owned(), "urn:a".to_owned()),
-            ],
+            enfants: vec![NoeudXml {
+                nom: "interface".to_owned(),
+                ns: "urn:test".to_owned(),
+                enfants: vec![NoeudXml {
+                    nom: "mtu".to_owned(),
+                    ns: "urn:test".to_owned(),
+                    texte: "1".to_owned(),
+                    ..NoeudXml::default()
+                }],
+                ..NoeudXml::default()
+            }],
+            ..NoeudXml::default()
+        };
+        let inner = config_interieur(&config, 1024).expect("configuration dans la limite");
+        assert_eq!(
+            inner,
+            "<interface xmlns=\"urn:test\"><mtu>1</mtu></interface>"
+        );
+
+        let sans_espace = NoeudXml {
+            enfants: vec![NoeudXml {
+                nom: "mtu".to_owned(),
+                ..NoeudXml::default()
+            }],
+            ..NoeudXml::default()
+        };
+        assert_eq!(
+            config_interieur(&sans_espace, 1024).expect("configuration sans espace"),
+            "<mtu/>"
+        );
+    }
+
+    #[test]
+    fn config_interieur_trie_les_declarations_heritees_par_prefixe() {
+        let declarations = ["j", "b", "h", "a", "z", "d", "f", "c", "i", "e"]
+            .into_iter()
+            .map(|prefixe| (prefixe.to_owned(), format!("urn:{prefixe}")))
+            .collect();
+        let config = NoeudXml {
+            declarations_ancetres: declarations,
             enfants: vec![NoeudXml {
                 nom: "top".to_owned(),
                 ns: "urn:test".to_owned(),
-                texte: "z:item /a:other".to_owned(),
+                texte: "j:item /b:other /h:item /a:item /z:item /d:item /f:item /c:item /i:item /e:item".to_owned(),
                 ..NoeudXml::default()
             }],
             ..NoeudXml::default()
@@ -2786,6 +2919,7 @@ mod tests {
         assert!(
             inner.find("xmlns:a").expect("préfixe a") < inner.find("xmlns:z").expect("préfixe z")
         );
+        assert_eq!(inner.matches("xmlns:").count(), 10);
     }
 
     #[tokio::test]
