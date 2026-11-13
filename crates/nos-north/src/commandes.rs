@@ -5240,6 +5240,239 @@ pub async fn executer_services<M: MoteurServices, S: Write + ?Sized, E: Write + 
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// J4 (WP402) : commandes `utilisateur ...`. Mêmes règles que J3 : enum séparée, supertrait de
+// `MoteurServices`, branchement par `est_commande_utilisateur`. Les corps sont écrits par WP425.
+// ---------------------------------------------------------------------------------------------
+
+/// D'où vient le mot de passe d'une commande `utilisateur`. **Jamais en argument** : un argument se
+/// voit dans la liste des processus (`BRIEF-SEC-5`).
+///
+/// ```
+/// use nos_north::commandes::SourceMotDePasse;
+///
+/// assert_eq!(SourceMotDePasse::Stdin, SourceMotDePasse::Stdin);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceMotDePasse {
+    /// `--mot-de-passe-stdin` : première ligne de l'entrée standard (sans la fin de ligne).
+    Stdin,
+    /// `--mot-de-passe-fichier <f>` : première ligne du fichier (droits `0600` exigés).
+    Fichier(PathBuf),
+}
+
+/// Une commande `utilisateur ...`. Ne contient aucun mot de passe : seulement sa source.
+///
+/// ```
+/// use nos_north::commandes::CommandeUtilisateur;
+///
+/// assert_eq!(CommandeUtilisateur::Lister, CommandeUtilisateur::Lister);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandeUtilisateur {
+    /// `utilisateur lister` : un nom par ligne, triés.
+    Lister,
+    /// `utilisateur ajouter <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <f>)`.
+    Ajouter {
+        /// Nom du nouvel utilisateur.
+        nom: String,
+        /// Source du mot de passe.
+        source: SourceMotDePasse,
+    },
+    /// `utilisateur supprimer <nom>`.
+    Supprimer {
+        /// Nom à supprimer.
+        nom: String,
+    },
+    /// `utilisateur mot-de-passe <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <f>)`.
+    MotDePasse {
+        /// Nom de l'utilisateur.
+        nom: String,
+        /// Source du nouveau mot de passe.
+        source: SourceMotDePasse,
+    },
+    /// `utilisateur ajouter-cle <nom> --fichier <f>` : le fichier contient une ligne
+    /// `authorized_keys` (clé **publique**).
+    AjouterCle {
+        /// Nom de l'utilisateur.
+        nom: String,
+        /// Fichier de la clé publique.
+        fichier: PathBuf,
+    },
+    /// `utilisateur supprimer-cle <nom> --empreinte <SHA256:...>`.
+    SupprimerCle {
+        /// Nom de l'utilisateur.
+        nom: String,
+        /// Empreinte de la clé à retirer (comme `ssh-keygen -l`).
+        empreinte: String,
+    },
+    /// `utilisateur lister-cles <nom>` : une empreinte par ligne, triées.
+    ListerCles {
+        /// Nom de l'utilisateur.
+        nom: String,
+    },
+}
+
+/// Ce que les commandes `utilisateur ...` demandent en plus de [`MoteurServices`] (supertrait : tout
+/// moteur de J3 reste un moteur de J3). Mêmes règles que `Moteur` : futures `Send`, aucun secret dans
+/// les erreurs, erreurs rangées dans `ErreurNord` (`UtilisateurInconnu`, `UtilisateurExistant`,
+/// `NomUtilisateurInvalide`, `Io`). Le moteur invalide le cache de l'authentificateur après chaque
+/// changement.
+///
+/// ```no_run
+/// use nos_north::commandes::MoteurUtilisateurs;
+///
+/// # async fn exemple<M: MoteurUtilisateurs>(m: &M) -> Result<(), nos_north::erreurs::ErreurNord> {
+/// for nom in m.lister_utilisateurs().await? {
+///     println!("{nom}");
+/// }
+/// # Ok(()) }
+/// ```
+pub trait MoteurUtilisateurs: MoteurServices {
+    /// Noms des utilisateurs, triés.
+    fn lister_utilisateurs(&self) -> impl Future<Output = Result<Vec<String>, ErreurNord>> + Send;
+
+    /// Crée un utilisateur (`BaseUtilisateurs::creer`).
+    fn ajouter_utilisateur(
+        &self,
+        nom: &str,
+        mot_de_passe: &str,
+    ) -> impl Future<Output = Result<(), ErreurNord>> + Send;
+
+    /// Supprime un utilisateur (`BaseUtilisateurs::supprimer`).
+    fn supprimer_utilisateur(
+        &self,
+        nom: &str,
+    ) -> impl Future<Output = Result<(), ErreurNord>> + Send;
+
+    /// Change le mot de passe (`BaseUtilisateurs::changer_mot_de_passe`).
+    fn changer_mot_de_passe_utilisateur(
+        &self,
+        nom: &str,
+        mot_de_passe: &str,
+    ) -> impl Future<Output = Result<(), ErreurNord>> + Send;
+
+    /// Ajoute une clé publique (`BaseUtilisateurs::ajouter_cle_publique`) ; `cle_openssh` est la
+    /// ligne lue dans le fichier.
+    fn ajouter_cle_utilisateur(
+        &self,
+        nom: &str,
+        cle_openssh: &str,
+    ) -> impl Future<Output = Result<(), ErreurNord>> + Send;
+
+    /// Retire une clé publique par son empreinte (`BaseUtilisateurs::supprimer_cle_publique`).
+    fn supprimer_cle_utilisateur(
+        &self,
+        nom: &str,
+        empreinte: &str,
+    ) -> impl Future<Output = Result<(), ErreurNord>> + Send;
+
+    /// Empreintes des clés publiques de l'utilisateur, triées (`BaseUtilisateurs::cles_publiques`).
+    fn lister_cles_utilisateur(
+        &self,
+        nom: &str,
+    ) -> impl Future<Output = Result<Vec<String>, ErreurNord>> + Send;
+}
+
+/// `true` si, après les options globales de J2, la première commande est `utilisateur`, **ou** `aide`,
+/// `--help`, `-h` (l'aide de J4 est un sur-ensemble de celle de J3 : [`aide_utilisateurs`]). Vrai →
+/// [`executer_utilisateurs`], le reste → `executer_services`. Fonction écrite.
+///
+/// ```
+/// use nos_north::commandes::est_commande_utilisateur;
+///
+/// let args: Vec<String> = ["utilisateur", "lister"].map(String::from).to_vec();
+/// assert!(est_commande_utilisateur(&args));
+/// ```
+pub fn est_commande_utilisateur(args: &[String]) -> bool {
+    match separer_globales_j2(args) {
+        Ok((_, reste)) => matches!(
+            reste.first().map(String::as_str),
+            Some("utilisateur" | "aide" | "--help" | "-h")
+        ),
+        Err(_) => false,
+    }
+}
+
+/// Texte de l'aide de J4 : celui de [`aide_services`] suivi des lignes de grammaire `utilisateur ...`.
+/// Fonction écrite.
+///
+/// ```
+/// assert!(nos_north::commandes::aide_utilisateurs().contains("utilisateur ajouter"));
+/// ```
+pub fn aide_utilisateurs() -> String {
+    format!(
+        "{}Commandes J4 :\n{}\n",
+        aide_services(),
+        [
+            "nos-server [globales] utilisateur lister",
+            "nos-server [globales] utilisateur ajouter <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
+            "nos-server [globales] utilisateur supprimer <nom>",
+            "nos-server [globales] utilisateur mot-de-passe <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
+            "nos-server [globales] utilisateur ajouter-cle <nom> --fichier <cle-publique>",
+            "nos-server [globales] utilisateur supprimer-cle <nom> --empreinte <SHA256:...>",
+            "nos-server [globales] utilisateur lister-cles <nom>",
+        ]
+        .join("\n")
+    )
+}
+
+/// Analyse une ligne `utilisateur ...` **sans** les options globales. Fonction pure. Règles : celles de
+/// J1 (valeur d'option = argument suivant, option inconnue nommée sans sa valeur, option répétée,
+/// valeur manquante, argument en trop) ; exactement une source de mot de passe pour `ajouter` et
+/// `mot-de-passe`, aucune pour `lister`, `supprimer` et les commandes de clés ; `--fichier` pour
+/// `ajouter-cle`, `--empreinte` pour `supprimer-cle`. La validité du nom est vérifiée à l'exécution
+/// (`valider_nom`). Corps : WP425.
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage`. Aucune erreur ne recopie la valeur d'une option.
+///
+/// ```no_run
+/// use nos_north::commandes::{analyser_arguments_utilisateurs, CommandeUtilisateur};
+///
+/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let args: Vec<String> = ["utilisateur", "lister"].map(String::from).to_vec();
+/// assert_eq!(analyser_arguments_utilisateurs(&args)?, CommandeUtilisateur::Lister);
+/// # Ok(()) }
+/// ```
+pub fn analyser_arguments_utilisateurs(
+    _args: &[String],
+) -> Result<CommandeUtilisateur, ErreurNord> {
+    unimplemented!("WP425")
+}
+
+/// Point d'entrée de J4 : comme [`executer_services`] pour les commandes `utilisateur ...` (résultats
+/// sur `sortie`, erreurs préfixées `erreur : ` sur `erreurs`, code de `ErreurNord::code_sortie`). Le mot
+/// de passe est lu sur `entree` (première ligne) ou dans le fichier désigné, jamais affiché. Les autres
+/// commandes sont déléguées à [`executer_services`], sauf `aide` qui rend [`aide_utilisateurs`]. Corps :
+/// WP425.
+///
+/// ```no_run
+/// use nos_north::commandes::{executer_utilisateurs, MoteurUtilisateurs};
+///
+/// # async fn exemple<M: MoteurUtilisateurs>(moteur: &M) {
+/// let args: Vec<String> = ["utilisateur", "lister"].map(String::from).to_vec();
+/// let (mut sortie, mut erreurs) = (std::io::stdout(), std::io::stderr());
+/// let code = executer_utilisateurs(&args, moteur, &mut std::io::stdin(), &mut sortie, &mut erreurs).await;
+/// std::process::exit(i32::from(code.valeur()));
+/// # }
+/// ```
+pub async fn executer_utilisateurs<
+    M: MoteurUtilisateurs,
+    I: Read + ?Sized,
+    S: Write + ?Sized,
+    E: Write + ?Sized,
+>(
+    _args: &[String],
+    _moteur: &M,
+    _entree: &mut I,
+    _sortie: &mut S,
+    _erreurs: &mut E,
+) -> CodeSortie {
+    unimplemented!("WP425")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
