@@ -53,13 +53,8 @@ impl MoteurRecalcul {
         let mut chemins = BTreeSet::new();
         let mut totale = dependances.is_empty();
         for texte in dependances {
-            if texte.trim().is_empty()
-                || texte.trim() == "/"
-                || texte.contains("//")
-                || texte.contains("deref(")
-            {
+            if !expression_autorisee(texte) {
                 totale = true;
-                continue;
             }
             let (extraits, chemin_absolu_mal_forme) = extraire_chemins_absolus(texte);
             totale |= chemin_absolu_mal_forme;
@@ -311,9 +306,6 @@ fn extraire_chemins_absolus(expression: &str) -> (Vec<CheminDonnees>, bool) {
                         profondeur += 1;
                     } else if caractere == b']' {
                         profondeur -= 1;
-                    } else if caractere == b'/' {
-                        // Un chemin de prédicat peut lire hors de la dépendance principale.
-                        absolu_non_lu = true;
                     }
                     position += 1;
                 }
@@ -346,6 +338,150 @@ fn extraire_chemins_absolus(expression: &str) -> (Vec<CheminDonnees>, bool) {
         }
     }
     (resultats.into_iter().collect(), absolu_non_lu)
+}
+
+/// La granularité n'est accordée qu'au sous-ensemble XPath dont les accès sont compris.
+/// Toute syntaxe inconnue reste indexée en plus comme dépendance totale.
+fn expression_autorisee(expression: &str) -> bool {
+    let octets = expression.as_bytes();
+    let mut position = 0;
+    let mut quote = None;
+    let mut chemin_absolu = false;
+    let mut predicat = false;
+    while position < octets.len() {
+        let octet = octets[position];
+        if let Some(delimiteur) = quote {
+            if octet == delimiteur {
+                quote = None;
+            }
+            position += 1;
+            continue;
+        }
+        if octet == b'\'' || octet == b'"' {
+            quote = Some(octet);
+            position += 1;
+            continue;
+        }
+        if octet == b'.' && octets.get(position + 1) == Some(&b'.') {
+            return false;
+        }
+        if octet == b':' && octets.get(position + 1) == Some(&b':') {
+            return false;
+        }
+        if octet == b'/' {
+            if octets.get(position + 1) == Some(&b'/') {
+                return false;
+            }
+            chemin_absolu = true;
+            let precedent = position.checked_sub(1).map(|index| octets[index]);
+            let prefixe = &expression[..position];
+            let suit_booleen = ["and", "or"].iter().any(|mot| {
+                let prefixe = prefixe.trim_end();
+                if !prefixe.ends_with(mot) {
+                    return false;
+                }
+                let debut = prefixe.len().saturating_sub(mot.len());
+                prefixe.as_bytes()[..debut]
+                    .last()
+                    .is_none_or(|avant| !avant.is_ascii_alphanumeric() && *avant != b'_')
+            });
+            let emplacement_valide = precedent.is_none_or(|avant| {
+                avant.is_ascii_whitespace()
+                    || matches!(
+                        avant,
+                        b'(' | b'[' | b',' | b'|' | b'=' | b'<' | b'>' | b'+' | b'*' | b'/'
+                    )
+            }) || precedent.is_some_and(|avant| {
+                (avant.is_ascii_alphanumeric() || matches!(avant, b'_' | b'-' | b']' | b')'))
+                    && !suit_booleen
+            });
+            if !emplacement_valide || position + 1 == octets.len() {
+                return false;
+            }
+        }
+        if matches!(octet, b'[' | b']') {
+            predicat = true;
+        }
+        if octet.is_ascii_alphabetic() || octet == b'_' {
+            let debut = position;
+            while position < octets.len()
+                && (octets[position].is_ascii_alphanumeric()
+                    || matches!(octets[position], b'_' | b'-' | b':'))
+            {
+                position += 1;
+            }
+            let nom = &expression[debut..position];
+            if nom.contains("::") {
+                return false;
+            }
+            let mut apres = position;
+            while apres < octets.len() && octets[apres].is_ascii_whitespace() {
+                apres += 1;
+            }
+            if apres < octets.len() && octets[apres] == b'(' && !fonction_sans_navigation(nom) {
+                return false;
+            }
+            continue;
+        }
+        if !(octet.is_ascii_digit()
+            || octet.is_ascii_whitespace()
+            || matches!(
+                octet,
+                b'/' | b'.'
+                    | b'['
+                    | b']'
+                    | b'('
+                    | b')'
+                    | b'='
+                    | b'<'
+                    | b'>'
+                    | b'+'
+                    | b'*'
+                    | b'|'
+                    | b','
+                    | b'-'
+                    | b':'
+            ))
+        {
+            return false;
+        }
+        position += 1;
+    }
+    // Les chemins relatifs ne sont fins que sous forme de noms simples ; les prédicats,
+    // remontées et axes relatifs peuvent lire ailleurs dans l'arbre. Les expressions scalaires
+    // (littéraux, nombres, comparaisons, booléens et fonctions connues) n'ont pas de slash.
+    quote.is_none() && (chemin_absolu || (!predicat && !expression.trim().is_empty()))
+}
+
+fn fonction_sans_navigation(nom: &str) -> bool {
+    matches!(
+        nom,
+        "boolean"
+            | "ceiling"
+            | "concat"
+            | "contains"
+            | "count"
+            | "false"
+            | "floor"
+            | "lang"
+            | "last"
+            | "local-name"
+            | "name"
+            | "namespace-uri"
+            | "normalize-space"
+            | "not"
+            | "number"
+            | "position"
+            | "starts-with"
+            | "string"
+            | "string-length"
+            | "substring"
+            | "substring-after"
+            | "substring-before"
+            | "sum"
+            | "translate"
+            | "true"
+    )
 }
 
 fn relatif_remonte(expression: &str) -> bool {
@@ -443,6 +579,31 @@ mod tests {
                 .any(|instances| instances.contains(&instance))
         );
         assert!(moteur.chemins_dependances.is_empty());
+        assert!(!moteur.dependance_totale.contains(&instance));
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn chemins_relatifs_simples_et_expressions_scalaires_restent_fins() {
+        for expression in [
+            "lien",
+            "config/interface",
+            "count(lien) > 0 and true()",
+            "'a/b' = 'a/b'",
+            "12 >= 2",
+        ] {
+            assert!(expression_autorisee(expression), "{expression:?}");
+        }
+        for expression in ["item[cle]", "item//enfant", "item/../autre"] {
+            assert!(!expression_autorisee(expression), "{expression:?}");
+            let instance = id("/m:vpn[name='a']");
+            let mut moteur = MoteurRecalcul::nouveau();
+            moteur.indexer(&instance, &[expression.to_owned()]);
+            assert!(
+                moteur.dependance_totale.contains(&instance),
+                "{expression:?}"
+            );
+        }
     }
 
     #[test]
@@ -486,14 +647,15 @@ mod tests {
 
     #[test]
     // exigence: BRIEF-TEST-1
-    fn chemin_dans_un_predicat_force_le_recalcul_total() {
+    fn chemin_absolu_dans_un_predicat_reste_indexable() {
         let instance = id("/m:vpn[name='a']");
         let mut moteur = MoteurRecalcul::nouveau();
         moteur.indexer(
             &instance,
             &["/m:devices/device[name=/svc/cible]/config".to_owned()],
         );
-        assert!(moteur.dependance_totale.contains(&instance));
+        assert!(!moteur.dependance_totale.contains(&instance));
+        assert!(!moteur.dependances[&instance].is_empty());
     }
 
     #[test]
@@ -505,5 +667,78 @@ mod tests {
         assert!(moteur.dependance_totale.contains(&instance));
         moteur.indexer(&instance, &["current()/../x".to_owned()]);
         assert!(moteur.dependance_totale.contains(&instance));
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn tout_pas_parent_hors_litteral_force_le_recalcul_total() {
+        for expression in [
+            "item[../x]",
+            "name=../y",
+            "concat(a,../b)",
+            "..=1",
+            "..|x",
+            "item[\t../x]",
+            "item[\n../x]",
+        ] {
+            assert!(!expression_autorisee(expression), "{expression:?}");
+            let instance = id("/m:vpn[name='a']");
+            let mut moteur = MoteurRecalcul::nouveau();
+            moteur.indexer(&instance, &[expression.to_owned()]);
+            assert!(
+                moteur.dependance_totale.contains(&instance),
+                "{expression:?}"
+            );
+        }
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn tous_les_axes_xpath_hors_litteral_forcent_le_recalcul_total() {
+        for axe in [
+            "parent::node()",
+            "ancestor::x",
+            "preceding-sibling::x",
+            "following-sibling::x",
+            "preceding::x",
+            "following::x",
+            "namespace::x",
+        ] {
+            assert!(!expression_autorisee(axe), "{axe}");
+            let instance = id("/m:vpn[name='a']");
+            let mut moteur = MoteurRecalcul::nouveau();
+            moteur.indexer(&instance, &[axe.to_owned()]);
+            assert!(moteur.dependance_totale.contains(&instance), "{axe}");
+        }
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn fonctions_de_navigation_restees_apres_espaces_sont_totales() {
+        for expression in ["deref   (/m:a)", "current\t( )/m:a"] {
+            assert!(!expression_autorisee(expression), "{expression:?}");
+            let instance = id("/m:vpn[name='a']");
+            let mut moteur = MoteurRecalcul::nouveau();
+            moteur.indexer(&instance, &[expression.to_owned()]);
+            assert!(
+                moteur.dependance_totale.contains(&instance),
+                "{expression:?}"
+            );
+        }
+    }
+
+    #[test]
+    // exigence: BRIEF-TEST-1
+    fn slash_apres_un_caractere_ou_mot_inattendu_est_total() {
+        for expression in ["{/a/b}", "!/a", ";/a", "and/a"] {
+            assert!(!expression_autorisee(expression), "{expression:?}");
+            let instance = id("/m:vpn[name='a']");
+            let mut moteur = MoteurRecalcul::nouveau();
+            moteur.indexer(&instance, &[expression.to_owned()]);
+            assert!(
+                moteur.dependance_totale.contains(&instance),
+                "{expression:?}"
+            );
+        }
     }
 }
