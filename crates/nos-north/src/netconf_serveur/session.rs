@@ -2016,7 +2016,11 @@ impl russh::server::Handler for SessionSshNetconf {
                 .await;
             return Ok(());
         }
-        if self.canal.is_some() {
+        // Contrat WP402 §4 : on ouvre la session, puis on refuse les requêtes qui ne sont pas le
+        // sous-système attendu. Un nouveau canal n'est refusé que si une session (netconf ou CLI)
+        // tourne déjà ; sinon il remplace le précédent, sur lequel rien n'a démarré (test verrouillé
+        // `netconf_shell_et_exec_refuses` : shell refusé, puis exec refusé sur un second canal).
+        if self.session.is_some() {
             reply
                 .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
