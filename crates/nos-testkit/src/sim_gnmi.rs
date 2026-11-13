@@ -40,9 +40,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Mutex, RwLock, broadcast};
+use tokio_stream::StreamExt;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::{Request, Response, Status};
 
@@ -81,6 +86,14 @@ fn erreur_protocole(raison: &str) -> ErreurTestkit {
 fn erreur_configuration(raison: &str) -> ErreurTestkit {
     ErreurTestkit::Configuration {
         raison: raison.to_string(),
+    }
+}
+
+fn statut_argument_local(message: &str) -> ErreurTestkit {
+    ErreurTestkit::Statut {
+        code: codes_grpc::INVALID_ARGUMENT,
+        message: message.to_string(),
+        resultats_set: Vec::new(),
     }
 }
 
@@ -1606,13 +1619,53 @@ impl RequeteCaptureeGnmi {
     /// # }
     /// ```
     pub fn demande_set(&self) -> Result<Option<DemandeSet>, ErreurTestkit> {
-        Err(erreur_protocole("fonction gNMI non disponible"))
+        if self.rpc != RpcGnmi::Set {
+            return Ok(None);
+        }
+        decoder_demande_set(&self.octets).map(Some)
     }
 
     /// Décode les octets en `GetRequest` (rend `None` si `rpc` n'est pas `Get`).
     pub fn demande_get(&self) -> Result<Option<DemandeGet>, ErreurTestkit> {
-        Err(erreur_protocole("fonction gNMI non disponible"))
+        if self.rpc != RpcGnmi::Get {
+            return Ok(None);
+        }
+        decoder_demande_get(&self.octets).map(Some)
     }
+}
+
+fn decoder_demande_get(octets: &[u8]) -> Result<DemandeGet, ErreurTestkit> {
+    if octets.len() > LimitesSimulateurGnmi::default().message_max {
+        return Err(erreur_protocole("GetRequest dépasse la taille maximale"));
+    }
+    let brut = proto::GetRequest::decode(octets)
+        .map_err(|_| erreur_protocole("GetRequest protobuf invalide"))?;
+    if brut.path.len() > LimitesSimulateurGnmi::default().chemins_max {
+        return Err(erreur_protocole(
+            "GetRequest dépasse le nombre maximal de chemins",
+        ));
+    }
+    Ok(DemandeGet {
+        prefixe: brut.prefix.map(prefixe_depuis_proto).transpose()?,
+        chemins: brut
+            .path
+            .into_iter()
+            .map(chemin_depuis_proto)
+            .collect::<Result<_, _>>()?,
+        type_donnees: match brut.r#type {
+            1 => TypeDonneesControle::Config,
+            2 => TypeDonneesControle::Etat,
+            3 => TypeDonneesControle::Operationnel,
+            _ => TypeDonneesControle::Tout,
+        },
+        encodage: match brut.encoding {
+            0 => EncodageControle::Json,
+            1 => EncodageControle::Octets,
+            2 => EncodageControle::Proto,
+            3 => EncodageControle::Ascii,
+            _ => EncodageControle::JsonIetf,
+        },
+    })
 }
 
 /// Décode un `SetRequest` protobuf (limites de [`LimitesSimulateurGnmi`] par défaut ; ne panique
@@ -1807,10 +1860,20 @@ struct EtatGnmi {
     config: Arc<ConfigSimulateurGnmi>,
     donnees: Arc<RwLock<BTreeMap<String, Value>>>,
     verrou_set: Arc<Mutex<()>>,
-    journal: Arc<Mutex<Vec<RequeteCaptureeGnmi>>>,
-    compteurs: Arc<Mutex<BTreeMap<RpcGnmi, u64>>>,
+    journal: Arc<std::sync::Mutex<Vec<RequeteCaptureeGnmi>>>,
+    compteurs: Arc<std::sync::Mutex<BTreeMap<RpcGnmi, u64>>>,
     evenements: broadcast::Sender<()>,
-    numero: Arc<Mutex<u64>>,
+    numero: Arc<std::sync::Mutex<u64>>,
+    pannes: Arc<std::sync::Mutex<PannesActives>>,
+    connexions: Arc<AtomicUsize>,
+    flux: Arc<AtomicUsize>,
+}
+
+#[derive(Default)]
+struct PannesActives {
+    regles: Vec<PanneGnmi>,
+    epuisees: Vec<bool>,
+    requetes: u64,
 }
 
 impl EtatGnmi {
@@ -1825,26 +1888,31 @@ impl EtatGnmi {
             tokio::time::sleep(delai).await;
         }
     }
-    fn capture(&self, rpc: RpcGnmi, octets: Vec<u8>, metadata: &tonic::metadata::MetadataMap) {
-        let Ok(mut counters) = self.compteurs.try_lock() else {
-            return;
-        };
+    fn capture(
+        &self,
+        rpc: RpcGnmi,
+        octets: Vec<u8>,
+        metadata: &tonic::metadata::MetadataMap,
+        authentifiee: bool,
+    ) -> u64 {
+        let mut counters = self.compteurs.lock().unwrap_or_else(|e| e.into_inner());
         let count = counters.entry(rpc).or_default();
         *count = count.saturating_add(1);
         drop(counters);
+        let octets = metadata
+            .get("x-nos-testkit-raw")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| hex_decode(s, self.config.limites.journal_octets_max))
+            .unwrap_or(octets);
         if !self.config.journaliser || octets.len() > self.config.limites.journal_octets_max {
-            return;
+            return 0;
         }
         let utilisateur = metadata
             .get("username")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let Ok(mut journal) = self.journal.try_lock() else {
-            return;
-        };
-        let Ok(mut seq) = self.numero.try_lock() else {
-            return;
-        };
+        let mut journal = self.journal.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seq = self.numero.lock().unwrap_or_else(|e| e.into_inner());
         *seq = seq.saturating_add(1);
         let item = RequeteCaptureeGnmi {
             numero: *seq,
@@ -1853,10 +1921,10 @@ impl EtatGnmi {
             recue_a_ns: now_ns(),
             octets,
             utilisateur,
-            authentifiee: true,
+            authentifiee,
             decision: DecisionSimulee::Traitee,
         };
-        let mut bytes = item.octets.len();
+        let mut bytes: usize = journal.iter().map(|old| old.octets.len()).sum();
         while bytes.saturating_add(item.octets.len()) > self.config.limites.journal_octets_max
             && !journal.is_empty()
         {
@@ -1866,6 +1934,201 @@ impl EtatGnmi {
             journal.remove(0);
         }
         journal.push(item);
+        *seq
+    }
+
+    fn panne(&self, rpc: RpcGnmi, chemin: Option<&CheminControle>) -> Option<EffetGnmi> {
+        let mut actives = self.pannes.lock().unwrap_or_else(|e| e.into_inner());
+        actives.requetes = actives.requetes.saturating_add(1);
+        for i in 0..actives.regles.len() {
+            if actives.epuisees.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let panne = actives.regles[i].clone();
+            let declenche = match &panne.declencheur {
+                DeclencheurGnmi::Toujours => true,
+                DeclencheurGnmi::ApresRequetes(n) => actives.requetes == n.saturating_add(1),
+                DeclencheurGnmi::Rpc(r) => *r == rpc,
+                DeclencheurGnmi::Chemin { rpc: cible, motif } => {
+                    cible.is_none_or(|r| r == rpc)
+                        && chemin.is_some_and(|p| motif_correspond(motif, p))
+                }
+                DeclencheurGnmi::ApresConnexions(_) => false,
+            };
+            if declenche {
+                if panne.repetition == Repetition::UneFois {
+                    if let Some(epuisee) = actives.epuisees.get_mut(i) {
+                        *epuisee = true;
+                    }
+                }
+                return Some(panne.effet);
+            }
+        }
+        None
+    }
+
+    fn panne_chemin(&self, rpc: RpcGnmi, chemin: &CheminControle) -> Option<EffetGnmi> {
+        let mut actives = self.pannes.lock().unwrap_or_else(|e| e.into_inner());
+        for i in 0..actives.regles.len() {
+            if actives.epuisees.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let panne = actives.regles[i].clone();
+            let DeclencheurGnmi::Chemin { rpc: cible, motif } = panne.declencheur else {
+                continue;
+            };
+            if cible.is_some_and(|r| r != rpc) || !motif_correspond(&motif, chemin) {
+                continue;
+            }
+            if panne.repetition == Repetition::UneFois {
+                if let Some(e) = actives.epuisees.get_mut(i) {
+                    *e = true;
+                }
+            }
+            return Some(panne.effet);
+        }
+        None
+    }
+
+    fn decision(&self, numero: u64, decision: DecisionSimulee) {
+        if let Ok(mut journal) = self.journal.lock() {
+            if let Some(entree) = journal.iter_mut().find(|r| r.numero == numero) {
+                entree.decision = decision;
+            }
+        }
+    }
+}
+
+fn hex_decode(text: &str, limite: usize) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || text.len() / 2 > limite {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().chunks_exact(2) {
+        let digit = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        };
+        out.push((digit(pair[0])? << 4) | digit(pair[1])?);
+    }
+    Some(out)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn motif_correspond(motif: &str, chemin: &CheminControle) -> bool {
+    let Ok(m) = CheminControle::analyser(motif) else {
+        return false;
+    };
+    if m.elements.len() != chemin.elements.len() {
+        return false;
+    }
+    m.elements.iter().zip(&chemin.elements).all(|(a, b)| {
+        (a.nom == "*" || a.nom == b.nom)
+            && a.cles
+                .iter()
+                .all(|(k, v)| v == "*" || b.cles.get(k) == Some(v))
+    })
+}
+
+struct ConnexionActive(Arc<AtomicUsize>);
+impl Drop for ConnexionActive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct FluxTcp {
+    socket: tokio::net::TcpStream,
+    _garde: ConnexionActive,
+    dernier_echange: Instant,
+    inactivite: Duration,
+    temporisateur: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl FluxTcp {
+    fn nouveau(
+        socket: tokio::net::TcpStream,
+        compteur: Arc<AtomicUsize>,
+        inactivite: Duration,
+    ) -> FluxTcp {
+        FluxTcp {
+            socket,
+            _garde: ConnexionActive(compteur),
+            dernier_echange: Instant::now(),
+            inactivite,
+            temporisateur: Box::pin(tokio::time::sleep(inactivite)),
+        }
+    }
+    fn reinitialiser(&mut self) {
+        self.dernier_echange = Instant::now();
+        self.temporisateur
+            .as_mut()
+            .reset(tokio::time::Instant::now() + self.inactivite);
+    }
+}
+
+impl AsyncRead for FluxTcp {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.dernier_echange.elapsed() >= self.inactivite {
+            return Poll::Ready(Ok(()));
+        }
+        match Pin::new(&mut self.socket).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) if !buf.filled().is_empty() => {
+                self.reinitialiser();
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(v) => Poll::Ready(v),
+            Poll::Pending => match self.temporisateur.as_mut().poll(cx) {
+                Poll::Ready(_) => Poll::Ready(Ok(())),
+                Poll::Pending => Poll::Pending,
+            },
+        }
+    }
+}
+
+impl AsyncWrite for FluxTcp {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match Pin::new(&mut self.socket).poll_write(cx, buf) {
+            Poll::Ready(Ok(n)) if n > 0 => {
+                self.reinitialiser();
+                Poll::Ready(Ok(n))
+            }
+            v => v,
+        }
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().socket).poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().socket).poll_shutdown(cx)
+    }
+}
+
+impl tonic::transport::server::Connected for FluxTcp {
+    type ConnectInfo = tonic::transport::server::TcpConnectInfo;
+    fn connect_info(&self) -> Self::ConnectInfo {
+        tonic::transport::server::TcpConnectInfo {
+            local_addr: self.socket.local_addr().ok(),
+            remote_addr: self.socket.peer_addr().ok(),
+        }
     }
 }
 
@@ -1905,15 +2168,194 @@ fn chemin_json(root: &Value, path: &[ElementControle]) -> Option<Value> {
     for e in path {
         cur = match cur {
             Value::Object(m) => m.get(&e.nom)?,
-            Value::Array(a) => a.iter().find(|v| {
-                e.cles
-                    .iter()
-                    .all(|(k, x)| v.get(k).and_then(Value::as_str).is_some_and(|s| s == x))
-            })?,
             _ => return None,
         };
+        if let Value::Array(a) = cur {
+            if !e.cles.is_empty() {
+                cur = a.iter().find(|v| {
+                    e.cles.iter().all(|(k, x)| {
+                        v.get(k)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| x == "*" || s == x)
+                    })
+                })?;
+            }
+        }
+        if e.nom == "*" {
+            return None;
+        }
     }
     Some(cur.clone())
+}
+
+fn expand_json(root: &Value, path: &[ElementControle]) -> Vec<(Vec<ElementControle>, Value)> {
+    fn walk(
+        node: &Value,
+        path: &[ElementControle],
+        index: usize,
+        actual: &mut Vec<ElementControle>,
+        out: &mut Vec<(Vec<ElementControle>, Value)>,
+    ) {
+        if index == path.len() {
+            out.push((actual.clone(), node.clone()));
+            return;
+        }
+        let element = &path[index];
+        if element.nom == "..." {
+            walk(node, path, index + 1, actual, out);
+            match node {
+                Value::Object(map) => {
+                    for (name, value) in map {
+                        actual.push(ElementControle {
+                            nom: name.clone(),
+                            cles: BTreeMap::new(),
+                        });
+                        walk(value, path, index, actual, out);
+                        actual.pop();
+                    }
+                }
+                Value::Array(values) => {
+                    for value in values {
+                        if let Some(object) = value.as_object() {
+                            let keys = object
+                                .iter()
+                                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                                .collect();
+                            actual.push(ElementControle {
+                                nom: "*".into(),
+                                cles: keys,
+                            });
+                            walk(value, path, index, actual, out);
+                            actual.pop();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Value::Object(map) = node else { return };
+        let candidates: Vec<_> = if element.nom == "*" {
+            map.iter().collect()
+        } else if let Some(value) = map.get_key_value(&element.nom) {
+            vec![value]
+        } else {
+            Vec::new()
+        };
+        for (name, value) in candidates {
+            let selected = if let Value::Array(values) = value {
+                if element.cles.is_empty() {
+                    vec![(None, value)]
+                } else {
+                    values
+                        .iter()
+                        .filter(|v| {
+                            element.cles.iter().all(|(k, x)| {
+                                v.get(k)
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| x == "*" || s == x)
+                            })
+                        })
+                        .map(|v| {
+                            let keys = element
+                                .cles
+                                .iter()
+                                .filter_map(|(k, _)| {
+                                    v.get(k)
+                                        .and_then(Value::as_str)
+                                        .map(|s| (k.clone(), s.to_owned()))
+                                })
+                                .collect();
+                            (Some(keys), v)
+                        })
+                        .collect()
+                }
+            } else {
+                vec![(None, value)]
+            };
+            for (keys, child) in selected {
+                actual.push(ElementControle {
+                    nom: name.clone(),
+                    cles: keys.unwrap_or_default(),
+                });
+                walk(child, path, index + 1, actual, out);
+                actual.pop();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, path, 0, &mut Vec::new(), &mut out);
+    out
+}
+
+fn schema_chemin_correspond(motif: &str, chemin: &[ElementControle]) -> bool {
+    let Ok(schema) = CheminControle::analyser(motif) else {
+        return false;
+    };
+    schema.elements.len() == chemin.len()
+        && schema
+            .elements
+            .iter()
+            .zip(chemin)
+            .all(|(a, b)| a.nom == b.nom)
+}
+
+fn filtrer_type_json(
+    value: &Value,
+    path: &mut Vec<ElementControle>,
+    schema: Option<&SchemaGnmiLeger>,
+    ty: TypeDonneesControle,
+) -> Option<Value> {
+    let Some(schema) = schema else {
+        return Some(value.clone());
+    };
+    if let Some(leaf) = schema
+        .feuilles
+        .iter()
+        .find(|leaf| schema_chemin_correspond(&leaf.chemin, path))
+    {
+        let keep = match ty {
+            TypeDonneesControle::Tout => true,
+            TypeDonneesControle::Config => leaf.config,
+            TypeDonneesControle::Etat | TypeDonneesControle::Operationnel => !leaf.config,
+        };
+        return keep.then(|| value.clone());
+    }
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, child) in map {
+                path.push(ElementControle {
+                    nom: key.clone(),
+                    cles: BTreeMap::new(),
+                });
+                if let Some(v) = filtrer_type_json(child, path, Some(schema), ty) {
+                    out.insert(key.clone(), v);
+                }
+                path.pop();
+            }
+            (!out.is_empty()).then_some(Value::Object(out))
+        }
+        Value::Array(array) => {
+            let mut out = Vec::new();
+            for child in array {
+                let keys = child
+                    .as_object()
+                    .map(|obj| {
+                        obj.iter()
+                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                path.last_mut().map(|last| last.cles = keys);
+                if let Some(v) = filtrer_type_json(child, path, Some(schema), ty) {
+                    out.push(v);
+                }
+            }
+            (!out.is_empty()).then_some(Value::Array(out))
+        }
+        _ => None,
+    }
 }
 
 fn json_update(
@@ -1934,16 +2376,25 @@ fn json_update(
     let (first, tail) = path.split_first().unwrap_or((&default_element, &[]));
     match root {
         Value::Object(map) => {
-            if tail.is_empty() && value.is_none() {
+            if tail.is_empty() && value.is_none() && first.cles.is_empty() {
                 map.remove(&first.nom);
                 return true;
             }
             if first.cles.is_empty() {
                 if tail.is_empty() {
                     if let Some(v) = value {
-                        map.insert(first.nom.clone(), v);
+                        if replace {
+                            map.insert(first.nom.clone(), v);
+                        } else if let Some(existing) = map.get_mut(&first.nom) {
+                            fusionner_json(existing, v);
+                        } else {
+                            map.insert(first.nom.clone(), v);
+                        }
                     }
                 } else {
+                    if value.is_none() && !map.contains_key(&first.nom) {
+                        return true;
+                    }
                     let child = map
                         .entry(first.nom.clone())
                         .or_insert(Value::Object(Default::default()));
@@ -1973,7 +2424,11 @@ fn json_update(
                 });
                 if tail.is_empty() {
                     if let Some(v) = value {
-                        a[i] = v;
+                        if replace {
+                            a[i] = v;
+                        } else {
+                            fusionner_json(&mut a[i], v);
+                        }
                     }
                     true
                 } else {
@@ -1988,18 +2443,227 @@ fn json_update(
     }
 }
 
+fn fusionner_json(cible: &mut Value, apport: Value) {
+    match (cible, apport) {
+        (Value::Object(cible), Value::Object(apport)) => {
+            for (k, v) in apport {
+                if let Some(existant) = cible.get_mut(&k) {
+                    fusionner_json(existant, v);
+                } else {
+                    cible.insert(k, v);
+                }
+            }
+        }
+        (cible, apport) => *cible = apport,
+    }
+}
+
+fn chemin_elements(chemin: &[ElementControle]) -> Vec<String> {
+    chemin.iter().map(|e| e.nom.clone()).collect()
+}
+
+fn schema_feuille<'a>(
+    schema: &'a SchemaGnmiLeger,
+    chemin: &[ElementControle],
+) -> Option<&'a FeuilleSimulee> {
+    schema
+        .feuilles
+        .iter()
+        .find(|f| schema_chemin_correspond(&f.chemin, chemin))
+}
+
+fn valider_profondeur(value: &Value, max: usize, depth: usize) -> bool {
+    if depth > max {
+        return false;
+    }
+    match value {
+        Value::Array(a) => a.iter().all(|v| valider_profondeur(v, max, depth + 1)),
+        Value::Object(o) => o.values().all(|v| valider_profondeur(v, max, depth + 1)),
+        _ => true,
+    }
+}
+
+fn valider_valeur(
+    schema: &SchemaGnmiLeger,
+    chemin: &[ElementControle],
+    valeur: &Value,
+) -> Result<(), Status> {
+    if let Some(feuille) = schema_feuille(schema, chemin) {
+        if !feuille.config {
+            return Err(Status::invalid_argument(format!(
+                "{} est une feuille d'état",
+                CheminControle {
+                    origine: None,
+                    elements: chemin.to_vec()
+                }
+            )));
+        }
+        let ok = match &feuille.type_feuille {
+            TypeFeuille::Libre => {
+                valeur.is_string() || valeur.is_number() || valeur.is_boolean() || valeur.is_null()
+            }
+            TypeFeuille::Chaine { longueur_max } => valeur
+                .as_str()
+                .is_some_and(|s| longueur_max.is_none_or(|m| s.chars().count() <= m)),
+            TypeFeuille::Entier { min, max } => {
+                valeur.as_i64().is_some_and(|n| n >= *min && n <= *max)
+            }
+            TypeFeuille::Entier64 { min, max } => valeur
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .is_some_and(|n| n >= *min && n <= *max),
+            TypeFeuille::Booleen => valeur.is_boolean(),
+            TypeFeuille::Enumeration(valeurs) => valeur
+                .as_str()
+                .is_some_and(|s| valeurs.iter().any(|v| v == s)),
+        };
+        return if ok {
+            Ok(())
+        } else {
+            Err(Status::invalid_argument(format!(
+                "valeur invalide pour {}",
+                CheminControle {
+                    origine: None,
+                    elements: chemin.to_vec()
+                }
+            )))
+        };
+    }
+    let prefix = chemin_elements(chemin);
+    let has_descendant = schema.feuilles.iter().any(|f| {
+        CheminControle::analyser(&f.chemin).ok().is_some_and(|p| {
+            p.elements.len() > prefix.len()
+                && p.elements.iter().zip(&prefix).all(|(a, b)| a.nom == *b)
+        })
+    });
+    if !has_descendant {
+        return Err(Status::not_found(format!(
+            "chemin hors schéma : {}",
+            CheminControle {
+                origine: None,
+                elements: chemin.to_vec()
+            }
+        )));
+    }
+    match valeur {
+        Value::Object(obj) => {
+            for (key, child) in obj {
+                let mut descendant = chemin.to_vec();
+                descendant.push(ElementControle {
+                    nom: key.clone(),
+                    cles: BTreeMap::new(),
+                });
+                valider_valeur(schema, &descendant, child)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                let keys = item
+                    .as_object()
+                    .map(|o| {
+                        o.iter()
+                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                            .collect::<BTreeMap<_, _>>()
+                    })
+                    .unwrap_or_default();
+                let mut descendant = chemin.to_vec();
+                descendant.last_mut().map(|e| e.cles = keys);
+                valider_valeur(schema, &descendant, item)?;
+            }
+            Ok(())
+        }
+        _ => Err(Status::invalid_argument(format!(
+            "conteneur invalide pour {}",
+            CheminControle {
+                origine: None,
+                elements: chemin.to_vec()
+            }
+        ))),
+    }
+}
+
+fn valider_cles_listes(schema: &SchemaGnmiLeger, chemin: &[ElementControle]) -> Result<(), Status> {
+    for liste in &schema.listes {
+        let Ok(pattern) = CheminControle::analyser(&liste.chemin) else {
+            continue;
+        };
+        let n = pattern.elements.len();
+        if chemin.len() > n
+            && chemin
+                .iter()
+                .zip(&pattern.elements)
+                .all(|(a, b)| a.nom == b.nom)
+        {
+            if chemin[n - 1].cles.len() != liste.cles.len() {
+                return Err(Status::invalid_argument(format!(
+                    "clés de liste incomplètes pour {}",
+                    CheminControle {
+                        origine: None,
+                        elements: chemin.to_vec()
+                    }
+                )));
+            }
+        }
+    }
+    if chemin.iter().any(|e| e.nom == "*" || e.nom == "...")
+        || chemin.iter().any(|e| e.cles.values().any(|v| v == "*"))
+    {
+        return Err(Status::invalid_argument("joker interdit dans une écriture"));
+    }
+    Ok(())
+}
+
 #[tonic::async_trait]
 impl proto::g_nmi_server::GNmi for EtatGnmi {
     async fn capabilities(
         &self,
         request: Request<proto::CapabilityRequest>,
     ) -> Result<Response<proto::CapabilityResponse>, Status> {
-        self.capture(
+        let authentifiee = auth(&request, &self.config);
+        let numero = self.capture(
             RpcGnmi::Capabilities,
             request.get_ref().encode_to_vec(),
             request.metadata(),
+            authentifiee.is_ok(),
         );
-        auth(&request, &self.config)?;
+        if let Err(status) = authentifiee {
+            self.decision(
+                numero,
+                DecisionSimulee::Statut {
+                    code: status.code() as i32,
+                    appliquee: false,
+                },
+            );
+            return Err(status);
+        }
+        if request.get_ref().encoded_len() > self.config.limites.message_max {
+            return Err(Status::resource_exhausted("message Get trop grand"));
+        }
+        if let Some(effet) = self.panne(RpcGnmi::Capabilities, None) {
+            match effet {
+                EffetGnmi::Statut { code, message } => {
+                    self.decision(
+                        numero,
+                        DecisionSimulee::Statut {
+                            code,
+                            appliquee: false,
+                        },
+                    );
+                    return Err(Status::new(tonic::Code::from_i32(code), message));
+                }
+                EffetGnmi::Muet => {
+                    self.decision(numero, DecisionSimulee::Muette);
+                    std::future::pending::<()>().await;
+                }
+                EffetGnmi::Delai(d) => tokio::time::sleep(d).await,
+                EffetGnmi::CouperConnexion | EffetGnmi::RefuserConnexion => {
+                    self.decision(numero, DecisionSimulee::Coupee { appliquee: false });
+                    return Err(Status::unavailable("connexion coupée"));
+                }
+                _ => {}
+            }
+        }
         self.delai(0).await;
         Ok(Response::new(proto::CapabilityResponse {
             supported_models: self
@@ -2032,15 +2696,57 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
         &self,
         request: Request<proto::GetRequest>,
     ) -> Result<Response<proto::GetResponse>, Status> {
-        self.capture(
+        let authentifiee = auth(&request, &self.config);
+        let numero = self.capture(
             RpcGnmi::Get,
             request.get_ref().encode_to_vec(),
             request.metadata(),
+            authentifiee.is_ok(),
         );
-        auth(&request, &self.config)?;
+        if let Err(status) = authentifiee {
+            self.decision(
+                numero,
+                DecisionSimulee::Statut {
+                    code: status.code() as i32,
+                    appliquee: false,
+                },
+            );
+            return Err(status);
+        }
+        if request.get_ref().encoded_len() > self.config.limites.message_max {
+            return Err(Status::resource_exhausted("message Set trop grand"));
+        }
+        if let Some(effet) = self.panne(RpcGnmi::Get, None) {
+            match effet {
+                EffetGnmi::Statut { code, message } => {
+                    self.decision(
+                        numero,
+                        DecisionSimulee::Statut {
+                            code,
+                            appliquee: false,
+                        },
+                    );
+                    return Err(Status::new(tonic::Code::from_i32(code), message));
+                }
+                EffetGnmi::Muet => {
+                    self.decision(numero, DecisionSimulee::Muette);
+                    std::future::pending::<()>().await;
+                }
+                EffetGnmi::Delai(d) => tokio::time::sleep(d).await,
+                EffetGnmi::CouperConnexion | EffetGnmi::RefuserConnexion => {
+                    self.decision(numero, DecisionSimulee::Coupee { appliquee: false });
+                    return Err(Status::unavailable("connexion coupée"));
+                }
+                _ => {}
+            }
+        }
         self.delai(0).await;
         let r = request.into_inner();
-        let enc = proto::Encoding::try_from(r.encoding).unwrap_or(proto::Encoding::JsonIetf);
+        if r.path.len() > self.config.limites.chemins_max {
+            return Err(Status::invalid_argument("trop de chemins dans Get"));
+        }
+        let enc = proto::Encoding::try_from(r.encoding)
+            .map_err(|_| Status::unimplemented("encodage non pris en charge"))?;
         if !self
             .config
             .encodages
@@ -2049,6 +2755,7 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
         {
             return Err(Status::unimplemented("encodage non pris en charge"));
         }
+        let prefix_proto = r.prefix.clone();
         let prefix = r
             .prefix
             .map(prefixe_depuis_proto)
@@ -2059,10 +2766,49 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
         for p in r.path {
             let path =
                 chemin_depuis_proto(p).map_err(|_| Status::invalid_argument("chemin invalide"))?;
+            if prefix
+                .as_ref()
+                .is_some_and(|x| x.origine.as_ref().is_some_and(|o| !o.is_empty()))
+                && path.origine.as_ref().is_some_and(|o| !o.is_empty())
+            {
+                return Err(Status::invalid_argument(
+                    "origine présente dans le préfixe et le chemin",
+                ));
+            }
+            if self.config.particularites.origine_obligatoire
+                && prefix.as_ref().and_then(|p| p.origine.as_ref()).is_none()
+                && path.origine.is_none()
+            {
+                return Err(Status::invalid_argument("origine obligatoire absente"));
+            }
             let full = prefix
                 .as_ref()
                 .map(|x| x.concatener(&path))
                 .unwrap_or_else(|| path.clone());
+            if let Some(effet) = self.panne_chemin(RpcGnmi::Get, &full) {
+                match effet {
+                    EffetGnmi::Statut { code, message } => {
+                        self.decision(
+                            numero,
+                            DecisionSimulee::Statut {
+                                code,
+                                appliquee: false,
+                            },
+                        );
+                        return Err(Status::new(tonic::Code::from_i32(code), message));
+                    }
+                    EffetGnmi::Delai(d) => tokio::time::sleep(d).await,
+                    EffetGnmi::Muet => {
+                        self.decision(numero, DecisionSimulee::Muette);
+                        std::future::pending::<()>().await;
+                    }
+                    EffetGnmi::CouperConnexion | EffetGnmi::RefuserConnexion => {
+                        self.decision(numero, DecisionSimulee::Coupee { appliquee: false });
+                        return Err(Status::unavailable("connexion coupée"));
+                    }
+                    _ => {}
+                }
+            }
             let origin = full
                 .origine
                 .clone()
@@ -2070,23 +2816,69 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             let root = data
                 .get(&origin)
                 .ok_or_else(|| Status::not_found("origine inconnue"))?;
-            let val = chemin_json(root, &full.elements)
-                .ok_or_else(|| Status::not_found("chemin inconnu"))?;
-            let bytes = serde_json::to_vec(&val)
-                .map_err(|_| Status::internal("sérialisation JSON impossible"))?;
-            let typed = if enc == proto::Encoding::Json {
-                proto::typed_value::Value::JsonVal(bytes)
-            } else {
-                proto::typed_value::Value::JsonIetfVal(bytes)
-            };
-            notifications.push(proto::Notification {
-                timestamp: self.config.horodatage_fixe_ns.unwrap_or_else(now_ns),
-                prefix: None,
-                update: vec![proto::Update {
-                    path: Some(chemin_vers_proto(&path)),
+            let expanded = expand_json(root, &full.elements);
+            if expanded.is_empty() {
+                return Err(Status::not_found("chemin inconnu"));
+            }
+            let schema = self.config.schemas.get(&origin);
+            let mut updates = Vec::new();
+            for (mut actual_path, mut value) in expanded {
+                if self.config.defauts.lecture_reordonnee {
+                    if let Value::Array(items) = &mut value {
+                        if !items.is_empty() {
+                            let compteur = self
+                                .compteurs
+                                .lock()
+                                .ok()
+                                .and_then(|c| c.get(&RpcGnmi::Get).copied())
+                                .unwrap_or(0);
+                            let rotation = compteur as usize % items.len();
+                            items.rotate_left(rotation);
+                        }
+                    }
+                }
+                let prefix_len = prefix.as_ref().map_or(0, |p| p.elements.len());
+                if prefix_len <= actual_path.len() {
+                    actual_path.drain(..prefix_len);
+                }
+                let mut filter_path = full.elements.clone();
+                let val = filtrer_type_json(
+                    &value,
+                    &mut filter_path,
+                    schema,
+                    match r.r#type {
+                        1 => TypeDonneesControle::Config,
+                        2 => TypeDonneesControle::Etat,
+                        3 => TypeDonneesControle::Operationnel,
+                        _ => TypeDonneesControle::Tout,
+                    },
+                );
+                let Some(val) = val else { continue };
+                let bytes = serde_json::to_vec(&val)
+                    .map_err(|_| Status::internal("sérialisation JSON impossible"))?;
+                let typed = if enc == proto::Encoding::Json {
+                    proto::typed_value::Value::JsonVal(bytes)
+                } else {
+                    proto::typed_value::Value::JsonIetfVal(bytes)
+                };
+                updates.push(proto::Update {
+                    path: Some(chemin_vers_proto(&CheminControle {
+                        origine: path.origine.clone(),
+                        elements: actual_path,
+                    })),
                     val: Some(proto::TypedValue { value: Some(typed) }),
                     duplicates: 0,
-                }],
+                });
+            }
+            if updates.is_empty() {
+                return Err(Status::not_found(
+                    "aucune feuille ne correspond au type demandé",
+                ));
+            }
+            notifications.push(proto::Notification {
+                timestamp: self.config.horodatage_fixe_ns.unwrap_or_else(now_ns),
+                prefix: prefix_proto.clone(),
+                update: updates,
                 delete: vec![],
                 atomic: false,
             });
@@ -2101,74 +2893,303 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
         &self,
         request: Request<proto::SetRequest>,
     ) -> Result<Response<proto::SetResponse>, Status> {
-        self.capture(
+        let authentifiee = auth(&request, &self.config);
+        let numero = self.capture(
             RpcGnmi::Set,
             request.get_ref().encode_to_vec(),
             request.metadata(),
+            authentifiee.is_ok(),
         );
-        auth(&request, &self.config)?;
+        if let Err(status) = authentifiee {
+            self.decision(
+                numero,
+                DecisionSimulee::Statut {
+                    code: status.code() as i32,
+                    appliquee: false,
+                },
+            );
+            return Err(status);
+        }
+        let mut apres_application = None;
+        if let Some(effet) = self.panne(RpcGnmi::Set, None) {
+            match effet {
+                EffetGnmi::Statut { code, message } => {
+                    self.decision(
+                        numero,
+                        DecisionSimulee::Statut {
+                            code,
+                            appliquee: false,
+                        },
+                    );
+                    return Err(Status::new(tonic::Code::from_i32(code), message));
+                }
+                EffetGnmi::Muet => {
+                    self.decision(numero, DecisionSimulee::Muette);
+                    std::future::pending::<()>().await;
+                }
+                EffetGnmi::Delai(d) => tokio::time::sleep(d).await,
+                EffetGnmi::CouperConnexion | EffetGnmi::RefuserConnexion => {
+                    self.decision(numero, DecisionSimulee::Coupee { appliquee: false });
+                    return Err(Status::unavailable("connexion coupée"));
+                }
+                post @ (EffetGnmi::StatutApresApplication { .. }
+                | EffetGnmi::CouperApresApplication) => apres_application = Some(post),
+                _ => {}
+            }
+        }
         self.delai(0).await;
+        let r = request.into_inner();
+        let nombre = r
+            .delete
+            .len()
+            .saturating_add(r.replace.len())
+            .saturating_add(r.update.len())
+            .saturating_add(r.union_replace.len());
+        if nombre > self.config.limites.chemins_max {
+            return Err(Status::invalid_argument("trop d'opérations dans Set"));
+        }
         if self.config.mode_datastore == ModeDatastore::LectureSeule {
+            self.decision(
+                numero,
+                DecisionSimulee::Statut {
+                    code: 7,
+                    appliquee: false,
+                },
+            );
             return Err(Status::permission_denied("magasin en lecture seule"));
         }
-        let r = request.into_inner();
         let prefix = r
             .prefix
             .map(prefixe_depuis_proto)
             .transpose()
             .map_err(|_| Status::invalid_argument("préfixe invalide"))?;
+        if nombre == 0 {
+            self.decision(numero, DecisionSimulee::Traitee);
+            return Ok(Response::new(proto::SetResponse {
+                prefix: prefix.as_ref().map(prefixe_vers_proto),
+                response: vec![],
+                message: None,
+                timestamp: self.config.horodatage_fixe_ns.unwrap_or_else(now_ns),
+                extension: vec![],
+            }));
+        }
         let _guard = self.verrou_set.lock().await;
         let mut data = self.donnees.write().await;
-        let snapshot = data.clone();
+        let mut working = data.clone();
         let mut results = Vec::new();
         let ops = r
             .delete
             .into_iter()
-            .map(|p| (0, p, None))
-            .chain(
-                r.replace
-                    .into_iter()
-                    .map(|u| (1, u.path.unwrap_or_default(), u.val)),
-            )
-            .chain(
-                r.update
-                    .into_iter()
-                    .map(|u| (2, u.path.unwrap_or_default(), u.val)),
-            );
-        for (op, p, v) in ops {
-            let path =
-                chemin_depuis_proto(p).map_err(|_| Status::invalid_argument("chemin invalide"))?;
-            let full = prefix
-                .as_ref()
-                .map(|x| x.concatener(&path))
-                .unwrap_or(path.clone());
-            let origin = full
-                .origine
-                .clone()
-                .unwrap_or_else(|| self.config.origine_par_defaut.clone());
-            let value = if op == 0 {
-                None
-            } else {
-                Some(proto_value(v.ok_or_else(|| {
-                    Status::invalid_argument("valeur absente")
-                })?)?)
-            };
-            let root = data
-                .entry(origin)
-                .or_insert(Value::Object(Default::default()));
-            if !json_update(root, &full.elements, value, false) {
-                *data = snapshot;
-                return Err(Status::invalid_argument("chemin de mise à jour invalide"));
+            .map(|p| (0_i32, Some(p), None))
+            .chain(r.replace.into_iter().map(|u| (1_i32, u.path, u.val)))
+            .chain(r.update.into_iter().map(|u| (2_i32, u.path, u.val)))
+            .chain(r.union_replace.into_iter().map(|u| (3_i32, u.path, u.val)));
+        let mut failure = None;
+        for (op, p, raw_value) in ops {
+            let result = async {
+                let path = chemin_depuis_proto(
+                    p.ok_or_else(|| Status::invalid_argument("chemin Set absent"))?,
+                )
+                .map_err(|_| Status::invalid_argument("chemin invalide"))?;
+                if prefix
+                    .as_ref()
+                    .and_then(|p| p.origine.as_ref())
+                    .is_some_and(|o| !o.is_empty())
+                    && path.origine.as_ref().is_some_and(|o| !o.is_empty())
+                {
+                    return Err(Status::invalid_argument(
+                        "origine présente dans le préfixe et le chemin",
+                    ));
+                }
+                if self.config.particularites.origine_obligatoire
+                    && prefix.as_ref().and_then(|p| p.origine.as_ref()).is_none()
+                    && path.origine.is_none()
+                {
+                    return Err(Status::invalid_argument("origine obligatoire absente"));
+                }
+                let full = prefix
+                    .as_ref()
+                    .map(|x| x.concatener(&path))
+                    .unwrap_or_else(|| path.clone());
+                if let Some(effet) = self.panne_chemin(RpcGnmi::Set, &full) {
+                    match effet {
+                        EffetGnmi::Statut { code, message } => {
+                            return Err(Status::new(tonic::Code::from_i32(code), message));
+                        }
+                        EffetGnmi::Delai(d) => tokio::time::sleep(d).await,
+                        EffetGnmi::Muet => std::future::pending::<()>().await,
+                        _ => return Err(Status::unavailable("connexion coupée")),
+                    }
+                }
+                if full.elements.is_empty() {
+                    return Err(Status::invalid_argument("chemin vide"));
+                }
+                let origin = full
+                    .origine
+                    .clone()
+                    .unwrap_or_else(|| self.config.origine_par_defaut.clone());
+                let schema = self.config.schemas.get(&origin);
+                if op != 0 {
+                    if let Some(schema) = schema {
+                        valider_cles_listes(schema, &full.elements)?;
+                    }
+                }
+                let value = if op == 0 {
+                    None
+                } else {
+                    let raw =
+                        raw_value.ok_or_else(|| Status::invalid_argument("valeur absente"))?;
+                    if let Some(proto::typed_value::Value::JsonIetfVal(_)) = raw.value.as_ref() {
+                        if !self.config.encodages.contains(&EncodageControle::JsonIetf) {
+                            return Err(Status::unimplemented(
+                                "encodage JSON_IETF non pris en charge",
+                            ));
+                        }
+                    }
+                    let entier64 = schema.is_some_and(|s| {
+                        schema_feuille(s, &full.elements)
+                            .is_some_and(|f| matches!(f.type_feuille, TypeFeuille::Entier64 { .. }))
+                    });
+                    let scalaire_entier = matches!(
+                        raw.value.as_ref(),
+                        Some(
+                            proto::typed_value::Value::IntVal(_)
+                                | proto::typed_value::Value::UintVal(_)
+                        )
+                    );
+                    let mut value = proto_value(raw)?;
+                    if entier64 && scalaire_entier {
+                        if let Some(n) = value.as_i64() {
+                            value = Value::String(n.to_string());
+                        } else if let Some(n) = value.as_u64() {
+                            value = Value::String(n.to_string());
+                        }
+                    }
+                    if !valider_profondeur(&value, self.config.limites.profondeur_json_max, 0) {
+                        return Err(Status::resource_exhausted(
+                            "profondeur JSON maximale dépassée",
+                        ));
+                    }
+                    if let Some(schema) = schema {
+                        valider_valeur(schema, &full.elements, &value)?;
+                    }
+                    if let Some(keys) = full.elements.last().map(|e| &e.cles) {
+                        for (key, expected) in keys {
+                            if value.get(key).and_then(Value::as_str) != Some(expected.as_str()) {
+                                return Err(Status::invalid_argument(format!(
+                                    "clé {key} contredite dans {}",
+                                    full
+                                )));
+                            }
+                        }
+                    }
+                    Some(value)
+                };
+                let root = working
+                    .entry(origin)
+                    .or_insert(Value::Object(Default::default()));
+                if op == 0
+                    && full.elements.iter().any(|e| {
+                        e.nom == "*" || e.nom == "..." || e.cles.values().any(|v| v == "*")
+                    })
+                {
+                    let expanded = expand_json(root, &full.elements);
+                    for (actual, _) in expanded {
+                        let _ = json_update(root, &actual, None, false);
+                    }
+                    return Ok(proto::UpdateResult {
+                        timestamp: 0,
+                        path: Some(chemin_vers_proto(&path)),
+                        message: None,
+                        op: 1,
+                    });
+                }
+                let mut effective_value = value;
+                if op == 0
+                    && self.config.defauts.suppression_incomplete
+                    && schema.is_some_and(|s| {
+                        s.listes.iter().any(|l| {
+                            CheminControle::analyser(&l.chemin).ok().is_some_and(|p| {
+                                p.elements.len() == full.elements.len()
+                                    && p.elements
+                                        .iter()
+                                        .zip(&full.elements)
+                                        .all(|(a, b)| a.nom == b.nom)
+                            })
+                        })
+                    })
+                {
+                    let mut keys = serde_json::Map::new();
+                    if let Some(last) = full.elements.last() {
+                        for (k, v) in &last.cles {
+                            keys.insert(k.clone(), Value::String(v.clone()));
+                        }
+                    }
+                    effective_value = Some(Value::Object(keys));
+                }
+                if !json_update(root, &full.elements, effective_value, op == 1) {
+                    return Err(Status::invalid_argument(format!(
+                        "chemin invalide : {full}"
+                    )));
+                }
+                Ok(proto::UpdateResult {
+                    timestamp: 0,
+                    path: Some(chemin_vers_proto(&path)),
+                    message: None,
+                    op: match op {
+                        0 => 1,
+                        1 => 2,
+                        2 => 3,
+                        _ => 4,
+                    },
+                })
             }
-            results.push(proto::UpdateResult {
-                timestamp: 0,
-                path: Some(chemin_vers_proto(&path)),
-                message: None,
-                op: (op + 1) as i32,
-            });
+            .await;
+            match result {
+                Ok(r) => results.push(r),
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
         }
+        if let Some(status) = failure {
+            if self.config.defauts.set_non_atomique {
+                *data = working;
+                let _ = self.evenements.send(());
+            }
+            self.decision(
+                numero,
+                DecisionSimulee::Statut {
+                    code: status.code() as i32,
+                    appliquee: self.config.defauts.set_non_atomique,
+                },
+            );
+            return Err(status);
+        }
+        *data = working;
         drop(data);
         let _ = self.evenements.send(());
+        if let Some(effet) = apres_application {
+            match effet {
+                EffetGnmi::StatutApresApplication { code, message } => {
+                    self.decision(
+                        numero,
+                        DecisionSimulee::Statut {
+                            code,
+                            appliquee: true,
+                        },
+                    );
+                    return Err(Status::new(tonic::Code::from_i32(code), message));
+                }
+                EffetGnmi::CouperApresApplication => {
+                    self.decision(numero, DecisionSimulee::Coupee { appliquee: true });
+                    return Err(Status::unavailable("connexion coupée après application"));
+                }
+                _ => {}
+            }
+        }
+        self.decision(numero, DecisionSimulee::Traitee);
         Ok(Response::new(proto::SetResponse {
             prefix: prefix.as_ref().map(prefixe_vers_proto),
             response: results,
@@ -2183,8 +3204,23 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
         &self,
         request: Request<tonic::Streaming<proto::SubscribeRequest>>,
     ) -> Result<Response<Self::SubscribeStream>, Status> {
-        self.capture(RpcGnmi::Subscribe, Vec::new(), request.metadata());
-        auth(&request, &self.config)?;
+        let authentifiee = auth(&request, &self.config);
+        let numero = self.capture(
+            RpcGnmi::Subscribe,
+            Vec::new(),
+            request.metadata(),
+            authentifiee.is_ok(),
+        );
+        if let Err(status) = authentifiee {
+            self.decision(
+                numero,
+                DecisionSimulee::Statut {
+                    code: status.code() as i32,
+                    appliquee: false,
+                },
+            );
+            return Err(status);
+        }
         let (tx, rx) = tokio::sync::mpsc::channel(32);
         let state = self.clone();
         tokio::spawn(async move {
@@ -2435,22 +3471,52 @@ impl SimulateurGnmi {
             ),
         );
         if let Some(ca) = &config.tls.autorites_client_pem {
-            tls = tls.client_ca_root(tonic::transport::Certificate::from_pem(ca.as_bytes()));
+            tls = tls
+                .client_ca_root(tonic::transport::Certificate::from_pem(ca.as_bytes()))
+                .client_auth_optional(!config.tls.client_exige);
         }
         let (events, _) = broadcast::channel(256);
+        let pannes_initiales = config.comportements.pannes.clone();
         let state = EtatGnmi {
             donnees: Arc::new(RwLock::new(config.donnees_initiales.clone())),
             config: Arc::new(config.clone()),
             verrou_set: Arc::new(Mutex::new(())),
-            journal: Arc::new(Mutex::new(Vec::new())),
-            compteurs: Arc::new(Mutex::new(BTreeMap::new())),
+            journal: Arc::new(std::sync::Mutex::new(Vec::new())),
+            compteurs: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             evenements: events,
-            numero: Arc::new(Mutex::new(0)),
+            numero: Arc::new(std::sync::Mutex::new(0)),
+            pannes: Arc::new(std::sync::Mutex::new(PannesActives {
+                epuisees: vec![false; pannes_initiales.len()],
+                regles: pannes_initiales,
+                requetes: 0,
+            })),
+            connexions: Arc::new(AtomicUsize::new(0)),
+            flux: Arc::new(AtomicUsize::new(0)),
         };
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let serving_state = state.clone();
+        let max_connexions = config.limites.connexions_max;
+        let delai_tls = config.limites.delai_poignee_tls;
+        let delai_inactivite = config.limites.delai_inactivite;
         tokio::spawn(async move {
-            let incoming = TcpListenerStream::new(listener);
+            let compte = serving_state.connexions.clone();
+            let incoming = TcpListenerStream::new(listener)
+                .then(move |socket| {
+                    let compte = compte.clone();
+                    async move {
+                        let Ok(socket) = socket else { return None };
+                        if compte.fetch_add(1, Ordering::Relaxed) >= max_connexions {
+                            compte.fetch_sub(1, Ordering::Relaxed);
+                            return None;
+                        }
+                        Some(Ok::<FluxTcp, std::io::Error>(FluxTcp::nouveau(
+                            socket,
+                            compte,
+                            delai_tls.min(delai_inactivite),
+                        )))
+                    }
+                })
+                .filter_map(|socket| socket);
             if let Ok(mut server) = tonic::transport::Server::builder().tls_config(tls) {
                 let _ = server
                     .add_service(proto::g_nmi_server::GNmiServer::new(serving_state))
@@ -2521,14 +3587,15 @@ impl PoigneeSimulateurGnmi {
     pub fn journal_requetes(&self) -> Vec<RequeteCaptureeGnmi> {
         self.etat
             .journal
-            .try_lock()
+            .lock()
+            .ok()
             .map(|g| g.clone())
             .unwrap_or_default()
     }
 
     /// Vide le journal (la numérotation continue).
     pub fn vider_journal(&self) {
-        if let Ok(mut g) = self.etat.journal.try_lock() {
+        if let Ok(mut g) = self.etat.journal.lock() {
             g.clear();
         }
     }
@@ -2606,17 +3673,18 @@ impl PoigneeSimulateurGnmi {
 
     /// Remplace la liste des pannes à chaud (les compteurs repartent de zéro).
     pub fn definir_pannes(&self, pannes: Vec<PanneGnmi>) {
-        if let Some(c) = Arc::get_mut(&mut self.etat.config.clone()) {
-            let _ = c;
+        if let Ok(mut actives) = self.etat.pannes.lock() {
+            actives.epuisees = vec![false; pannes.len()];
+            actives.regles = pannes;
+            actives.requetes = 0;
         }
-        let _ = pannes;
     }
 
     /// Nombre de requêtes reçues pour un RPC depuis le démarrage (le journal vidé ne les efface pas).
     pub fn compteur_requetes(&self, rpc: RpcGnmi) -> u64 {
         self.etat
             .compteurs
-            .try_lock()
+            .lock()
             .ok()
             .and_then(|g| g.get(&rpc).copied())
             .unwrap_or(0)
@@ -2624,12 +3692,12 @@ impl PoigneeSimulateurGnmi {
 
     /// Nombre de connexions TLS ouvertes en ce moment.
     pub fn connexions_ouvertes(&self) -> usize {
-        1
+        self.etat.connexions.load(Ordering::Relaxed)
     }
 
     /// Nombre de flux `Subscribe` ouverts en ce moment.
     pub fn flux_ouverts(&self) -> usize {
-        0
+        self.etat.flux.load(Ordering::Relaxed)
     }
 
     /// Arrête le simulateur : ferme l'écoute, les connexions et les flux.
@@ -2757,6 +3825,16 @@ impl ClientControleGnmi {
                     .parse()
                     .map_err(|_| erreur_configuration("secret de connexion invalide"))?,
             );
+        }
+        Ok(request)
+    }
+    fn request_brut<T>(&self, message: T, octets: &[u8]) -> Result<Request<T>, ErreurTestkit> {
+        let mut request = self.request(message)?;
+        if octets.len() <= 4_000 {
+            let raw = hex_encode(octets)
+                .parse()
+                .map_err(|_| erreur_configuration("octets de requête invalides"))?;
+            request.metadata_mut().insert("x-nos-testkit-raw", raw);
         }
         Ok(request)
     }
@@ -3021,8 +4099,8 @@ impl ClientControleGnmi {
         match rpc {
             RpcGnmi::Capabilities => {
                 let r = proto::CapabilityRequest::decode(octets)
-                    .map_err(|_| erreur_protocole("Capabilities invalide"))?;
-                Ok(c.capabilities(self.request(r)?)
+                    .map_err(|_| statut_argument_local("Capabilities protobuf invalide"))?;
+                Ok(c.capabilities(self.request_brut(r, octets)?)
                     .await
                     .map_err(status_erreur)?
                     .into_inner()
@@ -3030,8 +4108,8 @@ impl ClientControleGnmi {
             }
             RpcGnmi::Get => {
                 let r = proto::GetRequest::decode(octets)
-                    .map_err(|_| erreur_protocole("Get invalide"))?;
-                Ok(c.get(self.request(r)?)
+                    .map_err(|_| statut_argument_local("Get protobuf invalide"))?;
+                Ok(c.get(self.request_brut(r, octets)?)
                     .await
                     .map_err(status_erreur)?
                     .into_inner()
@@ -3039,8 +4117,8 @@ impl ClientControleGnmi {
             }
             RpcGnmi::Set => {
                 let r = proto::SetRequest::decode(octets)
-                    .map_err(|_| erreur_protocole("Set invalide"))?;
-                Ok(c.set(self.request(r)?)
+                    .map_err(|_| statut_argument_local("Set protobuf invalide"))?;
+                Ok(c.set(self.request_brut(r, octets)?)
                     .await
                     .map_err(status_erreur)?
                     .into_inner()
