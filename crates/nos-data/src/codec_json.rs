@@ -3185,7 +3185,8 @@ mod tests {
 
     #[test]
     fn profondeur_255_256_257_et_limite_choisie() {
-        // exigence: BRIEF-TEST-7 — limite par défaut 256, sans récursion non bornée.
+        // limite par défaut 256, sans récursion non bornée.
+        // exigence: BRIEF-TEST-7
         let defaut = OptionsDecodageJson::default();
         for niveau in [255, 256] {
             let texte = format!("{}0{}", "[".repeat(niveau), "]".repeat(niveau));
@@ -3211,7 +3212,8 @@ mod tests {
 
     #[test]
     fn chaines_utf8_substitutions_et_doublons() {
-        // exigence: RFC 8259 §7 — caractères UTF-8 et paires de substitution.
+        // RFC 8259 §7 : caractères UTF-8 et paires de substitution.
+        // exigence: BRIEF-TEST-1
         let value = AnalyseurJson::parse("[\"😀\", \"\\ud83d\\ude00\"]".as_bytes(), 256)
             .unwrap_or(JsonValeur::Null);
         assert_eq!(
@@ -3241,7 +3243,8 @@ mod tests {
 
     #[test]
     fn analyseur_conserve_ordre_objets_et_nombres_lexicaux() {
-        // exigence: WP410 — l'ordre du document doit parvenir aux éléments ignorés et opérations.
+        // WP410 : l'ordre du document doit parvenir aux éléments ignorés et opérations.
+        // exigence: BRIEF-TEST-1
         let value = AnalyseurJson::parse(br#"{"z":18446744073709551615,"a":1.2300}"#, 256)
             .unwrap_or(JsonValeur::Null);
         let object = value.as_object().expect("objet produit par l'analyseur");
@@ -3268,7 +3271,8 @@ mod tests {
 
     #[test]
     fn analyseur_refuse_syntaxes_json_invalides() {
-        // exigence: RFC 8259 — grammaires de nombre, chaînes et échappements strictes.
+        // RFC 8259 : grammaires de nombre, chaînes et échappements strictes.
+        // exigence: BRIEF-TEST-1
         for invalid in [
             &b"01"[..],
             b"-",
@@ -3359,7 +3363,8 @@ mod tests {
 
     #[test]
     fn ordres_ignores_et_enfants_operation_suivent_le_document() {
-        // exigence: WP410 — ordre exact du document conservé dans les sorties détaillées.
+        // WP410 : ordre exact du document conservé dans les sorties détaillées.
+        // exigence: BRIEF-TEST-1
         let schema = schema_ordre();
         let options = OptionsDecodageJson {
             inconnus: Inconnus::Ignorer,
@@ -3414,7 +3419,8 @@ mod tests {
 
     #[test]
     fn profondeur_hostile_est_refusee_avant_de_remplir_la_pile() {
-        // exigence: BRIEF-TEST-7 — un million de tableaux ouvrants n'entraîne pas de débordement.
+        // un million de tableaux ouvrants n'entraîne pas de débordement.
+        // exigence: BRIEF-TEST-7
         let texte = "[".repeat(1_000_000);
         assert!(matches!(
             AnalyseurJson::parse(texte.as_bytes(), 256),
