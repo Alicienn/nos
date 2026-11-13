@@ -1124,20 +1124,37 @@ impl ProfilEquipement {
     /// # let _ = p; Ok(()) }
     /// ```
     pub fn depuis_yaml(yaml: &str) -> Result<ProfilEquipement, ErreurConnexion> {
-        if yaml_echoue_mesure_limites(yaml) {
-            return Err(invalide(
-                "(texte)",
-                None,
-                Some("fichier"),
-                "le parcours du contenu YAML a échoué ou dépasse les limites de nœuds ou de chaînes",
-            ));
-        }
-        let brut: ProfilYaml = yaml_serde::from_str(yaml).map_err(|e| {
-            let ligne = e.location().map(|l| l.line() as u32);
-            let message = e.to_string();
+        if let Err(erreur) = yaml_mesure_limites(yaml) {
+            let message = erreur.to_string();
+            if message.contains(YAML_LIMITE_DEPASSEE) {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some("fichier"),
+                    "le contenu YAML développé dépasse les limites de nœuds ou de chaînes",
+                ));
+            }
+            let ligne = erreur.location().map(|l| l.line() as u32);
             let champ = champ_erreur_yaml(&message);
-            invalide("(texte)", ligne, champ, message)
-        })?;
+            return Err(invalide("(texte)", ligne, champ, message));
+        }
+        let brut: ProfilYaml = {
+            let _compteur = RestaurationCompteurYaml::nouveau();
+            yaml_serde::from_str(yaml).map_err(|e| {
+                let message = e.to_string();
+                if message.contains(YAML_LIMITE_DEPASSEE) {
+                    return invalide(
+                        "(texte)",
+                        None,
+                        Some("fichier"),
+                        "le contenu YAML développé dépasse les limites de nœuds ou de chaînes",
+                    );
+                }
+                let ligne = e.location().map(|l| l.line() as u32);
+                let champ = champ_erreur_yaml(&message);
+                invalide("(texte)", ligne, champ, message)
+            })?
+        };
 
         let nom = requis(brut.nom, "nom")?;
         if nom.is_empty()
@@ -1813,21 +1830,34 @@ pub fn correspond_motif(motif: &str, texte: &str) -> bool {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProfilYaml {
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     nom: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     marque: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     modele: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     famille: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     versions_logiciel: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     niveau_support: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     reconnaissance: Option<Vec<String>>,
     modules: Option<ModulesYaml>,
+    #[serde(default, deserialize_with = "yaml_budget_option_map_string_vec_string")]
     fonctionnalites: Option<BTreeMap<String, Vec<String>>>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     datastore_cible: Option<String>,
     verrouiller: Option<bool>,
     valider_avant_commit: Option<bool>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     suppression: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     operation_par_defaut: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     mode_defauts: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     filtres_lecture: Option<Vec<String>>,
     delais: Option<DelaisYaml>,
     transport: Option<TransportYaml>,
@@ -1846,16 +1876,23 @@ enum TransportYaml {
     },
     Gnmi {
         port: Option<u16>,
+        #[serde(default, deserialize_with = "yaml_budget_option_string")]
         encodage: Option<String>,
+        #[serde(default, deserialize_with = "yaml_budget_option_string")]
         origine: Option<String>,
+        #[serde(deserialize_with = "yaml_budget_vec_string")]
         chemins_lecture: Vec<String>,
         #[serde(default)]
+        #[serde(deserialize_with = "yaml_budget_vec_string")]
         modeles_requis: Vec<String>,
         #[serde(default)]
+        #[serde(deserialize_with = "yaml_budget_vec_string")]
         reconnaissance: Vec<String>,
+        #[serde(default, deserialize_with = "yaml_budget_option_string")]
         cible: Option<String>,
     },
     Cli {
+        #[serde(deserialize_with = "yaml_budget_string")]
         plugin: String,
         port: Option<u16>,
     },
@@ -1864,6 +1901,7 @@ enum TransportYaml {
 #[serde(deny_unknown_fields)]
 struct StrategieYaml {
     #[serde(rename = "type")]
+    #[serde(deserialize_with = "yaml_budget_string")]
     genre: String,
     commit_confirme: Option<CommitYaml>,
 }
@@ -1878,24 +1916,30 @@ struct CommitYaml {
 #[serde(deny_unknown_fields)]
 struct ParticularitesYaml {
     #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_map_string_string")]
     espaces_de_noms: BTreeMap<String, String>,
     #[serde(default)]
     ordre_listes: Vec<OrdreYaml>,
     #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
     operations_non_supportees: Vec<String>,
     #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
     motifs_sensibles: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OrdreYaml {
+    #[serde(deserialize_with = "yaml_budget_string")]
     chemin: String,
+    #[serde(deserialize_with = "yaml_budget_string")]
     ordre: String,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenconfigYaml {
     #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
     modules: Vec<String>,
     #[serde(default)]
     deviations: Vec<DeviationYaml>,
@@ -1903,40 +1947,60 @@ struct OpenconfigYaml {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeviationYaml {
+    #[serde(deserialize_with = "yaml_budget_string")]
     fonction: String,
+    #[serde(deserialize_with = "yaml_budget_string")]
     chemin: String,
     action: ActionYaml,
+    #[serde(deserialize_with = "yaml_budget_string")]
     explication: String,
 }
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields, rename_all = "kebab-case")]
 enum ActionYaml {
     Ignorer,
-    Deplacer { vers: String },
-    Fixer { valeur: String },
-    Restreindre { min: i64, max: i64 },
+    Deplacer {
+        #[serde(deserialize_with = "yaml_budget_string")]
+        vers: String,
+    },
+    Fixer {
+        #[serde(deserialize_with = "yaml_budget_string")]
+        valeur: String,
+    },
+    Restreindre {
+        min: i64,
+        max: i64,
+    },
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KitYaml {
     #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
     fragments: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ModulesYaml {
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     source: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     depart: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     inclure: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     exclure: Option<Vec<String>>,
     depot_git: Option<DepotYaml>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DepotYaml {
+    #[serde(deserialize_with = "yaml_budget_string")]
     url: String,
+    #[serde(deserialize_with = "yaml_budget_string")]
     revision: String,
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
     chemins_recherche: Vec<String>,
 }
 
@@ -2092,6 +2156,149 @@ const YAML_PROFONDEUR_MAX: usize = 256;
 const YAML_OCTETS_CHAINES_MAX: usize = 1024 * 1024;
 const YAML_LIMITE_DEPASSEE: &str = "limite de contenu YAML développé dépassée";
 
+thread_local! {
+    static YAML_OCTETS_CHAINES_CHARGEES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct RestaurationCompteurYaml(usize);
+
+impl RestaurationCompteurYaml {
+    fn nouveau() -> Self {
+        let precedent = YAML_OCTETS_CHAINES_CHARGEES.with(|compteur| compteur.replace(0));
+        Self(precedent)
+    }
+}
+
+impl Drop for RestaurationCompteurYaml {
+    fn drop(&mut self) {
+        YAML_OCTETS_CHAINES_CHARGEES.with(|compteur| compteur.set(self.0));
+    }
+}
+
+fn compter_texte_yaml<E: serde::de::Error>(texte: &str) -> Result<(), E> {
+    YAML_OCTETS_CHAINES_CHARGEES.with(|compteur| {
+        let total = compteur.get().saturating_add(texte.len());
+        if total > YAML_OCTETS_CHAINES_MAX {
+            return Err(E::custom(YAML_LIMITE_DEPASSEE));
+        }
+        compteur.set(total);
+        Ok(())
+    })
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+// The typed profile pass requests strings for every schema field that will be stored as `String`.
+// yaml_serde's `deserialize_str` returns the scalar text even when its implicit YAML type is a
+// number, boolean, or null, and follows aliases before invoking this visitor. Count before making
+// the owned copy so the decision does not depend on YAML's scalar type inference.
+struct TexteYamlBorne(String);
+
+impl<'de> Deserialize<'de> for TexteYamlBorne {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct VisiteurTexteYaml;
+
+        impl serde::de::Visitor<'_> for VisiteurTexteYaml {
+            type Value = TexteYamlBorne;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("un scalaire YAML converti en texte")
+            }
+
+            fn visit_str<E>(self, valeur: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                compter_texte_yaml::<E>(valeur)?;
+                Ok(TexteYamlBorne(valeur.to_owned()))
+            }
+
+            fn visit_borrowed_str<E>(self, valeur: &'_ str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                self.visit_str(valeur)
+            }
+
+            fn visit_string<E>(self, valeur: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                compter_texte_yaml::<E>(&valeur)?;
+                Ok(TexteYamlBorne(valeur))
+            }
+        }
+
+        deserializer.deserialize_string(VisiteurTexteYaml)
+    }
+}
+
+fn yaml_budget_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    TexteYamlBorne::deserialize(deserializer).map(|texte| texte.0)
+}
+
+fn yaml_budget_option_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<TexteYamlBorne>::deserialize(deserializer).map(|texte| texte.map(|texte| texte.0))
+}
+
+fn yaml_budget_vec_string<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<TexteYamlBorne>::deserialize(deserializer)
+        .map(|textes| textes.into_iter().map(|texte| texte.0).collect())
+}
+
+fn yaml_budget_option_vec_string<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Vec<TexteYamlBorne>>::deserialize(deserializer)
+        .map(|textes| textes.map(|textes| textes.into_iter().map(|texte| texte.0).collect()))
+}
+
+fn yaml_budget_map_string_string<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    BTreeMap::<TexteYamlBorne, TexteYamlBorne>::deserialize(deserializer).map(|entrees| {
+        entrees
+            .into_iter()
+            .map(|(cle, valeur)| (cle.0, valeur.0))
+            .collect()
+    })
+}
+
+fn yaml_budget_option_map_string_vec_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, Vec<String>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<BTreeMap<TexteYamlBorne, Vec<TexteYamlBorne>>>::deserialize(deserializer).map(
+        |entrees| {
+            entrees.map(|entrees| {
+                entrees
+                    .into_iter()
+                    .map(|(cle, valeurs)| {
+                        (cle.0, valeurs.into_iter().map(|valeur| valeur.0).collect())
+                    })
+                    .collect()
+            })
+        },
+    )
+}
+
 #[derive(Default)]
 struct LimitesYaml {
     noeuds: usize,
@@ -2231,12 +2438,11 @@ impl<'de> serde::de::Visitor<'de> for VisiteurYaml<'_> {
     }
 }
 
-fn yaml_echoue_mesure_limites(yaml: &str) -> bool {
+fn yaml_mesure_limites(yaml: &str) -> Result<(), yaml_serde::Error> {
     use serde::de::DeserializeSeed;
 
     let mut limites = LimitesYaml::default();
-    let resultat = NoeudYaml(&mut limites).deserialize(yaml_serde::Deserializer::from_str(yaml));
-    resultat.is_err()
+    NoeudYaml(&mut limites).deserialize(yaml_serde::Deserializer::from_str(yaml))
 }
 
 fn url_contient_secret(url: &str) -> bool {
@@ -2899,6 +3105,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn chargement_borne_texte_des_scalaires_yaml_aliases_independamment_du_type() {
+        fn profil_avec_alias(sources: &str, nombre: usize) -> String {
+            let mut texte = yaml("").replace("marque: x", &format!("marque: &c {sources}"));
+            let mut filtres = String::from("filtres_lecture: [");
+            for index in 0..nombre {
+                if index != 0 {
+                    filtres.push(',');
+                }
+                filtres.push_str("*c");
+            }
+            filtres.push(']');
+            texte = texte.replace("filtres_lecture: ['<x/>']", &filtres);
+            texte
+        }
+
+        let cas = [
+            profil_avec_alias(&format!("0.{}1", "0".repeat(500_000)), 8),
+            profil_avec_alias(&"9".repeat(300), 5_000),
+            profil_avec_alias("true", 300_000),
+            profil_avec_alias("null", 300_000),
+            profil_avec_alias("!x 0.0000000001", 100_000),
+            profil_avec_alias("!!str 123", 400_000),
+            profil_avec_alias("!!binary eA==", 300_000),
+        ];
+
+        for texte in cas {
+            let erreur = ProfilEquipement::depuis_yaml(&texte)
+                .expect_err("le texte développé des alias doit respecter le plafond");
+            assert!(
+                erreur
+                    .to_string()
+                    .contains("limites de nœuds ou de chaînes"),
+                "le refus doit provenir de la limite du contenu développé : {erreur}"
+            );
+        }
+
+        assert!(
+            ProfilEquipement::depuis_yaml(&yaml("")).is_ok(),
+            "un profil valide reste accepté"
+        );
+    }
+
     // exigence: BRIEF-TEST-7
     #[test]
     fn chargement_accepte_apostrophes_et_scalaires_bloc_yaml() {
@@ -2909,6 +3158,22 @@ mod tests {
             .expect("les apostrophes et scalaires bloc sont des valeurs YAML valides");
         assert_eq!(profil.marque, "l'interface");
         assert!(profil.modele.contains("routeur l'interface"));
+    }
+
+    #[test]
+    fn erreur_de_syntaxe_yaml_conserve_sa_ligne() {
+        let texte = format!(
+            "{}\nmodules: [}}",
+            yaml("").lines().take(6).collect::<Vec<_>>().join("\n")
+        );
+        let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err("syntaxe YAML invalide");
+        assert!(
+            matches!(
+                erreur,
+                ErreurConnexion::ProfilInvalide { ligne: Some(7), .. }
+            ),
+            "l'erreur doit conserver la ligne donnée par yaml_serde : {erreur}"
+        );
     }
 
     // exigence: BRIEF-TEST-7
@@ -3052,7 +3317,12 @@ mod tests {
             let texte = yaml(&format!(
                 "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '{valeur}' }}, explication: test }}]"
             ));
-            assert!(ProfilEquipement::depuis_yaml(&texte).is_err(), "{valeur}");
+            let erreur = ProfilEquipement::depuis_yaml(&texte)
+                .expect_err("valeur contenant un mot secret refusée");
+            assert!(
+                matches!(&erreur, ErreurConnexion::ProfilInvalide { champ: Some(champ), .. } if champ == "openconfig.deviations.action.valeur"),
+                "l'erreur doit nommer le champ de valeur sensible ({valeur}) : {erreur}"
+            );
         }
     }
 
