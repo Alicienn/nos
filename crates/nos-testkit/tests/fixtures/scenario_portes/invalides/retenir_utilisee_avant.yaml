@@ -1,0 +1,27 @@
+version: 1
+nom: retenir_utilisee_avant
+description: Variable retenue utilisée avant l'étape qui la retient
+exigences: [BRIEF-TEST-4]
+cibles:
+  nos:
+    type: http
+    hote: 127.0.0.1
+    port: 8888
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  routeur_cli:
+    type: ssh
+    hote: 127.0.0.1
+    port: 2024
+    utilisateur: admin
+    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+etapes:
+  - nom: valider
+    cible: nos
+    jsonrpc: {methode: commit, parametres: {th: "${TH}"}}
+  - nom: ouvrir_transaction
+    cible: nos
+    jsonrpc: {methode: new_trans, parametres: {db: running}}
+    retenir: {TH: "resultat.th"}
