@@ -118,10 +118,12 @@ struct NoeudXml {
     ns: String,
     texte: String,
     attrs: Vec<(String, String)>,
+    declarations_ns: std::collections::HashMap<String, String>,
+    cles_instance: Vec<(String, String)>,
     enfants: Vec<NoeudXml>,
 }
 
-type ResultatLectureXml = (String, Vec<(String, String)>, Vec<NoeudXml>);
+type ResultatLectureXml = (String, Vec<(String, String)>, Vec<NoeudXml>, String);
 
 fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
     let source = std::str::from_utf8(octets).map_err(|_| {
@@ -175,13 +177,15 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                     }
                     n.attrs.push((k, v));
                 }
-                for parent in &pile {
-                    for (key, value) in &parent.attrs {
-                        if key.starts_with("xmlns:") && !n.attrs.iter().any(|(k, _)| k == key) {
-                            n.attrs.push((key.clone(), value.clone()));
-                        }
-                    }
-                }
+                n.declarations_ns
+                    .extend(n.attrs.iter().filter_map(|(key, value)| {
+                        let prefix = if key == "xmlns" {
+                            Some(String::new())
+                        } else {
+                            key.strip_prefix("xmlns:").map(str::to_owned)
+                        }?;
+                        Some((prefix, value.clone()))
+                    }));
                 let prefix = name.split_once(':').map(|(p, _)| p);
                 let declaration = prefix.map(|p| format!("xmlns:{p}"));
                 n.ns = if let Some(declaration) = declaration {
@@ -189,19 +193,45 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
                         .iter()
                         .find(|(key, _)| key == &declaration)
                         .map(|(_, value)| value.clone())
+                        .or_else(|| {
+                            let prefix = declaration.strip_prefix("xmlns:").unwrap_or_default();
+                            pile.iter()
+                                .rev()
+                                .find_map(|parent| parent.declarations_ns.get(prefix).cloned())
+                        })
                         .unwrap_or_default()
                 } else {
                     n.attrs
                         .iter()
                         .find(|(key, _)| key == "xmlns")
-                        .or_else(|| {
-                            pile.iter().rev().find_map(|parent| {
-                                parent.attrs.iter().find(|(key, _)| key == "xmlns")
-                            })
-                        })
                         .map(|(_, value)| value.clone())
+                        .or_else(|| {
+                            pile.iter()
+                                .rev()
+                                .find_map(|parent| parent.declarations_ns.get("").cloned())
+                        })
                         .unwrap_or_default()
                 };
+                // Ne conserve que les déclarations de préfixe utilisées sur cet élément.
+                // Les déclarations héritées sont résolues de l'ancêtre le plus proche et ajoutées
+                // seulement si un attribut préfixé doit être sérialisé avec cet élément.
+                let prefixes_utilises: Vec<String> = n
+                    .attrs
+                    .iter()
+                    .filter_map(|(key, _)| key.split_once(':').map(|(prefix, _)| prefix.to_owned()))
+                    .filter(|prefix| prefix != "xmlns")
+                    .collect();
+                for prefix in prefixes_utilises {
+                    let declaration = format!("xmlns:{prefix}");
+                    if !n.attrs.iter().any(|(key, _)| key == &declaration)
+                        && let Some(value) = pile
+                            .iter()
+                            .rev()
+                            .find_map(|parent| parent.declarations_ns.get(&prefix))
+                    {
+                        n.attrs.push((declaration, value.clone()));
+                    }
+                }
                 if empty {
                     if let Some(parent) = pile.last_mut() {
                         parent.enfants.push(n);
@@ -307,7 +337,7 @@ fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
             vec![],
         )
     })?;
-    Ok((n.nom, n.attrs, n.enfants))
+    Ok((n.nom, n.attrs, n.enfants, n.texte))
 }
 
 fn attributs_rpc_bruts(octets: &[u8]) -> Vec<(String, String)> {
@@ -501,7 +531,7 @@ pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
             vec![],
         )
     })?;
-    let (racine, attributs_rpc, enfants) = lire_xml(octets)?;
+    let (racine, attributs_rpc, enfants, _) = lire_xml(octets)?;
     if racine != "rpc" {
         return Err(protocole(
             EtiquetteErreur::MalformedMessage,
@@ -856,8 +886,8 @@ fn xml_noeud(n: &NoeudXml, enfants: Vec<String>) -> String {
 }
 
 fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
-    let (_, _, data_roots) = lire_xml(xml.as_bytes())?;
-    let (root, attrs, children) = lire_xml(filtre.as_bytes())?;
+    let (_, _, data_roots, _) = lire_xml(xml.as_bytes())?;
+    let (root, attrs, children, _) = lire_xml(filtre.as_bytes())?;
     let patterns = if root == "__subtree" {
         children
     } else {
@@ -872,6 +902,7 @@ fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
             attrs,
             texte: String::new(),
             enfants: children,
+            ..NoeudXml::default()
         }]
     };
     let mut rendered = Vec::new();
@@ -901,12 +932,12 @@ fn contient_monitoring(n: &NoeudXml) -> bool {
 fn filtre_monitoring(filtre: &str) -> bool {
     lire_xml(filtre.as_bytes())
         .ok()
-        .is_some_and(|(_, _, racines)| racines.iter().any(contient_monitoring))
+        .is_some_and(|(_, _, racines, _)| racines.iter().any(contient_monitoring))
 }
 
 fn fusionner_etat(xml: &str, etat: &str) -> Result<String, ErreurNord> {
-    let (root, attrs, mut data) = lire_xml(xml.as_bytes())?;
-    let (_, _, states) = lire_xml(etat.as_bytes())?;
+    let (root, attrs, mut data, _) = lire_xml(xml.as_bytes())?;
+    let (_, _, states, _) = lire_xml(etat.as_bytes())?;
     for state in states {
         if let Some(existing) = data
             .iter_mut()
@@ -933,6 +964,7 @@ fn fusionner_etat(xml: &str, etat: &str) -> Result<String, ErreurNord> {
         attrs,
         texte: String::new(),
         enfants: Vec::new(),
+        ..NoeudXml::default()
     };
     Ok(xml_noeud(
         &wrapper,
@@ -998,13 +1030,17 @@ fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
     (!kept.is_empty()).then(|| xml_noeud(data, kept))
 }
 
+type CleFusionXPath = (String, String, Vec<(String, String)>);
+
 fn filtrer_xpath_xml(
     xml: &str,
     chemins: &[CheminDonnees],
     modules: &std::collections::HashMap<String, String>,
 ) -> Result<String, ErreurNord> {
-    let (_, _, roots) = lire_xml(xml.as_bytes())?;
+    let (_, _, roots, _) = lire_xml(xml.as_bytes())?;
     let mut rendered: Vec<NoeudXml> = Vec::new();
+    let mut positions: std::collections::HashMap<CleFusionXPath, usize> =
+        std::collections::HashMap::new();
     for chemin in chemins {
         let steps = chemin.etapes();
         if steps.is_empty() {
@@ -1012,25 +1048,31 @@ fn filtrer_xpath_xml(
         }
         for root in &roots {
             if let Some(s) = selection_xpath(root, steps, 0, modules) {
-                let (name, attrs, children) = lire_xml(s.as_bytes())?;
+                let (name, attrs, children, texte) = lire_xml(s.as_bytes())?;
                 let ns = attrs
                     .iter()
                     .find(|(k, _)| k == "xmlns")
                     .map(|(_, v)| v.clone())
                     .unwrap_or_default();
-                let node = NoeudXml {
+                let mut node = NoeudXml {
                     nom: name,
                     ns,
                     attrs,
                     enfants: children,
-                    texte: String::new(),
+                    texte,
+                    ..NoeudXml::default()
                 };
-                if let Some(existing) = rendered
-                    .iter_mut()
-                    .find(|n| n.nom == node.nom && n.ns == node.ns)
-                {
+                marquer_cles_xpath(&mut node, steps, 0);
+                let cle_fusion = (
+                    node.ns.clone(),
+                    node.nom.clone(),
+                    node.cles_instance.clone(),
+                );
+                if let Some(position) = positions.get(&cle_fusion).copied() {
+                    let existing = &mut rendered[position];
                     fusionner_noeud(existing, node);
                 } else {
+                    positions.insert(cle_fusion, rendered.len());
                     rendered.push(node);
                 }
             }
@@ -1047,14 +1089,34 @@ fn fusionner_noeud(destination: &mut NoeudXml, source: NoeudXml) {
         destination.texte = source.texte;
     }
     for enfant in source.enfants {
-        if let Some(existing) = destination
-            .enfants
-            .iter_mut()
-            .find(|e| e.nom == enfant.nom && e.ns == enfant.ns && e.texte == enfant.texte)
-        {
+        if let Some(existing) = destination.enfants.iter_mut().find(|e| {
+            e.nom == enfant.nom
+                && e.ns == enfant.ns
+                && e.cles_instance == enfant.cles_instance
+                && (e.texte == enfant.texte || !e.cles_instance.is_empty())
+        }) {
             fusionner_noeud(existing, enfant);
         } else {
             destination.enfants.push(enfant);
+        }
+    }
+}
+
+fn marquer_cles_xpath(n: &mut NoeudXml, steps: &[nos_data::chemin::Etape], index: usize) {
+    let Some(step) = steps.get(index) else {
+        return;
+    };
+    if n.nom != step.nom {
+        return;
+    }
+    if let nos_data::chemin::Predicat::Cles(cles) = &step.predicat {
+        n.cles_instance.clone_from(cles);
+    }
+    if let Some(suivant) = steps.get(index + 1) {
+        for enfant in &mut n.enfants {
+            if enfant.nom == suivant.nom {
+                marquer_cles_xpath(enfant, steps, index + 1);
+            }
         }
     }
 }
@@ -1112,7 +1174,7 @@ fn normaliser_config_defauts(
     operation_par_defaut: &str,
 ) -> Result<String, ErreurNord> {
     let wrapped = format!("<netconf-config>{config}</netconf-config>");
-    let (_, _, enfants) = lire_xml(wrapped.as_bytes())?;
+    let (_, _, enfants, _) = lire_xml(wrapped.as_bytes())?;
     let mut rendered = String::new();
     for enfant in &enfants {
         let mut noeud = enfant.clone();
@@ -1238,6 +1300,7 @@ fn normaliser_noeud_defauts(
             .cloned()
             .collect(),
         enfants: Vec::new(),
+        ..NoeudXml::default()
     };
     let mut rendered = Vec::new();
     for child in &n.enfants {
@@ -1336,7 +1399,7 @@ fn parse_defauts(s: Option<&str>) -> Result<Option<ModeDefautsNetconf>, ErreurNo
 }
 fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
     let Some(xml) = s else { return Ok(None) };
-    let (root, attrs, children) = lire_xml(xml.as_bytes())?;
+    let (root, attrs, children, _) = lire_xml(xml.as_bytes())?;
     if root != "filter" {
         return Err(protocole(
             EtiquetteErreur::BadElement,
@@ -1778,7 +1841,7 @@ impl OperationsNetconf {
                     ));
                 }
                 let enveloppee = format!("<netconf-config>{}</netconf-config>", config.0);
-                let (_, attributs_config, mut racines) = lire_xml(enveloppee.as_bytes())?;
+                let (_, attributs_config, mut racines, _) = lire_xml(enveloppee.as_bytes())?;
                 let contenus_devices = racines
                     .iter()
                     .find(|n| n.nom == "devices")
@@ -1958,7 +2021,7 @@ impl OperationsNetconf {
                     if operation_par_defaut == "none" {
                         let _ = normaliser_config_defauts(&config.0, &schema, "none")?;
                         let wrapped = format!("<netconf-config>{}</netconf-config>", config.0);
-                        let (_, _, racines) = lire_xml(wrapped.as_bytes())?;
+                        let (_, _, racines, _) = lire_xml(wrapped.as_bytes())?;
                         if !racines.iter().any(contient_operation) {
                             let nord = crate::tls::CibleNord::Serveur(
                                 nos_data::chemin::CheminDonnees::racine(),
@@ -2027,7 +2090,24 @@ impl OperationsNetconf {
                 persist,
                 persist_id,
             } => {
-                if !confirme && coeur.etat_confirmation().await?.is_some() {
+                let confirmation = if !confirme {
+                    coeur.etat_confirmation().await?
+                } else {
+                    None
+                };
+                if let Some(etat) = confirmation {
+                    let autorise = match etat.persist.as_deref() {
+                        Some(persist) => persist_id.as_deref() == Some(persist),
+                        None => persist_id.is_none() && etat.utilisateur == identite.nom,
+                    };
+                    if !autorise {
+                        return Err(protocole(
+                            EtiquetteErreur::InvalidValue,
+                            "identifiants de confirmation incorrects",
+                            None,
+                            vec![],
+                        ));
+                    }
                     let plan = coeur.preparer_plan_candidate(identite).await?;
                     coeur
                         .appliquer_plan(
@@ -2245,10 +2325,39 @@ mod tests {
 
     #[test]
     fn lire_xml_decode_les_references_xml() {
-        let (_, _, roots) =
+        let (_, _, roots, _) =
             lire_xml(b"<top><description>R&amp;D &lt;centre&gt; &#35;</description></top>")
                 .expect("XML correct");
         assert_eq!(roots[0].texte, "R&D <centre> #");
+    }
+
+    #[test]
+    fn lire_xml_resout_le_prefixe_redclare_par_l_ancetre_le_plus_proche() {
+        let (_, _, roots, _) =
+            lire_xml(br#"<a xmlns:p="X"><b xmlns:p="Y"><p:c/></b></a>"#).expect("XML correct");
+        assert_eq!(roots[0].enfants[0].ns, "Y");
+    }
+
+    #[test]
+    fn lire_xml_garde_un_cout_lineaire_avec_de_nombreux_noms_espaces() {
+        let mut xml = String::from("<rpc");
+        for index in 0..15_000 {
+            xml.push_str(&format!(" xmlns:p{index}=\"urn:p{index}\""));
+        }
+        xml.push('>');
+        for _ in 0..100_000 {
+            xml.push_str("<a/>");
+        }
+        xml.push_str("</rpc>");
+        let debut = std::time::Instant::now();
+        let (_, _, roots, _) = lire_xml(xml.as_bytes()).expect("XML correct");
+        let duree = debut.elapsed();
+        println!("lecture XML 15 000 préfixes + 100 000 enfants: {duree:?}");
+        assert_eq!(roots.len(), 100_000);
+        assert!(
+            duree < std::time::Duration::from_secs(20),
+            "lecture trop lente: {duree:?}"
+        );
     }
 
     #[test]
@@ -2312,11 +2421,38 @@ mod tests {
         refus_equipement: bool,
         confirmation_en_cours: bool,
         confirmations: Arc<AtomicUsize>,
+        preparations_candidate: Arc<AtomicUsize>,
     }
 
     fn erreur_non_utilisee() -> ErreurNord {
         ErreurNord::Usage {
             message: "appel inattendu du cœur de test".to_owned(),
+        }
+    }
+
+    fn plan_candidate_test(schema: Arc<nos_yang::contexte::ContexteYang>) -> PlanNord {
+        let empreinte = nos_txn::plan::EmpreintePlan::depuis_octets([0; 32]);
+        let plan = nos_txn::plan::Plan {
+            id: nos_txn::suivi::IdTransaction::nouveau(),
+            equipement: nos_store::moteur::IdEquipement::nouveau("serveur")
+                .unwrap_or_else(|e| panic!("identifiant de test : {e:?}")),
+            version_base: nos_store::moteur::NumeroCommit::PREMIER,
+            cible: nos_data::arbre::IdDatastore::Running,
+            difference: nos_data::diff::Difference::vide(Arc::clone(&schema)),
+            voulue: ArbreDonnees::nouveau(Arc::clone(&schema)),
+            edition_envoyee: nos_data::fusion::Edition::nouvelle(Arc::clone(&schema)),
+            charge: Vec::new(),
+            etapes: Vec::new(),
+            empreinte,
+            operation_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+            empreinte_schema: nos_yang::contexte::EmpreinteSchema::depuis_octets([0; 32]),
+            mode_defauts: nos_data::defauts::ModeDefauts::RapporterTout,
+        };
+        PlanNord {
+            plan,
+            empreinte,
+            equipements: Vec::new(),
+            vide: true,
         }
     }
 
@@ -2363,7 +2499,10 @@ mod tests {
         }
 
         fn preparer_plan_candidate(&self, _: &Identite) -> FuturCoeur<'_, PlanNord> {
-            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+            self.preparations_candidate.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(plan_candidate_test(Arc::clone(
+                &self.schema,
+            )))))
         }
 
         fn appliquer_plan(
@@ -2534,6 +2673,7 @@ mod tests {
             refus_equipement: false,
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2586,6 +2726,7 @@ mod tests {
             refus_equipement: false,
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2618,7 +2759,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commit_en_cours_n_est_pas_confirme_si_la_preparation_echoue() {
+    async fn commit_en_cours_refuse_les_identifiants_avant_preparation_et_ne_confirme_pas_si_application_echoue()
+     {
         let schema = Arc::new(
             ConstructeurContexte::nouveau()
                 .ajouter_module_texte(
@@ -2629,6 +2771,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let confirmations = Arc::new(AtomicUsize::new(0));
+        let preparations_candidate = Arc::new(AtomicUsize::new(0));
         let coeur = Arc::new(CoeurLectureRpc {
             schema: Arc::clone(&schema),
             arbre: ArbreDonnees::nouveau(schema),
@@ -2636,6 +2779,7 @@ mod tests {
             refus_equipement: false,
             confirmation_en_cours: true,
             confirmations: Arc::clone(&confirmations),
+            preparations_candidate: Arc::clone(&preparations_candidate),
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2657,10 +2801,18 @@ mod tests {
             rpc_recus: 0,
             rpc_en_erreur: 0,
         };
-        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="c"><commit><persist-id>persistant</persist-id></commit></rpc>"#;
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="c"><commit><persist-id>zzz</persist-id></commit></rpc>"#;
         let response = ops.traiter_rpc(rpc, &session).await;
         let text = String::from_utf8_lossy(&response.xml);
         assert!(text.contains("<rpc-error>"), "réponse RPC : {text}");
+        assert_eq!(confirmations.load(Ordering::SeqCst), 0);
+        assert_eq!(preparations_candidate.load(Ordering::SeqCst), 0);
+
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="c2"><commit><persist-id>persistant</persist-id></commit></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(text.contains("<rpc-error>"), "réponse RPC : {text}");
+        assert_eq!(preparations_candidate.load(Ordering::SeqCst), 1);
         assert_eq!(confirmations.load(Ordering::SeqCst), 0);
     }
 
@@ -2701,6 +2853,7 @@ mod tests {
             refus_equipement: false,
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2739,6 +2892,138 @@ mod tests {
             "réponse RPC : {text}"
         );
         assert!(!text.contains("hidden-"), "réponse RPC : {text}");
+    }
+
+    #[tokio::test]
+    async fn rpc_xpath_preserve_deux_instances_de_liste_aux_cles_distinctes() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top { list interface { key name; leaf name { type string; } leaf mtu { type uint16; } } } }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        for (path, value) in [
+            ("/test:top/interface[name='a']/mtu", "1500"),
+            ("/test:top/interface[name='b']/mtu", "9000"),
+        ] {
+            let chemin =
+                CheminDonnees::analyser(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+            arbre
+                .definir_texte(&chemin, value)
+                .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
+        }
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema,
+            arbre,
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:t="urn:test" message-id="1"><get-config><source><running/></source><filter type="xpath" select="/t:top/t:interface/t:mtu"/></get-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert_eq!(
+            text.matches("<interface xmlns=\"urn:test\">").count(),
+            2,
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<name xmlns=\"urn:test\">a</name>"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<mtu xmlns=\"urn:test\">1500</mtu>"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<name xmlns=\"urn:test\">b</name>"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<mtu xmlns=\"urn:test\">9000</mtu>"),
+            "réponse RPC : {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rpc_xpath_garde_la_valeur_de_la_feuille_racine_selectionnee() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; leaf hostname { type string; } }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let chemin = CheminDonnees::analyser("/test:hostname")
+            .unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+        arbre
+            .definir_texte(&chemin, "edge-01")
+            .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema,
+            arbre,
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:t="urn:test" message-id="1"><get-config><source><running/></source><filter type="xpath" select="/t:hostname"/></get-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(
+            text.contains("<hostname xmlns=\"urn:test\">edge-01</hostname>"),
+            "réponse RPC : {text}"
+        );
     }
 
     #[tokio::test]
@@ -2785,6 +3070,7 @@ mod tests {
                 refus_equipement: false,
                 confirmation_en_cours: false,
                 confirmations: Arc::new(AtomicUsize::new(0)),
+                preparations_candidate: Arc::new(AtomicUsize::new(0)),
             });
             let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
                 coeur,
@@ -2813,6 +3099,7 @@ mod tests {
             refus_equipement: true,
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
@@ -2851,6 +3138,7 @@ mod tests {
             refus_equipement: false,
             confirmation_en_cours: false,
             confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
         });
         let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
             coeur,
