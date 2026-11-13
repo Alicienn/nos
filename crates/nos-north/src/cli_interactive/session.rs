@@ -145,6 +145,7 @@ pub struct SessionCli {
     index_historique: Option<usize>,
     ouverte: bool,
     fermee: bool,
+    candidate_modifiee: std::sync::atomic::AtomicBool,
     pagination: bool,
     pages_suivantes: std::collections::VecDeque<String>,
 }
@@ -177,6 +178,7 @@ impl SessionCli {
             index_historique: None,
             ouverte: false,
             fermee: false,
+            candidate_modifiee: std::sync::atomic::AtomicBool::new(false),
             pagination: true,
             pages_suivantes: std::collections::VecDeque::new(),
         }
@@ -458,6 +460,16 @@ impl SessionCli {
     }
 
     async fn fermer(&self) {
+        if self
+            .candidate_modifiee
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            let _ = self
+                .contexte_portes
+                .coeur
+                .annuler_candidate(&self.info.identite)
+                .await;
+        }
         let _ = self
             .contexte_portes
             .coeur
@@ -563,6 +575,10 @@ impl SessionCli {
                 .coeur
                 .annuler_candidate(&self.info.identite)
                 .await;
+            if r.is_ok() {
+                self.candidate_modifiee
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
             self.contexte.mode = ModeCli::Operationnel;
             self.contexte.position = None;
             return (
@@ -576,6 +592,10 @@ impl SessionCli {
                 .coeur
                 .annuler_candidate(&self.info.identite)
                 .await;
+            if r.is_ok() {
+                self.candidate_modifiee
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
             return (
                 r.map_or_else(|e| format!("Erreur : {e}\r\n"), |_| String::new()),
                 false,
@@ -762,6 +782,10 @@ impl SessionCli {
                     .coeur
                     .annuler_candidate(&self.info.identite)
                     .await;
+                if r.is_ok() {
+                    self.candidate_modifiee
+                        .store(false, std::sync::atomic::Ordering::Release);
+                }
                 (
                     r.map_or_else(|e| format!("Erreur : {e}\r\n"), |_| String::new()),
                     false,
@@ -832,7 +856,11 @@ impl SessionCli {
             .modifier_candidate(&self.info.identite, vec![modification])
             .await
         {
-            Ok(()) => (String::new(), false),
+            Ok(()) => {
+                self.candidate_modifiee
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (String::new(), false)
+            }
             Err(e) => (format!("Erreur : {e}\r\n"), false),
         }
     }
@@ -867,7 +895,11 @@ impl SessionCli {
             .modifier_candidate(&self.info.identite, vec![modification])
             .await
         {
-            Ok(()) => (String::new(), false),
+            Ok(()) => {
+                self.candidate_modifiee
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (String::new(), false)
+            }
             Err(e) => (format!("Erreur : {e}\r\n"), false),
         }
     }
@@ -1100,14 +1132,18 @@ impl SessionCli {
             delai: std::time::Duration::from_secs(u64::from(s)),
             persist: None,
         });
-        match self
+        let resultat = self
             .contexte_portes
             .coeur
             .appliquer_plan(&self.info.identite, &plan, &options)
-            .await
-        {
+            .await;
+        match resultat {
             Ok(r) if sans_effet => (format!("{}\r\n", r.plan_texte.unwrap_or_default()), false),
-            Ok(_) => ("Commit terminé.\r\n".to_owned(), false),
+            Ok(_) => {
+                self.candidate_modifiee
+                    .store(false, std::sync::atomic::Ordering::Release);
+                ("Commit terminé.\r\n".to_owned(), false)
+            }
             Err(e) => (format!("Erreur : {e}\r\n"), false),
         }
     }
@@ -1329,8 +1365,15 @@ impl Drop for SessionCli {
         }
         let coeur = self.contexte_portes.coeur.clone();
         let session = self.info.id;
+        let identite = self.info.identite.clone();
+        let annuler_candidate = self
+            .candidate_modifiee
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
+                if annuler_candidate {
+                    let _ = coeur.annuler_candidate(&identite).await;
+                }
                 let _ = coeur.session_terminee(session).await;
             });
         }
