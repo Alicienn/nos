@@ -1492,6 +1492,7 @@ async fn etape_restconf_attendus_en_tetes_corps() {
             let resultat = banc.jouer(&etape_rc("verifier", action, attendu, "")).await;
             exiger_echec(&resultat, "verifier", cas);
         }
+        assert!(echec_de(&banc.jouer(&positifs).await).is_none());
     })
     .await;
 }
@@ -1623,6 +1624,7 @@ async fn etape_restconf_empreinte_du_certificat() {
             let resultat = banc.jouer_avec(&auth(&fausse), &etapes).await;
             exiger_echec(&resultat, "lire", cas);
         }
+        assert!(echec_de(&banc.jouer_avec(&auth(&empreinte), &etapes).await).is_none());
     })
     .await;
 }
@@ -1977,6 +1979,8 @@ async fn etape_jsonrpc_resultat_et_cookie_pose() {
             "appel",
             "aucun Set-Cookie dans la réponse",
         );
+        let echec = echec_de(&banc.jouer(&sans_cookie).await);
+        assert_eq!(echec.and_then(|(nom, _)| nom).as_deref(), Some("appel"));
     })
     .await;
 }
@@ -2044,6 +2048,8 @@ async fn etape_jsonrpc_id_ou_version_faux() {
             let banc = banc_jsonrpc("", defaut).await;
             exiger_echec(&banc.jouer(&etapes).await, "connexion", cas);
         }
+        let banc = banc_jsonrpc("", Defaut::IdFaux).await;
+        assert!(echec_de(&banc.jouer(&etapes).await).is_some());
     })
     .await;
 }
@@ -2166,6 +2172,7 @@ async fn etape_cli_ssh_sequences_ansi_retirees() {
             &banc.jouer(&etape).await,
             "séquences ANSI (couleurs, titre, effacement) retirées avant comparaison",
         );
+        assert!(echec_de(&banc.jouer(&etape).await).is_none());
     })
     .await;
 }
