@@ -45,9 +45,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use nos_data::chemin::{CheminDonnees, Etape, Predicat};
+use nos_data::codec_xml::{
+    Enveloppe, OptionsDecodage, OptionsEncodage, decoder_edition_xml, encoder_xml,
+};
+use nos_data::defauts::{ModeDefauts, forme_complete, forme_explicite, forme_reduite};
+use nos_data::xpath::{ContexteXPath, Expression, Prefixes};
+use nos_txn::plan::CibleModification;
+use quick_xml::{Reader, events::Event};
+
 use super::session::{FuturRpc, InfoSession, TraitementRpc};
-use crate::erreurs::ErreurNord;
-use crate::tls::{ContextePortes, Datastore};
+use crate::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
+use crate::tls::{ContextePortes, Datastore, ModificationNord, OptionsCommitNord};
 
 /// Filtre d'un `get` / `get-config`.
 ///
@@ -100,6 +109,258 @@ impl std::fmt::Debug for TexteXml {
     /// Taille seulement.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "TexteXml({} octets)", self.0.len())
+    }
+}
+
+#[derive(Default, Clone)]
+struct NoeudXml {
+    nom: String,
+    ns: String,
+    texte: String,
+    attrs: Vec<(String, String)>,
+    declarations_ns: std::collections::HashMap<String, String>,
+    cles_instance: Vec<(String, String)>,
+    enfants: Vec<NoeudXml>,
+}
+
+type ResultatLectureXml = (String, Vec<(String, String)>, Vec<NoeudXml>, String);
+
+fn lire_xml(octets: &[u8]) -> Result<ResultatLectureXml, ErreurNord> {
+    let source = std::str::from_utf8(octets).map_err(|_| {
+        protocole(
+            EtiquetteErreur::MalformedMessage,
+            "XML non UTF-8",
+            None,
+            vec![],
+        )
+    })?;
+    let mut r = Reader::from_str(source);
+    r.config_mut().trim_text(false);
+    let mut pile: Vec<NoeudXml> = Vec::new();
+    let mut racine = None;
+    loop {
+        match r.read_event() {
+            Ok(ev @ (Event::Start(_) | Event::Empty(_))) => {
+                let empty = matches!(ev, Event::Empty(_));
+                let e = match ev {
+                    Event::Start(e) | Event::Empty(e) => e,
+                    _ => continue,
+                };
+                let name = e.name().as_ref().to_owned();
+                let mut n = NoeudXml {
+                    nom: name.rsplit(':').next().unwrap_or(&name).to_owned(),
+                    ..NoeudXml::default()
+                };
+                for a in e.attributes() {
+                    let a = a.map_err(|_| {
+                        protocole(
+                            EtiquetteErreur::MalformedMessage,
+                            "attribut XML invalide",
+                            None,
+                            vec![],
+                        )
+                    })?;
+                    let k = a.key.as_ref().to_owned();
+                    let v = a
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .map_err(|_| {
+                            protocole(
+                                EtiquetteErreur::MalformedMessage,
+                                "attribut XML invalide",
+                                None,
+                                vec![],
+                            )
+                        })?
+                        .into_owned();
+                    if k == "xmlns" {
+                        n.ns = v.clone();
+                    }
+                    n.attrs.push((k, v));
+                }
+                n.declarations_ns
+                    .extend(n.attrs.iter().filter_map(|(key, value)| {
+                        let prefix = if key == "xmlns" {
+                            Some(String::new())
+                        } else {
+                            key.strip_prefix("xmlns:").map(str::to_owned)
+                        }?;
+                        Some((prefix, value.clone()))
+                    }));
+                let prefix = name.split_once(':').map(|(p, _)| p);
+                let declaration = prefix.map(|p| format!("xmlns:{p}"));
+                n.ns = if let Some(declaration) = declaration {
+                    n.attrs
+                        .iter()
+                        .find(|(key, _)| key == &declaration)
+                        .map(|(_, value)| value.clone())
+                        .or_else(|| {
+                            let prefix = declaration.strip_prefix("xmlns:").unwrap_or_default();
+                            pile.iter()
+                                .rev()
+                                .find_map(|parent| parent.declarations_ns.get(prefix).cloned())
+                        })
+                        .unwrap_or_default()
+                } else {
+                    n.attrs
+                        .iter()
+                        .find(|(key, _)| key == "xmlns")
+                        .map(|(_, value)| value.clone())
+                        .or_else(|| {
+                            pile.iter()
+                                .rev()
+                                .find_map(|parent| parent.declarations_ns.get("").cloned())
+                        })
+                        .unwrap_or_default()
+                };
+                // Ne conserve que les déclarations de préfixe utilisées sur cet élément.
+                // Les déclarations héritées sont résolues de l'ancêtre le plus proche et ajoutées
+                // seulement si un attribut préfixé doit être sérialisé avec cet élément.
+                let prefixes_utilises: Vec<String> = n
+                    .attrs
+                    .iter()
+                    .filter_map(|(key, _)| key.split_once(':').map(|(prefix, _)| prefix.to_owned()))
+                    .filter(|prefix| prefix != "xmlns")
+                    .collect();
+                for prefix in prefixes_utilises {
+                    let declaration = format!("xmlns:{prefix}");
+                    if !n.attrs.iter().any(|(key, _)| key == &declaration)
+                        && let Some(value) = pile
+                            .iter()
+                            .rev()
+                            .find_map(|parent| parent.declarations_ns.get(&prefix))
+                    {
+                        n.attrs.push((declaration, value.clone()));
+                    }
+                }
+                if empty {
+                    if let Some(parent) = pile.last_mut() {
+                        parent.enfants.push(n);
+                    } else {
+                        racine = Some(n);
+                    }
+                } else {
+                    if pile.len() >= 256 {
+                        return Err(protocole(
+                            EtiquetteErreur::TooBig,
+                            "profondeur XML maximale dépassée",
+                            None,
+                            vec![],
+                        ));
+                    }
+                    pile.push(n);
+                }
+            }
+            Ok(Event::Text(t)) => {
+                let s = t.xml_content(quick_xml::XmlVersion::Implicit1_0);
+                if let Some(n) = pile.last_mut() {
+                    n.texte.push_str(s.as_ref());
+                }
+            }
+            Ok(Event::CData(t)) => {
+                let s = t.as_ref();
+                if let Some(n) = pile.last_mut() {
+                    n.texte.push_str(s);
+                }
+            }
+            Ok(Event::GeneralRef(reference)) => {
+                let value = if let Some(character) = reference.resolve_char_ref().map_err(|_| {
+                    protocole(
+                        EtiquetteErreur::MalformedMessage,
+                        "référence XML invalide",
+                        None,
+                        vec![],
+                    )
+                })? {
+                    character
+                } else {
+                    match reference.as_ref() {
+                        "amp" => '&',
+                        "lt" => '<',
+                        "gt" => '>',
+                        "apos" => '\'',
+                        "quot" => '"',
+                        _ => {
+                            return Err(protocole(
+                                EtiquetteErreur::MalformedMessage,
+                                "entité XML non prise en charge",
+                                None,
+                                vec![],
+                            ));
+                        }
+                    }
+                };
+                if let Some(n) = pile.last_mut() {
+                    n.texte.push(value);
+                }
+            }
+            Ok(Event::End(_)) => {
+                let Some(n) = pile.pop() else {
+                    return Err(protocole(
+                        EtiquetteErreur::MalformedMessage,
+                        "fermeture XML inattendue",
+                        None,
+                        vec![],
+                    ));
+                };
+                if let Some(parent) = pile.last_mut() {
+                    parent.enfants.push(n);
+                } else {
+                    racine = Some(n);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Ok(Event::Decl(_) | Event::Comment(_) | Event::DocType(_)) => {}
+            Err(_) => {
+                return Err(protocole(
+                    EtiquetteErreur::MalformedMessage,
+                    "document XML mal formé",
+                    None,
+                    vec![],
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !pile.is_empty() {
+        return Err(protocole(
+            EtiquetteErreur::MalformedMessage,
+            "document XML incomplet",
+            None,
+            vec![],
+        ));
+    }
+    let n = racine.ok_or_else(|| {
+        protocole(
+            EtiquetteErreur::MalformedMessage,
+            "document XML vide",
+            None,
+            vec![],
+        )
+    })?;
+    Ok((n.nom, n.attrs, n.enfants, n.texte))
+}
+
+fn attributs_rpc_bruts(octets: &[u8]) -> Vec<(String, String)> {
+    let Ok(source) = std::str::from_utf8(octets) else {
+        return Vec::new();
+    };
+    let mut r = Reader::from_str(source);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "rpc" => {
+                return e
+                    .attributes()
+                    .filter_map(Result::ok)
+                    .filter_map(|a| {
+                        a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                            .ok()
+                            .map(|v| (a.key.as_ref().to_owned(), v.into_owned()))
+                    })
+                    .collect();
+            }
+            Ok(Event::Eof) | Err(_) => return Vec::new(),
+            _ => {}
+        }
     }
 }
 
@@ -156,6 +417,8 @@ pub enum OperationNetconf {
         operation_par_defaut: String,
         /// `test-option` : `test-then-set` (défaut), `set` ou `test-only`.
         option_test: String,
+        /// `error-option` ; seule `rollback-on-error` est prise en charge.
+        option_erreur: String,
     },
     /// `copy-config`.
     CopyConfig {
@@ -251,8 +514,186 @@ pub struct RequeteRpc {
 /// println!("{}", r.id_message);
 /// # Ok(()) }
 /// ```
-pub fn analyser_rpc(_octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
-    unimplemented!("WP416")
+pub fn analyser_rpc(octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
+    if octets.len() > 16 * 1024 * 1024 {
+        return Err(protocole(
+            EtiquetteErreur::TooBig,
+            "message rpc trop volumineux",
+            None,
+            vec![],
+        ));
+    }
+    let _texte = std::str::from_utf8(octets).map_err(|_| {
+        protocole(
+            EtiquetteErreur::MalformedMessage,
+            "message rpc non UTF-8",
+            None,
+            vec![],
+        )
+    })?;
+    let (racine, attributs_rpc, enfants, _) = lire_xml(octets)?;
+    if racine != "rpc" {
+        return Err(protocole(
+            EtiquetteErreur::MalformedMessage,
+            "la racine doit être rpc",
+            None,
+            vec![],
+        ));
+    }
+    if !attributs_rpc.iter().any(|(k, v)| {
+        (k == "xmlns" || k.starts_with("xmlns:")) && v == "urn:ietf:params:xml:ns:netconf:base:1.0"
+    }) {
+        return Err(protocole(
+            EtiquetteErreur::UnknownNamespace,
+            "espace de noms NETCONF inconnu",
+            None,
+            vec![],
+        ));
+    }
+    let id = attributs_rpc
+        .iter()
+        .find(|(k, _)| k == "message-id")
+        .map(|(_, v)| v.clone())
+        .ok_or_else(|| {
+            protocole(
+                EtiquetteErreur::MissingAttribute,
+                "attribut message-id requis",
+                None,
+                vec![],
+            )
+        })?;
+    let op = enfants.first().ok_or_else(|| {
+        protocole(
+            EtiquetteErreur::MissingElement,
+            "opération NETCONF absente",
+            None,
+            vec![],
+        )
+    })?;
+    let nom = op.nom.clone();
+    let op_ns = op.ns.clone();
+    let op_xml = serialiser_noeud(op);
+    let champs = &op.enfants;
+    let netconf = "urn:ietf:params:xml:ns:netconf:base:1.0";
+    let operation =
+        if nom == "get-schema" && op_ns == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring" {
+            let arg = |n: &str| {
+                op.enfants
+                    .iter()
+                    .find(|e| e.nom == n)
+                    .map(|e| e.texte.trim().to_owned())
+            };
+            OperationNetconf::GetSchema {
+                identifiant: arg("identifier").unwrap_or_default(),
+                version: arg("version"),
+                format: arg("format"),
+            }
+        } else if op_ns != netconf && !op_ns.is_empty() {
+            OperationNetconf::Yang {
+                xml: TexteXml(op_xml),
+            }
+        } else {
+            let arg = |n: &str| champs.iter().find(|e| e.nom == n).map(|e| e.texte.trim());
+            match nom.as_str() {
+                "get" => OperationNetconf::Get {
+                    filtre: parse_filtre(
+                        champs
+                            .iter()
+                            .find(|e| e.nom == "filter")
+                            .map(serialiser_noeud)
+                            .as_deref(),
+                    )?,
+                    avec_defauts: parse_defauts(arg("with-defaults"))?,
+                },
+                "get-config" => OperationNetconf::GetConfig {
+                    source: parse_store(op, "source")?,
+                    filtre: parse_filtre(
+                        champs
+                            .iter()
+                            .find(|e| e.nom == "filter")
+                            .map(serialiser_noeud)
+                            .as_deref(),
+                    )?,
+                    avec_defauts: parse_defauts(arg("with-defaults"))?,
+                },
+                "edit-config" => OperationNetconf::EditConfig {
+                    cible: parse_store(op, "target")?,
+                    config: TexteXml(
+                        champs
+                            .iter()
+                            .find(|e| e.nom == "config")
+                            .map(config_interieur)
+                            .unwrap_or_default(),
+                    ),
+                    operation_par_defaut: arg("default-operation").unwrap_or("merge").to_owned(),
+                    option_test: arg("test-option").unwrap_or("test-then-set").to_owned(),
+                    option_erreur: arg("error-option")
+                        .unwrap_or("rollback-on-error")
+                        .to_owned(),
+                },
+                "copy-config" => OperationNetconf::CopyConfig {
+                    cible: parse_magasin(op, "target")?,
+                    source: parse_magasin(op, "source")?,
+                },
+                "delete-config" => OperationNetconf::DeleteConfig,
+                "lock" => OperationNetconf::Lock(parse_store(op, "target")?),
+                "unlock" => OperationNetconf::Unlock(parse_store(op, "target")?),
+                "commit" => OperationNetconf::Commit {
+                    confirme: champs.iter().any(|e| e.nom == "confirmed"),
+                    delai_secondes: arg("confirm-timeout")
+                        .map(|v| {
+                            v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                                protocole(
+                                    EtiquetteErreur::InvalidValue,
+                                    "confirm-timeout doit être un entier positif",
+                                    None,
+                                    vec![],
+                                )
+                            })
+                        })
+                        .transpose()?
+                        .unwrap_or(600),
+                    persist: arg("persist").map(str::to_owned),
+                    persist_id: arg("persist-id").map(str::to_owned),
+                },
+                "cancel-commit" => OperationNetconf::CancelCommit {
+                    persist_id: arg("persist-id").map(str::to_owned),
+                },
+                "discard-changes" => OperationNetconf::DiscardChanges,
+                "validate" => OperationNetconf::Validate(parse_magasin(op, "source")?),
+                "close-session" => OperationNetconf::CloseSession,
+                "kill-session" => OperationNetconf::KillSession(
+                    arg("session-id")
+                        .and_then(|v| v.parse().ok())
+                        .ok_or_else(|| {
+                            protocole(
+                                EtiquetteErreur::InvalidValue,
+                                "session-id invalide",
+                                None,
+                                vec![],
+                            )
+                        })?,
+                ),
+                "get-schema" => OperationNetconf::GetSchema {
+                    identifiant: arg("identifier").unwrap_or("").to_owned(),
+                    version: arg("version").map(str::to_owned),
+                    format: arg("format").map(str::to_owned),
+                },
+                _ => {
+                    return Err(protocole(
+                        EtiquetteErreur::UnknownElement,
+                        "opération NETCONF inconnue",
+                        None,
+                        vec![],
+                    ));
+                }
+            }
+        };
+    Ok(RequeteRpc {
+        id_message: id,
+        attributs: attributs_rpc,
+        operation,
+    })
 }
 
 /// Écrit un `rpc-error` dans un `<rpc-reply>` : `error-type`, `error-tag`, `error-severity` `error`,
@@ -269,8 +710,772 @@ pub fn analyser_rpc(_octets: &[u8]) -> Result<RequeteRpc, ErreurNord> {
 /// let xml = reponse_erreur(&attributs, &e);
 /// assert!(xml.contains("rpc-error"));
 /// ```
-pub fn reponse_erreur(_attributs: &[(String, String)], _erreur: &ErreurNord) -> String {
-    unimplemented!("WP416")
+pub fn reponse_erreur(attributs: &[(String, String)], erreur: &ErreurNord) -> String {
+    if let ErreurNord::Donnees(e) = erreur {
+        let mapped = ErreurNord::Protocole {
+            type_erreur: TypeErreur::Application,
+            etiquette: EtiquetteErreur::depuis_texte(e.etiquette_netconf())
+                .unwrap_or(EtiquetteErreur::OperationFailed),
+            chemin: None,
+            message: e.to_string(),
+            app_tag: e.etiquette_application().map(str::to_owned),
+            info: Vec::new(),
+        };
+        return reponse_erreur(attributs, &mapped);
+    }
+    let (kind, tag, path, message, app, info) = match erreur {
+        ErreurNord::Protocole {
+            type_erreur,
+            etiquette,
+            chemin,
+            message,
+            app_tag,
+            info,
+        } => (
+            type_erreur.texte(),
+            etiquette.texte(),
+            chemin.as_deref(),
+            message.as_str(),
+            app_tag.as_deref(),
+            info.as_slice(),
+        ),
+        _ => (
+            "application",
+            "operation-failed",
+            None,
+            "échec de l'opération NETCONF",
+            None,
+            &[][..],
+        ),
+    };
+    let mut out = String::from("<rpc-reply");
+    for (k, v) in attributs {
+        out.push_str(&format!(" {}=\"{}\"", k, echapper(v)));
+    }
+    out.push_str("><rpc-error><error-type>");
+    out.push_str(kind);
+    out.push_str("</error-type><error-tag>");
+    out.push_str(tag);
+    out.push_str("</error-tag><error-severity>error</error-severity>");
+    if let Some(v) = app {
+        out.push_str("<error-app-tag>");
+        out.push_str(&echapper(v));
+        out.push_str("</error-app-tag>");
+    }
+    if let Some(v) = path {
+        out.push_str("<error-path>");
+        out.push_str(&echapper(v));
+        out.push_str("</error-path>");
+    }
+    out.push_str("<error-message>");
+    out.push_str(&echapper(message));
+    out.push_str("</error-message>");
+    if !info.is_empty() {
+        out.push_str("<error-info>");
+        for (k, v) in info {
+            out.push('<');
+            out.push_str(k);
+            out.push('>');
+            out.push_str(&echapper(v));
+            out.push_str("</");
+            out.push_str(k);
+            out.push('>');
+        }
+        out.push_str("</error-info>");
+    }
+    out.push_str("</rpc-error></rpc-reply>");
+    out
+}
+
+fn echapper(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn config_interieur(config: &NoeudXml) -> String {
+    let declarations: Vec<_> = config
+        .attrs
+        .iter()
+        .filter(|(k, _)| k == "xmlns" || k.starts_with("xmlns:"))
+        .collect();
+    let mut result = String::new();
+    for child in &config.enfants {
+        let mut xml = serialiser_noeud(child);
+        if let Some(pos) = xml.find('>') {
+            let head = &xml[..pos];
+            let additions = declarations
+                .iter()
+                .filter(|(k, _)| !head.contains(&format!("{k}=\"")))
+                .map(|(k, v)| format!(" {k}=\"{}\"", echapper(v)))
+                .collect::<String>();
+            let insertion = if pos > 0 && xml.as_bytes().get(pos - 1) == Some(&b'/') {
+                pos - 1
+            } else {
+                pos
+            };
+            xml.insert_str(insertion, &additions);
+        }
+        result.push_str(&xml);
+    }
+    result
+}
+
+fn serialiser_noeud(n: &NoeudXml) -> String {
+    let mut s = String::new();
+    serialiser_noeud_dans(n, &mut s);
+    s
+}
+
+fn serialiser_noeud_dans(n: &NoeudXml, s: &mut String) {
+    s.push('<');
+    s.push_str(&n.nom);
+    if !n.ns.is_empty() {
+        s.push_str(" xmlns=\"");
+        s.push_str(&echapper(&n.ns));
+        s.push('"');
+    } else {
+        s.push_str(" xmlns=\"\"");
+    }
+    for (k, v) in &n.attrs {
+        if k != "xmlns" {
+            s.push(' ');
+            s.push_str(k);
+            s.push_str("=\"");
+            s.push_str(&echapper(v));
+            s.push('"');
+        }
+    }
+    if n.enfants.is_empty() && n.texte.is_empty() {
+        s.push_str("/>");
+        return;
+    }
+    s.push('>');
+    s.push_str(&echapper(&n.texte));
+    for enfant in &n.enfants {
+        serialiser_noeud_dans(enfant, s);
+    }
+    s.push_str("</");
+    s.push_str(&n.nom);
+    s.push('>');
+}
+
+fn xml_noeud(n: &NoeudXml, enfants: Vec<String>) -> String {
+    let mut s = format!("<{}", n.nom);
+    if !n.ns.is_empty() {
+        s.push_str(&format!(" xmlns=\"{}\"", echapper(&n.ns)));
+    }
+    for (k, v) in &n.attrs {
+        if k != "xmlns" {
+            s.push_str(&format!(" {k}=\"{}\"", echapper(v)));
+        }
+    }
+    if enfants.is_empty() && n.texte.is_empty() {
+        s.push_str("/>");
+        return s;
+    }
+    s.push('>');
+    s.push_str(&echapper(&n.texte));
+    for e in enfants {
+        s.push_str(&e)
+    }
+    s.push_str(&format!("</{}>", n.nom));
+    s
+}
+
+fn filtrer_xml(xml: &str, filtre: &str) -> Result<String, ErreurNord> {
+    let (_, _, data_roots, _) = lire_xml(xml.as_bytes())?;
+    let (root, attrs, children, _) = lire_xml(filtre.as_bytes())?;
+    let patterns = if root == "__subtree" {
+        children
+    } else {
+        let ns = attrs
+            .iter()
+            .find(|(k, _)| k == "xmlns")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        vec![NoeudXml {
+            nom: root,
+            ns,
+            attrs,
+            texte: String::new(),
+            enfants: children,
+            ..NoeudXml::default()
+        }]
+    };
+    let mut rendered = Vec::new();
+    for pattern in &patterns {
+        for data in &data_roots {
+            if let Some(x) = filtrer_noeud(data, pattern) {
+                rendered.push(x)
+            }
+        }
+    }
+    if rendered.is_empty() {
+        rendered.extend(
+            patterns
+                .iter()
+                .map(|pattern| xml_noeud(pattern, Vec::new())),
+        );
+    }
+    Ok(format!("<data>{}</data>", rendered.join("")))
+}
+
+fn contient_monitoring(n: &NoeudXml) -> bool {
+    n.ns == "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
+        && matches!(n.nom.as_str(), "netconf-state" | "get-schema")
+        || n.enfants.iter().any(contient_monitoring)
+}
+
+fn filtre_monitoring(filtre: &str) -> bool {
+    lire_xml(filtre.as_bytes())
+        .ok()
+        .is_some_and(|(_, _, racines, _)| racines.iter().any(contient_monitoring))
+}
+
+fn fusionner_etat(xml: &str, etat: &str) -> Result<String, ErreurNord> {
+    let (root, attrs, mut data, _) = lire_xml(xml.as_bytes())?;
+    let (_, _, states, _) = lire_xml(etat.as_bytes())?;
+    for state in states {
+        if let Some(existing) = data
+            .iter_mut()
+            .find(|n| n.nom == state.nom && n.ns == state.ns)
+        {
+            existing.enfants.extend(state.enfants);
+        } else if let Some(parent) = data
+            .iter_mut()
+            .find(|n| n.ns == state.ns && n.nom != "devices")
+        {
+            parent.enfants.push(state);
+        } else {
+            data.push(state);
+        }
+    }
+    let ns = attrs
+        .iter()
+        .find(|(k, _)| k == "xmlns")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let wrapper = NoeudXml {
+        nom: root,
+        ns,
+        attrs,
+        texte: String::new(),
+        enfants: Vec::new(),
+        ..NoeudXml::default()
+    };
+    Ok(xml_noeud(
+        &wrapper,
+        data.iter().map(serialiser_noeud).collect(),
+    ))
+}
+
+fn filtrer_noeud(data: &NoeudXml, filter: &NoeudXml) -> Option<String> {
+    if data.nom != filter.nom || (!filter.ns.is_empty() && data.ns != filter.ns) {
+        return None;
+    }
+    let attrs: Vec<_> = filter
+        .attrs
+        .iter()
+        .filter(|(k, _)| k != "xmlns" && !k.starts_with("xmlns:"))
+        .collect();
+    if !attrs.is_empty() {
+        return None;
+    }
+    for content in filter
+        .enfants
+        .iter()
+        .filter(|f| f.enfants.is_empty() && !f.texte.trim().is_empty())
+    {
+        if !data
+            .enfants
+            .iter()
+            .any(|d| d.nom == content.nom && d.texte == content.texte)
+        {
+            return None;
+        }
+    }
+    let content_match = filter.enfants.iter().any(|f| {
+        f.enfants.is_empty()
+            && !f.texte.trim().is_empty()
+            && data
+                .enfants
+                .iter()
+                .any(|d| d.nom == f.nom && (f.ns.is_empty() || d.ns == f.ns) && d.texte == f.texte)
+    });
+    let contenu_seul = filter
+        .enfants
+        .iter()
+        .all(|f| f.enfants.is_empty() && !f.texte.trim().is_empty());
+    if content_match && contenu_seul {
+        return Some(serialiser_noeud(data));
+    }
+    if filter.enfants.is_empty() && filter.texte.trim().is_empty() {
+        return Some(serialiser_noeud(data));
+    }
+    if filter.enfants.is_empty() {
+        return (data.enfants.is_empty() && data.texte == filter.texte)
+            .then(|| xml_noeud(data, Vec::new()));
+    }
+    let mut kept = Vec::new();
+    for f in &filter.enfants {
+        for d in &data.enfants {
+            if let Some(s) = filtrer_noeud(d, f) {
+                kept.push(s)
+            }
+        }
+    }
+    (!kept.is_empty()).then(|| xml_noeud(data, kept))
+}
+
+type CleFusionXPath = (String, String, Vec<(String, String)>);
+
+fn filtrer_xpath_xml(
+    xml: &str,
+    chemins: &[CheminDonnees],
+    modules: &std::collections::HashMap<String, String>,
+) -> Result<String, ErreurNord> {
+    let (_, _, roots, _) = lire_xml(xml.as_bytes())?;
+    let mut rendered: Vec<NoeudXml> = Vec::new();
+    let mut positions: std::collections::HashMap<CleFusionXPath, usize> =
+        std::collections::HashMap::new();
+    for chemin in chemins {
+        let steps = chemin.etapes();
+        if steps.is_empty() {
+            continue;
+        }
+        for root in &roots {
+            if let Some(s) = selection_xpath(root, steps, 0, modules) {
+                let (name, attrs, children, texte) = lire_xml(s.as_bytes())?;
+                let ns = attrs
+                    .iter()
+                    .find(|(k, _)| k == "xmlns")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default();
+                let mut node = NoeudXml {
+                    nom: name,
+                    ns,
+                    attrs,
+                    enfants: children,
+                    texte,
+                    ..NoeudXml::default()
+                };
+                marquer_cles_xpath(&mut node, steps, 0);
+                let cle_fusion = (
+                    node.ns.clone(),
+                    node.nom.clone(),
+                    node.cles_instance.clone(),
+                );
+                if let Some(position) = positions.get(&cle_fusion).copied() {
+                    let existing = &mut rendered[position];
+                    fusionner_noeud(existing, node);
+                } else {
+                    positions.insert(cle_fusion, rendered.len());
+                    rendered.push(node);
+                }
+            }
+        }
+    }
+    Ok(format!(
+        "<data>{}</data>",
+        rendered.iter().map(serialiser_noeud).collect::<String>()
+    ))
+}
+
+fn fusionner_noeud(destination: &mut NoeudXml, source: NoeudXml) {
+    if destination.texte.is_empty() {
+        destination.texte = source.texte;
+    }
+    for enfant in source.enfants {
+        if let Some(existing) = destination.enfants.iter_mut().find(|e| {
+            e.nom == enfant.nom
+                && e.ns == enfant.ns
+                && e.cles_instance == enfant.cles_instance
+                && (e.texte == enfant.texte || !e.cles_instance.is_empty())
+        }) {
+            fusionner_noeud(existing, enfant);
+        } else {
+            destination.enfants.push(enfant);
+        }
+    }
+}
+
+fn marquer_cles_xpath(n: &mut NoeudXml, steps: &[nos_data::chemin::Etape], index: usize) {
+    let Some(step) = steps.get(index) else {
+        return;
+    };
+    if n.nom != step.nom {
+        return;
+    }
+    if let nos_data::chemin::Predicat::Cles(cles) = &step.predicat {
+        n.cles_instance.clone_from(cles);
+    }
+    if let Some(suivant) = steps.get(index + 1) {
+        for enfant in &mut n.enfants {
+            if enfant.nom == suivant.nom {
+                marquer_cles_xpath(enfant, steps, index + 1);
+            }
+        }
+    }
+}
+
+fn selection_xpath(
+    n: &NoeudXml,
+    steps: &[Etape],
+    index: usize,
+    modules: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    let etape = steps.get(index)?;
+    if n.nom != etape.nom
+        || etape
+            .module
+            .as_ref()
+            .is_some_and(|module| modules.get(module).is_some_and(|ns| n.ns != *ns))
+    {
+        return None;
+    }
+    match &etape.predicat {
+        Predicat::Cles(cles)
+            if cles.iter().any(|(key, value)| {
+                !n.enfants.iter().any(|c| c.nom == *key && c.texte == *value)
+            }) =>
+        {
+            return None;
+        }
+        Predicat::Valeur(value) if n.texte != *value => return None,
+        _ => {}
+    }
+    if index + 1 == steps.len() {
+        return Some(serialiser_noeud(n));
+    }
+    let mut kept = Vec::new();
+    for child in &n.enfants {
+        if let Some(s) = selection_xpath(child, steps, index + 1, modules) {
+            kept.push(s);
+        }
+    }
+    if let Predicat::Cles(cles) = &etape.predicat {
+        for (key, value) in cles {
+            for child in &n.enfants {
+                if child.nom == *key && child.texte == *value {
+                    kept.push(serialiser_noeud(child));
+                }
+            }
+        }
+    }
+    Some(xml_noeud(n, kept))
+}
+
+fn normaliser_config_defauts(
+    config: &str,
+    schema: &nos_yang::contexte::ContexteYang,
+    operation_par_defaut: &str,
+) -> Result<String, ErreurNord> {
+    let wrapped = format!("<netconf-config>{config}</netconf-config>");
+    let (_, _, enfants, _) = lire_xml(wrapped.as_bytes())?;
+    let mut rendered = String::new();
+    for enfant in &enfants {
+        let mut noeud = enfant.clone();
+        if operation_par_defaut == "replace" && !has_operation(&noeud) {
+            noeud
+                .attrs
+                .push(("nc:operation".to_owned(), operation_par_defaut.to_owned()));
+            if !noeud.attrs.iter().any(|(k, _)| k == "xmlns:nc") {
+                noeud.attrs.push((
+                    "xmlns:nc".to_owned(),
+                    "urn:ietf:params:xml:ns:netconf:base:1.0".to_owned(),
+                ));
+            }
+        }
+        rendered.push_str(&normaliser_noeud_defauts(
+            &noeud,
+            schema,
+            "",
+            operation_par_defaut,
+        )?);
+    }
+    if enfants.len() == 1 {
+        Ok(rendered)
+    } else {
+        Ok(format!(
+            "<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{rendered}</config>"
+        ))
+    }
+}
+
+fn has_operation(n: &NoeudXml) -> bool {
+    n.attrs
+        .iter()
+        .any(|(k, _)| k.ends_with(":operation") || k == "operation")
+}
+
+fn contient_operation(n: &NoeudXml) -> bool {
+    has_operation(n) || n.enfants.iter().any(contient_operation)
+}
+
+fn chemin_config_existant(
+    n: &NoeudXml,
+    parent: &str,
+    schema: &nos_yang::contexte::ContexteYang,
+    arbre: &nos_data::arbre::ArbreDonnees,
+) -> bool {
+    let module = schema
+        .module_par_espace_de_noms(&n.ns)
+        .map(|m| m.nom)
+        .unwrap_or_default();
+    let chemin = if parent.is_empty() {
+        format!("/{module}:{}", n.nom)
+    } else {
+        format!("{parent}/{}", n.nom)
+    };
+    let Some(chemin_donnees) = CheminDonnees::analyser(&chemin).ok() else {
+        return false;
+    };
+    arbre.obtenir(&chemin_donnees).is_some()
+        && n.enfants
+            .iter()
+            .all(|enfant| chemin_config_existant(enfant, &chemin, schema, arbre))
+}
+
+fn normaliser_noeud_defauts(
+    n: &NoeudXml,
+    schema: &nos_yang::contexte::ContexteYang,
+    parent: &str,
+    operation_par_defaut: &str,
+) -> Result<String, ErreurNord> {
+    let module = schema
+        .module_par_espace_de_noms(&n.ns)
+        .map(|m| m.nom)
+        .unwrap_or_default();
+    let chemin = if parent.is_empty() {
+        format!("/{module}:{}", n.nom)
+    } else {
+        format!("{parent}/{}", n.nom)
+    };
+    let default = n.attrs.iter().find(|(k, _)| k == "wd:default");
+    if let Some((_, lexical)) = default {
+        let operation = n
+            .attrs
+            .iter()
+            .find(|(k, _)| k == "nc:operation")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or(operation_par_defaut);
+        if !matches!(lexical.as_str(), "true" | "1")
+            || !matches!(operation, "create" | "merge" | "replace")
+        {
+            return Err(protocole(
+                EtiquetteErreur::InvalidValue,
+                "attribut wd:default incompatible avec la valeur ou l'opération",
+                None,
+                vec![],
+            ));
+        }
+        let node = schema.noeud(&chemin).map_err(|_| {
+            protocole(
+                EtiquetteErreur::InvalidValue,
+                "nœud wd:default absent du schéma",
+                None,
+                vec![],
+            )
+        })?;
+        if !node.defauts().iter().any(|d| d == n.texte.trim()) {
+            return Err(protocole(
+                EtiquetteErreur::InvalidValue,
+                "wd:default exige la valeur par défaut du schéma",
+                None,
+                vec![],
+            ));
+        }
+    }
+    let clone = NoeudXml {
+        nom: n.nom.clone(),
+        ns: n.ns.clone(),
+        texte: n.texte.clone(),
+        attrs: n
+            .attrs
+            .iter()
+            .filter(|(k, _)| k != "wd:default")
+            .cloned()
+            .collect(),
+        enfants: Vec::new(),
+        ..NoeudXml::default()
+    };
+    let mut rendered = Vec::new();
+    for child in &n.enfants {
+        let s = normaliser_noeud_defauts(child, schema, &chemin, operation_par_defaut)?;
+        rendered.push(s);
+    }
+    Ok(xml_noeud(&clone, rendered))
+}
+fn protocole(
+    tag: EtiquetteErreur,
+    message: &str,
+    app_tag: Option<String>,
+    info: Vec<(String, String)>,
+) -> ErreurNord {
+    ErreurNord::Protocole {
+        type_erreur: TypeErreur::Rpc,
+        etiquette: tag,
+        chemin: None,
+        message: message.to_owned(),
+        app_tag,
+        info,
+    }
+}
+
+fn refus_acces() -> ErreurNord {
+    ErreurNord::Protocole {
+        type_erreur: TypeErreur::Application,
+        etiquette: EtiquetteErreur::AccessDenied,
+        chemin: None,
+        message: "accès refusé".to_owned(),
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
+fn normaliser_erreur(erreur: ErreurNord) -> ErreurNord {
+    match erreur {
+        ErreurNord::Donnees(e) => ErreurNord::Protocole {
+            type_erreur: TypeErreur::Application,
+            etiquette: EtiquetteErreur::depuis_texte(e.etiquette_netconf())
+                .unwrap_or(EtiquetteErreur::OperationFailed),
+            chemin: None,
+            message: e.to_string(),
+            app_tag: e.etiquette_application().map(str::to_owned),
+            info: Vec::new(),
+        },
+        other => other,
+    }
+}
+fn parse_ds(s: Option<&str>) -> Result<Datastore, ErreurNord> {
+    match s.map(str::trim) {
+        Some("running") => Ok(Datastore::Running),
+        Some("candidate") => Ok(Datastore::Candidate),
+        Some("startup") | Some("url") => Err(protocole(
+            EtiquetteErreur::InvalidValue,
+            "datastore NETCONF non pris en charge",
+            None,
+            vec![],
+        )),
+        _ => Err(protocole(
+            EtiquetteErreur::BadElement,
+            "datastore NETCONF invalide",
+            None,
+            vec![],
+        )),
+    }
+}
+fn parse_store(n: &NoeudXml, name: &str) -> Result<Datastore, ErreurNord> {
+    let wrapper = n.enfants.iter().find(|e| e.nom == name).ok_or_else(|| {
+        protocole(
+            EtiquetteErreur::MissingElement,
+            "source ou cible requise",
+            None,
+            vec![],
+        )
+    })?;
+    if let Some(store) = wrapper.enfants.first() {
+        return parse_ds(Some(&store.nom));
+    }
+    parse_ds(Some(&wrapper.texte))
+}
+fn parse_defauts(s: Option<&str>) -> Result<Option<ModeDefautsNetconf>, ErreurNord> {
+    match s {
+        None => Ok(None),
+        Some("explicit") => Ok(Some(ModeDefautsNetconf::Explicit)),
+        Some("report-all") => Ok(Some(ModeDefautsNetconf::ReportAll)),
+        Some("trim") => Ok(Some(ModeDefautsNetconf::Trim)),
+        Some("report-all-tagged") => Ok(Some(ModeDefautsNetconf::ReportAllTagged)),
+        Some(_) => Err(protocole(
+            EtiquetteErreur::InvalidValue,
+            "mode with-defaults invalide",
+            None,
+            vec![],
+        )),
+    }
+}
+fn parse_filtre(s: Option<&str>) -> Result<Option<Filtre>, ErreurNord> {
+    let Some(xml) = s else { return Ok(None) };
+    let (root, attrs, children, _) = lire_xml(xml.as_bytes())?;
+    if root != "filter" {
+        return Err(protocole(
+            EtiquetteErreur::BadElement,
+            "élément filter invalide",
+            None,
+            vec![],
+        ));
+    }
+    let ty = attrs
+        .iter()
+        .find(|(k, _)| k == "type")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("subtree");
+    match ty {
+        "subtree" => Ok(Some(Filtre::Sujet(format!(
+            "<__subtree>{}</__subtree>",
+            children.iter().map(serialiser_noeud).collect::<String>()
+        )))),
+        "xpath" => {
+            if !children.is_empty() {
+                return Err(protocole(
+                    EtiquetteErreur::InvalidValue,
+                    "un filtre XPath ne peut contenir de sous-arbre",
+                    None,
+                    vec![],
+                ));
+            }
+            attrs
+                .iter()
+                .find(|(k, _)| k == "select")
+                .map(|(_, v)| Ok(Some(Filtre::XPath(v.clone()))))
+                .unwrap_or_else(|| {
+                    Err(protocole(
+                        EtiquetteErreur::MissingAttribute,
+                        "select requis pour un filtre XPath",
+                        None,
+                        vec![],
+                    ))
+                })
+        }
+        _ => Err(protocole(
+            EtiquetteErreur::InvalidValue,
+            "type de filtre invalide",
+            None,
+            vec![],
+        )),
+    }
+}
+fn parse_magasin(n: &NoeudXml, name: &str) -> Result<Magasin, ErreurNord> {
+    let w = n.enfants.iter().find(|e| e.nom == name).ok_or_else(|| {
+        protocole(
+            EtiquetteErreur::MissingElement,
+            "source ou cible requise",
+            None,
+            vec![],
+        )
+    })?;
+    if let Some(c) = w.enfants.iter().find(|e| e.nom == "config") {
+        Ok(Magasin::Config(TexteXml(serialiser_noeud(c))))
+    } else if let Some(d) = w.enfants.first() {
+        parse_ds(Some(&d.nom)).map(Magasin::Datastore)
+    } else if w.nom == "source" && w.attrs.iter().any(|(k, _)| k == "url") {
+        Err(protocole(
+            EtiquetteErreur::OperationNotSupported,
+            "source url non prise en charge",
+            None,
+            vec![],
+        ))
+    } else {
+        Err(protocole(
+            EtiquetteErreur::MissingElement,
+            "datastore ou config requis",
+            None,
+            vec![],
+        ))
+    }
 }
 
 /// Les URI des capacités du `hello` du serveur (point n° 5), dans cet ordre : `base:1.0`, `base:1.1`,
@@ -347,16 +1552,1713 @@ impl std::fmt::Debug for OperationsNetconf {
 impl TraitementRpc for OperationsNetconf {
     /// Analyse la `<rpc>` ([`analyser_rpc`]), appelle le [`Coeur`](crate::tls::Coeur) avec l'identité
     /// de la session, écrit le `<rpc-reply>`. Corps : WP416.
-    fn traiter_rpc<'a>(&'a self, _rpc: &'a [u8], _session: &'a InfoSession) -> FuturRpc<'a> {
-        let _ = &self.contexte;
-        unimplemented!("WP416")
+    fn traiter_rpc<'a>(&'a self, rpc: &'a [u8], session: &'a InfoSession) -> FuturRpc<'a> {
+        Box::pin(async move {
+            let request = match analyser_rpc(rpc) {
+                Ok(r) => r,
+                Err(e) => {
+                    return super::session::ReponseRpc {
+                        xml: reponse_erreur(&attributs_rpc_bruts(rpc), &e).into_bytes(),
+                        fermer_session: false,
+                    };
+                }
+            };
+            let attrs = request.attributs.clone();
+            let identite = session.identite.clone();
+            let result = self.executer(&identite, &request.operation).await;
+            match result {
+                Ok(body) => {
+                    let mut out = String::from("<rpc-reply");
+                    for (k, v) in attrs {
+                        out.push_str(&format!(" {k}=\"{}\"", echapper(&v)));
+                    }
+                    out.push('>');
+                    out.push_str(&body);
+                    out.push_str("</rpc-reply>");
+                    super::session::ReponseRpc {
+                        xml: out.into_bytes(),
+                        fermer_session: matches!(request.operation, OperationNetconf::CloseSession),
+                    }
+                }
+                Err(e) => super::session::ReponseRpc {
+                    xml: reponse_erreur(&attrs, &normaliser_erreur(e)).into_bytes(),
+                    fermer_session: false,
+                },
+            }
+        })
     }
 
     /// Libère verrous et commit confirmé lié à la session. Corps : WP416.
     fn session_fermee<'a>(
         &'a self,
-        _session: &'a InfoSession,
+        session: &'a InfoSession,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-        unimplemented!("WP416")
+        Box::pin(async move {
+            if let Err(erreur) = self.contexte.coeur.session_terminee(session.id).await {
+                tracing::error!(%erreur, session_id = session.id, "échec du nettoyage de session NETCONF");
+            }
+        })
+    }
+}
+
+impl OperationsNetconf {
+    async fn executer(
+        &self,
+        identite: &crate::tls::Identite,
+        op: &OperationNetconf,
+    ) -> Result<String, ErreurNord> {
+        let coeur = &self.contexte.coeur;
+        let action = match op {
+            OperationNetconf::Get { .. }
+            | OperationNetconf::GetConfig { .. }
+            | OperationNetconf::GetSchema { .. } => crate::tls::ActionAcces::Lecture,
+            OperationNetconf::EditConfig { .. }
+            | OperationNetconf::CopyConfig { .. }
+            | OperationNetconf::DeleteConfig
+            | OperationNetconf::Commit { .. }
+            | OperationNetconf::DiscardChanges
+            | OperationNetconf::Lock(_)
+            | OperationNetconf::Unlock(_)
+            | OperationNetconf::CancelCommit { .. }
+            | OperationNetconf::Validate(_) => crate::tls::ActionAcces::Ecriture,
+            OperationNetconf::KillSession(_) | OperationNetconf::Yang { .. } => {
+                crate::tls::ActionAcces::Execution
+            }
+            OperationNetconf::CloseSession => return Ok("<ok/>".into()),
+        };
+        let cible_acces = crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
+        coeur
+            .autoriser(identite, action, &cible_acces)
+            .map_err(|_| refus_acces())?;
+        match op {
+            OperationNetconf::Get { avec_defauts, .. }
+            | OperationNetconf::GetConfig {
+                source: _,
+                avec_defauts,
+                ..
+            } => {
+                if let Some(Filtre::Sujet(f)) = match op {
+                    OperationNetconf::Get { filtre, .. }
+                    | OperationNetconf::GetConfig { filtre, .. } => filtre.as_ref(),
+                    _ => None,
+                } && filtre_monitoring(f)
+                {
+                    return Ok(self.reponse_monitoring(f));
+                }
+                let ds = match op {
+                    OperationNetconf::GetConfig { source, .. } => *source,
+                    _ => Datastore::Running,
+                };
+                let cible =
+                    crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
+                coeur.autoriser(identite, crate::tls::ActionAcces::Lecture, &cible)?;
+                let conf = coeur
+                    .lire_config(identite, ds, &cible, crate::tls::VersionLue::Courante)
+                    .await?;
+                if matches!(op, OperationNetconf::Get { filtre: Some(Filtre::Sujet(s)), .. } | OperationNetconf::GetConfig { filtre: Some(Filtre::Sujet(s)), .. } if s.trim().is_empty())
+                {
+                    return Ok("<data/>".into());
+                }
+                let filtre = match op {
+                    OperationNetconf::Get { filtre, .. }
+                    | OperationNetconf::GetConfig { filtre, .. } => filtre.as_ref(),
+                    _ => None,
+                };
+                let mode = match avec_defauts.unwrap_or(ModeDefautsNetconf::Explicit) {
+                    ModeDefautsNetconf::Explicit => ModeDefauts::Explicite,
+                    ModeDefautsNetconf::ReportAll => ModeDefauts::RapporterTout,
+                    ModeDefautsNetconf::Trim => ModeDefauts::Reduire,
+                    ModeDefautsNetconf::ReportAllTagged => ModeDefauts::RapporterToutMarque,
+                };
+                if let Some(Filtre::XPath(expression)) = filtre {
+                    let schema = coeur.schema_serveur();
+                    let arbre = conf
+                        .as_ref()
+                        .cloned()
+                        .unwrap_or_else(|| nos_data::arbre::ArbreDonnees::nouveau(schema.clone()));
+                    let arbre_mode = match mode {
+                        ModeDefauts::RapporterTout | ModeDefauts::RapporterToutMarque => {
+                            forme_complete(&arbre)
+                        }
+                        ModeDefauts::Reduire => forme_reduite(&arbre),
+                        ModeDefauts::Explicite => forme_explicite(&arbre),
+                    };
+                    let prefixes = schema
+                        .modules()
+                        .into_iter()
+                        .fold(Prefixes::nouveau(), |p, m| p.avec(&m.prefixe, &m.nom));
+                    let expression = Expression::analyser(expression, &prefixes).map_err(|_| {
+                        protocole(
+                            EtiquetteErreur::InvalidValue,
+                            "expression XPath invalide",
+                            None,
+                            vec![],
+                        )
+                    })?;
+                    let mut resultat = expression
+                        .evaluer_noeuds(&ContexteXPath::nouveau(
+                            &arbre_mode,
+                            &nos_data::chemin::CheminDonnees::racine(),
+                        ))
+                        .map_err(|_| {
+                            protocole(
+                                EtiquetteErreur::InvalidValue,
+                                "le filtre XPath doit rendre un ensemble de nœuds",
+                                None,
+                                vec![],
+                            )
+                        })?;
+                    let mut xml = encoder_xml(
+                        &arbre_mode,
+                        &OptionsEncodage {
+                            enveloppe: Some(Enveloppe::Data),
+                            marquer_defauts: *avec_defauts
+                                == Some(ModeDefautsNetconf::ReportAllTagged),
+                            ..OptionsEncodage::default()
+                        },
+                    );
+                    if matches!(op, OperationNetconf::Get { .. })
+                        && let Some(etat) = coeur.lire_etat(identite, &cible).await?
+                    {
+                        let etat = if mode == ModeDefauts::Reduire {
+                            forme_reduite(&etat)
+                        } else {
+                            etat
+                        };
+                        resultat.extend(
+                            expression
+                                .evaluer_noeuds(&ContexteXPath::nouveau(
+                                    &etat,
+                                    &nos_data::chemin::CheminDonnees::racine(),
+                                ))
+                                .map_err(|_| {
+                                    protocole(
+                                        EtiquetteErreur::InvalidValue,
+                                        "le filtre XPath doit rendre un ensemble de nœuds",
+                                        None,
+                                        vec![],
+                                    )
+                                })?,
+                        );
+                        let etat_xml = encoder_xml(
+                            &etat,
+                            &OptionsEncodage {
+                                marquer_defauts: *avec_defauts
+                                    == Some(ModeDefautsNetconf::ReportAllTagged),
+                                ..OptionsEncodage::default()
+                            },
+                        );
+                        xml = fusionner_etat(&xml, &etat_xml)?;
+                    }
+                    let modules = schema
+                        .modules()
+                        .into_iter()
+                        .map(|module| (module.nom, module.espace_de_noms))
+                        .collect();
+                    return filtrer_xpath_xml(&xml, &resultat, &modules);
+                }
+                let mut xml = conf
+                    .map(|a| {
+                        let arbre = match mode {
+                            ModeDefauts::RapporterTout | ModeDefauts::RapporterToutMarque => {
+                                forme_complete(&a)
+                            }
+                            ModeDefauts::Reduire => forme_reduite(&a),
+                            ModeDefauts::Explicite => forme_explicite(&a),
+                        };
+                        encoder_xml(
+                            &arbre,
+                            &OptionsEncodage {
+                                enveloppe: Some(Enveloppe::Data),
+                                marquer_defauts: *avec_defauts
+                                    == Some(ModeDefautsNetconf::ReportAllTagged),
+                                ..OptionsEncodage::default()
+                            },
+                        )
+                    })
+                    .unwrap_or_else(|| "<data/>".to_owned());
+                if matches!(op, OperationNetconf::Get { .. })
+                    && let Some(etat) = coeur.lire_etat(identite, &cible).await?
+                {
+                    let etat = if mode == ModeDefauts::Reduire {
+                        forme_reduite(&etat)
+                    } else {
+                        etat
+                    };
+                    let e = encoder_xml(&etat, &OptionsEncodage::default());
+                    xml = fusionner_etat(&xml, &e)?;
+                }
+                if let Some(Filtre::Sujet(f)) = filtre {
+                    xml = filtrer_xml(&xml, f)?;
+                }
+                Ok(xml)
+            }
+            OperationNetconf::Lock(ds) => {
+                coeur.poser_verrou(identite, *ds).await?;
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::Unlock(ds) => {
+                coeur.liberer_verrou(identite, *ds).await?;
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::EditConfig {
+                cible,
+                config,
+                operation_par_defaut,
+                option_test,
+                option_erreur,
+                ..
+            } => {
+                if operation_par_defaut != "merge"
+                    && operation_par_defaut != "none"
+                    && operation_par_defaut != "replace"
+                {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "default-operation invalide",
+                        None,
+                        vec![],
+                    ));
+                }
+                let test_option = option_test.as_str();
+                if option_erreur != "rollback-on-error" {
+                    return Err(protocole(
+                        EtiquetteErreur::OperationNotSupported,
+                        "seul rollback-on-error est pris en charge",
+                        None,
+                        vec![],
+                    ));
+                }
+                if test_option != "test-then-set"
+                    && test_option != "set"
+                    && test_option != "test-only"
+                {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "test-option invalide",
+                        None,
+                        vec![],
+                    ));
+                }
+                let enveloppee = format!("<netconf-config>{}</netconf-config>", config.0);
+                let (_, attributs_config, mut racines, _) = lire_xml(enveloppee.as_bytes())?;
+                let contenus_devices = racines
+                    .iter()
+                    .find(|n| n.nom == "devices")
+                    .map(|n| n.enfants.clone());
+                if contenus_devices.is_some() && racines.len() != 1 {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "config mélange des racines serveur et devices; envoyez-les séparément",
+                        None,
+                        vec![],
+                    ));
+                }
+                let racine = if let Some(devices) = contenus_devices {
+                    racines = devices;
+                    "devices"
+                } else {
+                    "config"
+                };
+                let mut modifications = Vec::new();
+                if racine == "devices" {
+                    for device in racines.iter().filter(|e| e.nom == "device") {
+                        let operation = device
+                            .attrs
+                            .iter()
+                            .find(|(k, _)| k.ends_with(":operation") || k == "operation")
+                            .map(|(_, v)| v.as_str());
+                        if matches!(operation, Some("delete" | "remove")) {
+                            let name = device
+                                .enfants
+                                .iter()
+                                .find(|e| e.nom == "name")
+                                .map(|e| e.texte.trim())
+                                .ok_or_else(|| {
+                                    protocole(
+                                        EtiquetteErreur::MissingElement,
+                                        "nom d'équipement manquant",
+                                        None,
+                                        vec![],
+                                    )
+                                })?;
+                            let id =
+                                nos_store::moteur::IdEquipement::nouveau(name).map_err(|_| {
+                                    protocole(
+                                        EtiquetteErreur::InvalidValue,
+                                        "nom d'équipement invalide",
+                                        None,
+                                        vec![],
+                                    )
+                                })?;
+                            let cible_equipement = crate::tls::CibleNord::Equipement {
+                                id,
+                                chemin: CheminDonnees::racine(),
+                            };
+                            coeur
+                                .autoriser(
+                                    identite,
+                                    crate::tls::ActionAcces::Ecriture,
+                                    &cible_equipement,
+                                )
+                                .map_err(|_| refus_acces())?;
+                            let ns = attributs_config
+                                .iter()
+                                .find(|(k, _)| k == "xmlns")
+                                .map(|(_, v)| v.as_str())
+                                .unwrap_or_default();
+                            let payload = format!(
+                                "<devices xmlns=\"{}\">{}</devices>",
+                                echapper(ns),
+                                serialiser_noeud(device)
+                            );
+                            let schema = coeur.schema_serveur();
+                            let normalise =
+                                normaliser_config_defauts(&payload, &schema, operation_par_defaut)?;
+                            let edition = decoder_edition_xml(
+                                &schema,
+                                normalise.as_bytes(),
+                                &OptionsDecodage::default(),
+                            )
+                            .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                            modifications.push(ModificationNord {
+                                equipement: None,
+                                cible: CibleModification::Edition(edition),
+                            });
+                            continue;
+                        }
+                        let name = device
+                            .enfants
+                            .iter()
+                            .find(|e| e.nom == "name")
+                            .map(|e| e.texte.trim())
+                            .ok_or_else(|| {
+                                protocole(
+                                    EtiquetteErreur::MissingElement,
+                                    "nom d'équipement manquant",
+                                    None,
+                                    vec![],
+                                )
+                            })?;
+                        let cfg = device
+                            .enfants
+                            .iter()
+                            .find(|e| e.nom == "config")
+                            .ok_or_else(|| {
+                                protocole(
+                                    EtiquetteErreur::MissingElement,
+                                    "configuration d'équipement manquante",
+                                    None,
+                                    vec![],
+                                )
+                            })?;
+                        let id = nos_store::moteur::IdEquipement::nouveau(name).map_err(|_| {
+                            protocole(
+                                EtiquetteErreur::InvalidValue,
+                                "nom d'équipement invalide",
+                                None,
+                                vec![],
+                            )
+                        })?;
+                        let schema = coeur.schema_equipement(&id).await?;
+                        let cible_equipement = crate::tls::CibleNord::Equipement {
+                            id: id.clone(),
+                            chemin: CheminDonnees::racine(),
+                        };
+                        coeur
+                            .autoriser(
+                                identite,
+                                crate::tls::ActionAcces::Ecriture,
+                                &cible_equipement,
+                            )
+                            .map_err(|_| refus_acces())?;
+                        if operation_par_defaut == "none"
+                            && !cfg.enfants.iter().any(contient_operation)
+                        {
+                            let arbre = coeur
+                                .lire_config(
+                                    identite,
+                                    *cible,
+                                    &cible_equipement,
+                                    crate::tls::VersionLue::Courante,
+                                )
+                                .await?;
+                            if !arbre.as_ref().is_some_and(|arbre| {
+                                cfg.enfants
+                                    .iter()
+                                    .all(|n| chemin_config_existant(n, "", &schema, arbre))
+                            }) {
+                                return Err(protocole(
+                                    EtiquetteErreur::DataMissing,
+                                    "un ancêtre de l'édition d'équipement est absent",
+                                    None,
+                                    vec![],
+                                ));
+                            }
+                            continue;
+                        }
+                        let payload = normaliser_config_defauts(
+                            &config_interieur(cfg),
+                            &schema,
+                            operation_par_defaut,
+                        )?;
+                        let ed = decoder_edition_xml(
+                            &schema,
+                            payload.as_bytes(),
+                            &OptionsDecodage {
+                                attribut_defaut: true,
+                                ..OptionsDecodage::default()
+                            },
+                        )
+                        .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                        modifications.push(ModificationNord {
+                            equipement: Some(id),
+                            cible: CibleModification::Edition(ed),
+                        });
+                    }
+                } else {
+                    let schema = coeur.schema_serveur();
+                    if operation_par_defaut == "none" {
+                        let _ = normaliser_config_defauts(&config.0, &schema, "none")?;
+                        let wrapped = format!("<netconf-config>{}</netconf-config>", config.0);
+                        let (_, _, racines, _) = lire_xml(wrapped.as_bytes())?;
+                        if !racines.iter().any(contient_operation) {
+                            let nord = crate::tls::CibleNord::Serveur(
+                                nos_data::chemin::CheminDonnees::racine(),
+                            );
+                            let arbre = coeur
+                                .lire_config(
+                                    identite,
+                                    *cible,
+                                    &nord,
+                                    crate::tls::VersionLue::Courante,
+                                )
+                                .await?;
+                            let present = arbre.as_ref().is_some_and(|arbre| {
+                                racines
+                                    .iter()
+                                    .all(|n| chemin_config_existant(n, "", &schema, arbre))
+                            });
+                            if !present {
+                                return Err(protocole(
+                                    EtiquetteErreur::DataMissing,
+                                    "un ancêtre de l'édition est absent",
+                                    None,
+                                    vec![],
+                                ));
+                            }
+                            return Ok("<ok/>".into());
+                        }
+                    }
+                    let payload =
+                        normaliser_config_defauts(&config.0, &schema, operation_par_defaut)?;
+                    let ed = decoder_edition_xml(
+                        &schema,
+                        payload.as_bytes(),
+                        &OptionsDecodage {
+                            attribut_defaut: true,
+                            ..OptionsDecodage::default()
+                        },
+                    )
+                    .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                    let cible_modification = CibleModification::Edition(ed);
+                    modifications.push(ModificationNord {
+                        equipement: None,
+                        cible: cible_modification,
+                    });
+                }
+                if modifications.is_empty() {
+                    return Ok("<ok/>".into());
+                }
+                if test_option == "test-only" {
+                    let _ = coeur.preparer_plan(identite, modifications).await?;
+                    return Ok("<ok/>".into());
+                }
+                if *cible == Datastore::Candidate {
+                    coeur.modifier_candidate(identite, modifications).await?;
+                } else {
+                    let plan = coeur.preparer_plan(identite, modifications).await?;
+                    let mut opt = OptionsCommitNord::nouvelles("netconf edit-config");
+                    opt.sans_effet = false;
+                    coeur.appliquer_plan(identite, &plan, &opt).await?;
+                }
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::Commit {
+                confirme,
+                delai_secondes,
+                persist,
+                persist_id,
+            } => {
+                let confirmation = if !confirme {
+                    coeur.etat_confirmation().await?
+                } else {
+                    None
+                };
+                if let Some(etat) = confirmation {
+                    let autorise = match etat.persist.as_deref() {
+                        Some(persist) => persist_id.as_deref() == Some(persist),
+                        None => persist_id.is_none() && etat.utilisateur == identite.nom,
+                    };
+                    if !autorise {
+                        return Err(protocole(
+                            EtiquetteErreur::InvalidValue,
+                            "identifiants de confirmation incorrects",
+                            None,
+                            vec![],
+                        ));
+                    }
+                    let plan = coeur.preparer_plan_candidate(identite).await?;
+                    coeur
+                        .appliquer_plan(
+                            identite,
+                            &plan,
+                            &OptionsCommitNord::nouvelles("netconf commit"),
+                        )
+                        .await?;
+                    coeur.confirmer(identite, persist_id.as_deref()).await?;
+                    return Ok("<ok/>".into());
+                }
+                if !confirme && persist_id.is_some() {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "persist-id sans commit confirmé en cours",
+                        None,
+                        vec![],
+                    ));
+                }
+                let plan = coeur.preparer_plan_candidate(identite).await?;
+                let mut opt = OptionsCommitNord::nouvelles("netconf commit");
+                if *confirme {
+                    opt.confirme = Some(crate::tls::ConfirmeNord {
+                        delai: std::time::Duration::from_secs(u64::from(*delai_secondes)),
+                        persist: persist.clone(),
+                    });
+                }
+                coeur.appliquer_plan(identite, &plan, &opt).await?;
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::DiscardChanges => {
+                coeur.annuler_candidate(identite).await?;
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::Validate(store) => {
+                match store {
+                    Magasin::Datastore(ds) => coeur.valider(identite, *ds).await?,
+                    Magasin::Config(xml) => {
+                        let schema = coeur.schema_serveur();
+                        let edition = decoder_edition_xml(
+                            &schema,
+                            xml.0.as_bytes(),
+                            &OptionsDecodage {
+                                attribut_defaut: true,
+                                ..OptionsDecodage::default()
+                            },
+                        )
+                        .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                        let modification = ModificationNord {
+                            equipement: None,
+                            cible: CibleModification::Edition(edition),
+                        };
+                        let _ = coeur.preparer_plan(identite, vec![modification]).await?;
+                    }
+                }
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::DeleteConfig => Err(protocole(
+                EtiquetteErreur::OperationNotSupported,
+                "delete-config n'est pas pris en charge",
+                None,
+                vec![],
+            )),
+            OperationNetconf::CopyConfig { cible, source } => {
+                if cible == source {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "source et cible identiques",
+                        None,
+                        vec![],
+                    ));
+                }
+                let (Magasin::Datastore(source), Magasin::Datastore(cible)) = (source, cible)
+                else {
+                    return Err(protocole(
+                        EtiquetteErreur::OperationNotSupported,
+                        "copy-config avec config en ligne non pris en charge",
+                        None,
+                        vec![],
+                    ));
+                };
+                let cible_nord =
+                    crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
+                coeur
+                    .autoriser(identite, crate::tls::ActionAcces::Lecture, &cible_nord)
+                    .map_err(|_| refus_acces())?;
+                let arbre = coeur
+                    .lire_config(
+                        identite,
+                        *source,
+                        &cible_nord,
+                        crate::tls::VersionLue::Courante,
+                    )
+                    .await?
+                    .ok_or_else(|| {
+                        protocole(
+                            EtiquetteErreur::DataMissing,
+                            "configuration source absente",
+                            None,
+                            vec![],
+                        )
+                    })?;
+                let modif = ModificationNord {
+                    equipement: None,
+                    cible: CibleModification::Voulue(arbre),
+                };
+                if *cible == Datastore::Candidate {
+                    coeur.modifier_candidate(identite, vec![modif]).await?;
+                } else {
+                    let plan = coeur.preparer_plan(identite, vec![modif]).await?;
+                    coeur
+                        .appliquer_plan(
+                            identite,
+                            &plan,
+                            &OptionsCommitNord::nouvelles("netconf copy-config"),
+                        )
+                        .await?;
+                }
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::CancelCommit { persist_id } => {
+                coeur
+                    .annuler_confirmation(identite, persist_id.as_deref())
+                    .await?;
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::CloseSession => Ok("<ok/>".into()),
+            OperationNetconf::KillSession(id) => {
+                self.contexte.sessions.demander_fermeture(*id, identite)?;
+                Ok("<ok/>".into())
+            }
+            OperationNetconf::GetSchema {
+                identifiant,
+                version,
+                format,
+            } => {
+                if format.as_deref().is_some_and(|f| f != "yang") {
+                    return Err(protocole(
+                        EtiquetteErreur::InvalidValue,
+                        "format de schéma invalide",
+                        None,
+                        vec![],
+                    ));
+                }
+                let yang = coeur.source_module(identifiant, version.as_deref()).await?;
+                Ok(format!(
+                    "<data xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\">{}</data>",
+                    echapper(&yang)
+                ))
+            }
+            OperationNetconf::Yang { .. } => Err(protocole(
+                EtiquetteErreur::OperationNotSupported,
+                "RPC YANG non prise en charge",
+                None,
+                vec![],
+            )),
+        }
+    }
+
+    fn reponse_monitoring(&self, filtre: &str) -> String {
+        let ns = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
+        if filtre.contains("<sessions") {
+            let sessions=self.contexte.sessions.lister().into_iter().map(|s|format!("<session><session-id>{}</session-id><username>{}</username><source-host>{}</source-host><in-rpcs>{}</in-rpcs><in-bad-rpcs>{}</in-bad-rpcs></session>",s.id,echapper(&s.identite.nom),s.identite.adresse,s.rpc_recus,s.rpc_en_erreur)).collect::<String>();
+            return format!(
+                "<data><netconf-state xmlns=\"{ns}\"><sessions>{sessions}</sessions></netconf-state></data>"
+            );
+        }
+        if filtre.contains("<capabilities") {
+            let caps = capacites_annoncees("0")
+                .into_iter()
+                .map(|c| format!("<capability>{}</capability>", echapper(&c)))
+                .collect::<String>();
+            return format!(
+                "<data><netconf-state xmlns=\"{ns}\"><capabilities>{caps}</capabilities></netconf-state></data>"
+            );
+        }
+        if filtre.contains("<schemas") {
+            let mut schemas = String::new();
+            for m in self.contexte.coeur.schema_serveur().modules() {
+                if m.implemente {
+                    let rev = m.revision.unwrap_or_default();
+                    schemas.push_str(&format!("<schema><identifier>{}</identifier><version>{}</version><format>yang</format><namespace>{}</namespace><location>NETCONF</location></schema>",echapper(&m.nom),echapper(&rev),echapper(&m.espace_de_noms)));
+                }
+            }
+            for (name, rev) in [
+                ("ietf-netconf-monitoring", "2010-10-04"),
+                ("ietf-netconf-with-defaults", "2011-06-01"),
+            ] {
+                if !schemas.contains(name) {
+                    schemas.push_str(&format!("<schema><identifier>{name}</identifier><version>{rev}</version><format>yang</format><namespace>urn:ietf:params:xml:ns:yang:{name}</namespace><location>NETCONF</location></schema>"));
+                }
+            }
+            return format!(
+                "<data><netconf-state xmlns=\"{ns}\"><schemas>{schemas}</schemas></netconf-state></data>"
+            );
+        }
+        format!("<data><netconf-state xmlns=\"{ns}\"/></data>")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::tls::{
+        Authentificateur, Coeur, FuturCoeur, Identite, LimitesPortes, Methode, PlanNord, Porte,
+    };
+    use nos_data::arbre::ArbreDonnees;
+    use nos_data::chemin::CheminDonnees;
+    use nos_store::moteur::Horodatage;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    #[test]
+    fn lire_xml_decode_les_references_xml() {
+        let (_, _, roots, _) =
+            lire_xml(b"<top><description>R&amp;D &lt;centre&gt; &#35;</description></top>")
+                .expect("XML correct");
+        assert_eq!(roots[0].texte, "R&D <centre> #");
+    }
+
+    #[test]
+    fn lire_xml_resout_le_prefixe_redclare_par_l_ancetre_le_plus_proche() {
+        let (_, _, roots, _) =
+            lire_xml(br#"<a xmlns:p="X"><b xmlns:p="Y"><p:c/></b></a>"#).expect("XML correct");
+        assert_eq!(roots[0].enfants[0].ns, "Y");
+    }
+
+    #[test]
+    fn lire_xml_garde_un_cout_lineaire_avec_de_nombreux_noms_espaces() {
+        let mut xml = String::from("<rpc");
+        for index in 0..15_000 {
+            xml.push_str(&format!(" xmlns:p{index}=\"urn:p{index}\""));
+        }
+        xml.push('>');
+        for _ in 0..100_000 {
+            xml.push_str("<a/>");
+        }
+        xml.push_str("</rpc>");
+        let debut = std::time::Instant::now();
+        let (_, _, roots, _) = lire_xml(xml.as_bytes()).expect("XML correct");
+        let duree = debut.elapsed();
+        println!("lecture XML 15 000 préfixes + 100 000 enfants: {duree:?}");
+        assert_eq!(roots.len(), 100_000);
+        assert!(
+            duree < std::time::Duration::from_secs(20),
+            "lecture trop lente: {duree:?}"
+        );
+    }
+
+    #[test]
+    fn config_interieur_declare_les_espaces_dans_un_element_vide() {
+        let config = NoeudXml {
+            nom: "config".to_owned(),
+            attrs: vec![
+                ("xmlns".to_owned(), "urn:test".to_owned()),
+                ("xmlns:nc".to_owned(), "urn:operation".to_owned()),
+            ],
+            enfants: vec![NoeudXml {
+                nom: "top".to_owned(),
+                ns: "urn:test".to_owned(),
+                attrs: vec![("nc:operation".to_owned(), "delete".to_owned())],
+                ..NoeudXml::default()
+            }],
+            ..NoeudXml::default()
+        };
+        let inner = config_interieur(&config);
+        assert!(
+            inner.contains("xmlns=\"urn:test\" nc:operation=\"delete\" xmlns:nc=\"urn:operation\"")
+        );
+        assert!(!inner.contains("/> xmlns"));
+        assert!(lire_xml(inner.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn serialisation_profonde_avec_texte_partage_un_tampon() {
+        let text: String = (0..16_384)
+            .map(|index| format!("interface-{index:05} description=uplink-{index:05};"))
+            .collect();
+        let mut node = NoeudXml {
+            nom: "leaf".to_owned(),
+            texte: text.clone(),
+            ..NoeudXml::default()
+        };
+        for _ in 0..254 {
+            node = NoeudXml {
+                nom: "container".to_owned(),
+                enfants: vec![node],
+                ..NoeudXml::default()
+            };
+        }
+        let debut = std::time::Instant::now();
+        let xml = serialiser_noeud(&node);
+        println!(
+            "sérialisation 255 niveaux + {} octets: {:?}",
+            text.len(),
+            debut.elapsed()
+        );
+        assert!(xml.contains(&text));
+        assert_eq!(xml.matches("<container").count(), 254);
+        assert_eq!(xml.matches(&text).count(), 1);
+        assert_eq!(xml.matches("</container>").count(), 254);
+    }
+
+    struct CoeurLectureRpc {
+        schema: Arc<nos_yang::contexte::ContexteYang>,
+        arbre: ArbreDonnees,
+        refus_action: Option<crate::tls::ActionAcces>,
+        refus_equipement: bool,
+        confirmation_en_cours: bool,
+        confirmations: Arc<AtomicUsize>,
+        preparations_candidate: Arc<AtomicUsize>,
+    }
+
+    fn erreur_non_utilisee() -> ErreurNord {
+        ErreurNord::Usage {
+            message: "appel inattendu du cœur de test".to_owned(),
+        }
+    }
+
+    fn plan_candidate_test(schema: Arc<nos_yang::contexte::ContexteYang>) -> PlanNord {
+        let empreinte = nos_txn::plan::EmpreintePlan::depuis_octets([0; 32]);
+        let plan = nos_txn::plan::Plan {
+            id: nos_txn::suivi::IdTransaction::nouveau(),
+            equipement: nos_store::moteur::IdEquipement::nouveau("serveur")
+                .unwrap_or_else(|e| panic!("identifiant de test : {e:?}")),
+            version_base: nos_store::moteur::NumeroCommit::PREMIER,
+            cible: nos_data::arbre::IdDatastore::Running,
+            difference: nos_data::diff::Difference::vide(Arc::clone(&schema)),
+            voulue: ArbreDonnees::nouveau(Arc::clone(&schema)),
+            edition_envoyee: nos_data::fusion::Edition::nouvelle(Arc::clone(&schema)),
+            charge: Vec::new(),
+            etapes: Vec::new(),
+            empreinte,
+            operation_defaut: nos_data::fusion::OperationParDefaut::Fusion,
+            empreinte_schema: nos_yang::contexte::EmpreinteSchema::depuis_octets([0; 32]),
+            mode_defauts: nos_data::defauts::ModeDefauts::RapporterTout,
+        };
+        PlanNord {
+            plan,
+            empreinte,
+            equipements: Vec::new(),
+            vide: true,
+        }
+    }
+
+    impl Coeur for CoeurLectureRpc {
+        fn schema_serveur(&self) -> Arc<nos_yang::contexte::ContexteYang> {
+            Arc::clone(&self.schema)
+        }
+
+        fn schema_equipement(
+            &self,
+            _: &nos_store::moteur::IdEquipement,
+        ) -> FuturCoeur<'_, Arc<nos_yang::contexte::ContexteYang>> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<nos_store::moteur::IdEquipement>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+
+        fn lire_config(
+            &self,
+            _: &Identite,
+            _: Datastore,
+            _: &crate::tls::CibleNord,
+            _: crate::tls::VersionLue,
+        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+            Box::pin(std::future::ready(Ok(Some(self.arbre.clone()))))
+        }
+
+        fn lire_etat(
+            &self,
+            _: &Identite,
+            _: &crate::tls::CibleNord,
+        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+
+        fn preparer_plan(
+            &self,
+            _: &Identite,
+            _: Vec<crate::tls::ModificationNord>,
+        ) -> FuturCoeur<'_, PlanNord> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn preparer_plan_candidate(&self, _: &Identite) -> FuturCoeur<'_, PlanNord> {
+            self.preparations_candidate.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(plan_candidate_test(Arc::clone(
+                &self.schema,
+            )))))
+        }
+
+        fn appliquer_plan(
+            &self,
+            _: &Identite,
+            _: &PlanNord,
+            _: &crate::tls::OptionsCommitNord,
+        ) -> FuturCoeur<'_, crate::tls::ResultatCommitNord> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn modifier_candidate(
+            &self,
+            _: &Identite,
+            _: Vec<crate::tls::ModificationNord>,
+        ) -> FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn valider(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn annuler_candidate(&self, _: &Identite) -> FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn poser_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn liberer_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn session_terminee(&self, _: u32) -> FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+
+        fn tenant_verrou(&self, _: Datastore) -> FuturCoeur<'_, Option<crate::tls::VerrouNord>> {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+
+        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<crate::tls::EtatConfirmationNord>> {
+            let confirmation =
+                self.confirmation_en_cours
+                    .then(|| crate::tls::EtatConfirmationNord {
+                        persist: Some("persistant".to_owned()),
+                        secondes_restantes: 30,
+                        utilisateur: "rpc-test".to_owned(),
+                    });
+            Box::pin(std::future::ready(Ok(confirmation)))
+        }
+
+        fn confirmer(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+            self.confirmations.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(())))
+        }
+
+        fn annuler_confirmation(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn executer_operation(
+            &self,
+            _: &Identite,
+            _: Option<&nos_store::moteur::IdEquipement>,
+            _: nos_data::codec_json::ArbreOperation,
+        ) -> FuturCoeur<'_, Option<nos_data::codec_json::ArbreOperation>> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn source_module(&self, _: &str, _: Option<&str>) -> FuturCoeur<'_, String> {
+            Box::pin(std::future::ready(Err(erreur_non_utilisee())))
+        }
+
+        fn historique(
+            &self,
+            _: &Identite,
+            _: usize,
+        ) -> FuturCoeur<'_, Vec<nos_store::historique::ResumeCommit>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+
+        fn autoriser(
+            &self,
+            _: &Identite,
+            action: crate::tls::ActionAcces,
+            cible: &crate::tls::CibleNord,
+        ) -> Result<(), ErreurNord> {
+            if self.refus_action == Some(action)
+                || (self.refus_equipement
+                    && matches!(cible, crate::tls::CibleNord::Equipement { .. }))
+            {
+                Err(ErreurNord::Protocole {
+                    type_erreur: TypeErreur::Application,
+                    etiquette: EtiquetteErreur::AccessDenied,
+                    chemin: None,
+                    message: "refusé par le cœur de test".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct AuthRpc;
+
+    impl Authentificateur for AuthRpc {
+        fn verifier_mot_de_passe(
+            &self,
+            _: &str,
+            _: &str,
+            _: IpAddr,
+            _: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            Err(erreur_non_utilisee())
+        }
+
+        fn verifier_cle_publique(
+            &self,
+            _: &str,
+            _: &str,
+            _: IpAddr,
+            _: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            Err(erreur_non_utilisee())
+        }
+
+        fn identite_depuis_certificat(
+            &self,
+            _: &[u8],
+            _: IpAddr,
+            _: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            Err(erreur_non_utilisee())
+        }
+    }
+
+    #[tokio::test]
+    async fn rpc_get_config_filtre_avec_entites_passe_par_execution() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top { leaf description { type string; } leaf state { type string; } } }",
+                FormatSource::Yang,
+            )
+            .and_then(ConstructeurContexte::compiler)
+            .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let chemin = CheminDonnees::analyser("/test:top/description")
+            .unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+        arbre
+            .definir_texte(&chemin, "R&D <centre> #")
+            .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
+        let state = CheminDonnees::analyser("/test:top/state")
+            .unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+        arbre
+            .definir_texte(&state, "up")
+            .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema,
+            arbre,
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:t="urn:test" message-id="1"><get-config><source><running/></source><filter type="subtree"><t:top><t:description>R&amp;D &lt;centre&gt; &#35;</t:description></t:top></filter></get-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(
+            text.contains("R&amp;D &lt;centre&gt; #"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<state xmlns=\"urn:test\">up</state>"),
+            "réponse RPC : {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rpc_edit_config_element_vide_est_parse_et_valide() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top; }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: ArbreDonnees::nouveau(schema),
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="e"><edit-config><target><running/></target><config xmlns="urn:test" xmlns:nc="urn:ietf:params:xml:ns:yang:1"><top nc:operation="delete"/></config></edit-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(
+            !text.contains("<error-tag>malformed-message</error-tag>"),
+            "élément vide rejeté comme XML invalide : {text}"
+        );
+        assert!(text.contains("<rpc-error>"), "réponse RPC : {text}");
+    }
+
+    #[tokio::test]
+    async fn commit_en_cours_refuse_les_identifiants_avant_preparation_et_ne_confirme_pas_si_application_echoue()
+     {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top; }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let confirmations = Arc::new(AtomicUsize::new(0));
+        let preparations_candidate = Arc::new(AtomicUsize::new(0));
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: ArbreDonnees::nouveau(schema),
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: true,
+            confirmations: Arc::clone(&confirmations),
+            preparations_candidate: Arc::clone(&preparations_candidate),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="c"><commit><persist-id>zzz</persist-id></commit></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(text.contains("<rpc-error>"), "réponse RPC : {text}");
+        assert_eq!(confirmations.load(Ordering::SeqCst), 0);
+        assert_eq!(preparations_candidate.load(Ordering::SeqCst), 0);
+
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="c2"><commit><persist-id>persistant</persist-id></commit></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(text.contains("<rpc-error>"), "réponse RPC : {text}");
+        assert_eq!(preparations_candidate.load(Ordering::SeqCst), 1);
+        assert_eq!(confirmations.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn rpc_xpath_fusionne_plusieurs_resultats_dans_un_seul_arbre() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top { leaf description { type string; } leaf state { type string; } } }",
+                    FormatSource::Yang,
+                )
+                .and_then(|builder| {
+                    builder.ajouter_module_texte(
+                        "module other { yang-version 1.1; namespace \"urn:other\"; prefix o; container top { leaf description { type string; } leaf state { type string; } } }",
+                        FormatSource::Yang,
+                    )
+                })
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        for (path, value) in [
+            ("/test:top/description", "desc"),
+            ("/test:top/state", "up"),
+            ("/other:top/description", "hidden-desc"),
+            ("/other:top/state", "hidden-state"),
+        ] {
+            let chemin =
+                CheminDonnees::analyser(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+            arbre
+                .definir_texte(&chemin, value)
+                .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
+        }
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema,
+            arbre,
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><get-config><source><running/></source><filter xmlns:t="urn:test" type="xpath" select="/t:top/t:description | /t:top/t:state"/></get-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert_eq!(
+            text.matches("<top xmlns=\"urn:test\">").count(),
+            1,
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<description xmlns=\"urn:test\">desc</description>"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<state xmlns=\"urn:test\">up</state>"),
+            "réponse RPC : {text}"
+        );
+        assert!(!text.contains("hidden-"), "réponse RPC : {text}");
+    }
+
+    #[tokio::test]
+    async fn rpc_xpath_preserve_deux_instances_de_liste_aux_cles_distinctes() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top { list interface { key name; leaf name { type string; } leaf mtu { type uint16; } } } }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        for (path, value) in [
+            ("/test:top/interface[name='a']/mtu", "1500"),
+            ("/test:top/interface[name='b']/mtu", "9000"),
+        ] {
+            let chemin =
+                CheminDonnees::analyser(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+            arbre
+                .definir_texte(&chemin, value)
+                .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
+        }
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema,
+            arbre,
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:t="urn:test" message-id="1"><get-config><source><running/></source><filter type="xpath" select="/t:top/t:interface/t:mtu"/></get-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert_eq!(
+            text.matches("<interface xmlns=\"urn:test\">").count(),
+            2,
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<name xmlns=\"urn:test\">a</name>"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<mtu xmlns=\"urn:test\">1500</mtu>"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<name xmlns=\"urn:test\">b</name>"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<mtu xmlns=\"urn:test\">9000</mtu>"),
+            "réponse RPC : {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rpc_xpath_garde_la_valeur_de_la_feuille_racine_selectionnee() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; leaf hostname { type string; } }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let chemin = CheminDonnees::analyser("/test:hostname")
+            .unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+        arbre
+            .definir_texte(&chemin, "edge-01")
+            .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema,
+            arbre,
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:t="urn:test" message-id="1"><get-config><source><running/></source><filter type="xpath" select="/t:hostname"/></get-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(
+            text.contains("<hostname xmlns=\"urn:test\">edge-01</hostname>"),
+            "réponse RPC : {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn refus_du_coeur_est_application_pour_lecture_ecriture_et_execution() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top; }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        for (action, body) in [
+            (
+                crate::tls::ActionAcces::Lecture,
+                "<get-config><source><running/></source></get-config>",
+            ),
+            (crate::tls::ActionAcces::Ecriture, "<commit/>"),
+            (
+                crate::tls::ActionAcces::Execution,
+                "<action xmlns=\"urn:custom\"/>",
+            ),
+        ] {
+            let coeur = Arc::new(CoeurLectureRpc {
+                schema: Arc::clone(&schema),
+                arbre: arbre.clone(),
+                refus_action: Some(action),
+                refus_equipement: false,
+                confirmation_en_cours: false,
+                confirmations: Arc::new(AtomicUsize::new(0)),
+                preparations_candidate: Arc::new(AtomicUsize::new(0)),
+            });
+            let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+                coeur,
+                Arc::new(AuthRpc),
+                LimitesPortes::default(),
+            ));
+            let ops = OperationsNetconf::nouvelles(contexte);
+            let rpc = format!(
+                "<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\">{body}</rpc>"
+            );
+            let response = ops.traiter_rpc(rpc.as_bytes(), &session).await;
+            let text = String::from_utf8_lossy(&response.xml);
+            assert!(
+                text.contains("<error-type>application</error-type>"),
+                "réponse RPC : {text}"
+            );
+            assert!(
+                text.contains("<error-tag>access-denied</error-tag>"),
+                "réponse RPC : {text}"
+            );
+        }
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: arbre.clone(),
+            refus_action: None,
+            refus_equipement: true,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let delete = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><edit-config><target><running/></target><config xmlns:nc="urn:ietf:params:xml:ns:yang:1"><devices xmlns="urn:ncs"><device nc:operation="delete"><name>sim1</name></device></devices></config></edit-config></rpc>"#;
+        let response = ops.traiter_rpc(delete, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(
+            text.contains("<error-type>application</error-type>"),
+            "réponse RPC : {text}"
+        );
+        assert!(
+            text.contains("<error-tag>access-denied</error-tag>"),
+            "réponse RPC : {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rpc_edit_config_refuse_explicitement_des_racines_mixtes() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    "module test { yang-version 1.1; namespace \"urn:test\"; prefix t; container top; }",
+                    FormatSource::Yang,
+                )
+                .and_then(ConstructeurContexte::compiler)
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
+        );
+        let coeur = Arc::new(CoeurLectureRpc {
+            schema: Arc::clone(&schema),
+            arbre: ArbreDonnees::nouveau(schema),
+            refus_action: None,
+            refus_equipement: false,
+            confirmation_en_cours: false,
+            confirmations: Arc::new(AtomicUsize::new(0)),
+            preparations_candidate: Arc::new(AtomicUsize::new(0)),
+        });
+        let contexte = Arc::new(crate::tls::ContextePortes::nouveau(
+            coeur,
+            Arc::new(AuthRpc),
+            LimitesPortes::default(),
+        ));
+        let ops = OperationsNetconf::nouvelles(contexte);
+        let identite = Identite::nouvelle(
+            "rpc-test",
+            Methode::MotDePasse,
+            IpAddr::from([127, 0, 0, 1]),
+            Porte::Netconf,
+        )
+        .avec_session(1);
+        let session = InfoSession {
+            id: 1,
+            identite,
+            ouverte_le: Horodatage(1),
+            rpc_recus: 0,
+            rpc_en_erreur: 0,
+        };
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><edit-config><target><running/></target><config><top/><devices/></config></edit-config></rpc>"#;
+        let response = ops.traiter_rpc(rpc, &session).await;
+        let text = String::from_utf8_lossy(&response.xml);
+        assert!(
+            text.contains("<error-tag>invalid-value</error-tag>"),
+            "réponse RPC : {text}"
+        );
+        assert!(text.contains("mélange des racines"), "réponse RPC : {text}");
+    }
+
+    #[test]
+    fn analyse_un_get_config_candidate() {
+        let xml = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="42"><get-config><source><candidate/></source></get-config></rpc>"#;
+        let rpc = analyser_rpc(xml).expect("requête de test valide");
+        assert_eq!(rpc.id_message, "42");
+        assert!(matches!(
+            rpc.operation,
+            OperationNetconf::GetConfig {
+                source: Datastore::Candidate,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn traduit_une_erreur_protocole_en_rpc_error() {
+        let error = protocole(
+            EtiquetteErreur::InvalidValue,
+            "valeur invalide",
+            Some("bad-value".into()),
+            vec![],
+        );
+        let xml = reponse_erreur(&[("message-id".into(), "9".into())], &error);
+        assert!(xml.contains("<error-app-tag>bad-value</error-app-tag>"));
+        assert!(xml.contains("message-id=\"9\""));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn rpc_profond_avec_gros_texte_reste_borne() {
+        let mut rpc = String::from(
+            "<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"d\"><get><filter type=\"subtree\">",
+        );
+        for _ in 0..1000 {
+            rpc.push_str("<n>");
+        }
+        rpc.push_str(&"x".repeat(15 * 1024 * 1024));
+        for _ in 0..1000 {
+            rpc.push_str("</n>");
+        }
+        rpc.push_str("</filter></get></rpc>");
+        let debut = std::time::Instant::now();
+        let resultat = analyser_rpc(rpc.as_bytes());
+        assert!(matches!(
+            resultat,
+            Err(ErreurNord::Protocole {
+                etiquette: EtiquetteErreur::TooBig,
+                ..
+            })
+        ));
+        assert!(debut.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    // exigence: RFC6241-6.2.1-MUST-2
+    #[test]
+    fn rpc_prefixed_and_subtree_filter_keeps_every_branch() {
+        let rpc = br#"<nc:rpc xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="f"><nc:get-config><nc:source><nc:running/></nc:source><nc:filter type="subtree"><x:a xmlns:x="urn:a"><x:b/><x:c/></x:a></nc:filter></nc:get-config></nc:rpc>"#;
+        let request = analyser_rpc(rpc).expect("RPC préfixée et complète");
+        let OperationNetconf::GetConfig {
+            filtre: Some(Filtre::Sujet(filtre)),
+            ..
+        } = request.operation
+        else {
+            panic!("get-config avec filtre attendu");
+        };
+        assert!(filtre.contains("<b"));
+        assert!(filtre.contains("<c"));
+    }
+
+    // exigence: RFC6241-8.4.1-MUST-1
+    #[test]
+    fn rpc_parametres_sont_separes_et_espaces_ignores() {
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="p"><edit-config><target><running/></target><test-option> set </test-option><error-option> rollback-on-error </error-option><config><a/></config></edit-config></rpc>"#;
+        let request = analyser_rpc(rpc).expect("options NETCONF valides");
+        assert!(matches!(
+            request.operation,
+            OperationNetconf::EditConfig {
+                option_test,
+                option_erreur,
+                ..
+            } if option_test == "set" && option_erreur == "rollback-on-error"
+        ));
+        let invalid = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="p"><commit><confirm-timeout>abc</confirm-timeout></commit></rpc>"#;
+        assert!(matches!(
+            analyser_rpc(invalid),
+            Err(ErreurNord::Protocole {
+                etiquette: EtiquetteErreur::InvalidValue,
+                ..
+            })
+        ));
     }
 }
