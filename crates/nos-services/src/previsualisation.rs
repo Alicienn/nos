@@ -130,7 +130,9 @@ pub struct OptionsPrevisualisation {
 /// `FormatIndisponible { format: Natif }` si `plan_transaction` est absent ou si une charge native
 /// n'est pas en UTF-8. Une différence d'équipements entre les plans rend `Donnees` avec la cause
 /// d'incohérence dans son message ; `Donnees` signale aussi une édition XML invalide. Le format
-/// `Diff` compare les valeurs brutes, sans normalisation des valeurs par défaut.
+/// `Diff` compare les valeurs brutes, sans normalisation des valeurs par défaut. Les métadonnées des
+/// instances supprimées ne sont pas disponibles : `PlanService` n'expose que `memoire_apres`, où ces
+/// instances ont déjà été retirées.
 ///
 /// ```no_run
 /// use nos_services::previsualisation::*;
@@ -152,10 +154,23 @@ pub fn previsualiser(
         .flat_map(|transaction| transaction.equipements.iter())
         .map(|equipement| (equipement.sequence.equipement.to_string(), equipement))
         .collect();
-    let metadonnees = options
-        .avec_meta_donnees
-        .then(|| construire_metadonnees(plan))
-        .transpose()?;
+    if let Some(transaction) = plan_transaction {
+        let equipements_transaction = transaction
+            .equipements
+            .iter()
+            .map(|equipement| equipement.sequence.equipement.to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        if equipements_transaction != equipements {
+            return Err(incoherence_plans(
+                "les équipements diffèrent entre PlanService et PlanTransaction",
+            ));
+        }
+    }
+    let metadonnees = if format == FormatPrevisualisation::Diff && options.avec_meta_donnees {
+        Some(construire_metadonnees(plan)?)
+    } else {
+        None
+    };
     let mut sortie = String::new();
     if equipements.is_empty() {
         sortie.push_str(match format {
@@ -168,14 +183,9 @@ pub fn previsualiser(
                 if plan_transaction.is_none() {
                     return Err(ErreurService::FormatIndisponible { format });
                 }
-                if plans_transaction
-                    .keys()
-                    .any(|nom| !equipements.contains(nom))
-                {
-                    return Err(ErreurService::Donnees(Box::new(nos_data::erreurs::ErreurDonnees::GenreIncompatible {
-                        chemin: nos_data::chemin::CheminDonnees::racine(),
-                        raison: "incohérence de plan : PlanTransaction contient un équipement absent du plan de service".to_owned(),
-                    })));
+                let tous_vides = plans_transaction.values().all(|e| e.plan.est_vide());
+                if tous_vides {
+                    sortie.push_str("aucun changement\n");
                 }
                 for nom in &equipements {
                     let Some(equipement) = plans_transaction.get(nom).copied() else {
@@ -205,10 +215,8 @@ pub fn previsualiser(
                     } else if let Some(difference) = plan.differences().get(nom) {
                         rendre_difference(difference, &mut section)?;
                     }
-                    if options.avec_meta_donnees
-                        && let Some(table) = &metadonnees
-                    {
-                        for ((_, _), ligne) in table.iter().filter(|((e, _), _)| e == nom) {
+                    if let Some(lignes) = metadonnees.as_ref().and_then(|table| table.get(nom)) {
+                        for ligne in lignes.values() {
                             section.push_str(ligne);
                         }
                     }
@@ -259,6 +267,15 @@ pub fn previsualiser(
         }
     }
     Ok(sortie)
+}
+
+fn incoherence_plans(raison: &str) -> ErreurService {
+    ErreurService::Donnees(Box::new(
+        nos_data::erreurs::ErreurDonnees::GenreIncompatible {
+            chemin: nos_data::chemin::CheminDonnees::racine(),
+            raison: format!("incohérence de plan : {raison}"),
+        },
+    ))
 }
 
 fn echapper_attribut(texte: &str) -> String {
@@ -367,7 +384,10 @@ fn position_texte(
 fn construire_metadonnees(
     plan: &PlanService,
 ) -> Result<
-    std::collections::BTreeMap<(String, nos_data::chemin::CheminDonnees), String>,
+    std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<nos_data::chemin::CheminDonnees, String>,
+    >,
     ErreurService,
 > {
     let instances = plan.instances_modifiees();
@@ -402,25 +422,19 @@ fn construire_metadonnees(
             }
         }
         for (chemin, ecrivains) in index {
-            let mut journal = Vec::new();
-            for instance in &ecrivains {
-                journal.extend(
-                    plan.memoire_apres()
-                        .journal_valeurs_ecrites(instance, equipement, &chemin)?,
-                );
-            }
             let ids = ecrivains
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            if (!journal.is_empty() || !ecrivains.is_empty())
-                && let Some(compteur) = plan.memoire_apres().compteur(equipement, &chemin)
-            {
-                table.insert(
-                    (equipement.clone(), chemin.clone()),
-                    format!("# {chemin} compteur {compteur} pointeurs {ids}\n"),
-                );
+            if let Some(compteur) = plan.memoire_apres().compteur(equipement, &chemin) {
+                table
+                    .entry(equipement.clone())
+                    .or_insert_with(std::collections::BTreeMap::new)
+                    .insert(
+                        chemin.clone(),
+                        format!("# {chemin} compteur {compteur} pointeurs {ids}\n"),
+                    );
             }
         }
     }
@@ -527,21 +541,29 @@ fn rendre_modifications_cli(
     for (equipement, modifications) in groupes {
         sortie.push_str(&format!(
             "    device {} {{\n        config {{\n",
-            echapper_commentaire(equipement)
+            valeur_cli(equipement)
         ));
         let mut ouverts: Vec<nos_data::chemin::Etape> = Vec::new();
-        let mut trie = modifications.clone();
-        trie.sort_by(|a, b| a.chemin.cmp(&b.chemin));
-        for modification in trie {
+        for modification in modifications {
             let etapes = modification.chemin.etapes();
             let commun = ouverts
                 .iter()
                 .zip(etapes)
                 .take_while(|(a, b)| *a == *b)
                 .count();
+            if commun >= etapes.len() && !etapes.is_empty() {
+                while ouverts.len() >= etapes.len().saturating_sub(1) {
+                    ouverts.pop();
+                    sortie.push_str(&format!("{}}}\n", "    ".repeat(3 + ouverts.len())));
+                }
+                if let Some(etape) = etapes.last() {
+                    rendre_feuille_cli(&mut sortie, modification, etape, 3 + ouverts.len());
+                }
+                continue;
+            }
             while ouverts.len() > commun {
                 ouverts.pop();
-                sortie.push_str(&format!("{} }}\n", "    ".repeat(3 + ouverts.len())));
+                sortie.push_str(&format!("{}}}\n", "    ".repeat(3 + ouverts.len())));
             }
             for (index, etape) in etapes.iter().enumerate().skip(commun) {
                 let nom_noeud = match &etape.module {
@@ -571,36 +593,13 @@ fn rendre_modifications_cli(
                     sortie.push_str(&format!("{indent}{nom} {{\n"));
                     ouverts.push(etape.clone());
                 } else {
-                    let signe = if modification.operation
-                        == crate::template::OperationTemplate::Suppression
-                    {
-                        "- "
-                    } else {
-                        ""
-                    };
-                    let valeur = match &etape.predicat {
-                        Predicat::Valeur(v) => Some(valeur_cli(v)),
-                        _ => modification
-                            .valeur
-                            .as_ref()
-                            .map(|v| valeur_cli(&v.canonique())),
-                    };
-                    let pos = modification
-                        .position
-                        .as_ref()
-                        .map(position_insertion_texte)
-                        .map(|p| format!(" /* position: {p} */"))
-                        .unwrap_or_default();
-                    sortie.push_str(&format!(
-                        "{indent}{signe}{nom}{};{pos}\n",
-                        valeur.map(|v| format!(" {v}")).unwrap_or_default()
-                    ));
+                    rendre_ligne_cli(&mut sortie, modification, &nom, &indent);
                 }
             }
         }
         while !ouverts.is_empty() {
             ouverts.pop();
-            sortie.push_str(&format!("{} }}\n", "    ".repeat(3 + ouverts.len())));
+            sortie.push_str(&format!("{}}}\n", "    ".repeat(3 + ouverts.len())));
         }
         sortie.push_str("        }\n    }\n");
     }
@@ -626,6 +625,61 @@ fn valeur_cli(valeur: &str) -> String {
     } else {
         valeur.to_owned()
     }
+}
+
+fn rendre_ligne_cli(
+    sortie: &mut String,
+    modification: &ModificationInstance,
+    nom: &str,
+    indent: &str,
+) {
+    let signe = if modification.operation == crate::template::OperationTemplate::Suppression {
+        "- "
+    } else {
+        ""
+    };
+    let valeur = match modification.chemin.derniere_etape().map(|e| &e.predicat) {
+        Some(Predicat::Valeur(v)) => Some(valeur_cli(v)),
+        _ => modification
+            .valeur
+            .as_ref()
+            .map(|v| valeur_cli(&v.canonique())),
+    };
+    let pos = modification
+        .position
+        .as_ref()
+        .map(position_insertion_texte)
+        .map(|p| format!(" /* position: {p} */"))
+        .unwrap_or_default();
+    sortie.push_str(&format!(
+        "{indent}{signe}{nom}{};{pos}\n",
+        valeur.map(|v| format!(" {v}")).unwrap_or_default()
+    ));
+}
+
+fn rendre_feuille_cli(
+    sortie: &mut String,
+    modification: &ModificationInstance,
+    etape: &nos_data::chemin::Etape,
+    profondeur: usize,
+) {
+    let nom = match &etape.module {
+        Some(module) => format!("{module}:{}", etape.nom),
+        None => etape.nom.clone(),
+    };
+    let nom = match &etape.predicat {
+        Predicat::Aucun => nom,
+        Predicat::Cles(cles) => format!(
+            "{} {}",
+            nom,
+            cles.iter()
+                .map(|(_, v)| valeur_cli(v))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Predicat::Valeur(v) => format!("{} {}", nom, valeur_cli(v)),
+    };
+    rendre_ligne_cli(sortie, modification, &nom, &"    ".repeat(profondeur));
 }
 
 fn position_insertion_texte(position: &crate::template::evaluation::PositionInsertion) -> String {
@@ -684,6 +738,13 @@ mod tests {
             .ajouter_module_texte("module ex { yang-version 1.1; namespace \"urn:ex\"; prefix ex; container conf { list item { key name; ordered-by user; leaf name { type string; } leaf value { type string; } } } }", FormatSource::Yang)
             .and_then(ConstructeurContexte::compiler)
             .unwrap_or_else(|e| panic!("schéma de liste invalide : {e}")))
+    }
+
+    fn schema_listes_imbriquees() -> Arc<ContexteYang> {
+        Arc::new(ConstructeurContexte::nouveau()
+            .ajouter_module_texte("module ex { yang-version 1.1; namespace \"urn:ex\"; prefix ex; container conf { list group { key id; leaf id { type string; } list item { key name; leaf name { type string; } leaf value { type string; } } } } }", FormatSource::Yang)
+            .and_then(ConstructeurContexte::compiler)
+            .unwrap_or_else(|e| panic!("schéma de listes imbriquées invalide : {e}")))
     }
 
     fn arbre(schema: &Arc<ContexteYang>, mtu: &str) -> ArbreDonnees {
@@ -811,7 +872,10 @@ mod tests {
             &fournisseur,
         )
         .unwrap_or_else(|e| panic!("cli : {e}"));
-        assert!(cli.contains("mtu 9000;"));
+        assert_eq!(
+            cli,
+            "devices {\n    device r1 {\n        config {\n            ex:conf {\n                mtu 9000;\n            }\n        }\n    }\n}\n"
+        );
         let xml = rendre_modifications(&[modification], FormatModifications::Xml, &fournisseur)
             .unwrap_or_else(|e| panic!("xml modifications : {e}"));
         assert!(xml.contains("<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\" xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><mtu nc:operation=\"merge\">9000</mtu></conf></config></edit-config>"), "{xml}");
@@ -845,9 +909,58 @@ mod tests {
             .unwrap_or_else(|e| panic!("cli: {e}"));
         assert_eq!(cli.matches("ex:conf {").count(), 1, "{cli}");
         assert!(cli.contains("\\\\\\\"\\;\\{\\n"), "{cli}");
-        assert!(
-            cli.contains("        }\n"),
-            "accolades fermantes alignées : {cli}"
+        let attendu = "devices {\n    device r1 {\n        config {\n            ex:conf {\n                mtu \"a\\\\\\\"\\;\\{\\n\";\n                mtu \"b\\\\\\\"\\;\\{\\n\";\n            }\n        }\n    }\n}\n";
+        assert_eq!(cli, attendu);
+    }
+
+    #[test]
+    fn cli_preserve_ordre_et_rend_deux_listes_imbriquees_exactement() {
+        let fournisseur = UnSchema(schema_listes_imbriquees());
+        let modifications = [("g2", "second", "deux"), ("g1", "first", "un")]
+            .into_iter()
+            .map(|(groupe, nom, valeur)| ModificationInstance {
+                equipement: "r1".to_owned(),
+                chemin: CheminDonnees::analyser(&format!(
+                    "/ex:conf/group[id='{groupe}']/item[name='{nom}']/value"
+                ))
+                .unwrap_or_else(|e| panic!("chemin imbriqué invalide : {e}")),
+                operation: OperationTemplate::Fusion,
+                valeur: Some(Valeur::Chaine(valeur.to_owned())),
+                valeur_origine: None,
+                position: None,
+            })
+            .collect::<Vec<_>>();
+        let cli = rendre_modifications(&modifications, FormatModifications::Cli, &fournisseur)
+            .unwrap_or_else(|e| panic!("cli listes imbriquées : {e}"));
+        assert_eq!(
+            cli,
+            "devices {\n    device r1 {\n        config {\n            ex:conf {\n                group g2 {\n                    item second {\n                        value deux;\n                    }\n                }\n                group g1 {\n                    item first {\n                        value un;\n                    }\n                }\n            }\n        }\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn cli_chemin_egal_au_prefixe_ouvert_rend_la_modification() {
+        let fournisseur = UnSchema(schema_listes_imbriquees());
+        let modifications = [
+            ("/ex:conf/group[id='g1']/item[name='n1']/value", Some("x")),
+            ("/ex:conf/group[id='g1']", None),
+        ]
+        .into_iter()
+        .map(|(chemin, valeur)| ModificationInstance {
+            equipement: "r1".to_owned(),
+            chemin: CheminDonnees::analyser(chemin)
+                .unwrap_or_else(|e| panic!("chemin invalide : {e}")),
+            operation: OperationTemplate::Suppression,
+            valeur: valeur.map(|v| Valeur::Chaine(v.to_owned())),
+            valeur_origine: None,
+            position: None,
+        })
+        .collect::<Vec<_>>();
+        let cli = rendre_modifications(&modifications, FormatModifications::Cli, &fournisseur)
+            .unwrap_or_else(|e| panic!("cli préfixe : {e}"));
+        assert_eq!(
+            cli,
+            "devices {\n    device r1 {\n        config {\n            ex:conf {\n                group g1 {\n                    item n1 {\n                        - value x;\n                    }\n                }\n            }\n            - ex:group g1;\n        }\n    }\n}\n"
         );
     }
 
@@ -897,33 +1010,13 @@ mod tests {
                     .clone(),
             ),
         ];
-        assert!(
-            position_insertion_texte(&PositionInsertion::Avant(
-                avant
-                    .derniere_etape()
-                    .unwrap_or_else(|| panic!("étape absente"))
-                    .clone()
-            ))
-            .contains("/item[name='n1']")
-        );
-        assert_eq!(
-            position_insertion_texte(&PositionInsertion::Premier),
-            "premier"
-        );
-        assert_eq!(
-            position_insertion_texte(&PositionInsertion::Dernier),
-            "dernier"
-        );
-        assert!(
-            position_insertion_texte(&PositionInsertion::Apres(
-                apres
-                    .derniere_etape()
-                    .unwrap_or_else(|| panic!("étape absente"))
-                    .clone()
-            ))
-            .contains("/item[name='n3']")
-        );
-        for position in positions {
+        let attendus = [
+            "<!-- equipement r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\" xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" xmlns:yang=\"urn:ietf:params:xml:ns:yang:1\"><item nc:operation=\"create\" yang:insert=\"first\"><name>n2</name></item></conf></config></edit-config>\n",
+            "<!-- equipement r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\" xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" xmlns:yang=\"urn:ietf:params:xml:ns:yang:1\"><item nc:operation=\"create\" yang:insert=\"last\"><name>n2</name></item></conf></config></edit-config>\n",
+            "<!-- equipement r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\" xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" xmlns:yang=\"urn:ietf:params:xml:ns:yang:1\"><item nc:operation=\"create\" yang:insert=\"before\" yang:key=\"[name='n1']\"><name>n2</name></item></conf></config></edit-config>\n",
+            "<!-- equipement r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\" xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" xmlns:yang=\"urn:ietf:params:xml:ns:yang:1\"><item nc:operation=\"create\" yang:insert=\"after\" yang:key=\"[name='n3']\"><name>n2</name></item></conf></config></edit-config>\n",
+        ];
+        for (position, attendu) in positions.into_iter().zip(attendus) {
             let modification = ModificationInstance {
                 equipement: "r1".to_owned(),
                 chemin: chemin.clone(),
@@ -934,8 +1027,9 @@ mod tests {
             };
             let xml = rendre_modifications(&[modification], FormatModifications::Xml, &schema)
                 .unwrap_or_else(|e| panic!("encodage d'insertion: {e}"));
-            assert!(xml.contains("yang:insert="), "{xml}");
+            assert_eq!(xml, attendu);
         }
+        assert_eq!(valeur_cli(""), "");
     }
 
     #[test]

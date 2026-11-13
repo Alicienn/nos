@@ -255,11 +255,22 @@ fn monde(nombre: usize, equipes: usize, change_cinq: bool, creation: bool) -> Mo
 fn benchmarks(c: &mut Criterion) {
     let mut groupe = c.benchmark_group("recalcul");
     let creation = monde(1, FLOTTE, false, true);
+    let plan_creation = creation
+        .moteur
+        .recalculer(
+            &creation.cycle,
+            &EntreeCycle {
+                donnees: &creation.donnees_apres,
+                configs: &creation.configs,
+                memoire: &creation.memoire,
+                operations: &creation.operations,
+            },
+            &creation.difference,
+        )
+        .unwrap_or_else(|erreur| panic!("recalcul échoué : {erreur}"));
+    assert!(!plan_creation.est_vide());
     groupe.bench_function("creation_500", |b| {
         b.iter(|| {
-            let touchees = creation
-                .moteur
-                .instances_touchees(black_box(&creation.difference), &creation.memoire);
             let plan = creation.moteur.recalculer(
                 &creation.cycle,
                 &EntreeCycle {
@@ -270,19 +281,31 @@ fn benchmarks(c: &mut Criterion) {
                 },
                 black_box(&creation.difference),
             );
-            black_box((
-                touchees,
-                plan.unwrap_or_else(|erreur| panic!("recalcul échoué : {erreur}")),
-            ));
+            black_box(plan.unwrap_or_else(|erreur| panic!("recalcul échoué : {erreur}")));
         });
     });
 
     let modification = monde(FLOTTE, FLOTTE, true, false);
+    let touchees = modification
+        .moteur
+        .instances_touchees(&modification.difference, &modification.memoire);
+    assert_eq!(touchees.len(), 5);
+    let plan_modification = modification
+        .moteur
+        .recalculer(
+            &modification.cycle,
+            &EntreeCycle {
+                donnees: &modification.donnees_apres,
+                configs: &modification.configs,
+                memoire: &modification.memoire,
+                operations: &modification.operations,
+            },
+            &modification.difference,
+        )
+        .unwrap_or_else(|erreur| panic!("recalcul échoué : {erreur}"));
+    assert!(!plan_modification.est_vide());
     groupe.bench_function("modification_5_sur_500", |b| {
         b.iter(|| {
-            let touchees = modification
-                .moteur
-                .instances_touchees(black_box(&modification.difference), &modification.memoire);
             let plan = modification.moteur.recalculer(
                 &modification.cycle,
                 &EntreeCycle {
@@ -293,10 +316,7 @@ fn benchmarks(c: &mut Criterion) {
                 },
                 black_box(&modification.difference),
             );
-            black_box((
-                touchees,
-                plan.unwrap_or_else(|erreur| panic!("recalcul échoué : {erreur}")),
-            ));
+            black_box(plan.unwrap_or_else(|erreur| panic!("recalcul échoué : {erreur}")));
         });
     });
 

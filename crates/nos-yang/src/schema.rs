@@ -415,6 +415,19 @@ impl<'c> NoeudSchema<'c> {
             .map(|e| self.voisin(e))
     }
 
+    /// Texte de la clause `description` du nœud, tel qu'écrit dans le module (`None` s'il n'en
+    /// a pas).
+    ///
+    /// ```no_run
+    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// let aide = n.description().unwrap_or("");
+    /// # let _ = aide;
+    /// # }
+    /// ```
+    pub fn description(&self) -> Option<&'c str> {
+        self.d().description.as_deref()
+    }
+
     /// Chemin de schéma texte (format de `ContexteYang::noeud`). Pour un `Choix` ou un `Cas`, le
     /// chemin de leur plus proche ancêtre de données ; s'ils sont de premier niveau, le chemin
     /// `/module:` suivi du nom du nœud lui-même.
@@ -1012,6 +1025,8 @@ pub(crate) struct DonneesNoeud {
     pub cible_leafref: Option<u32>,
     /// Chemin de schéma texte (calculé par [`Schema::finaliser`]).
     pub chemin: String,
+    /// Texte de la clause `description` du nœud, s'il en a une.
+    pub description: Option<String>,
 }
 
 /// Données d'un type (réservé à l'implémentation de la crate).
@@ -1056,6 +1071,8 @@ pub(crate) struct Schema {
     pub types: Vec<DonneesType>,
     /// Données de premier niveau (ni `rpc` ni `notification`, choix traversés).
     pub racines: Vec<u32>,
+    /// `rpc` de premier niveau, dans l'ordre des racines.
+    pub rpcs: Vec<u32>,
     /// `(parent, "module\0nom")` vers l'enfant de données.
     index: HashMap<(u32, String), u32>,
     /// Identités : pour chacune, ses identités directement dérivées.
@@ -1114,6 +1131,7 @@ impl Schema {
             noeuds,
             types,
             racines: Vec::new(),
+            rpcs: Vec::new(),
             index: HashMap::new(),
             identites,
             index_ext: BTreeMap::new(),
@@ -1127,6 +1145,11 @@ impl Schema {
             let cle = (SANS_PARENT, cle_index(&n.module, &n.nom));
             schema.index.insert(cle, t);
         }
+        schema.rpcs = plats
+            .iter()
+            .copied()
+            .filter(|&t| matches!(schema.noeuds[t as usize].genre, GenreNoeud::Rpc))
+            .collect();
         schema.racines = plats
             .into_iter()
             .filter(|&t| {
@@ -2097,6 +2120,7 @@ mod tests {
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
+            description: None,
         }
     }
 
