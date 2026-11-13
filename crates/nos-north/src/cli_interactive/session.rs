@@ -43,17 +43,82 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use super::analyse::{CommandeCli, ContexteCli, ModeCli, analyser_ligne, completer};
-use crate::netconf_serveur::session::{ParametresTerminal, SessionOctets, SortieSession};
+use super::analyse::{
+    CommandeCli, ContexteCli, FiltreSortie, ModeCli, SourceShow, analyser_ligne, completer,
+};
+use crate::netconf_serveur::session::{
+    FabriqueSessionCli, ParametresTerminal, SessionOctets, SortieSession,
+};
 use crate::tls::{
     ContextePortes, Datastore, InfoSession, ModificationNord, OptionsCommitNord, VersionLue,
 };
 use nos_data::codec_json::{OptionsEncodageJson, encoder_json};
 use nos_data::codec_xml::{OptionsEncodage, encoder_xml};
 use nos_txn::plan::CibleModification;
+use nos_yang::schema::GenreNoeud;
 
 const HISTORIQUE_MAX: usize = 100;
 const ESCAPE_MAX: usize = 16;
+
+fn rendu_cli(arbre: &nos_data::arbre::ArbreDonnees) -> String {
+    fn rendre(
+        vue: nos_data::arbre::VueNoeud<'_>,
+        profondeur: usize,
+        prefixe: &[String],
+        sortie: &mut Vec<String>,
+    ) {
+        let mut chemin = prefixe.to_vec();
+        chemin.push(vue.nom().to_owned());
+        if vue.schema().genre() == GenreNoeud::Liste {
+            let texte_chemin = vue.chemin().to_string();
+            if let Some(debut) = texte_chemin.rfind("='")
+                && let Some(fin) = texte_chemin[debut + 2..].find('\'')
+            {
+                chemin.push(texte_chemin[debut + 2..debut + 2 + fin].to_owned());
+            }
+        }
+        let mut ligne = format!(
+            "{}{}",
+            " ".repeat(profondeur.saturating_mul(2)),
+            chemin.join(" ")
+        );
+        if vue.schema().genre() != GenreNoeud::Liste
+            && let Some(valeur) = vue.valeur()
+        {
+            ligne.push(' ');
+            ligne.push_str(&valeur.canonique());
+        }
+        sortie.push(ligne);
+        let cles = if vue.schema().genre() == GenreNoeud::Liste {
+            vue.schema()
+                .cles()
+                .iter()
+                .map(|c| c.nom())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        for enfant in vue.enfants() {
+            if cles.contains(&enfant.nom()) {
+                continue;
+            }
+            rendre(enfant, profondeur.saturating_add(1), &chemin, sortie);
+        }
+        if vue.schema().genre() == GenreNoeud::Liste {
+            sortie.push("!".to_owned());
+        }
+    }
+
+    let mut lignes = Vec::new();
+    let racines = arbre.racines();
+    for (index, racine) in racines.iter().enumerate() {
+        rendre(*racine, 0, &[], &mut lignes);
+        if index + 1 < racines.len() {
+            lignes.push("!".to_owned());
+        }
+    }
+    lignes.join("\n")
+}
 
 /// La session d'un utilisateur de la CLI.
 ///
@@ -72,13 +137,16 @@ pub struct SessionCli {
     info: InfoSession,
     terminal: ParametresTerminal,
     contexte: ContexteCli,
+    positions_precedentes: Vec<Option<crate::tls::CibleNord>>,
     ligne: String,
     curseur: usize,
-    historique: Vec<String>,
+    historique_operationnel: Vec<String>,
+    historique_configuration: Vec<String>,
     index_historique: Option<usize>,
     ouverte: bool,
     fermee: bool,
     pagination: bool,
+    pages_suivantes: std::collections::VecDeque<String>,
 }
 
 impl SessionCli {
@@ -101,13 +169,16 @@ impl SessionCli {
             info,
             terminal,
             contexte: ContexteCli::nouveau(),
+            positions_precedentes: Vec::new(),
             ligne: String::new(),
             curseur: 0,
-            historique: Vec::new(),
+            historique_operationnel: Vec::new(),
+            historique_configuration: Vec::new(),
             index_historique: None,
             ouverte: false,
             fermee: false,
             pagination: true,
+            pages_suivantes: std::collections::VecDeque::new(),
         }
     }
 
@@ -120,9 +191,17 @@ impl SessionCli {
     /// # }
     /// ```
     pub fn invite(&self) -> &'static str {
-        match self.contexte.mode {
-            ModeCli::Operationnel => "nos# ",
-            ModeCli::Configuration => "nos(config)# ",
+        match (
+            self.contexte.mode,
+            self.contexte
+                .position
+                .as_ref()
+                .map_or(0, |p| p.chemin().profondeur()),
+        ) {
+            (ModeCli::Operationnel, _) => "nos# ",
+            (ModeCli::Configuration, 0) => "nos(config)# ",
+            (ModeCli::Configuration, 1..=2) => "nos(config-ex)# ",
+            (ModeCli::Configuration, _) => "nos(config-ex-top)# ",
         }
     }
 
@@ -186,6 +265,7 @@ impl SessionCli {
                 }
                 if seq.starts_with(b"\x1b[A") || seq.starts_with(b"\x1b[B") {
                     self.rappeler_historique(seq.starts_with(b"\x1b[A"));
+                    out.extend_from_slice(self.ligne.as_bytes());
                     i += 3;
                     continue;
                 }
@@ -202,10 +282,19 @@ impl SessionCli {
                     self.curseur = 0;
                     self.index_historique = None;
                     if !ligne.trim().is_empty() {
-                        if self.historique.last() != Some(&ligne) {
-                            self.historique.push(ligne.clone());
-                            if self.historique.len() > HISTORIQUE_MAX {
-                                self.historique.remove(0);
+                        let ignorer_historique = matches!(
+                            ligne.trim().to_ascii_lowercase().as_str(),
+                            "exit" | "top" | "up" | "end"
+                        );
+                        let historique = if self.contexte.mode == ModeCli::Operationnel {
+                            &mut self.historique_operationnel
+                        } else {
+                            &mut self.historique_configuration
+                        };
+                        if !ignorer_historique && historique.last() != Some(&ligne) {
+                            historique.push(ligne.clone());
+                            if historique.len() > HISTORIQUE_MAX {
+                                historique.remove(0);
                             }
                         }
                         let (reponse, fermer) = self.executer(&ligne).await;
@@ -219,6 +308,7 @@ impl SessionCli {
                 0x03 => {
                     self.ligne.clear();
                     self.curseur = 0;
+                    self.pages_suivantes.clear();
                     out.extend_from_slice(b"\r\n");
                 }
                 0x04 if self.ligne.is_empty() => {
@@ -228,7 +318,16 @@ impl SessionCli {
                 0x1a => {
                     self.contexte.mode = ModeCli::Operationnel;
                     self.contexte.position = None;
+                    self.positions_precedentes.clear();
                     out.extend_from_slice(b"\r\n");
+                }
+                0x10 => {
+                    self.rappeler_historique(true);
+                    out.extend_from_slice(self.ligne.as_bytes());
+                }
+                0x0e => {
+                    self.rappeler_historique(false);
+                    out.extend_from_slice(self.ligne.as_bytes());
                 }
                 0x01 => self.curseur = 0,
                 0x05 => self.curseur = self.ligne.len(),
@@ -260,10 +359,37 @@ impl SessionCli {
                     let schema = self.contexte_portes.coeur.schema_serveur();
                     let props =
                         completer(&self.ligne[..self.curseur], &self.contexte, &schema, None);
+                    let debut_mot = self.ligne[..self.curseur]
+                        .rfind(char::is_whitespace)
+                        .map_or(0, |i| i + 1);
+                    let prefixe = &self.ligne[debut_mot..self.curseur];
                     if let Some(p) = props.first()
-                        && p.texte.starts_with(&self.ligne[..self.curseur])
+                        && p.texte.starts_with(prefixe)
                     {
-                        self.inserer(&p.texte[self.curseur..]);
+                        let suffixe = &p.texte[prefixe.len()..];
+                        self.inserer(suffixe);
+                        out.extend_from_slice(suffixe.as_bytes());
+                    }
+                }
+                b'?' => {
+                    let schema = self.contexte_portes.coeur.schema_serveur();
+                    let propositions =
+                        completer(&self.ligne[..self.curseur], &self.contexte, &schema, None);
+                    if !propositions.is_empty() {
+                        out.extend_from_slice(b"\r\n");
+                        for proposition in propositions {
+                            out.extend_from_slice(proposition.texte.as_bytes());
+                            out.extend_from_slice(b"  ");
+                        }
+                        out.extend_from_slice(b"\r\n");
+                    }
+                }
+                b' ' if !self.pages_suivantes.is_empty() => {
+                    if let Some(page) = self.pages_suivantes.pop_front() {
+                        out.extend_from_slice(page.as_bytes());
+                        if !self.pages_suivantes.is_empty() {
+                            out.extend_from_slice(b"--More--");
+                        }
                     }
                 }
                 b if b.is_ascii_graphic() || b == b' ' => {
@@ -305,18 +431,29 @@ impl SessionCli {
         self.curseur += texte.len();
     }
     fn rappeler_historique(&mut self, precedent: bool) {
-        if self.historique.is_empty() {
+        let historique = if self.contexte.mode == ModeCli::Operationnel {
+            &self.historique_operationnel
+        } else {
+            &self.historique_configuration
+        };
+        if historique.is_empty() {
             return;
         }
         let index = match (self.index_historique, precedent) {
-            (None, true) => self.historique.len() - 1,
+            (None, true) => historique.len() - 1,
             (None, false) => return,
             (Some(0), false) => return,
-            (Some(n), true) => (n + 1).min(self.historique.len() - 1),
+            (Some(n), true) => n.saturating_add(1).min(historique.len() - 1),
+            (Some(n), false) if n >= historique.len() - 1 => {
+                self.index_historique = Some(historique.len());
+                self.ligne.clear();
+                self.curseur = 0;
+                return;
+            }
             (Some(n), false) => n - 1,
         };
         self.index_historique = Some(index);
-        self.ligne = self.historique[index].clone();
+        self.ligne = historique[index].clone();
         self.curseur = self.ligne.len();
     }
 
@@ -408,7 +545,7 @@ impl SessionCli {
                 .await;
             return (
                 r.map_or_else(
-                    |e| format!("Erreur : {e}\r\n"),
+                    |e| format!("Erreur : {e:?}\r\n"),
                     |_| "Configuration validée.\r\n".to_owned(),
                 ),
                 false,
@@ -438,11 +575,39 @@ impl SessionCli {
                 false,
             );
         }
-        if lower == "top" || lower == "ex top" {
+        if lower.starts_with("revert ") {
+            return self.revert_chemin(ligne["revert ".len()..].trim()).await;
+        }
+        if lower.starts_with("delete ") {
+            return self
+                .editer_candidat(ligne["delete ".len()..].trim(), "delete")
+                .await;
+        }
+        if lower.starts_with("copy ")
+            || lower.starts_with("rename ")
+            || lower.starts_with("insert ")
+            || lower.starts_with("move ")
+        {
+            let (action, reste) = ligne.split_once(' ').unwrap_or((ligne, ""));
+            return self
+                .editer_candidat(reste.trim(), &action.to_ascii_lowercase())
+                .await;
+        }
+        if lower == "top" {
             self.contexte.position = None;
+            self.positions_precedentes.clear();
             return (String::new(), false);
         }
-        if lower == "end" || lower == "ex" {
+        if lower == "end"
+            || lower == "ex"
+                && !self
+                    .contexte_portes
+                    .coeur
+                    .schema_serveur()
+                    .racines()
+                    .iter()
+                    .any(|racine| racine.nom() == "ex")
+        {
             self.contexte.mode = ModeCli::Operationnel;
             self.contexte.position = None;
             return (String::new(), false);
@@ -454,21 +619,20 @@ impl SessionCli {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(20)
                 .min(1000);
-            return match self
-                .contexte_portes
-                .coeur
-                .historique(&self.info.identite, limit)
-                .await
-            {
-                Ok(items) => (
-                    items
-                        .into_iter()
-                        .map(|c| format!("{} {} {}\r\n", c.numero.0, c.auteur, c.message))
-                        .collect(),
-                    false,
-                ),
-                Err(e) => (format!("Erreur : {e}\r\n"), false),
+            let historique = if self.contexte.mode == ModeCli::Operationnel {
+                &self.historique_operationnel
+            } else {
+                &self.historique_configuration
             };
+            let debut = historique.len().saturating_sub(limit);
+            return (
+                historique[debut..]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ligne)| format!("{}  {}\r\n", debut + i + 1, ligne))
+                    .collect(),
+                false,
+            );
         }
         if lower == "show"
             || lower == "show configuration"
@@ -499,14 +663,15 @@ impl SessionCli {
                 .await;
             return (
                 r.map_or_else(
-                    |e| format!("Erreur : {e}\r\n"),
+                    |e| format!("Erreur : {e:?}\r\n"),
                     |_| "Configuration validée.\r\n".to_owned(),
                 ),
                 false,
             );
         }
         if lower == "exit" && self.contexte.mode == ModeCli::Configuration {
-            if self.contexte.position.take().is_some() {
+            if self.contexte.position.is_some() {
+                self.contexte.position = self.positions_precedentes.pop().flatten();
                 return (String::new(), false);
             }
             self.contexte.mode = ModeCli::Operationnel;
@@ -525,15 +690,27 @@ impl SessionCli {
             ),
             Ok(CommandeCli::Racine) => {
                 self.contexte.position = None;
+                self.positions_precedentes.clear();
                 (String::new(), false)
             }
             Ok(CommandeCli::Monter) => {
-                self.contexte.position = None;
+                if self.contexte.position.is_some() {
+                    self.contexte.position = self.positions_precedentes.pop().flatten();
+                }
                 (String::new(), false)
             }
             Ok(CommandeCli::Sortir) => {
                 self.contexte.mode = ModeCli::Operationnel;
                 self.contexte.position = None;
+                (String::new(), false)
+            }
+            Ok(CommandeCli::Definir {
+                cible,
+                valeur: None,
+            }) if self.contexte.mode == ModeCli::Configuration => {
+                self.positions_precedentes
+                    .push(self.contexte.position.clone());
+                self.contexte.position = Some(cible);
                 (String::new(), false)
             }
             Ok(CommandeCli::Definir { cible, valeur }) => self.modifier(cible, valeur, false).await,
@@ -567,7 +744,7 @@ impl SessionCli {
                     .await;
                 (
                     r.map_or_else(
-                        |e| format!("Erreur : {e}\r\n"),
+                        |e| format!("Erreur : {e:?}\r\n"),
                         |_| "Configuration validée.\r\n".to_owned(),
                     ),
                     false,
@@ -593,23 +770,16 @@ impl SessionCli {
 
     fn analyser(&self, ligne: &str) -> Result<CommandeCli, super::analyse::ErreurAnalyse> {
         let schema = self.contexte_portes.coeur.schema_serveur();
-        let normalise = if ligne.starts_with("ex ") {
-            ligne.replacen("ex ", "", 1)
+        let normalise = if ligne.eq_ignore_ascii_case("commit confirmed") {
+            "commit confirmed 600".to_owned()
         } else {
             ligne.to_owned()
         };
-        let normalise = if [
-            "show running-config",
-            "show full-configuration",
-            "show configuration running",
-        ]
-        .contains(&normalise.as_str())
-        {
-            "show configuration".to_owned()
-        } else {
-            normalise
-        };
-        analyser_ligne(&normalise, &self.contexte, &schema, None)
+        let mut contexte = self.contexte.clone();
+        if ligne.starts_with("ex ") {
+            contexte.position = None;
+        }
+        analyser_ligne(&normalise, &contexte, &schema, None)
     }
 
     async fn modifier(
@@ -631,10 +801,7 @@ impl SessionCli {
         let mut arbre = match lu {
             Ok(Some(a)) => a,
             Ok(None) => {
-                return (
-                    "Erreur : configuration candidate absente\r\n".to_owned(),
-                    false,
-                );
+                nos_data::arbre::ArbreDonnees::nouveau(self.contexte_portes.coeur.schema_serveur())
             }
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
         };
@@ -664,6 +831,228 @@ impl SessionCli {
         }
     }
 
+    async fn lire_candidate(&self) -> Result<nos_data::arbre::ArbreDonnees, String> {
+        let root = crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
+        match self
+            .contexte_portes
+            .coeur
+            .lire_config(
+                &self.info.identite,
+                Datastore::Candidate,
+                &root,
+                VersionLue::Courante,
+            )
+            .await
+        {
+            Ok(Some(arbre)) => Ok(arbre),
+            Ok(None) => Err("configuration candidate absente".to_owned()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    async fn enregistrer_candidate(&self, arbre: nos_data::arbre::ArbreDonnees) -> (String, bool) {
+        let modification = ModificationNord {
+            equipement: None,
+            cible: CibleModification::Voulue(arbre),
+        };
+        match self
+            .contexte_portes
+            .coeur
+            .modifier_candidate(&self.info.identite, vec![modification])
+            .await
+        {
+            Ok(()) => (String::new(), false),
+            Err(e) => (format!("Erreur : {e}\r\n"), false),
+        }
+    }
+
+    fn cible_analysee(&self, chemin: &str) -> Result<crate::tls::CibleNord, String> {
+        match self.analyser(&format!("show {}", chemin)) {
+            Ok(CommandeCli::Show {
+                cible: Some(cible), ..
+            }) => Ok(cible),
+            Ok(_) => Err("cible de données attendue".to_owned()),
+            Err(e) => Err(e.message),
+        }
+    }
+
+    async fn revert_chemin(&self, texte: &str) -> (String, bool) {
+        let cible = match self.cible_analysee(texte) {
+            Ok(c) => c,
+            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+        };
+        let racine = crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
+        let candidate = self
+            .contexte_portes
+            .coeur
+            .lire_config(
+                &self.info.identite,
+                Datastore::Candidate,
+                &racine,
+                VersionLue::Courante,
+            )
+            .await;
+        let running = self
+            .contexte_portes
+            .coeur
+            .lire_config(
+                &self.info.identite,
+                Datastore::Running,
+                &racine,
+                VersionLue::Courante,
+            )
+            .await;
+        let (Ok(Some(mut candidate)), Ok(Some(running))) = (candidate, running) else {
+            return ("Erreur : configuration indisponible\r\n".to_owned(), false);
+        };
+        let texte_cible = cible.chemin().to_string();
+        if candidate.supprimer(cible.chemin()).is_err() {
+            return ("Erreur : cible invalide\r\n".to_owned(), false);
+        }
+        if let Some(vue) = running.obtenir(cible.chemin()) {
+            let cible_liste = vue.schema().genre() == GenreNoeud::Liste;
+            if cible_liste {
+                let _ = candidate.creer(cible.chemin());
+            }
+            let valeurs = running
+                .parcourir()
+                .filter_map(|(chemin, vue)| {
+                    let texte = chemin.to_string();
+                    (texte == texte_cible
+                        || texte
+                            .strip_prefix(&texte_cible)
+                            .is_some_and(|s| s.starts_with('/')))
+                    .then(|| vue.valeur().map(|v| (chemin, v.canonique())))
+                    .flatten()
+                })
+                .collect::<Vec<_>>();
+            for (chemin, valeur) in valeurs {
+                if candidate.definir_texte(&chemin, &valeur).is_err() {
+                    return ("Erreur : restauration impossible\r\n".to_owned(), false);
+                }
+            }
+        }
+        self.enregistrer_candidate(candidate).await
+    }
+
+    async fn editer_candidat(&self, reste: &str, action: &str) -> (String, bool) {
+        let mots = reste.split_whitespace().collect::<Vec<_>>();
+        if mots.len() < 2 {
+            return ("Erreur : arguments insuffisants\r\n".to_owned(), false);
+        }
+        let (path_words, arg) = match action {
+            "insert" | "move" | "copy" | "rename" => {
+                (&mots[..mots.len() - 1], mots[mots.len() - 1])
+            }
+            _ => (&mots[..], ""),
+        };
+        let path = path_words.join(" ");
+        let cible = match self.cible_analysee(&path) {
+            Ok(c) => c,
+            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+        };
+        let mut arbre = match self.lire_candidate().await {
+            Ok(a) => a,
+            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+        };
+        match action {
+            "delete" => {
+                if let Err(e) = arbre.supprimer(cible.chemin()) {
+                    return (format!("Erreur : {e}\r\n"), false);
+                }
+            }
+            "insert" => {
+                if let Err(e) = arbre.creer(cible.chemin()) {
+                    return (format!("Erreur : {e}\r\n"), false);
+                }
+                let position = if arg == "first" {
+                    nos_data::arbre::Position::Premier
+                } else {
+                    nos_data::arbre::Position::Dernier
+                };
+                if let Err(e) = arbre.placer(cible.chemin(), position) {
+                    return (format!("Erreur : {e}\r\n"), false);
+                }
+            }
+            "move" => {
+                let position = if arg == "first" {
+                    nos_data::arbre::Position::Premier
+                } else {
+                    nos_data::arbre::Position::Dernier
+                };
+                if let Err(e) = arbre.placer(cible.chemin(), position) {
+                    return (format!("Erreur : {e}\r\n"), false);
+                }
+            }
+            "copy" | "rename" => {
+                let source = cible.chemin().to_string();
+                let Some(debut) = source.rfind("='") else {
+                    return (
+                        "Erreur : la cible doit être une entrée de liste\r\n".to_owned(),
+                        false,
+                    );
+                };
+                let Some(fin_rel) = source[debut + 2..].find('\'') else {
+                    return ("Erreur : clé de liste invalide\r\n".to_owned(), false);
+                };
+                let fin = debut + 2 + fin_rel;
+                let destination = format!("{}{}{}", &source[..debut + 2], arg, &source[fin..]);
+                let Ok(destination) = nos_data::chemin::CheminDonnees::analyser(&destination)
+                else {
+                    return ("Erreur : clé invalide\r\n".to_owned(), false);
+                };
+                let cles = arbre
+                    .obtenir(cible.chemin())
+                    .map(|vue| {
+                        vue.schema()
+                            .cles()
+                            .iter()
+                            .map(|cle| cle.nom().to_owned())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let champs = arbre
+                    .parcourir()
+                    .filter_map(|(chemin, vue)| {
+                        let t = chemin.to_string();
+                        let suffixe = t.strip_prefix(&source)?;
+                        if !suffixe.is_empty() && !suffixe.starts_with('/') {
+                            return None;
+                        }
+                        if cles.iter().any(|cle| suffixe == format!("/{}", cle)) {
+                            return None;
+                        }
+                        let cible = nos_data::chemin::CheminDonnees::analyser(&format!(
+                            "{}{}",
+                            destination, suffixe
+                        ))
+                        .ok()?;
+                        vue.valeur().map(|v| (cible, v.canonique()))
+                    })
+                    .collect::<Vec<_>>();
+                if arbre.creer(&destination).is_err() {
+                    return (
+                        "Erreur : destination invalide ou existante\r\n".to_owned(),
+                        false,
+                    );
+                }
+                for (chemin, valeur) in champs {
+                    if let Err(e) = arbre.definir_texte(&chemin, &valeur) {
+                        return (format!("Erreur : {e}\r\n"), false);
+                    }
+                }
+                if action == "rename" && arbre.supprimer(cible.chemin()).is_err() {
+                    return (
+                        "Erreur : suppression de la source impossible\r\n".to_owned(),
+                        false,
+                    );
+                }
+            }
+            _ => return ("Erreur : commande inconnue\r\n".to_owned(), false),
+        }
+        self.enregistrer_candidate(arbre).await
+    }
+
     async fn commit(
         &self,
         confirme: Option<u32>,
@@ -671,6 +1060,23 @@ impl SessionCli {
         etiquette: Option<String>,
         sans_effet: bool,
     ) -> (String, bool) {
+        if confirme.is_none()
+            && !sans_effet
+            && matches!(
+                self.contexte_portes.coeur.etat_confirmation().await,
+                Ok(Some(_))
+            )
+        {
+            return match self
+                .contexte_portes
+                .coeur
+                .confirmer(&self.info.identite, None)
+                .await
+            {
+                Ok(()) => ("Commit confirmé.\r\n".to_owned(), false),
+                Err(e) => (format!("Erreur : {e}\r\n"), false),
+            };
+        }
         let plan = match self
             .contexte_portes
             .coeur
@@ -702,18 +1108,52 @@ impl SessionCli {
 
     async fn afficher(&mut self, ligne: &str) -> (String, bool) {
         let lower = ligne.to_ascii_lowercase();
-        let source = if self.contexte.mode == ModeCli::Configuration {
-            Datastore::Candidate
-        } else {
+        let commande = self.analyser(ligne);
+        let (source, cible, filtres) = match &commande {
+            Ok(CommandeCli::Show {
+                source,
+                cible,
+                filtres,
+                ..
+            }) => (
+                match source {
+                    SourceShow::Candidate | SourceShow::Differences => Datastore::Candidate,
+                    SourceShow::Running | SourceShow::Historique => Datastore::Running,
+                },
+                cible.clone(),
+                filtres.clone(),
+            ),
+            _ => (
+                if self.contexte.mode == ModeCli::Configuration {
+                    Datastore::Candidate
+                } else {
+                    Datastore::Running
+                },
+                None,
+                Vec::new(),
+            ),
+        };
+        let source = if lower.starts_with("show running-config")
+            || lower.starts_with("show configuration running")
+        {
             Datastore::Running
+        } else {
+            source
         };
         let root = crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
-        let arbre = match self
-            .contexte_portes
-            .coeur
-            .lire_config(&self.info.identite, source, &root, VersionLue::Courante)
-            .await
-        {
+        let cible_lue = cible.as_ref().unwrap_or(&root);
+        let lecture_etat = lower.contains(" etat") || lower.ends_with(" etat");
+        let arbre = match if lecture_etat {
+            self.contexte_portes
+                .coeur
+                .lire_etat(&self.info.identite, cible_lue)
+                .await
+        } else {
+            self.contexte_portes
+                .coeur
+                .lire_config(&self.info.identite, source, cible_lue, VersionLue::Courante)
+                .await
+        } {
             Ok(Some(a)) => a,
             Ok(None) => return (String::new(), false),
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
@@ -729,22 +1169,78 @@ impl SessionCli {
         } else if lower.contains("display json") {
             encoder_json(&arbre, &OptionsEncodageJson::default())
         } else {
-            encoder_xml(
-                &arbre,
-                &OptionsEncodage {
-                    indentation: Some(2),
-                    ..OptionsEncodage::default()
-                },
-            )
+            let mut lignes = rendu_cli(&arbre);
+            if lower == "show configuration"
+                || matches!(
+                    &commande,
+                    Ok(CommandeCli::Show {
+                        source: SourceShow::Differences,
+                        ..
+                    })
+                )
+            {
+                let running = self
+                    .contexte_portes
+                    .coeur
+                    .lire_config(
+                        &self.info.identite,
+                        Datastore::Running,
+                        &root,
+                        VersionLue::Courante,
+                    )
+                    .await;
+                if let Ok(Some(running)) = running {
+                    let anciennes = rendu_cli(&running)
+                        .lines()
+                        .map(str::to_owned)
+                        .collect::<std::collections::HashSet<_>>();
+                    lignes = lignes
+                        .lines()
+                        .filter(|l| !anciennes.contains(*l))
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+            }
+            for filtre in &filtres {
+                match filtre {
+                    FiltreSortie::Inclure(texte) => {
+                        lignes = lignes
+                            .lines()
+                            .filter(|l| l.contains(texte))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                    FiltreSortie::Exclure(texte) => {
+                        lignes = lignes
+                            .lines()
+                            .filter(|l| !l.contains(texte))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                    FiltreSortie::Compter => lignes = lignes.lines().count().to_string(),
+                    _ => {}
+                }
+            }
+            lignes
         };
-        if lower.contains("| nomore") || self.terminal.lignes == 0 {
+        if lower.contains("| nomore")
+            || filtres.contains(&FiltreSortie::SansPagination)
+            || self.terminal.lignes == 0
+        {
             self.pagination = false;
-        } else if texte.lines().count() > usize::from(self.terminal.lignes.max(1)) {
-            texte = texte
-                .lines()
-                .take(usize::from(self.terminal.lignes.max(1)))
-                .collect::<Vec<_>>()
-                .join("\r\n");
+        } else {
+            let n = usize::from(self.terminal.lignes.max(1));
+            let mut lignes = texte.lines().map(str::to_owned).collect::<Vec<_>>();
+            if lignes.len() > n {
+                self.pages_suivantes.clear();
+                let suite = lignes.split_off(n);
+                self.pages_suivantes = suite
+                    .chunks(n)
+                    .map(|page| format!("{}\r\n", page.join("\r\n")))
+                    .collect();
+                texte = format!("{}\r\n--More--", lignes.join("\r\n"));
+            }
         }
         texte.push_str("\r\n");
         (texte, false)
@@ -778,5 +1274,41 @@ impl SessionOctets for SessionCli {
         octets: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = SortieSession> + Send + 'a>> {
         Box::pin(self.recevoir_octets(octets))
+    }
+}
+
+/// Fabrique de sessions interactives. La fermeture déléguée par le serveur libère les verrous
+/// détenus par la session et annule un commit confirmé qui n'a pas été persisté.
+pub struct FabriqueCli {
+    contexte_portes: Arc<ContextePortes>,
+}
+
+impl FabriqueCli {
+    /// Construit une fabrique liée au cœur et au registre du serveur.
+    pub fn nouvelle(contexte_portes: Arc<ContextePortes>) -> FabriqueCli {
+        FabriqueCli { contexte_portes }
+    }
+}
+
+impl FabriqueSessionCli for FabriqueCli {
+    fn ouvrir(&self, info: InfoSession, terminal: ParametresTerminal) -> Box<dyn SessionOctets> {
+        Box::new(SessionCli::nouvelle(
+            self.contexte_portes.clone(),
+            info,
+            terminal,
+        ))
+    }
+
+    fn session_fermee<'a>(
+        &'a self,
+        session: &'a InfoSession,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let _ = self
+                .contexte_portes
+                .coeur
+                .session_terminee(session.id)
+                .await;
+        })
     }
 }
