@@ -79,9 +79,10 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nos_data::arbre::ArbreDonnees;
 use nos_data::diff::Difference;
@@ -391,8 +392,20 @@ impl RegistrePluginsCli {
     /// # Ok(()) }
     /// ```
     pub fn enregistrer(&mut self, plugin: Arc<dyn PluginCli>) -> Result<(), ErreurConnexion> {
-        let _ = plugin;
-        unimplemented!("WP516")
+        let nom = plugin.nom();
+        if !nom_valide(nom) {
+            return Err(ErreurConnexion::ErreurPluginCli {
+                plugin: nom.to_owned(),
+                message: "nom de plugin invalide".to_owned(),
+            });
+        }
+        if self.plugins.contains_key(nom) {
+            return Err(ErreurConnexion::PluginCliDoublon {
+                plugin: nom.to_owned(),
+            });
+        }
+        self.plugins.insert(nom.to_owned(), plugin);
+        Ok(())
     }
 
     /// Cherche un plugin par nom (`e02`).
@@ -407,8 +420,12 @@ impl RegistrePluginsCli {
     /// # Ok(()) }
     /// ```
     pub fn obtenir(&self, nom: &str) -> Result<Arc<dyn PluginCli>, ErreurConnexion> {
-        let _ = nom;
-        unimplemented!("WP516")
+        self.plugins
+            .get(nom)
+            .cloned()
+            .ok_or_else(|| ErreurConnexion::PluginCliInconnu {
+                plugin: nom.to_owned(),
+            })
     }
 
     /// Noms enregistrés, triés.
@@ -621,6 +638,13 @@ pub struct SessionCliSupervisee {
     journal: Vec<String>,
     plan_impose: Option<PlanCli>,
     observateur: Option<Arc<dyn ObservateurCli>>,
+    curseur_plan: usize,
+    retour_autorise: Vec<String>,
+    curseur_retour: usize,
+    retour_actif: bool,
+    echeance: Option<Instant>,
+    echeance_retour: Option<Instant>,
+    numero_ligne: usize,
 }
 
 impl SessionCliSupervisee {
@@ -643,6 +667,13 @@ impl SessionCliSupervisee {
             journal: Vec::new(),
             plan_impose: None,
             observateur: None,
+            curseur_plan: 0,
+            retour_autorise: Vec::new(),
+            curseur_retour: 0,
+            retour_actif: false,
+            echeance: None,
+            echeance_retour: None,
+            numero_ligne: 0,
         }
     }
 
@@ -728,8 +759,25 @@ impl SessionCliSupervisee {
     /// # Ok(()) }
     /// ```
     pub fn imposer_plan(&mut self, plan: PlanCli) -> Result<(), ErreurConnexion> {
-        let _ = plan;
-        unimplemented!("WP516")
+        if self.plan_impose.is_some()
+            || !self.utilisable
+            || plan.lignes().len() > self.regles.lignes_max_par_plan
+        {
+            return Err(refus_session(
+                "plan déjà imposé, session inutilisable ou trop de lignes",
+            ));
+        }
+        self.curseur_plan = 0;
+        self.retour_autorise.clear();
+        self.curseur_retour = 0;
+        self.retour_actif = false;
+        self.echeance = Some(
+            Instant::now()
+                .checked_add(self.regles.echeance_ecriture)
+                .unwrap_or_else(Instant::now),
+        );
+        self.plan_impose = Some(plan);
+        Ok(())
     }
 
     /// Autorise des lignes de **retour arrière** (les seules, dans cet ordre) après un échec. Refus si
@@ -741,8 +789,29 @@ impl SessionCliSupervisee {
     /// # Ok(()) }
     /// ```
     pub fn autoriser_retour_arriere(&mut self, lignes: Vec<String>) -> Result<(), ErreurConnexion> {
-        let _ = lignes;
-        unimplemented!("WP516")
+        if self.utilisable
+            || self.plan_impose.is_none()
+            || lignes.len() > self.regles.lignes_max_par_plan
+        {
+            return Err(refus_session(
+                "retour arrière autorisé seulement après un échec",
+            ));
+        }
+        if lignes
+            .iter()
+            .any(|l| !ligne_valide(l, self.regles.ligne_max))
+        {
+            return Err(refus_session("ligne de retour arrière invalide"));
+        }
+        self.retour_autorise = lignes;
+        self.curseur_retour = 0;
+        self.retour_actif = true;
+        self.echeance_retour = Some(
+            Instant::now()
+                .checked_add(self.regles.echeance_retour_arriere)
+                .unwrap_or_else(Instant::now),
+        );
+        Ok(())
     }
 
     /// **Resynchronise** après une sortie incohérente (invite perdue, sortie tronquée) : envoie une
@@ -755,8 +824,45 @@ impl SessionCliSupervisee {
     /// # Ok(()) }
     /// ```
     pub fn resynchroniser(&mut self) -> Result<(), ErreurConnexion> {
-        let _ = &mut self.transport;
-        unimplemented!("WP516")
+        if !self.utilisable {
+            return Err(ErreurConnexion::SessionFermee);
+        }
+        self.transport.ecrire(b"\n")?;
+        let delai = self.regles.delai_commande.min(Duration::from_secs(2));
+        let echeance = Instant::now()
+            .checked_add(delai)
+            .unwrap_or_else(Instant::now);
+        let taille_scan = self
+            .regles
+            .invite
+            .len()
+            .saturating_add(256)
+            .min(self.regles.taille_sortie_max);
+        let mut queue = Vec::new();
+        for _ in 0..self.regles.pages_max {
+            let restant = echeance.saturating_duration_since(Instant::now());
+            if restant.is_zero() {
+                self.utilisable = false;
+                return Err(ErreurConnexion::DelaiDepasse {
+                    operation: "cli".to_owned(),
+                    duree: delai,
+                });
+            }
+            match self.transport.lire(restant) {
+                Ok(octets) => {
+                    ajouter_queue(&mut queue, &octets, taille_scan);
+                    if invite_en_fin(&queue, &self.regles.invite) {
+                        return Ok(());
+                    }
+                }
+                Err(e) => {
+                    self.utilisable = false;
+                    return Err(e);
+                }
+            }
+        }
+        self.utilisable = false;
+        Err(plugin_error("", "resynchronisation sans invite"))
     }
 }
 
@@ -774,8 +880,74 @@ impl SessionCli for SessionCliSupervisee {
     /// Voir [`SessionCli::envoyer_ligne`] : vérifications (caractères, longueur, plan, annulation,
     /// échéance), envoi, journal, observateur, nettoyage, pagination, invite ancrée, limites.
     fn envoyer_ligne(&mut self, ligne: &str) -> Result<String, ErreurConnexion> {
-        let _ = ligne;
-        unimplemented!("WP516")
+        if !ligne_valide(ligne, self.regles.ligne_max)
+            || (!self.utilisable && !self.retour_actif)
+            || (self.annulation.est_annulee() && !self.retour_actif)
+        {
+            self.utilisable = false;
+            return Err(refus_session(
+                "ligne invalide, session inutilisable ou annulation demandée",
+            ));
+        }
+        let rollback = self.retour_actif;
+        let attendu = if rollback {
+            self.retour_autorise
+                .get(self.curseur_retour)
+                .map(String::as_str)
+        } else {
+            self.plan_impose
+                .as_ref()
+                .and_then(|p| p.lignes().get(self.curseur_plan).copied())
+        };
+        if self.plan_impose.is_some() && attendu != Some(ligne) {
+            return Err(refus_session("ligne hors plan imposé"));
+        }
+        let echeance = if rollback {
+            self.echeance_retour
+        } else {
+            self.echeance
+        };
+        let restant = echeance
+            .map(|e| e.saturating_duration_since(Instant::now()))
+            .unwrap_or(self.regles.echeance_ecriture);
+        if restant.is_zero() {
+            return Err(refus_session("échéance d'écriture dépassée"));
+        }
+        self.transport
+            .ecrire(format!("{ligne}\n").as_bytes())
+            .inspect_err(|_e| {
+                self.utilisable = false;
+            })?;
+        self.numero_ligne = self.numero_ligne.saturating_add(1);
+        self.journal.push(ligne.to_owned());
+        if rollback {
+            self.curseur_retour = self.curseur_retour.saturating_add(1);
+        } else {
+            self.curseur_plan = self.curseur_plan.saturating_add(1);
+        }
+        if let Some(o) = &self.observateur {
+            o.envoyee(ligne);
+        }
+        let attente = self.regles.delai_commande.min(restant);
+        match self.lire_reponse(ligne, attente) {
+            Ok(s)
+                if s.contains('%')
+                    || (!rollback && self.plan_impose.is_some() && !s.trim().is_empty()) =>
+            {
+                self.utilisable = false;
+                Err(ErreurConnexion::CommandeCliRefusee {
+                    plugin: String::new(),
+                    numero: self.numero_ligne,
+                    ligne: masquer_ligne(ligne, &[]),
+                    reponse: tronquer_caracteres(&masquer_ligne(&s, &[]), 512),
+                })
+            }
+            Ok(s) => Ok(s),
+            Err(e) => {
+                self.utilisable = false;
+                Err(e)
+            }
+        }
     }
 
     /// Voir [`SessionCli::attendre_invite`].
@@ -784,8 +956,291 @@ impl SessionCli for SessionCliSupervisee {
         invite: &str,
         timeout: Duration,
     ) -> Result<String, ErreurConnexion> {
-        let _ = (invite, timeout);
-        unimplemented!("WP516")
+        if invite.is_empty() || !self.utilisable {
+            return Err(ErreurConnexion::SessionFermee);
+        }
+        let echeance = if self.retour_actif {
+            self.echeance_retour
+        } else {
+            self.echeance
+        };
+        let restant = echeance
+            .map(|e| e.saturating_duration_since(Instant::now()))
+            .unwrap_or(timeout);
+        let delai = timeout.min(self.regles.delai_commande).min(restant);
+        let echeance_attente = Instant::now()
+            .checked_add(delai)
+            .unwrap_or_else(Instant::now);
+        let mut tampon = Vec::new();
+        let mut pages = 0usize;
+        let taille_scan = invite
+            .len()
+            .max(self.regles.pagination.as_ref().map_or(0, String::len))
+            .saturating_add(256)
+            .min(self.regles.taille_sortie_max);
+        let mut queue = Vec::new();
+        loop {
+            let restant = echeance_attente.saturating_duration_since(Instant::now());
+            if restant.is_zero() || tampon.len() >= self.regles.taille_sortie_max {
+                self.utilisable = false;
+                return Err(ErreurConnexion::DelaiDepasse {
+                    operation: "cli".to_owned(),
+                    duree: timeout.min(self.regles.delai_commande),
+                });
+            }
+            let restant_buf = self.regles.taille_sortie_max.saturating_sub(tampon.len());
+            let morceaux = match self.transport.lire(restant) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.utilisable = false;
+                    return Err(e);
+                }
+            };
+            if morceaux.is_empty() {
+                self.utilisable = false;
+                return Err(ErreurConnexion::SessionFermee);
+            }
+            if morceaux.len() > restant_buf {
+                self.utilisable = false;
+                return Err(plugin_error("", "sortie trop grande"));
+            }
+            ajouter_queue(&mut queue, &morceaux, taille_scan);
+            tampon.extend_from_slice(&morceaux);
+            if invite_en_fin(&queue, invite) {
+                break;
+            }
+            if self
+                .regles
+                .pagination
+                .as_ref()
+                .is_some_and(|p| String::from_utf8_lossy(&queue).contains(p))
+            {
+                pages = pages.saturating_add(1);
+                if pages > self.regles.pages_max {
+                    self.utilisable = false;
+                    return Err(plugin_error("", "trop de pages"));
+                }
+                let page = self.regles.reponse_pagination.as_bytes();
+                if self.transport.ecrire(page).is_err() {
+                    self.utilisable = false;
+                    return Err(ErreurConnexion::SessionFermee);
+                }
+            }
+        }
+        if let Some(o) = &self.observateur {
+            o.recue(tampon.len());
+        }
+        let mut propre = nettoyer_sortie(&tampon);
+        if let Some(pos) = propre.find('\n')
+            && propre[..pos].trim_end() == invite
+        {
+            propre.drain(..=pos);
+        }
+        let echo = propre.find('\n').map(|p| propre[..p].trim());
+        if echo.is_some_and(|e| e == self.journal.last().map(String::as_str).unwrap_or(""))
+            && let Some(pos) = propre.find('\n')
+        {
+            propre.drain(..=pos);
+        }
+        if let Some(page) = &self.regles.pagination {
+            propre = propre.replace(page, "");
+        }
+        let suffix = propre.rfind(invite);
+        if let Some(pos) = suffix {
+            propre.truncate(pos);
+        }
+        Ok(propre)
+    }
+}
+
+impl SessionCliSupervisee {
+    fn lire_reponse(&mut self, ligne: &str, delai: Duration) -> Result<String, ErreurConnexion> {
+        let mut tampon = Vec::new();
+        let mut pages = 0usize;
+        let echeance = Instant::now()
+            .checked_add(delai)
+            .unwrap_or_else(Instant::now);
+        let taille_scan = self
+            .regles
+            .invite
+            .len()
+            .max(self.regles.pagination.as_ref().map_or(0, String::len))
+            .saturating_add(256)
+            .min(self.regles.taille_sortie_max);
+        let mut queue = Vec::new();
+        loop {
+            let restant_temps = echeance.saturating_duration_since(Instant::now());
+            if restant_temps.is_zero() {
+                return Err(ErreurConnexion::DelaiDepasse {
+                    operation: "cli".to_owned(),
+                    duree: delai,
+                });
+            }
+            let restant = self.regles.taille_sortie_max.saturating_sub(tampon.len());
+            let morceaux = self.transport.lire(restant_temps)?;
+            if morceaux.is_empty() {
+                return Err(ErreurConnexion::SessionFermee);
+            }
+            if morceaux.len() > restant {
+                return Err(plugin_error("", "sortie trop grande"));
+            }
+            let presence_page = self
+                .regles
+                .pagination
+                .as_ref()
+                .is_some_and(|p| String::from_utf8_lossy(&morceaux).contains(p));
+            ajouter_queue(&mut queue, &morceaux, taille_scan);
+            tampon.extend_from_slice(&morceaux);
+            if invite_en_fin(&queue, &self.regles.invite) {
+                break;
+            }
+            if presence_page {
+                pages = pages.saturating_add(1);
+                if pages > self.regles.pages_max {
+                    return Err(plugin_error("", "trop de pages"));
+                }
+                self.transport
+                    .ecrire(self.regles.reponse_pagination.as_bytes())?;
+            }
+        }
+        if let Some(o) = &self.observateur {
+            o.recue(tampon.len());
+        }
+        let mut sortie = nettoyer_sortie(&tampon);
+        if let Some(p) = sortie.find('\n')
+            && sortie[..p].trim() == ligne
+        {
+            sortie.drain(..=p);
+        }
+        if let Some(page) = &self.regles.pagination {
+            sortie = sortie.replace(page, "");
+        }
+        if let Some(pos) = sortie.rfind(&self.regles.invite) {
+            sortie.truncate(pos);
+        }
+        Ok(sortie)
+    }
+}
+
+fn plugin_error(plugin: &str, message: &str) -> ErreurConnexion {
+    ErreurConnexion::ErreurPluginCli {
+        plugin: plugin.to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+fn refus_session(raison: &str) -> ErreurConnexion {
+    ErreurConnexion::OperationRefusee {
+        raison: raison.to_owned(),
+    }
+}
+
+fn nom_valide(nom: &str) -> bool {
+    !nom.is_empty()
+        && nom.len() <= 64
+        && nom
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn ligne_valide(ligne: &str, maximum: usize) -> bool {
+    ligne.len() <= maximum && ligne.chars().all(|c| !c.is_control() || c == '\t')
+}
+
+fn derniere_ligne(texte: &str) -> Option<&str> {
+    texte.rsplit('\n').find(|l| !l.is_empty())
+}
+
+fn ajouter_queue(queue: &mut Vec<u8>, octets: &[u8], maximum: usize) {
+    let maximum = maximum.max(1);
+    if octets.len() >= maximum {
+        queue.clear();
+        queue.extend_from_slice(&octets[octets.len() - maximum..]);
+        return;
+    }
+    queue.extend_from_slice(octets);
+    if queue.len() > maximum {
+        let debut = queue.len() - maximum;
+        queue.copy_within(debut.., 0);
+        queue.truncate(maximum);
+    }
+}
+
+fn invite_en_fin(queue: &[u8], invite: &str) -> bool {
+    let sortie = nettoyer_sortie(queue);
+    derniere_ligne(&sortie).is_some_and(|ligne| ligne.ends_with(invite))
+}
+
+fn autoriser_sortie(session: &mut SessionCliSupervisee, lignes: &[String]) {
+    let restantes = lignes
+        .iter()
+        .filter(|l| !session.journal.contains(l))
+        .cloned()
+        .collect::<Vec<_>>();
+    let _ = session.autoriser_retour_arriere(restantes);
+}
+
+fn appel_plugin<T>(
+    plugin: &str,
+    appel: impl FnOnce() -> Result<T, ErreurConnexion>,
+) -> Result<T, ErreurConnexion> {
+    match catch_unwind(AssertUnwindSafe(appel)) {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(ErreurConnexion::CommandeCliRefusee {
+            plugin,
+            numero,
+            ligne,
+            reponse,
+        })) => Err(ErreurConnexion::CommandeCliRefusee {
+            plugin,
+            numero,
+            ligne: masquer_ligne(&ligne, &[]),
+            reponse: tronquer_caracteres(&masquer_ligne(&reponse, &[]), 512),
+        }),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(plugin_error(plugin, "panique du plugin")),
+    }
+}
+
+fn tronquer_caracteres(texte: &str, maximum: usize) -> String {
+    texte.chars().take(maximum).collect()
+}
+
+fn masquer_erreur(erreur: ErreurConnexion, motifs: &[String]) -> ErreurConnexion {
+    match erreur {
+        ErreurConnexion::CommandeCliRefusee {
+            plugin,
+            numero,
+            ligne,
+            reponse,
+        } => ErreurConnexion::CommandeCliRefusee {
+            plugin,
+            numero,
+            ligne: masquer_ligne(&ligne, motifs),
+            reponse: tronquer_caracteres(&masquer_ligne(&reponse, motifs), 512),
+        },
+        e => e,
+    }
+}
+
+fn associer_plugin(erreur: ErreurConnexion, nom: &str) -> ErreurConnexion {
+    match erreur {
+        ErreurConnexion::CommandeCliRefusee {
+            plugin,
+            numero,
+            ligne,
+            reponse,
+        } => ErreurConnexion::CommandeCliRefusee {
+            plugin: if plugin.is_empty() {
+                nom.to_owned()
+            } else {
+                plugin
+            },
+            numero,
+            ligne,
+            reponse,
+        },
+        e => e,
     }
 }
 
@@ -797,8 +1252,40 @@ impl SessionCli for SessionCliSupervisee {
 /// assert_eq!(nettoyer_sortie(b"\x1b[31mok\x1b[0m\r\n"), "ok\n");
 /// ```
 pub fn nettoyer_sortie(octets: &[u8]) -> String {
-    let _ = octets;
-    unimplemented!("WP516")
+    let texte = String::from_utf8_lossy(octets);
+    let mut resultat = String::with_capacity(texte.len().min(16 * 1024 * 1024));
+    let mut chars = texte.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for x in chars.by_ref() {
+                    if ('@'..='~').contains(&x) {
+                        break;
+                    }
+                }
+            } else if chars.peek() == Some(&']') {
+                chars.next();
+                while let Some(x) = chars.next() {
+                    if x == '\u{7}' {
+                        break;
+                    }
+                    if x == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '\r' {
+            continue;
+        }
+        if c == '\n' || c == '\t' || !c.is_control() {
+            resultat.push(c);
+        }
+    }
+    resultat
 }
 
 /// Mots-clés par défaut après lesquels une valeur est secrète.
@@ -818,8 +1305,42 @@ pub const MOTS_SECRETS_PAR_DEFAUT: [&str; 5] = ["password", "secret", "key", "co
 /// assert_eq!(masquer_ligne("enable use-vrf x", &["enable".to_owned()]), "enable ***");
 /// ```
 pub fn masquer_ligne(ligne: &str, motifs_supplementaires: &[String]) -> String {
-    let _ = (ligne, motifs_supplementaires);
-    unimplemented!("WP516")
+    let minus = ligne.to_lowercase();
+    let mots = MOTS_SECRETS_PAR_DEFAUT
+        .iter()
+        .map(|s| (*s).to_owned())
+        .chain(motifs_supplementaires.iter().cloned());
+    let mut coupe = None;
+    for mot in mots {
+        if mot.is_empty() {
+            continue;
+        }
+        let mot = mot.to_lowercase();
+        if let Some(pos) = minus.find(&mot) {
+            let avant = pos
+                .checked_sub(1)
+                .and_then(|i| minus.as_bytes().get(i))
+                .is_none_or(|b| b.is_ascii_whitespace());
+            let fin = pos + mot.len();
+            let apres = minus
+                .as_bytes()
+                .get(fin)
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'=');
+            if avant && apres {
+                coupe = Some(coupe.map_or(pos, |c: usize| c.min(pos)));
+            }
+        }
+    }
+    match coupe {
+        Some(pos) => {
+            let fin_mot = minus[pos..]
+                .find(char::is_whitespace)
+                .map(|i| pos + i)
+                .unwrap_or(ligne.len());
+            format!("{} ***", ligne[..fin_mot].trim_end())
+        }
+        None => ligne.to_owned(),
+    }
 }
 
 /// Ce qui s'est passé pendant une écriture CLI réussie.
@@ -858,8 +1379,26 @@ pub fn construire_plan_cli(
     diff: &Difference,
     regles: &ReglesSessionCli,
 ) -> Result<PlanCli, ErreurConnexion> {
-    let _ = (plugin, diff, regles);
-    unimplemented!("WP516")
+    let capacites = plugin.capacites();
+    let commandes = appel_plugin(plugin.nom(), || plugin.calculer_commandes(diff))?;
+    let plan = PlanCli {
+        entrer: capacites.entrer_config,
+        commandes,
+        valider: capacites.valider,
+        sortir: capacites.sortir_config,
+    };
+    if plan.lignes().len() > regles.lignes_max_par_plan
+        || plan
+            .lignes()
+            .iter()
+            .any(|l| !ligne_valide(l, regles.ligne_max))
+    {
+        return Err(plugin_error(
+            plugin.nom(),
+            "plan invalide ou dépasse les limites de la session",
+        ));
+    }
+    Ok(plan)
 }
 
 /// Lit la configuration par le plugin, avec isolation des paniques et validation de l'arbre rendu
@@ -876,8 +1415,24 @@ pub fn lire_config_isole(
     session: &mut SessionCliSupervisee,
     contexte: &Arc<ContexteYang>,
 ) -> Result<ArbreDonnees, ErreurConnexion> {
-    let _ = (plugin, session, contexte);
-    unimplemented!("WP516")
+    let arbre = match catch_unwind(AssertUnwindSafe(|| plugin.lire_config(session, contexte))) {
+        Ok(r) => r?,
+        Err(_) => {
+            session.utilisable = false;
+            return Err(plugin_error(plugin.nom(), "panique pendant la lecture"));
+        }
+    };
+    if arbre.empreinte_schema() != contexte.empreinte() {
+        return Err(ErreurConnexion::Donnees(
+            nos_data::erreurs::ErreurDonnees::SchemaDifferent {
+                attendu: contexte.empreinte(),
+                trouve: arbre.empreinte_schema(),
+            },
+        ));
+    }
+    nos_data::validation::valider_complet(&arbre, &Default::default())
+        .map_err(|e| ErreurConnexion::Donnees(nos_data::erreurs::ErreurDonnees::Validation(e)))?;
+    Ok(arbre)
 }
 
 /// Applique `diff` par le plugin : cycle décrit dans la documentation du module (plan imposé, envoi,
@@ -900,6 +1455,136 @@ pub fn appliquer_avec_retour(
     diff: &Difference,
     equipement: &str,
 ) -> Result<RapportApplicationCli, ErreurConnexion> {
-    let _ = (plugin, session, diff, equipement);
-    unimplemented!("WP516")
+    let capacites = plugin.capacites();
+    let plan = construire_plan_cli(plugin, diff, &session.regles)?;
+    if plan.commandes.is_empty() {
+        return Ok(RapportApplicationCli { plan, parties: 0 });
+    }
+    session.imposer_plan(plan.clone())?;
+    let mut resultat: Result<(), ErreurConnexion> = Ok(());
+    for ligne in &plan.entrer {
+        if let Err(e) = session.envoyer_ligne(ligne) {
+            resultat = Err(e);
+            break;
+        }
+    }
+    if resultat.is_ok() {
+        resultat = match catch_unwind(AssertUnwindSafe(|| {
+            plugin.appliquer(session, &plan.commandes)
+        })) {
+            Ok(r) => r.map_err(|e| masquer_erreur(e, &capacites.motifs_secrets)),
+            Err(_) => {
+                session.utilisable = false;
+                Err(plugin_error(plugin.nom(), "panique pendant l'application"))
+            }
+        };
+    }
+    if resultat.is_ok() {
+        for ligne in &plan.valider {
+            if let Err(e) = session.envoyer_ligne(ligne) {
+                resultat = Err(e);
+                break;
+            }
+        }
+    }
+    if resultat.is_ok() && capacites.retour_arriere == CapacitesRetourArriere::CommitNatif {
+        resultat = match catch_unwind(AssertUnwindSafe(|| plugin.valider_natif(session))) {
+            Ok(r) => r,
+            Err(_) => Err(plugin_error(
+                plugin.nom(),
+                "panique pendant la validation native",
+            )),
+        };
+    }
+    if resultat.is_ok() {
+        for ligne in &plan.sortir {
+            if let Err(e) = session.envoyer_ligne(ligne) {
+                resultat = Err(e);
+                break;
+            }
+        }
+    }
+    if resultat.is_ok() {
+        let parties = session.journal.len();
+        session.plan_impose = None;
+        return Ok(RapportApplicationCli { plan, parties });
+    }
+    let cause = resultat
+        .err()
+        .unwrap_or_else(|| plugin_error(plugin.nom(), "échec CLI"));
+    let cause = associer_plugin(cause, plugin.nom());
+    session.utilisable = false;
+    if session.journal.is_empty() {
+        session.plan_impose = None;
+        return Err(masquer_erreur(cause, &capacites.motifs_secrets));
+    }
+    let commandes_parties = session
+        .curseur_plan
+        .saturating_sub(plan.entrer.len())
+        .min(plan.commandes.len());
+    let lignes_parties = plan
+        .commandes
+        .iter()
+        .take(commandes_parties)
+        .cloned()
+        .collect::<Vec<_>>();
+    let rollback = match capacites.retour_arriere {
+        CapacitesRetourArriere::Aucun => Err(()),
+        CapacitesRetourArriere::CommitNatif => {
+            if matches!(cause, ErreurConnexion::DelaiDepasse { .. }) {
+                Err(())
+            } else {
+                let _ = session.autoriser_retour_arriere(vec!["abandonner".to_owned()]);
+                match catch_unwind(AssertUnwindSafe(|| plugin.abandonner_natif(session))) {
+                    Ok(Ok(())) => {
+                        autoriser_sortie(session, &plan.sortir);
+                        Ok(())
+                    }
+                    _ => Err(()),
+                }
+            }
+        }
+        CapacitesRetourArriere::CommandesInverses => {
+            let inverse = catch_unwind(AssertUnwindSafe(|| {
+                plugin.commandes_inverses(diff, &lignes_parties)
+            }));
+            match inverse {
+                Ok(Ok(lignes)) => {
+                    if session.autoriser_retour_arriere(lignes.clone()).is_err()
+                        || lignes
+                            .iter()
+                            .try_for_each(|l| session.envoyer_ligne(l).map(|_| ()))
+                            .is_err()
+                    {
+                        Err(())
+                    } else {
+                        Ok(())
+                    }
+                }
+                _ => Err(()),
+            }
+        }
+    };
+    if rollback.is_ok() {
+        autoriser_sortie(session, &plan.sortir);
+        let _ = session
+            .retour_autorise
+            .clone()
+            .iter()
+            .filter(|l| plan.sortir.contains(l))
+            .try_for_each(|l| session.envoyer_ligne(l).map(|_| ()));
+        session.utilisable = false;
+        session.plan_impose = None;
+        let erreur = ErreurConnexion::ApplicationCliAnnulee {
+            plugin: plugin.nom().to_owned(),
+            cause: Box::new(masquer_erreur(cause, &capacites.motifs_secrets)),
+        };
+        Err(erreur)
+    } else {
+        session.utilisable = false;
+        Err(ErreurConnexion::EquipementDesynchronise {
+            equipement: equipement.to_owned(),
+            raison: "échec CLI sans retour arrière confirmé".to_owned(),
+        })
+    }
 }
