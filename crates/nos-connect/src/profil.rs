@@ -1124,12 +1124,12 @@ impl ProfilEquipement {
     /// # let _ = p; Ok(()) }
     /// ```
     pub fn depuis_yaml(yaml: &str) -> Result<ProfilEquipement, ErreurConnexion> {
-        if yaml_contient_ancre_ou_alias(yaml) {
+        if yaml_depasse_limites_produites(yaml) {
             return Err(invalide(
                 "(texte)",
                 None,
                 Some("fichier"),
-                "les ancres et alias YAML sont interdits",
+                "le contenu YAML développé dépasse les limites de nœuds ou de chaînes",
             ));
         }
         let brut: ProfilYaml = yaml_serde::from_str(yaml).map_err(|e| {
@@ -1547,14 +1547,12 @@ impl ProfilEquipement {
                 chemin: fichier.clone(),
                 message: e.to_string(),
             })?;
-            let parent = fichier_canonique
+            let racine = fichier_canonique
                 .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let racine = parent.canonicalize().map_err(|e| ErreurConnexion::Io {
-                chemin: fichier.clone(),
-                message: e.to_string(),
-            })?;
+                .ok_or_else(|| ErreurConnexion::Io {
+                    chemin: fichier.clone(),
+                    message: "le profil canonique n'a pas de dossier parent".to_owned(),
+                })?;
             for fragment in &mut kit.fragments {
                 let cible = racine.join(&*fragment);
                 let canonique = cible.canonicalize().map_err(|_| {
@@ -1573,7 +1571,7 @@ impl ProfilEquipement {
                         format!("fragment illisible : {e}"),
                     )
                 })?;
-                if !canonique.starts_with(&racine) || !meta.is_file() {
+                if !canonique.starts_with(racine) || !meta.is_file() {
                     return Err(invalide(
                         fichier.display().to_string(),
                         None,
@@ -1584,7 +1582,7 @@ impl ProfilEquipement {
                     ));
                 }
                 *fragment = canonique
-                    .strip_prefix(&racine)
+                    .strip_prefix(racine)
                     .map_err(|_| {
                         invalide(
                             fichier.display().to_string(),
@@ -2087,59 +2085,148 @@ fn champ_erreur_yaml(message: &str) -> Option<String> {
         })
 }
 
-// Le contrôle lexical est linéaire et ignore les marqueurs présents dans les chaînes et les
-// commentaires. Il s'exécute avant Serde afin qu'un alias ne puisse développer des collections.
-fn yaml_contient_ancre_ou_alias(yaml: &str) -> bool {
-    let bytes = yaml.as_bytes();
-    let mut quote = 0u8;
-    let mut commentaire = false;
-    let mut echappe = false;
-    for (i, &b) in bytes.iter().enumerate() {
-        if commentaire {
-            if b == b'\n' {
-                commentaire = false;
-            }
-            continue;
+// yaml_serde ne publie pas ses événements Alias/Anchor. On parcourt donc l'arbre produit par
+// son désérialiseur, sans le stocker, et on arrête dès que l'expansion dépasse les plafonds.
+const YAML_NOEUDS_MAX: usize = 1_000_000;
+const YAML_PROFONDEUR_MAX: usize = 256;
+const YAML_OCTETS_CHAINES_MAX: usize = 1024 * 1024;
+const YAML_LIMITE_DEPASSEE: &str = "limite de contenu YAML développé dépassée";
+
+#[derive(Default)]
+struct LimitesYaml {
+    noeuds: usize,
+    octets_chaines: usize,
+    profondeur: usize,
+}
+
+struct NoeudYaml<'a>(&'a mut LimitesYaml);
+
+impl<'de> serde::de::DeserializeSeed<'de> for NoeudYaml<'_> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        self.0.noeuds = self.0.noeuds.saturating_add(1);
+        if self.0.noeuds > YAML_NOEUDS_MAX {
+            return Err(serde::de::Error::custom(YAML_LIMITE_DEPASSEE));
         }
-        if quote == b'"' {
-            if echappe {
-                echappe = false;
-            } else if b == b'\\' {
-                echappe = true;
-            } else if b == b'"' {
-                quote = 0;
-            }
-            continue;
+        self.0.profondeur = self.0.profondeur.saturating_add(1);
+        if self.0.profondeur > YAML_PROFONDEUR_MAX {
+            self.0.profondeur -= 1;
+            return Err(serde::de::Error::custom(YAML_LIMITE_DEPASSEE));
         }
-        if quote == b'\'' {
-            if b == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
-                continue;
-            }
-            if b == b'\'' {
-                quote = 0;
-            }
-            continue;
-        }
-        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
-            commentaire = true;
-            continue;
-        }
-        if b == b'"' || b == b'\'' {
-            quote = b;
-            continue;
-        }
-        if (b == b'&' || b == b'*')
-            && (i == 0
-                || bytes[i - 1].is_ascii_whitespace()
-                || matches!(bytes[i - 1], b'[' | b'{' | b',' | b':' | b'-'))
-            && bytes.get(i + 1).is_some_and(|c| {
-                !c.is_ascii_whitespace() && !matches!(c, b'[' | b']' | b'{' | b'}' | b',' | b':')
-            })
-        {
-            return true;
-        }
+        let resultat = deserializer.deserialize_any(VisiteurYaml(self.0));
+        self.0.profondeur -= 1;
+        resultat
     }
-    false
+}
+
+struct VisiteurYaml<'a>(&'a mut LimitesYaml);
+
+impl<'de> serde::de::Visitor<'de> for VisiteurYaml<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("une valeur YAML")
+    }
+
+    fn visit_str<E>(self, valeur: &str) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        self.0.octets_chaines = self.0.octets_chaines.saturating_add(valeur.len());
+        if self.0.octets_chaines > YAML_OCTETS_CHAINES_MAX {
+            return Err(E::custom(YAML_LIMITE_DEPASSEE));
+        }
+        Ok(())
+    }
+
+    fn visit_borrowed_str<E>(self, valeur: &'de str) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        self.visit_str(valeur)
+    }
+
+    fn visit_string<E>(self, valeur: String) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        self.visit_str(&valeur)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(())
+    }
+    fn visit_none<E>(self) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(())
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<(), D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::DeserializeSeed;
+        NoeudYaml(self.0).deserialize(deserializer)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element_seed(NoeudYaml(self.0))?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        while map.next_key_seed(NoeudYaml(self.0))?.is_some() {
+            map.next_value_seed(NoeudYaml(self.0))?;
+        }
+        Ok(())
+    }
+}
+
+fn yaml_depasse_limites_produites(yaml: &str) -> bool {
+    use serde::de::DeserializeSeed;
+
+    let mut limites = LimitesYaml::default();
+    let resultat = NoeudYaml(&mut limites).deserialize(yaml_serde::Deserializer::from_str(yaml));
+    resultat.is_err_and(|erreur| erreur.to_string().contains(YAML_LIMITE_DEPASSEE))
 }
 
 fn url_contient_secret(url: &str) -> bool {
@@ -2152,10 +2239,13 @@ fn url_contient_secret(url: &str) -> bool {
 }
 
 fn valeur_fixe_mot_secret(valeur: &str) -> bool {
-    let minuscule = valeur.to_ascii_lowercase();
     crate::plugin_cli::MOTS_SECRETS_PAR_DEFAUT
         .iter()
-        .any(|mot| minuscule.contains(mot))
+        .any(|mot| {
+            valeur
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+                .any(|partie| partie.eq_ignore_ascii_case(mot))
+        })
 }
 
 fn valider_filtre(xml: &str) -> Result<(), String> {
@@ -2727,8 +2817,19 @@ mod tests {
     // exigence: BRIEF-TEST-7
     #[test]
     fn profil_j5_taille_maximale_est_parse() {
-        let mut texte = "nom: profil-max\nmarque: exemple\nmodele: routeur\nfamille: exemple\nniveau_support: communautaire\nreconnaissance: [urn:exemple:configuration]\nmodules: { depart: [exemple-conf] }\ndatastore_cible: candidate\nfiltres_lecture: ['<configuration/>']\ntransport: { type: netconf, port: 830 }\nstrategie_ecriture: { type: candidate-commit }\n".to_owned();
-        texte.push_str("\n#");
+        let mut texte = "nom: profil-max\nmarque: exemple\nmodele: routeur\nfamille: exemple\nniveau_support: communautaire\nreconnaissance: [urn:exemple:configuration]\nmodules:\n  depart:\n".to_owned();
+        let fin = "datastore_cible: candidate\nfiltres_lecture: ['<configuration/>']\ntransport: { type: netconf, port: 830 }\nstrategie_ecriture: { type: candidate-commit }\n";
+        let mut indice = 0u32;
+        loop {
+            let ligne = format!("    - module-reseau-{indice:08}-configuration\n");
+            if texte.len() + ligne.len() + fin.len() + 2 > 1024 * 1024 {
+                break;
+            }
+            texte.push_str(&ligne);
+            indice += 1;
+        }
+        texte.push_str(fin);
+        texte.push_str("# ");
         texte.extend(std::iter::repeat_n('x', 1024 * 1024 - texte.len()));
         assert_eq!(texte.len(), 1024 * 1024);
         let debut = std::time::Instant::now();
@@ -2736,7 +2837,7 @@ mod tests {
         let ecoule = debut.elapsed();
         assert!(
             resultat.is_ok(),
-            "le profil J5 de taille maximale doit être accepté"
+            "le profil J5 de taille maximale doit être accepté : {resultat:?}"
         );
         eprintln!("WP512 parse YAML J5 de 1 Mio (release, en mémoire) : {ecoule:?}");
     }
@@ -2745,20 +2846,45 @@ mod tests {
     #[test]
     fn chargement_refuse_alias_yaml_avant_deserialisation() {
         let enorme = "z".repeat(500_000);
-        let mut texte = yaml("");
-        texte.push_str(&format!(
-            "\n# charge\ncharge: &charge '{enorme}'\nvaleurs: ["
-        ));
-        for i in 0..50_000 {
-            if i != 0 {
-                texte.push(',');
+        let prefixes = [
+            "",                      // bombe simple
+            "a: x'y\n",              // apostrophe dans un scalaire simple
+            "a: 'a''b'\n",           // apostrophes doublées dans une chaîne YAML
+            "a: |\n  l'interface\n", // apostrophe dans un scalaire bloc
+        ];
+        for prefixe in prefixes {
+            let mut texte = yaml("");
+            texte.push('\n');
+            texte.push_str(prefixe);
+            texte.push_str(&format!("charge: &charge '{enorme}'\nvaleurs: ["));
+            for i in 0..50_000 {
+                if i != 0 {
+                    texte.push(',');
+                }
+                texte.push_str("*charge");
             }
-            texte.push_str("*charge");
+            texte.push_str("]\nb: z'w\n");
+            let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err("expansion YAML bornée");
+            assert!(
+                erreur
+                    .to_string()
+                    .contains("limites de nœuds ou de chaînes"),
+                "refus par plafond avant désérialisation du profil : {erreur}"
+            );
+            assert!(!erreur.to_string().contains(&enorme[..32]));
         }
-        texte.push_str("]\n");
-        let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err("alias YAML refusé");
-        assert!(erreur.to_string().contains("ancres et alias"));
-        assert!(!erreur.to_string().contains(&enorme[..32]));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn chargement_accepte_apostrophes_et_scalaires_bloc_yaml() {
+        let texte = yaml("")
+            .replace("marque: x", "marque: l'interface")
+            .replace("modele: x", "modele: |\n  routeur l'interface\n  Junos");
+        let profil = ProfilEquipement::depuis_yaml(&texte)
+            .expect("les apostrophes et scalaires bloc sont des valeurs YAML valides");
+        assert_eq!(profil.marque, "l'interface");
+        assert!(profil.modele.contains("routeur l'interface"));
     }
 
     // exigence: BRIEF-SEC-5
@@ -2796,7 +2922,28 @@ mod tests {
                 ProfilEquipement::depuis_yaml(&gnmi).expect_err("cible gNMI sensible refusée");
             assert!(erreur.to_string().contains("transport.cible"));
         }
-        for valeur in ["username:password@host", "token abc123", "password secret"] {
+        for valeur in ["keepalive-key", "token-bucket"] {
+            let benin = yaml(&format!(
+                "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: {valeur} }}, explication: test }}]"
+            ));
+            assert!(
+                ProfilEquipement::depuis_yaml(&benin).is_ok(),
+                "une valeur bénigne contenant {valeur} est acceptée"
+            );
+        }
+        let valeur = "token abc123";
+        {
+            let texte = yaml(&format!(
+                "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '{valeur}' }}, explication: test }}]"
+            ));
+            let erreur =
+                ProfilEquipement::depuis_yaml(&texte).expect_err("valeur sensible refusée");
+            assert!(
+                matches!(erreur, ErreurConnexion::ProfilInvalide { champ: Some(ref champ), .. } if champ == "openconfig.deviations.action.valeur"),
+                "l'erreur désigne le champ de valeur fixe : {erreur}"
+            );
+        }
+        for valeur in ["username:password@host", "password secret"] {
             let texte = yaml(&format!(
                 "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '{valeur}' }}, explication: test }}]"
             ));
@@ -2808,6 +2955,15 @@ mod tests {
     #[test]
     fn chargement_kit_conformite_depuis_chemin_relatif_racine_et_lien_symbolique() {
         use std::sync::Mutex;
+
+        struct RestaurationCwd(std::path::PathBuf);
+
+        impl Drop for RestaurationCwd {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+
         static CWD_LOCK: Mutex<()> = Mutex::new(());
         let _guard = CWD_LOCK.lock().expect("verrou du cwd");
         let base = std::env::temp_dir().join(format!("wp512-chemins-{}", std::process::id()));
@@ -2825,14 +2981,13 @@ mod tests {
 
         let ancien_cwd = std::env::current_dir().expect("cwd actuel");
         std::env::set_current_dir(&cible).expect("changement de cwd");
+        let _restauration = RestaurationCwd(ancien_cwd);
         let relatif = ProfilEquipement::charger(Path::new("profil.yaml"))
             .expect("kit relatif chargé depuis le cwd");
         assert_eq!(
             relatif.extensions.kit_conformite.unwrap().fragments,
             ["fragments/interface.yaml"]
         );
-        std::env::set_current_dir(&ancien_cwd).expect("restauration du cwd");
-
         #[cfg(unix)]
         {
             let via_lien = ProfilEquipement::charger(&lien.join("profil.yaml"))
@@ -2868,25 +3023,66 @@ mod tests {
             "modules:\n  source: depot-git\n  depart: [x]\n  depot_git: {{ url: 'https://git.example.org/modeles', revision: {}, chemins_recherche: [yang] }}",
             "b".repeat(40)
         );
-        for ajout in [
-            "transports: []\ndatastore_cible: candidate\nmodules: { depart: [x] }",
-            "transport: { type: gnmi, chemins_lecture: [] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
-            "transport: { type: gnmi, chemins_lecture: [interfaces] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
-            "transport: { type: cli, plugin: ' ' }\nstrategie_ecriture: { type: running-direct }\ndatastore_cible: running\nmodules: { depart: [x] }",
-            "transport: { type: gnmi, chemins_lecture: [/interfaces] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: candidate-commit }",
-            "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: candidate-commit, commit_confirme: { delai_s: 3601 } }",
-            "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: running-direct }",
-            "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
-            "datastore_cible: candidate\nmodules: { source: capacites-gnmi, depart: [x] }",
-            "kit_conformite: { fragments: [/tmp/fragment.yaml] }",
-            "openconfig: { modules: [''] }",
-            "openconfig: { deviations: [{ fonction: vlan, chemin: '', action: { type: ignorer }, explication: test }] }",
+        for (ajout, champ) in [
+            (
+                "transports: []\ndatastore_cible: candidate\nmodules: { depart: [x] }",
+                "transports",
+            ),
+            (
+                "transport: { type: gnmi, chemins_lecture: [] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+                "transport.chemins_lecture",
+            ),
+            (
+                "transport: { type: gnmi, chemins_lecture: [interfaces] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+                "transport.chemins_lecture",
+            ),
+            (
+                "transport: { type: cli, plugin: ' ' }\nstrategie_ecriture: { type: running-direct }\ndatastore_cible: running\nmodules: { depart: [x] }",
+                "transport.plugin",
+            ),
+            (
+                "transport: { type: gnmi, chemins_lecture: [/interfaces] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: candidate-commit }",
+                "strategie_ecriture",
+            ),
+            (
+                "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: candidate-commit, commit_confirme: { delai_s: 3601 } }",
+                "strategie_ecriture.commit_confirme.delai_s",
+            ),
+            (
+                "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: running-direct }",
+                "strategie_ecriture",
+            ),
+            (
+                "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+                "strategie_ecriture",
+            ),
+            (
+                "datastore_cible: candidate\nmodules: { source: capacites-gnmi, depart: [x] }",
+                "modules.source",
+            ),
+            (
+                "kit_conformite: { fragments: [/tmp/fragment.yaml] }",
+                "kit_conformite.fragments",
+            ),
+            ("openconfig: { modules: [''] }", "openconfig.modules"),
+            (
+                "openconfig: { deviations: [{ fonction: vlan, chemin: '', action: { type: ignorer }, explication: test }] }",
+                "openconfig.deviations",
+            ),
         ] {
-            let prefixe = valides
-                .replace("modules:\n  depart: [x]\n", "")
-                .replace("datastore_cible: candidate\n", "");
+            let mut prefixe = valides.clone();
+            if ajout.lines().any(|ligne| ligne.starts_with("modules:")) {
+                prefixe = prefixe.replace("modules:\n  depart: [x]\n", "");
+            }
+            if ajout.contains("datastore_cible:") || ajout.contains("type: set-gnmi") {
+                prefixe = prefixe.replace("datastore_cible: candidate\n", "");
+            }
             let texte = format!("{prefixe}\n{ajout}");
-            assert!(ProfilEquipement::depuis_yaml(&texte).is_err(), "{ajout}");
+            let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err(ajout);
+            assert!(
+                matches!(erreur, ErreurConnexion::ProfilInvalide { champ: Some(ref champ_erreur), .. } if champ_erreur == champ),
+                "{ajout}: champ attendu {champ}, erreur: {erreur}"
+            );
         }
         let erreur =
             ProfilEquipement::depuis_yaml(&valides.replace("modules:\n  depart: [x]", &depot));
