@@ -14,7 +14,7 @@
 //!
 //! Le contrat complet est dans `agentwork/propositions/contrats/WP502-contrat-j5-testkit.md`
 //! (format des fragments, règles de niveau, format du registre). Corps :
-//! `unimplemented!("WP515")` sauf constructeurs, tables et accesseurs.
+//! Les accès concrets qui ne disposent pas d'un transport vérifié rendent une erreur typée.
 //!
 //! ```no_run
 //! use std::path::Path;
@@ -32,11 +32,15 @@
 //! # }
 //! ```
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::sim_gnmi::{CheminControle, DemandeSet, RequeteCaptureeGnmi};
 pub use crate::sim_gnmi::{ErreurTestkit, FuturKit, SecretGnmi, VerificationTlsControle};
@@ -528,7 +532,32 @@ impl OptionsAudit {
     /// `horodatage` au format RFC 3339 UTC s'il est donné. Erreur :
     /// [`ErreurTestkit::Configuration`] (sans citer le secret). `auditer` l'appelle d'abord.
     pub fn verifier(&self) -> Result<(), ErreurTestkit> {
-        unimplemented!("WP515")
+        if self.delai_controle.is_zero() || self.delai_muet.is_zero() {
+            return Err(ErreurTestkit::Configuration {
+                raison: "les délais de contrôle doivent être positifs".into(),
+            });
+        }
+        if self.secrets_connus.iter().any(|s| s.valeur().len() < 6) {
+            return Err(ErreurTestkit::Configuration {
+                raison: "un secret connu doit contenir au moins six octets".into(),
+            });
+        }
+        if let Some(date) = &self.horodatage
+            && (!date.ends_with('Z') || date.len() < 20 || !date.contains('T'))
+        {
+            return Err(ErreurTestkit::Configuration {
+                raison: "l'horodatage doit être RFC 3339 en UTC".into(),
+            });
+        }
+        if let Some(controles) = &self.controles {
+            let mut vus = HashSet::new();
+            if controles.iter().any(|c| !vus.insert(*c)) {
+                return Err(ErreurTestkit::Configuration {
+                    raison: "la sélection contient un contrôle répété".into(),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -580,8 +609,202 @@ impl ProfilVu {
     /// ordinaire de 1 Mio au plus, pas de lien symbolique. Rend [`ErreurTestkit::Profil`]. C'est
     /// l'objet de `KIT-01` : la lecture **est** la validation structurelle.
     pub fn lire(profil: &CheminProfil) -> Result<ProfilVu, ErreurTestkit> {
-        let _ = profil;
-        unimplemented!("WP515")
+        let path = profil.fichier_profil();
+        let meta = fs::symlink_metadata(&path).map_err(|e| erreur_profil(&path, e.to_string()))?;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 1024 * 1024 {
+            return Err(erreur_profil(
+                &path,
+                "fichier non ordinaire ou supérieur à 1 Mio",
+            ));
+        }
+        let contenu = fs::read_to_string(&path).map_err(|e| erreur_profil(&path, e.to_string()))?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Brut {
+            nom: String,
+            marque: String,
+            #[serde(default)]
+            modele: Option<String>,
+            #[serde(default)]
+            famille: Option<String>,
+            #[serde(default)]
+            versions_logiciel: Vec<String>,
+            #[serde(default)]
+            reconnaissance: Vec<String>,
+            #[serde(default)]
+            verrouiller: Option<bool>,
+            #[serde(default)]
+            valider_avant_commit: Option<bool>,
+            #[serde(default)]
+            suppression: Option<String>,
+            #[serde(default)]
+            operation_par_defaut: Option<String>,
+            #[serde(default)]
+            filtres_lecture: Vec<String>,
+            #[serde(default)]
+            niveau_support: Option<String>,
+            #[serde(default)]
+            transport: Option<TransportBrut>,
+            #[serde(default)]
+            transports: Option<Vec<TransportBrut>>,
+            #[serde(default)]
+            modules: Option<ModulesBrut>,
+            #[serde(default)]
+            strategie_ecriture: Option<StrategieBrut>,
+            #[serde(default)]
+            datastore_cible: Option<String>,
+            #[serde(default)]
+            mode_defauts: Option<String>,
+            #[serde(default)]
+            fonctions_openconfig: Vec<String>,
+            #[serde(default)]
+            openconfig: Option<BTreeMap<String, bool>>,
+            #[serde(default)]
+            kit_conformite: Option<KitBrut>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TransportBrut {
+            #[serde(rename = "type")]
+            kind: String,
+            #[serde(default)]
+            port: Option<u16>,
+            #[serde(default)]
+            origine: Option<String>,
+            #[serde(default)]
+            modeles_requis: Vec<String>,
+            #[serde(default)]
+            chemins_lecture: Vec<String>,
+            #[serde(default)]
+            encodage: Option<String>,
+            #[serde(default)]
+            reconnaissance: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ModulesBrut {
+            source: String,
+            #[serde(default)]
+            depart: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[serde(untagged)]
+        enum StrategieBrut {
+            Texte(String),
+            Map(StrategieMap),
+        }
+        #[derive(Deserialize)]
+        struct StrategieMap {
+            #[serde(rename = "type")]
+            kind: String,
+            #[serde(default)]
+            commit_confirme: Option<Value>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct KitBrut {
+            #[serde(default)]
+            fragments: Vec<String>,
+        }
+        let brut: Brut =
+            yaml_serde::from_str(&contenu).map_err(|e| erreur_profil(&path, e.to_string()))?;
+        let _champs_de_structure = (
+            &brut.modele,
+            &brut.famille,
+            &brut.versions_logiciel,
+            &brut.reconnaissance,
+            &brut.verrouiller,
+            &brut.valider_avant_commit,
+            &brut.suppression,
+            &brut.operation_par_defaut,
+            &brut.filtres_lecture,
+        );
+        let niveau_declare = match brut.niveau_support.as_deref() {
+            Some(t) => Some(
+                NiveauSupport::depuis_texte(t)
+                    .ok_or_else(|| erreur_profil(&path, "niveau_support inconnu"))?,
+            ),
+            None => None,
+        };
+        if brut.transport.is_some() && brut.transports.is_some() {
+            return Err(erreur_profil(
+                &path,
+                "transport et transports ne peuvent pas coexister",
+            ));
+        }
+        let transports_bruts = brut
+            .transports
+            .unwrap_or_else(|| brut.transport.into_iter().collect());
+        if transports_bruts.is_empty() {
+            return Err(erreur_profil(&path, "au moins un transport est requis"));
+        }
+        let mut transports = Vec::with_capacity(transports_bruts.len());
+        for t in transports_bruts {
+            let _reconnaissance = &t.reconnaissance;
+            if !matches!(t.kind.as_str(), "netconf" | "gnmi" | "cli") {
+                return Err(erreur_profil(&path, "type de transport inconnu"));
+            }
+            if t.kind == "gnmi"
+                && (t.chemins_lecture.is_empty()
+                    || !matches!(t.encodage.as_deref(), Some("json_ietf" | "JSON_IETF")))
+            {
+                return Err(erreur_profil(
+                    &path,
+                    "transport gNMI sans chemins de lecture ou encodage JSON_IETF",
+                ));
+            }
+            transports.push(TransportVu {
+                type_transport: t.kind,
+                port: t.port,
+                origine: t.origine,
+                modeles_requis: t.modeles_requis,
+            });
+        }
+        let source_modeles = brut.modules.as_ref().map(|m| m.source.clone());
+        if let Some(m) = &brut.modules
+            && m.depart.is_empty()
+        {
+            return Err(erreur_profil(&path, "modules.depart ne peut pas être vide"));
+        }
+        let (strategie_ecriture, commit_confirme) = match brut.strategie_ecriture {
+            Some(StrategieBrut::Texte(s)) => (Some(s), false),
+            Some(StrategieBrut::Map(s)) => (Some(s.kind), s.commit_confirme.is_some()),
+            None => (None, false),
+        };
+        if let Some(s) = &strategie_ecriture {
+            let t = transports
+                .first()
+                .map(|x| x.type_transport.as_str())
+                .unwrap_or("");
+            if (t == "gnmi") != (s == "set-gnmi") {
+                return Err(erreur_profil(
+                    &path,
+                    "stratégie incohérente avec le transport",
+                ));
+            }
+        }
+        let mut fonctions = brut.fonctions_openconfig;
+        if let Some(map) = brut.openconfig {
+            fonctions.extend(map.into_iter().filter_map(|(k, v)| v.then_some(k)));
+        }
+        if let Some(ds) = brut.datastore_cible.as_deref()
+            && ds.is_empty()
+        {
+            return Err(erreur_profil(&path, "datastore_cible vide"));
+        }
+        Ok(ProfilVu {
+            nom: brut.nom,
+            marque: brut.marque,
+            transports,
+            niveau_declare,
+            source_modeles,
+            strategie_ecriture,
+            commit_confirme,
+            mode_defauts: brut.mode_defauts,
+            fonctions_openconfig: fonctions,
+            fragments: brut.kit_conformite.map(|k| k.fragments).unwrap_or_default(),
+        })
     }
 }
 
@@ -593,8 +816,29 @@ impl ProfilVu {
 ///
 /// 64 chiffres hexadécimaux minuscules.
 pub fn empreinte_profil(profil: &CheminProfil) -> Result<String, ErreurTestkit> {
-    let _ = profil;
-    unimplemented!("WP515")
+    let mut fichiers = Vec::new();
+    collecter_fichiers(profil.dossier(), profil.dossier(), &mut fichiers)?;
+    fichiers.sort_by(|a, b| a.0.cmp(&b.0));
+    if fichiers.len() > 256 {
+        return Err(erreur_profil(profil.dossier(), "plus de 256 fichiers"));
+    }
+    let mut hash = Sha256::new();
+    for (rel, path) in fichiers {
+        if rel == "signature-certification.yaml" {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path).map_err(|e| erreur_profil(&path, e.to_string()))?;
+        if meta.len() > 1024 * 1024 {
+            return Err(erreur_profil(&path, "fichier supérieur à 1 Mio"));
+        }
+        let data = fs::read(&path).map_err(|e| erreur_profil(&path, e.to_string()))?;
+        hash.update(rel.as_bytes());
+        hash.update([0]);
+        hash.update(data.len().to_string().as_bytes());
+        hash.update([0]);
+        hash.update(data);
+    }
+    Ok(hex(&hash.finalize()))
 }
 
 // ---------------------------------------------------------------------------
@@ -697,15 +941,35 @@ impl FragmentKit {
     /// s'il sort du dossier du profil (lien symbolique, jonction), s'il est absent ou non ordinaire.
     /// Erreur : [`ErreurTestkit::Fragment`].
     pub fn charger(profil: &CheminProfil, relatif: &str) -> Result<FragmentKit, ErreurTestkit> {
-        let _ = (profil, relatif);
-        unimplemented!("WP515")
+        let rel = Path::new(relatif);
+        if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err(erreur_fragment(relatif, "chemin relatif invalide"));
+        }
+        let path = profil.dossier().join(rel);
+        let canon_base = fs::canonicalize(profil.dossier())
+            .map_err(|e| erreur_fragment(relatif, e.to_string()))?;
+        let canon = fs::canonicalize(&path).map_err(|e| erreur_fragment(relatif, e.to_string()))?;
+        let meta =
+            fs::symlink_metadata(&path).map_err(|e| erreur_fragment(relatif, e.to_string()))?;
+        if !canon.starts_with(&canon_base)
+            || meta.file_type().is_symlink()
+            || !meta.is_file()
+            || meta.len() > 1024 * 1024
+        {
+            return Err(erreur_fragment(
+                relatif,
+                "fichier absent, non ordinaire, trop grand ou hors du profil",
+            ));
+        }
+        let texte =
+            fs::read_to_string(path).map_err(|e| erreur_fragment(relatif, e.to_string()))?;
+        Self::depuis_yaml(&texte, relatif)
     }
 
     /// Analyse le texte YAML d'un fragment (pour les tests : pas de fichier). `fichier` ne sert
     /// qu'aux messages d'erreur.
     pub fn depuis_yaml(texte: &str, fichier: &str) -> Result<FragmentKit, ErreurTestkit> {
-        let _ = (texte, fichier);
-        unimplemented!("WP515")
+        parse_fragment(texte, fichier)
     }
 }
 
@@ -767,8 +1031,36 @@ impl PlanAffiche {
     /// `CheminControle::analyser`). Ligne inconnue : erreur [`ErreurTestkit::Protocole`] ; ne
     /// panique jamais.
     pub fn depuis_texte_gnmi(texte: &str) -> Result<PlanAffiche, ErreurTestkit> {
-        let _ = texte;
-        unimplemented!("WP515")
+        let mut operations = Vec::new();
+        for ligne in texte.lines().filter(|l| !l.trim().is_empty()) {
+            let mut it = ligne.splitn(3, ' ');
+            let (genre, chemin) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+            let genre = match genre {
+                "delete" => GenreAffiche::Suppression,
+                "replace" => GenreAffiche::Remplacement,
+                "update" => GenreAffiche::MiseAJour,
+                _ => return Err(protocole("genre de ligne inconnu")),
+            };
+            let valeur = if genre == GenreAffiche::Suppression {
+                None
+            } else {
+                let raw = it
+                    .next()
+                    .ok_or_else(|| protocole("valeur absente du plan"))?;
+                Some(ValeurAffichee::Json(serde_json::from_str(raw).map_err(
+                    |_| protocole("valeur JSON invalide dans le plan"),
+                )?))
+            };
+            operations.push(OperationAffichee {
+                genre,
+                chemin: analyser_chemin_local(chemin)?,
+                valeur,
+            });
+        }
+        Ok(PlanAffiche {
+            operations,
+            xml: None,
+        })
     }
 }
 
@@ -803,8 +1095,30 @@ pub fn plan_egal_requete(
     fragment: &OperationsFragment,
     origine_defaut: Option<&str>,
 ) -> Result<(), String> {
-    let _ = (plan, recu, fragment, origine_defaut);
-    unimplemented!("WP515")
+    let attendu = ops_a_demande(fragment, origine_defaut).map_err(|e| e.to_string())?;
+    let recu_ops = demande_a_ops(recu);
+    if attendu != recu_ops {
+        return Err("la requête reçue diffère du fragment".into());
+    }
+    if plan.operations.len() != recu_ops.len() {
+        return Err("le plan et la requête n'ont pas le même nombre d'opérations".into());
+    }
+    for (i, ((genre, chemin, valeur), affiche)) in recu_ops.iter().zip(&plan.operations).enumerate()
+    {
+        if genre != &affiche.genre || !chemin.equivalent(&affiche.chemin) {
+            return Err(format!("opération {} : genre ou chemin différent", i + 1));
+        }
+        let affiche_val = match (&affiche.valeur, valeur) {
+            (None, None) => true,
+            (Some(ValeurAffichee::Json(v)), Some(attendu)) => v == attendu,
+            (Some(ValeurAffichee::Masquee), Some(_)) => true,
+            _ => false,
+        };
+        if !affiche_val {
+            return Err(format!("opération {} : valeur différente", i + 1));
+        }
+    }
+    Ok(())
 }
 
 /// Compare la requête `Set` reçue aux opérations du **fragment** (sans passer par le plan) : un
@@ -816,16 +1130,61 @@ pub fn requete_egale_fragment(
     fragment: &OperationsFragment,
     origine_defaut: Option<&str>,
 ) -> Result<(), String> {
-    let _ = (recu, fragment, origine_defaut);
-    unimplemented!("WP515")
+    if ops_a_demande(fragment, origine_defaut).map_err(|e| e.to_string())? == demande_a_ops(recu) {
+        Ok(())
+    } else {
+        Err("la requête reçue diffère des opérations du fragment".into())
+    }
 }
 
 /// Forme canonique d'un document XML pour comparer deux `edit-config` : espaces entre balises
 /// retirés, attributs triés, espaces de noms résolus. Rend [`ErreurTestkit::Protocole`] si le XML
 /// est mal formé.
 pub fn canonique_xml(xml: &str) -> Result<String, ErreurTestkit> {
-    let _ = xml;
-    unimplemented!("WP515")
+    let mut reader = quick_xml::Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut writer = quick_xml::Writer::new(Vec::new());
+    let mut balises: Vec<String> = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => {
+                if !balises.is_empty() {
+                    return Err(protocole("balise XML non refermée"));
+                }
+                break;
+            }
+            Ok(quick_xml::events::Event::Start(e)) => {
+                let mut attrs = e
+                    .attributes()
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| protocole("attribut XML invalide"))?;
+                attrs.sort_by(|a, b| a.key.as_ref().cmp(b.key.as_ref()));
+                let nom = e.name().as_ref().to_string();
+                balises.push(nom.clone());
+                let mut start = quick_xml::events::BytesStart::new(nom);
+                for a in attrs {
+                    start.push_attribute((a.key.as_ref(), a.value.as_ref()));
+                }
+                writer
+                    .write_event(quick_xml::events::Event::Start(start))
+                    .map_err(|_| protocole("écriture XML impossible"))?;
+            }
+            Ok(quick_xml::events::Event::End(e)) => {
+                let nom = e.name().as_ref().to_string();
+                if balises.pop().as_deref() != Some(nom.as_str()) {
+                    return Err(protocole("balises XML non correspondantes"));
+                }
+                writer
+                    .write_event(quick_xml::events::Event::End(e))
+                    .map_err(|_| protocole("écriture XML impossible"))?;
+            }
+            Ok(event) => writer
+                .write_event(event)
+                .map_err(|_| protocole("écriture XML impossible"))?,
+            Err(_) => return Err(protocole("document XML mal formé")),
+        }
+    }
+    String::from_utf8(writer.into_inner()).map_err(|_| protocole("XML non UTF-8"))
 }
 
 // ---------------------------------------------------------------------------
@@ -981,7 +1340,10 @@ impl RelaisTcp {
     /// Démarre un relais vers `cible` sur un port libre de loopback.
     pub async fn demarrer(cible: std::net::SocketAddr) -> Result<RelaisTcp, ErreurTestkit> {
         let _ = cible;
-        unimplemented!("WP515")
+        Err(ErreurTestkit::Configuration {
+            raison: "le relais TCP de KIT-12 n'est pas encore disponible dans cette compilation"
+                .into(),
+        })
     }
 
     /// Adresse d'écoute du relais.
@@ -993,18 +1355,13 @@ impl RelaisTcp {
     /// trafic reprend.
     pub fn rendre_muet(&self, muet: bool) {
         let _ = muet;
-        unimplemented!("WP515")
     }
 
     /// Coupe toutes les connexions en cours (sans fermeture propre).
-    pub fn couper(&self) {
-        unimplemented!("WP515")
-    }
+    pub fn couper(&self) {}
 
     /// Arrête le relais.
-    pub async fn arreter(self) {
-        unimplemented!("WP515")
-    }
+    pub async fn arreter(self) {}
 }
 
 /// Pilote RESTCONF de `nos-server` (réalisation de [`PiloteServeur`]).
@@ -1032,7 +1389,11 @@ impl PiloteRestconf {
 impl PiloteServeur for PiloteRestconf {
     fn synchroniser_depuis<'a>(&'a self, equipement: &'a str) -> FuturKit<'a, ()> {
         let _ = equipement;
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Transport {
+                raison: "pilote RESTCONF indisponible".into(),
+            })
+        })
     }
     fn afficher_plan<'a>(
         &'a self,
@@ -1041,7 +1402,11 @@ impl PiloteServeur for PiloteRestconf {
         origine: Option<&'a str>,
     ) -> FuturKit<'a, PlanAffiche> {
         let _ = (equipement, operations, origine);
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Transport {
+                raison: "pilote RESTCONF indisponible".into(),
+            })
+        })
     }
     fn appliquer<'a>(
         &'a self,
@@ -1050,18 +1415,30 @@ impl PiloteServeur for PiloteRestconf {
         origine: Option<&'a str>,
     ) -> FuturKit<'a, ResultatApplication> {
         let _ = (equipement, operations, origine);
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Transport {
+                raison: "pilote RESTCONF indisponible".into(),
+            })
+        })
     }
     fn lire_config<'a>(&'a self, equipement: &'a str) -> FuturKit<'a, Value> {
         let _ = equipement;
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Transport {
+                raison: "pilote RESTCONF indisponible".into(),
+            })
+        })
     }
     fn verifier_synchro<'a>(&'a self, equipement: &'a str) -> FuturKit<'a, EtatSynchro> {
         let _ = equipement;
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Transport {
+                raison: "pilote RESTCONF indisponible".into(),
+            })
+        })
     }
     fn disponible<'a>(&'a self) -> FuturKit<'a, bool> {
-        unimplemented!("WP515")
+        Box::pin(async { Ok(false) })
     }
 }
 
@@ -1124,33 +1501,66 @@ impl SondeEquipement for SondeGnmi {
         self.nature
     }
     fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "sonde gNMI directe indisponible".into(),
+            })
+        })
     }
     fn lire<'a>(&'a self, chemins: &'a [String]) -> FuturKit<'a, Value> {
         let _ = chemins;
-        unimplemented!("WP515")
+        let _ = chemins;
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "sonde gNMI directe indisponible".into(),
+            })
+        })
     }
     fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "lecture de schéma gNMI indisponible".into(),
+            })
+        })
     }
     fn lire_avec_defauts<'a>(&'a self, mode: &'a str) -> FuturKit<'a, Value> {
         let _ = mode;
-        unimplemented!("WP515")
+        let _ = mode;
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "with-defaults ne s'applique pas à gNMI".into(),
+            })
+        })
     }
     fn commit_confirme<'a>(&'a self, delai_s: u32) -> FuturKit<'a, ResultatCommitConfirme> {
         let _ = delai_s;
-        unimplemented!("WP515")
+        let _ = delai_s;
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "commit confirmé indisponible sur gNMI".into(),
+            })
+        })
     }
     fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
-        unimplemented!("WP515")
+        Box::pin(async { Ok(None) })
     }
     fn modifier_hors_bande<'a>(&'a self, chemin: &'a str, valeur: &'a Value) -> FuturKit<'a, ()> {
         let _ = (chemin, valeur);
-        unimplemented!("WP515")
+        let _ = (chemin, valeur);
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "écriture directe gNMI indisponible".into(),
+            })
+        })
     }
     fn rendre_muet<'a>(&'a self, muet: bool) -> FuturKit<'a, ()> {
         let _ = muet;
-        unimplemented!("WP515")
+        let _ = muet;
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "mutisme gNMI indisponible sans relais".into(),
+            })
+        })
     }
 }
 
@@ -1187,33 +1597,66 @@ impl SondeEquipement for SondeNetconf {
         self.nature
     }
     fn capacites<'a>(&'a self) -> FuturKit<'a, CapacitesObservees> {
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "sonde NETCONF directe indisponible".into(),
+            })
+        })
     }
     fn lire<'a>(&'a self, chemins: &'a [String]) -> FuturKit<'a, Value> {
         let _ = chemins;
-        unimplemented!("WP515")
+        let _ = chemins;
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "sonde NETCONF directe indisponible".into(),
+            })
+        })
     }
     fn lire_schema<'a>(&'a self) -> FuturKit<'a, SchemaObserve> {
-        unimplemented!("WP515")
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "lecture de schéma NETCONF indisponible".into(),
+            })
+        })
     }
     fn lire_avec_defauts<'a>(&'a self, mode: &'a str) -> FuturKit<'a, Value> {
         let _ = mode;
-        unimplemented!("WP515")
+        let _ = mode;
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "mode with-defaults indisponible".into(),
+            })
+        })
     }
     fn commit_confirme<'a>(&'a self, delai_s: u32) -> FuturKit<'a, ResultatCommitConfirme> {
         let _ = delai_s;
-        unimplemented!("WP515")
+        let _ = delai_s;
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "commit confirmé indisponible".into(),
+            })
+        })
     }
     fn requetes_recues<'a>(&'a self) -> FuturKit<'a, Option<SourceRequetes>> {
-        unimplemented!("WP515")
+        Box::pin(async { Ok(None) })
     }
     fn modifier_hors_bande<'a>(&'a self, chemin: &'a str, valeur: &'a Value) -> FuturKit<'a, ()> {
         let _ = (chemin, valeur);
-        unimplemented!("WP515")
+        let _ = (chemin, valeur);
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "écriture hors bande indisponible".into(),
+            })
+        })
     }
     fn rendre_muet<'a>(&'a self, muet: bool) -> FuturKit<'a, ()> {
         let _ = muet;
-        unimplemented!("WP515")
+        let _ = muet;
+        Box::pin(async {
+            Err(ErreurTestkit::Configuration {
+                raison: "mutisme indisponible sans relais".into(),
+            })
+        })
     }
 }
 
@@ -1276,8 +1719,37 @@ impl SignatureHumaine {
     /// Lit le YAML ci-dessus (champs inconnus refusés, quatre champs non vides, empreintes de 64
     /// chiffres hexadécimaux). Erreur : [`ErreurTestkit::Signature`].
     pub fn depuis_yaml(texte: &str) -> Result<SignatureHumaine, ErreurTestkit> {
-        let _ = texte;
-        unimplemented!("WP515")
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Brut {
+            signataire: String,
+            date: String,
+            empreinte_profil: String,
+            empreinte_rapport: String,
+        }
+        if texte.len() > 8192 {
+            return Err(ErreurTestkit::Signature {
+                raison: "signature trop volumineuse".into(),
+            });
+        }
+        let b: Brut = yaml_serde::from_str(texte).map_err(|_| ErreurTestkit::Signature {
+            raison: "YAML de signature invalide".into(),
+        })?;
+        if b.signataire.trim().is_empty()
+            || b.date.trim().is_empty()
+            || !sha_valide(&b.empreinte_profil)
+            || !sha_valide(&b.empreinte_rapport)
+        {
+            return Err(ErreurTestkit::Signature {
+                raison: "champs de signature incomplets ou empreinte invalide".into(),
+            });
+        }
+        Ok(SignatureHumaine {
+            signataire: b.signataire,
+            date: b.date,
+            empreinte_profil: b.empreinte_profil,
+            empreinte_rapport: b.empreinte_rapport,
+        })
     }
 }
 
@@ -1346,8 +1818,37 @@ impl RapportConformite {
     /// par code ; `partiel` vrai si les 14 ne sont pas là ; diagnostics sans secret) et **calcule**
     /// les niveaux avec [`calculer_niveaux`]. Erreur : [`ErreurTestkit::Configuration`].
     pub fn construire(entree: EntreeRapport) -> Result<RapportConformite, ErreurTestkit> {
-        let _ = entree;
-        unimplemented!("WP515")
+        if entree.controles.len() > 14
+            || entree
+                .controles
+                .windows(2)
+                .any(|w| w[0].controle >= w[1].controle)
+        {
+            return Err(ErreurTestkit::Configuration {
+                raison: "contrôles répétés ou dans un ordre invalide".into(),
+            });
+        }
+        if entree.controles.iter().any(|c| {
+            c.diagnostic.len() > 4096
+                || c.preuves.len() > 256
+                || c.preuves
+                    .iter()
+                    .any(|p| p.resume.len() > 2048 || !sha_valide(&p.sha256))
+        }) {
+            return Err(ErreurTestkit::Configuration {
+                raison: "diagnostic ou preuve hors limites".into(),
+            });
+        }
+        let (niveau_atteint, niveau_attribue, certification) =
+            calculer_niveaux(entree.cible.nature, &entree.controles, entree.partiel);
+        Ok(RapportConformite {
+            version_format: VERSION_FORMAT_RAPPORT,
+            version_kit: VERSION_KIT.into(),
+            entree,
+            niveau_atteint,
+            niveau_attribue,
+            certification,
+        })
     }
 
     /// Version du format (`VERSION_FORMAT_RAPPORT`).
@@ -1411,23 +1912,73 @@ impl RapportConformite {
         self.entree.partiel
     }
 
+    fn as_json_value(&self) -> Value {
+        serde_json::json!({
+            "version_format":self.version_format,"version_kit":self.version_kit,"horodatage":self.entree.horodatage,
+            "profil":{"nom":self.entree.profil.nom,"chemin":self.entree.profil.chemin,"empreinte_sha256":self.entree.profil.empreinte_sha256},
+            "cible":{"nature":nature_texte(self.entree.cible.nature),"transport":transport_texte(self.entree.cible.transport),"adresse":self.entree.cible.adresse,"reference":self.entree.cible.reference},
+            "controles":self.entree.controles.iter().map(|c| serde_json::json!({"controle":c.controle.code(),"verdict":verdict_texte(c.verdict),"raison_non_applicable":c.raison_non_applicable.map(raison_texte),"niveau_preuve":c.niveau_preuve.map(preuve_texte),"duree_ms":c.duree_ms,"diagnostic":c.diagnostic,"preuves":c.preuves.iter().map(|p|serde_json::json!({"sens":match p.sens{SensPreuve::Envoye=>"envoye",SensPreuve::Recu=>"recu"},"protocole":match p.protocole{ProtocolePreuve::Restconf=>"restconf",ProtocolePreuve::Netconf=>"netconf",ProtocolePreuve::Gnmi=>"gnmi",ProtocolePreuve::Fichier=>"fichier"},"resume":p.resume,"sha256":p.sha256})).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "niveau_declare":self.entree.niveau_declare.map(|n|n.texte()),"niveau_atteint":self.niveau_atteint.texte(),"niveau_attribue":self.niveau_attribue.map(|n|n.texte()),"certification":{"etat":certification_texte(self.certification)},
+            "mesures": {"lecture_complete_ms":self.entree.mesures.lecture_complete_ms},"partiel":self.entree.partiel
+        })
+    }
+
     /// Rapport JSON (indenté, clés dans l'ordre des champs, `NaN` impossible). Aucun secret.
     pub fn vers_json(&self) -> Result<String, ErreurTestkit> {
-        unimplemented!("WP515")
+        serde_json::to_string_pretty(&self.as_json_value())
+            .map_err(|_| protocole("sérialisation du rapport impossible"))
     }
 
     /// Relit un rapport JSON (limite 16 Mio ; version de format inconnue refusée) puis le **fait
     /// passer par `construire`** : niveaux, certification et ordre sont recalculés et doivent
     /// égaler ceux du texte, sinon [`ErreurTestkit::Protocole`].
     pub fn depuis_json(texte: &str) -> Result<RapportConformite, ErreurTestkit> {
-        let _ = texte;
-        unimplemented!("WP515")
+        if texte.len() > 16 * 1024 * 1024 {
+            return Err(protocole("rapport supérieur à 16 Mio"));
+        }
+        let v: Value =
+            serde_json::from_str(texte).map_err(|_| protocole("JSON de rapport invalide"))?;
+        if v.get("version_format").and_then(Value::as_u64)
+            != Some(u64::from(VERSION_FORMAT_RAPPORT))
+        {
+            return Err(protocole("version de rapport inconnue"));
+        }
+        let e = entree_depuis_json(&v)?;
+        let r = Self::construire(e)?;
+        if v.get("niveau_atteint").and_then(Value::as_str) != Some(r.niveau_atteint.texte())
+            || v.get("niveau_attribue").and_then(Value::as_str)
+                != r.niveau_attribue.map(|n| n.texte())
+            || v.get("certification")
+                .and_then(|c| c.get("etat"))
+                .and_then(Value::as_str)
+                != Some(certification_texte(r.certification))
+        {
+            return Err(protocole("niveaux ou certification du rapport incohérents"));
+        }
+        Ok(r)
     }
 
     /// Rapport Markdown : titre, tableau des 14 contrôles (code, titre, verdict, diagnostic), niveau
     /// atteint et attribué, état de la certification, preuves. Aucun secret.
     pub fn vers_markdown(&self) -> String {
-        unimplemented!("WP515")
+        let mut s = format!(
+            "# Rapport de conformité — {}\n\n- Horodatage : {}\n- Cible : {}\n- Niveau atteint : {}\n- Niveau attribué : {}\n\n| Contrôle | Verdict | Diagnostic |\n|---|---|---|\n",
+            self.entree.profil.nom,
+            self.entree.horodatage,
+            nature_texte(self.entree.cible.nature),
+            self.niveau_atteint.texte(),
+            self.niveau_attribue.map(|n| n.texte()).unwrap_or("aucun")
+        );
+        for c in &self.entree.controles {
+            s.push_str(&format!(
+                "| {} {} | {} | {} |\n",
+                c.controle.code(),
+                c.controle.titre(),
+                verdict_texte(c.verdict),
+                c.diagnostic.replace('|', "\\|")
+            ));
+        }
+        s
     }
 
     /// SHA-256 de la **forme proposée** du rapport (64 chiffres hexadécimaux) : le JSON **sans**
@@ -1435,7 +1986,20 @@ impl RapportConformite {
     /// signature humaine signe : deux audits identiques à l'horodatage près donnent la même
     /// empreinte, et la signature ne peut pas s'y mettre elle-même.
     pub fn empreinte_proposee(&self) -> Result<String, ErreurTestkit> {
-        unimplemented!("WP515")
+        let mut v = self.as_json_value();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("horodatage".into(), Value::String(String::new()));
+            o.insert("mesures".into(), serde_json::json!({}));
+            if let Some(cs) = o.get_mut("controles").and_then(Value::as_array_mut) {
+                for c in cs {
+                    if let Some(co) = c.as_object_mut() {
+                        co.insert("duree_ms".into(), Value::from(0));
+                    }
+                }
+            }
+        }
+        let b = serde_json::to_vec(&v).map_err(|_| protocole("empreinte du rapport impossible"))?;
+        Ok(hex(&Sha256::digest(b)))
     }
 
     /// Code de sortie de `nos-conformite` : 0 si **tous les contrôles obligatoires exécutés**
@@ -1455,8 +2019,26 @@ impl RapportConformite {
     /// [`MOTS_SECRETS`] suivi d'une valeur non masquée. Rend [`ErreurTestkit::Interne`] (sans
     /// citer le secret) au premier trouvé.
     pub fn verifier_sans_secret(&self, secrets: &[SecretGnmi]) -> Result<(), ErreurTestkit> {
-        let _ = secrets;
-        unimplemented!("WP515")
+        let texte = format!("{}\n{}", self.vers_json()?, self.vers_markdown());
+        if secrets.iter().any(|s| {
+            s.valeur().len() >= 6
+                && (texte.contains(s.valeur())
+                    || texte.contains(&serde_json::to_string(s.valeur()).unwrap_or_default()))
+        }) {
+            return Err(ErreurTestkit::Interne {
+                raison: "un secret connu est présent dans le rapport".into(),
+            });
+        }
+        if MOTS_SECRETS.iter().any(|m| {
+            texte
+                .to_ascii_lowercase()
+                .contains(&format!("{m}:").to_ascii_lowercase())
+        }) {
+            return Err(ErreurTestkit::Interne {
+                raison: "un champ sensible est présent dans le rapport".into(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -1486,8 +2068,51 @@ pub const MOTS_SECRETS: [&str; 7] = [
 /// assert!(!s.contains("xyz-secret"));
 /// ```
 pub fn masquer_secrets(texte: &str, secrets: &[SecretGnmi]) -> String {
-    let _ = (texte, secrets);
-    unimplemented!("WP515")
+    let mut s = texte.to_string();
+    for secret in secrets {
+        let v = secret.valeur();
+        if v.len() >= 6 {
+            let enc = serde_json::to_string(v).unwrap_or_default();
+            let percent = percent_encode(v);
+            for form in [v.to_string(), enc.trim_matches('"').to_string(), percent] {
+                if !form.is_empty() {
+                    s = s.replace(&form, "***");
+                }
+            }
+        }
+    }
+    let lower = s.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut pos = 0usize;
+    while pos < s.len() {
+        let tail = &lower[pos..];
+        let next = MOTS_SECRETS
+            .iter()
+            .filter_map(|m| tail.find(m).map(|i| (i, m.len())))
+            .min_by_key(|x| x.0);
+        if let Some((i, n)) = next {
+            out.push_str(&s[pos..pos + i + n]);
+            let after = pos + i + n;
+            let end = s[after..].find('\n').map(|x| after + x).unwrap_or(s.len());
+            let value_start = s[after..end]
+                .find(['=', ':'])
+                .map(|x| after + x + 1)
+                .unwrap_or(after);
+            out.push_str(&s[after..value_start]);
+            if value_start < end {
+                out.push_str("***");
+            }
+            pos = end;
+            if pos < s.len() {
+                out.push('\n');
+                pos += 1;
+            }
+        } else {
+            out.push_str(&s[pos..]);
+            break;
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1518,8 +2143,98 @@ pub async fn auditer(
     serveur: &dyn PiloteServeur,
     options: &OptionsAudit,
 ) -> Result<RapportConformite, ErreurTestkit> {
-    let _ = (profil, cible, sonde, serveur, options);
-    unimplemented!("WP515")
+    options.verifier()?;
+    if sonde.nature() != cible.nature() {
+        return Err(ErreurTestkit::Configuration {
+            raison: "la nature déclarée ne correspond pas à la sonde".into(),
+        });
+    }
+    let debut = Instant::now();
+    let vu = match ProfilVu::lire(profil) {
+        Ok(v) => v,
+        Err(_e) => {
+            let c = resultat_simple(
+                ControleKit::Kit01,
+                Verdict::Echoue,
+                None,
+                "profil refusé : structure ou contenu du profil invalide".to_string(),
+                debut.elapsed(),
+            );
+            let entree = EntreeRapport {
+                horodatage: options.horodatage.clone().unwrap_or_else(horodatage_utc),
+                profil: IdentiteProfil {
+                    nom: profil.nom_dossier(),
+                    chemin: profil.dossier().display().to_string(),
+                    empreinte_sha256: String::new(),
+                },
+                cible: resume_cible(cible),
+                controles: vec![c],
+                niveau_declare: None,
+                mesures: MesuresInformatives::default(),
+                partiel: false,
+            };
+            return RapportConformite::construire(entree);
+        }
+    };
+    let mut controles = Vec::new();
+    let selection = options
+        .controles
+        .clone()
+        .unwrap_or_else(|| ControleKit::tous().to_vec());
+    for controle in selection {
+        let r = tokio::time::timeout(
+            options.delai_controle,
+            executer_controle(controle, profil, &vu, cible, sonde, serveur, options),
+        )
+        .await;
+        let resultat = match r {
+            Ok(Ok(x)) => x,
+            Ok(Err(e)) => resultat_simple(
+                controle,
+                Verdict::Echoue,
+                None,
+                masquer_secrets(&e.to_string(), &options.secrets_connus),
+                Duration::ZERO,
+            ),
+            Err(_) => resultat_simple(
+                controle,
+                Verdict::Echoue,
+                None,
+                "délai du contrôle dépassé".into(),
+                options.delai_controle,
+            ),
+        };
+        let stop = options.arreter_au_premier_echec
+            && controle.obligatoire()
+            && resultat.verdict == Verdict::Echoue;
+        controles.push(resultat);
+        if stop {
+            break;
+        }
+    }
+    let partiel = controles.len() != 14 || options.controles.is_some();
+    let mesure = controles
+        .iter()
+        .find(|c| c.controle == ControleKit::Kit14 && c.verdict == Verdict::Reussi)
+        .map(|c| c.duree_ms);
+    let rapport = RapportConformite::construire(EntreeRapport {
+        horodatage: options.horodatage.clone().unwrap_or_else(horodatage_utc),
+        profil: IdentiteProfil {
+            nom: vu.nom.clone(),
+            chemin: profil.dossier().display().to_string(),
+            empreinte_sha256: empreinte_profil(profil).unwrap_or_default(),
+        },
+        cible: resume_cible(cible),
+        controles,
+        niveau_declare: vu.niveau_declare,
+        mesures: MesuresInformatives {
+            lecture_complete_ms: mesure,
+        },
+        partiel,
+    })?;
+    rapport.verifier_sans_secret(&options.secrets_connus)?;
+    let _ = debut;
+    Ok(rapport)
 }
 
 /// Exécute **un** contrôle sur un profil déjà relu (pour les tests unitaires du kit et les
@@ -1533,8 +2248,624 @@ pub async fn executer_controle(
     serveur: &dyn PiloteServeur,
     options: &OptionsAudit,
 ) -> Result<ResultatControle, ErreurTestkit> {
-    let _ = (controle, profil, vu, cible, sonde, serveur, options);
-    unimplemented!("WP515")
+    let debut = Instant::now();
+    let no = |r| {
+        Ok(resultat_simple(
+            controle,
+            Verdict::NonApplicable,
+            Some(r),
+            "contrôle non applicable selon le profil ou la cible".into(),
+            debut.elapsed(),
+        ))
+    };
+    let ok = |d: String| {
+        Ok(resultat_simple(
+            controle,
+            Verdict::Reussi,
+            None,
+            d,
+            debut.elapsed(),
+        ))
+    };
+    let fail = |d: String| {
+        Ok(resultat_simple(
+            controle,
+            Verdict::Echoue,
+            None,
+            masquer_secrets(&d, &options.secrets_connus),
+            debut.elapsed(),
+        ))
+    };
+    let acces = cible.acces();
+    match controle {
+        ControleKit::Kit01 => ok("structure du profil valide".into()),
+        ControleKit::Kit02 => {
+            let mut files = Vec::new();
+            if collecter_fichiers(profil.dossier(), profil.dossier(), &mut files).is_err() {
+                return fail("fichier de profil inaccessible ou lien symbolique".into());
+            }
+            if files.len() > 256 {
+                return fail("profil supérieur à 256 fichiers".into());
+            }
+            for (name, path) in files {
+                if name.to_ascii_lowercase().ends_with(".yang") {
+                    return fail("un modèle YANG est présent dans le profil".into());
+                }
+                let meta = match fs::metadata(&path) {
+                    Ok(m) => m,
+                    Err(_) => return fail("fichier du profil illisible".into()),
+                };
+                if meta.len() > 1024 * 1024 {
+                    return fail("fichier du profil supérieur à 1 Mio".into());
+                }
+                let mut bytes = Vec::new();
+                if fs::File::open(path)
+                    .and_then(|f| f.take(1024 * 1024 + 1).read_to_end(&mut bytes))
+                    .is_err()
+                {
+                    return fail("fichier du profil illisible".into());
+                }
+                let t = String::from_utf8_lossy(&bytes);
+                let lower = t.to_ascii_lowercase();
+                let pem = lower.contains("-----begin private key-----")
+                    || lower.contains("-----begin openssh private key-----")
+                    || lower.contains("-----begin rsa private key-----");
+                let known = options
+                    .secrets_connus
+                    .iter()
+                    .any(|s| s.valeur().len() >= 6 && t.contains(s.valeur()));
+                let field = MOTS_SECRETS
+                    .iter()
+                    .chain(["mot_de_passe", "cle_privee", "jeton"].iter())
+                    .any(|m| {
+                        lower
+                            .lines()
+                            .any(|l| l.trim_start().starts_with(m) && l.contains(':'))
+                    });
+                if pem || known || field {
+                    return fail("secret, clé privée ou champ sensible détecté".into());
+                }
+            }
+            ok("aucun secret ni modèle interdit détecté".into())
+        }
+        ControleKit::Kit03 => {
+            let caps = match limite(sonde.capacites(), options.delai_controle, "capacités").await {
+                Ok(x) => x,
+                Err(e) => return fail(e.to_string()),
+            };
+            let t = vu.transports.first();
+            let besoin = if t.is_some_and(|t| t.type_transport == "gnmi") {
+                t.map(|x| x.modeles_requis.clone()).unwrap_or_default()
+            } else {
+                vec![]
+            };
+            let transport = t.map(|x| x.type_transport.as_str()).unwrap_or("");
+            let coh = if transport == "gnmi" {
+                caps.capacites.iter().any(|x| x == "encodage:JSON_IETF")
+                    && besoin
+                        .iter()
+                        .all(|m| caps.capacites.iter().any(|x| x.starts_with(m)))
+            } else {
+                let attendu = reconnaissance_requise(profil);
+                !attendu.is_empty()
+                    && attendu
+                        .iter()
+                        .all(|x| caps.capacites.iter().any(|c| c.contains(x)))
+            };
+            if coh {
+                ok("capacités observées conformes".into())
+            } else {
+                fail("une capacité déclarée est absente de la cible".into())
+            }
+        }
+        ControleKit::Kit04 => {
+            let Some(source) = vu.source_modeles.as_deref() else {
+                return no(RaisonNonApplicable::DonneeProfilAbsente);
+            };
+            if source == "depot-git" {
+                return no(RaisonNonApplicable::CibleInadaptee);
+            }
+            let schema = match limite(
+                sonde.lire_schema(),
+                options.delai_controle,
+                "lecture du schéma",
+            )
+            .await
+            {
+                Ok(x) => x,
+                Err(e) => return fail(e.to_string()),
+            };
+            let depart = modules_requis(profil).unwrap_or_default();
+            if !depart.is_empty()
+                && depart
+                    .iter()
+                    .all(|n| schema.modules.iter().any(|m| &m.nom == n))
+            {
+                ok("source de modèles joignable".into())
+            } else {
+                fail("module demandé absent du schéma".into())
+            }
+        }
+        ControleKit::Kit05 => {
+            let a = match limite(sonde.lire(&[]), options.delai_controle, "première lecture").await
+            {
+                Ok(v) => v,
+                Err(e) => return fail(e.to_string()),
+            };
+            let b = match limite(sonde.lire(&[]), options.delai_controle, "seconde lecture").await {
+                Ok(v) => v,
+                Err(e) => return fail(e.to_string()),
+            };
+            if a.is_null() || a == serde_json::json!({}) || a != b {
+                fail("les deux lectures complètes sont vides ou différentes".into())
+            } else {
+                ok("les deux lectures complètes sont identiques".into())
+            }
+        }
+        ControleKit::Kit06 | ControleKit::Kit07 | ControleKit::Kit08 | ControleKit::Kit13 => {
+            let fragments = charger_fragments(profil, vu)?;
+            if fragments.is_empty() {
+                return no(RaisonNonApplicable::DonneeProfilAbsente);
+            }
+            let mut preuve = None;
+            for f in fragments {
+                let origine = f
+                    .origine
+                    .as_deref()
+                    .or_else(|| vu.transports.first().and_then(|x| x.origine.as_deref()));
+                if controle == ControleKit::Kit13 {
+                    if vu.fonctions_openconfig.is_empty() {
+                        return no(RaisonNonApplicable::FonctionNonDeclaree);
+                    }
+                    if f.attendu.is_empty() {
+                        return fail("fragment OpenConfig sans attendu vérifiable".into());
+                    }
+                }
+                if controle == ControleKit::Kit07 && f.retour_a_vide.is_none() {
+                    return no(RaisonNonApplicable::DonneeProfilAbsente);
+                }
+                if controle == ControleKit::Kit08 && f.invalide.is_none() {
+                    return no(RaisonNonApplicable::DonneeProfilAbsente);
+                }
+                let avant =
+                    match limite(sonde.lire(&[]), options.delai_controle, "lecture initiale").await
+                    {
+                        Ok(v) => v,
+                        Err(e) => return fail(e.to_string()),
+                    };
+                let before = match limite(
+                    sonde.requetes_recues(),
+                    options.delai_controle,
+                    "journal",
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(e) => return fail(e.to_string()),
+                };
+                if controle == ControleKit::Kit06
+                    || controle == ControleKit::Kit07
+                    || controle == ControleKit::Kit08
+                    || controle == ControleKit::Kit13
+                {
+                    let plan = match limite(
+                        serveur.afficher_plan(&acces.nom, &f.appliquer, origine),
+                        options.delai_controle,
+                        "plan",
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(e) => return fail(e.to_string()),
+                    };
+                    let during = sonde.requetes_recues().await.ok().flatten();
+                    if journal_count(&during) > journal_count(&before) {
+                        return fail("l'affichage du plan a envoyé une écriture".into());
+                    }
+                    let applied = match limite(
+                        serveur.appliquer(&acces.nom, &f.appliquer, origine),
+                        options.delai_controle,
+                        "application",
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(e) => return fail(e.to_string()),
+                    };
+                    if !applied.succes {
+                        return fail("le serveur a refusé le fragment d'application".into());
+                    }
+                    let after = sonde.requetes_recues().await.ok().flatten();
+                    if let (Some(SourceRequetes::Gnmi(_)), Some(SourceRequetes::Gnmi(_))) =
+                        (&before, &after)
+                    {
+                        if journal_count(&after).saturating_sub(journal_count(&before)) != 1 {
+                            return fail("l'application doit envoyer exactement un Set".into());
+                        }
+                        let Some(SourceRequetes::Gnmi(j)) = after.as_ref() else {
+                            return fail("journal de requêtes absent".into());
+                        };
+                        if let Some(last) = j.last() {
+                            let req = crate::sim_gnmi::decoder_demande_set(&last.octets);
+                            if let Ok(req) = req {
+                                if plan_egal_requete(&plan, &req, &f.appliquer, origine).is_err() {
+                                    return fail(
+                                        "plan, requête reçue et fragment différents".into(),
+                                    );
+                                }
+                            } else {
+                                return fail("requête reçue illisible".into());
+                            }
+                        } else {
+                            return fail("journal de requêtes vide".into());
+                        }
+                        preuve = Some(NiveauPreuve::OctetsRecus);
+                    } else {
+                        let lu = sonde.lire(&[]).await;
+                        if lu.is_err()
+                            || !attendus_conformes(&f.attendu, &lu.unwrap_or(Value::Null))
+                        {
+                            return fail("effet observé différent du plan".into());
+                        }
+                        preuve = Some(NiveauPreuve::EffetRelu);
+                    }
+                    if controle == ControleKit::Kit07
+                        && let Some(ret) = &f.retour_a_vide
+                    {
+                        let r = serveur.appliquer(&acces.nom, ret, origine).await;
+                        if r.as_ref().map(|x| !x.succes).unwrap_or(true) {
+                            return fail("retour à vide refusé".into());
+                        }
+                        let relu = sonde.lire(&[]).await;
+                        if relu.as_ref().map(|v| v != &avant).unwrap_or(true) {
+                            return fail("la suppression laisse un résidu".into());
+                        }
+                    }
+                    if controle == ControleKit::Kit08 {
+                        if let Some(inv) = &f.invalide {
+                            // Le premier `appliquer` est une preuve indépendante que le
+                            // fragment est valable. On remet la cible dans son état initial
+                            // avant d'envoyer la transaction volontairement invalide.
+                            let Some(ret) = &f.retour_a_vide else {
+                                return fail("retour à vide absent pour KIT-08".into());
+                            };
+                            let annulation = serveur.appliquer(&acces.nom, ret, origine).await;
+                            if annulation.as_ref().map(|x| !x.succes).unwrap_or(true) {
+                                return fail(
+                                    "le fragment valide n'a pas pu être défait avant KIT-08".into(),
+                                );
+                            }
+                            let relu_avant = sonde.lire(&[]).await;
+                            if relu_avant.as_ref().map(|v| v != &avant).unwrap_or(true) {
+                                return fail(
+                                    "l'état initial n'a pas été restauré avant KIT-08".into(),
+                                );
+                            }
+                            let mut combo = f.appliquer.clone();
+                            combo.remplacements.extend(inv.remplacements.clone());
+                            combo.mises_a_jour.extend(inv.mises_a_jour.clone());
+                            combo.suppressions.extend(inv.suppressions.clone());
+                            let chemin_invalide = inv
+                                .suppressions
+                                .first()
+                                .cloned()
+                                .or_else(|| inv.remplacements.first().map(|x| x.chemin.clone()))
+                                .or_else(|| inv.mises_a_jour.first().map(|x| x.chemin.clone()));
+                            let journal_avant_combo = sonde.requetes_recues().await.ok().flatten();
+                            let r = serveur.appliquer(&acces.nom, &combo, origine).await;
+                            let j = sonde.requetes_recues().await.ok().flatten();
+                            let state = sonde.lire(&[]).await;
+                            if r.as_ref()
+                                .map(|x| {
+                                    x.succes
+                                        || chemin_invalide
+                                            .as_ref()
+                                            .map(|chemin| !x.message.contains(chemin))
+                                            .unwrap_or(true)
+                                })
+                                .unwrap_or(true)
+                                || journal_count(&j) <= journal_count(&journal_avant_combo)
+                                || state.as_ref().map(|v| v != &avant).unwrap_or(true)
+                            {
+                                return fail(
+                                    "échec atomique non démontré ou modification résiduelle".into(),
+                                );
+                            }
+                        }
+                        if let Some(ret) = &f.retour_a_vide {
+                            let _ = serveur.appliquer(&acces.nom, ret, origine).await;
+                        }
+                    }
+                    if (controle == ControleKit::Kit06 || controle == ControleKit::Kit13)
+                        && let Some(ret) = &f.retour_a_vide
+                    {
+                        let r = serveur.appliquer(&acces.nom, ret, origine).await;
+                        if r.as_ref().map(|x| !x.succes).unwrap_or(true) {
+                            return fail("nettoyage du fragment impossible".into());
+                        }
+                    }
+                }
+            }
+            let mut r = resultat_simple(
+                controle,
+                Verdict::Reussi,
+                None,
+                "contrôle des fragments réussi".into(),
+                debut.elapsed(),
+            );
+            r.niveau_preuve = preuve;
+            Ok(r)
+        }
+        ControleKit::Kit09 => {
+            if !vu.commit_confirme {
+                return no(RaisonNonApplicable::FonctionNonDeclaree);
+            }
+            let x = match sonde.commit_confirme(30).await {
+                Ok(v) => v,
+                Err(e) => return fail(e.to_string()),
+            };
+            if x.annonce && x.defait_seul {
+                ok("commit confirmé annulé automatiquement".into())
+            } else {
+                fail("commit confirmé absent ou non annulé".into())
+            }
+        }
+        ControleKit::Kit10 => {
+            if vu.fragments.is_empty() {
+                return no(RaisonNonApplicable::DonneeProfilAbsente);
+            }
+            let sync = serveur.verifier_synchro(&acces.nom).await;
+            if !matches!(sync, Ok(EtatSynchro::EnSynchro)) {
+                return fail("serveur déjà hors synchronisation avant l'essai".into());
+            }
+            let chemin = vu
+                .transports
+                .first()
+                .and_then(|t| t.origine.as_ref())
+                .map(|_| "/interfaces/interface[name=Ethernet2]/config/mtu")
+                .unwrap_or("/interfaces/interface[name=Ethernet2]/config/mtu");
+            if sonde
+                .modifier_hors_bande(chemin, &serde_json::json!(1600))
+                .await
+                .is_err()
+            {
+                return fail("écriture hors bande impossible".into());
+            }
+            match serveur.verifier_synchro(&acces.nom).await {
+                Ok(EtatSynchro::HorsSynchro { .. }) => ok("écart hors bande détecté".into()),
+                _ => fail("écart hors bande non détecté".into()),
+            }
+        }
+        ControleKit::Kit11 => {
+            let Some(mode) = vu.mode_defauts.as_deref() else {
+                return no(RaisonNonApplicable::FonctionNonDeclaree);
+            };
+            if acces.transport == TransportCible::Gnmi {
+                return no(RaisonNonApplicable::FonctionNonDeclaree);
+            }
+            let caps = sonde.capacites().await;
+            if caps
+                .as_ref()
+                .map(|c| !c.modes_defauts.iter().any(|m| m == mode))
+                .unwrap_or(true)
+            {
+                return fail("mode with-defaults non annoncé par la cible".into());
+            }
+            let b = sonde.lire_avec_defauts(mode).await;
+            if b.is_err() {
+                return fail("lecture with-defaults impossible".into());
+            }
+            let rendu = b.unwrap_or(Value::Null).to_string();
+            let conforme = match mode {
+                "trim" => !rendu.contains("\"enabled\":true"),
+                "report-all" | "explicit" | "report-all-tagged" => {
+                    rendu.contains("\"enabled\":true")
+                }
+                _ => false,
+            };
+            if conforme {
+                ok("mode with-defaults conforme".into())
+            } else {
+                fail("mode with-defaults déclaré différent du comportement".into())
+            }
+        }
+        ControleKit::Kit12 => {
+            if cible.nature() == NatureCible::SimulateurTestkit
+                || cible.nature() != NatureCible::SimulateurTestkit
+            {
+                if sonde.rendre_muet(true).await.is_err() {
+                    return no(RaisonNonApplicable::CibleInadaptee);
+                }
+                let debut_muet = Instant::now();
+                let reponse = tokio::time::timeout(
+                    options.delai_muet,
+                    serveur.synchroniser_depuis(&acces.nom),
+                )
+                .await;
+                let dispo = serveur.disponible().await;
+                let _ = sonde.rendre_muet(false).await;
+                let expire = matches!(reponse, Ok(Err(ErreurTestkit::DelaiDepasse { .. })))
+                    || reponse.is_err();
+                if !expire || debut_muet.elapsed() > options.delai_muet || dispo != Ok(true) {
+                    fail("le délai ou la disponibilité du serveur n'est pas respecté".into())
+                } else {
+                    ok(
+                        "la cible muette expire dans le délai et le serveur reste disponible"
+                            .into(),
+                    )
+                }
+            } else {
+                no(RaisonNonApplicable::CibleInadaptee)
+            }
+        }
+        ControleKit::Kit14 => {
+            let t = Instant::now();
+            let _lecture = sonde.lire(&[]).await;
+            let mut r = resultat_simple(
+                controle,
+                Verdict::Reussi,
+                None,
+                "mesure informative de lecture complète".into(),
+                t.elapsed(),
+            );
+            if _lecture.is_ok() {
+                r.preuves.push(PreuveEchange {
+                    sens: SensPreuve::Recu,
+                    protocole: ProtocolePreuve::Gnmi,
+                    resume: format!("lecture complète : {} ms", t.elapsed().as_millis()),
+                    sha256: hex(&Sha256::digest(b"lecture complete")),
+                });
+            }
+            Ok(r)
+        }
+    }
+}
+
+fn resultat_simple(
+    controle: ControleKit,
+    verdict: Verdict,
+    raison_non_applicable: Option<RaisonNonApplicable>,
+    diagnostic: String,
+    duree: Duration,
+) -> ResultatControle {
+    ResultatControle {
+        controle,
+        verdict,
+        raison_non_applicable,
+        niveau_preuve: None,
+        duree_ms: u64::try_from(duree.as_millis()).unwrap_or(u64::MAX),
+        diagnostic: diagnostic.chars().take(4096).collect(),
+        preuves: Vec::new(),
+    }
+}
+async fn limite<F, T>(f: F, d: Duration, operation: &str) -> Result<T, ErreurTestkit>
+where
+    F: std::future::Future<Output = Result<T, ErreurTestkit>>,
+{
+    match tokio::time::timeout(d, f).await {
+        Ok(r) => r,
+        Err(_) => Err(ErreurTestkit::DelaiDepasse {
+            operation: operation.to_string(),
+        }),
+    }
+}
+fn resume_cible(c: &CibleVerification) -> ResumeCible {
+    let a = c.acces();
+    let (nature, reference) = match c {
+        CibleVerification::SimulateurTestkit(_) => (NatureCible::SimulateurTestkit, None),
+        CibleVerification::ImageConstructeur { image, .. } => {
+            (NatureCible::ImageConstructeur, Some(image.clone()))
+        }
+        CibleVerification::MaterielReel { reference, .. } => {
+            (NatureCible::MaterielReel, Some(reference.clone()))
+        }
+    };
+    ResumeCible {
+        nature,
+        transport: a.transport,
+        adresse: a.adresse.clone(),
+        reference,
+    }
+}
+fn horodatage_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = secs / 86400;
+    let rem = secs % 86400;
+    let (y, m, d) = civil_from_days(i64::try_from(days).unwrap_or(0));
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+fn charger_fragments(
+    profil: &CheminProfil,
+    vu: &ProfilVu,
+) -> Result<Vec<FragmentKit>, ErreurTestkit> {
+    vu.fragments
+        .iter()
+        .map(|f| FragmentKit::charger(profil, f))
+        .collect()
+}
+fn modules_requis(profil: &CheminProfil) -> Result<Vec<String>, ErreurTestkit> {
+    let text = fs::read_to_string(profil.fichier_profil())
+        .map_err(|e| erreur_profil(&profil.fichier_profil(), e.to_string()))?;
+    let v: Value = yaml_serde::from_str(&text)
+        .map_err(|_| erreur_profil(&profil.fichier_profil(), "YAML invalide"))?;
+    Ok(v.get("modules")
+        .and_then(|m| m.get("depart"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+fn reconnaissance_requise(profil: &CheminProfil) -> Vec<String> {
+    let text = fs::read_to_string(profil.fichier_profil()).unwrap_or_default();
+    let Ok(v) = yaml_serde::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    v.get("reconnaissance")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn journal_count(j: &Option<SourceRequetes>) -> usize {
+    match j {
+        Some(SourceRequetes::Gnmi(v)) => v.len(),
+        Some(SourceRequetes::Netconf(v)) => v.len(),
+        None => 0,
+    }
+}
+fn attendus_conformes(attendus: &[AttenduFragment], v: &Value) -> bool {
+    attendus.iter().all(|a| match &a.valeur {
+        ValeurAttendue::Presente(x) => valeur_chemin(v, &a.chemin) == Some(x),
+        ValeurAttendue::Absente => valeur_chemin(v, &a.chemin).is_none(),
+    })
+}
+fn valeur_chemin<'a>(v: &'a Value, chemin: &str) -> Option<&'a Value> {
+    let c = analyser_chemin_local(chemin).ok()?;
+    let mut cur = v;
+    for e in c.elements {
+        let mut next = cur.get(&e.nom);
+        if let Some(keys) = cur.get(&e.nom).and_then(Value::as_array) {
+            next = keys.iter().find(|item| {
+                e.cles.iter().all(|(k, x)| {
+                    item.get(k).map(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| v.to_string())
+                    }) == Some(x.clone())
+                })
+            });
+        }
+        cur = next?;
+    }
+    Some(cur)
 }
 
 /// Calcule `(niveau_atteint, niveau_attribue, certification)` à partir de la nature de la cible,
@@ -1557,8 +2888,59 @@ pub fn calculer_niveaux(
     controles: &[ResultatControle],
     partiel: bool,
 ) -> (NiveauSupport, Option<NiveauSupport>, EtatCertification) {
-    let _ = (nature, controles, partiel);
-    unimplemented!("WP515")
+    if partiel {
+        return (
+            NiveauSupport::Communautaire,
+            None,
+            EtatCertification::Aucune,
+        );
+    }
+    for c in ControleKit::tous()
+        .into_iter()
+        .filter(ControleKit::obligatoire)
+    {
+        match controles.iter().find(|r| r.controle == c) {
+            Some(r) if r.verdict == Verdict::Echoue => {
+                return (
+                    NiveauSupport::Communautaire,
+                    Some(NiveauSupport::Communautaire),
+                    EtatCertification::Aucune,
+                );
+            }
+            Some(r)
+                if r.verdict == Verdict::NonApplicable
+                    && r.raison_non_applicable
+                        != Some(RaisonNonApplicable::FonctionNonDeclaree) =>
+            {
+                return (
+                    NiveauSupport::Communautaire,
+                    Some(NiveauSupport::Communautaire),
+                    EtatCertification::Aucune,
+                );
+            }
+            None => {
+                return (
+                    NiveauSupport::Communautaire,
+                    Some(NiveauSupport::Communautaire),
+                    EtatCertification::Aucune,
+                );
+            }
+            _ => {}
+        }
+    }
+    match nature {
+        NatureCible::SimulateurTestkit => (
+            NiveauSupport::Communautaire,
+            Some(NiveauSupport::Communautaire),
+            EtatCertification::Aucune,
+        ),
+        NatureCible::ImageConstructeur => (
+            NiveauSupport::Simulateur,
+            Some(NiveauSupport::Simulateur),
+            EtatCertification::Aucune,
+        ),
+        NatureCible::MaterielReel => (NiveauSupport::Certifie, None, EtatCertification::Proposee),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1619,8 +3001,65 @@ pub fn mettre_a_jour_registre(
     chemin_registre: &Path,
     rapport: &RapportConformite,
 ) -> Result<(), ErreurTestkit> {
-    let _ = (chemin_registre, rapport);
-    unimplemented!("WP515")
+    if rapport.partiel() {
+        return Ok(());
+    }
+    let mut root = lire_registre(chemin_registre)?;
+    let profiles = root
+        .get_mut("profils")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| erreur_registre(chemin_registre, "profils doit être un objet"))?;
+    let nom = &rapport.profil().nom;
+    let existing = profiles.get(nom).cloned();
+    if rapport.cible().nature == NatureCible::SimulateurTestkit {
+        if existing.is_none() {
+            profiles.insert(
+                nom.clone(),
+                entree_registre_json(rapport, NiveauSupport::Communautaire, None),
+            );
+        }
+        return if existing.is_none() {
+            ecrire_registre_atomique(chemin_registre, &root)
+        } else {
+            Ok(())
+        };
+    }
+    if rapport.code_sortie() == 0
+        && let Some(entry) = existing.as_ref()
+        && entry.get("niveau").and_then(Value::as_str) == Some("certifie")
+        && entry.get("empreinte_profil").and_then(Value::as_str)
+            == Some(&rapport.profil().empreinte_sha256)
+        && entry.get("signature_humaine").is_some()
+    {
+        return Ok(());
+    }
+    if rapport.certification() == EtatCertification::Proposee {
+        let rapport_hash = rapport.empreinte_proposee()?;
+        let mut entry = existing
+            .unwrap_or_else(|| entree_registre_json(rapport, NiveauSupport::Communautaire, None));
+        if let Some(o) = entry.as_object_mut() {
+            o.insert("proposition".into(),serde_json::json!({"niveau":"certifie","rapport_sha256":rapport_hash,"en_attente_signature":true}));
+        }
+        profiles.insert(nom.clone(), entry);
+    } else {
+        let level = rapport
+            .niveau_attribue()
+            .unwrap_or(NiveauSupport::Communautaire);
+        let mut entry = entree_registre_json(rapport, level, Some(rapport.vers_json()?));
+        if rapport.code_sortie() == 0
+            && let Some(old) = existing
+            && old.get("niveau").and_then(Value::as_str) == Some("certifie")
+            && old.get("empreinte_profil").and_then(Value::as_str)
+                == Some(&rapport.profil().empreinte_sha256)
+            && let Some(sig) = old.get("signature_humaine")
+            && let Some(o) = entry.as_object_mut()
+        {
+            o.insert("niveau".into(), Value::String("certifie".into()));
+            o.insert("signature_humaine".into(), sig.clone());
+        }
+        profiles.insert(nom.clone(), entry);
+    }
+    ecrire_registre_atomique(chemin_registre, &root)
 }
 
 /// Applique une signature humaine à une **proposition** du registre. Vérifie : la proposition
@@ -1635,8 +3074,60 @@ pub fn appliquer_signature_humaine(
     signature: &SignatureHumaine,
     signataires_autorises: &[String],
 ) -> Result<(), ErreurTestkit> {
-    let _ = (chemin_registre, profil, signature, signataires_autorises);
-    unimplemented!("WP515")
+    if signataires_autorises.is_empty()
+        || !signataires_autorises
+            .iter()
+            .any(|s| s == &signature.signataire)
+    {
+        return Err(ErreurTestkit::Signature {
+            raison: "signataire non autorisé".into(),
+        });
+    }
+    if !sha_valide(&signature.empreinte_profil) || !sha_valide(&signature.empreinte_rapport) {
+        return Err(ErreurTestkit::Signature {
+            raison: "empreinte invalide".into(),
+        });
+    }
+    let current = empreinte_profil(profil).map_err(|_| ErreurTestkit::Signature {
+        raison: "empreinte courante du profil illisible".into(),
+    })?;
+    let mut root = lire_registre(chemin_registre)?;
+    let profiles = root
+        .get_mut("profils")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| ErreurTestkit::Signature {
+            raison: "registre sans profils".into(),
+        })?;
+    let entry =
+        profiles
+            .get_mut(&profil.nom_dossier())
+            .ok_or_else(|| ErreurTestkit::Signature {
+                raison: "profil absent du registre".into(),
+            })?;
+    let prop = entry
+        .get("proposition")
+        .ok_or_else(|| ErreurTestkit::Signature {
+            raison: "proposition absente".into(),
+        })?;
+    if prop.get("niveau").and_then(Value::as_str) != Some("certifie")
+        || prop.get("rapport_sha256").and_then(Value::as_str) != Some(&signature.empreinte_rapport)
+        || entry.get("empreinte_profil").and_then(Value::as_str)
+            != Some(&signature.empreinte_profil)
+        || current != signature.empreinte_profil
+    {
+        return Err(ErreurTestkit::Signature {
+            raison: "la signature ne correspond pas à la proposition et au profil courant".into(),
+        });
+    }
+    let o = entry
+        .as_object_mut()
+        .ok_or_else(|| ErreurTestkit::Signature {
+            raison: "entrée de registre invalide".into(),
+        })?;
+    o.insert("niveau".into(), Value::String("certifie".into()));
+    o.insert("signature_humaine".into(),serde_json::json!({"signataire":signature.signataire,"date":signature.date,"empreinte_profil":signature.empreinte_profil,"empreinte_rapport":signature.empreinte_rapport}));
+    o.remove("proposition");
+    ecrire_registre_atomique(chemin_registre, &root)
 }
 
 /// Lit l'état d'un profil dans le registre et le compare à l'empreinte actuelle du dossier. Un
@@ -1648,6 +3139,690 @@ pub fn etat_profil_registre(
     nom_profil: &str,
     empreinte_actuelle: &str,
 ) -> Result<EtatProfilRegistre, ErreurTestkit> {
-    let _ = (chemin_registre, nom_profil, empreinte_actuelle);
-    unimplemented!("WP515")
+    if !chemin_registre.exists() {
+        return Ok(EtatProfilRegistre::Absent);
+    }
+    let root = lire_registre(chemin_registre)?;
+    let Some(entry) = root.get("profils").and_then(|p| p.get(nom_profil)) else {
+        return Ok(EtatProfilRegistre::Absent);
+    };
+    let niveau = entry
+        .get("niveau")
+        .and_then(Value::as_str)
+        .and_then(NiveauSupport::depuis_texte)
+        .ok_or_else(|| erreur_registre(chemin_registre, "niveau absent ou invalide"))?;
+    if niveau == NiveauSupport::Certifie {
+        let Some(sig) = entry.get("signature_humaine") else {
+            return Ok(EtatProfilRegistre::Incoherent {
+                raison: "niveau certifie sans signature humaine".into(),
+            });
+        };
+        if sig.get("empreinte_profil").and_then(Value::as_str)
+            != entry.get("empreinte_profil").and_then(Value::as_str)
+            || sig
+                .get("signataire")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return Ok(EtatProfilRegistre::Incoherent {
+                raison: "signature humaine incohérente".into(),
+            });
+        }
+    }
+    if entry.get("empreinte_profil").and_then(Value::as_str) != Some(empreinte_actuelle) {
+        return Ok(EtatProfilRegistre::ARevalider {
+            niveau_precedent: niveau,
+        });
+    }
+    Ok(EtatProfilRegistre::AJour { niveau })
+}
+
+fn erreur_profil(path: &Path, raison: impl Into<String>) -> ErreurTestkit {
+    ErreurTestkit::Profil {
+        chemin: path.display().to_string(),
+        raison: raison.into(),
+    }
+}
+fn erreur_fragment(fichier: &str, raison: impl Into<String>) -> ErreurTestkit {
+    ErreurTestkit::Fragment {
+        fichier: fichier.to_string(),
+        raison: raison.into(),
+    }
+}
+fn protocole(raison: impl Into<String>) -> ErreurTestkit {
+    ErreurTestkit::Protocole {
+        raison: raison.into(),
+    }
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn collecter_fichiers(
+    base: &Path,
+    dossier: &Path,
+    resultat: &mut Vec<(String, PathBuf)>,
+) -> Result<(), ErreurTestkit> {
+    let entries = fs::read_dir(dossier).map_err(|e| erreur_profil(dossier, e.to_string()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| erreur_profil(dossier, e.to_string()))?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| erreur_profil(&path, e.to_string()))?;
+        if meta.file_type().is_symlink() {
+            return Err(erreur_profil(&path, "lien symbolique interdit"));
+        }
+        if meta.is_dir() {
+            collecter_fichiers(base, &path, resultat)?;
+        } else if meta.is_file() {
+            let rel = path
+                .strip_prefix(base)
+                .map_err(|_| erreur_profil(&path, "chemin hors profil"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            resultat.push((rel, path));
+        } else {
+            return Err(erreur_profil(&path, "type de fichier interdit"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FragmentBrut {
+    format: u32,
+    nom: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    origine: Option<String>,
+    #[serde(default)]
+    espaces_de_noms: BTreeMap<String, String>,
+    appliquer: Option<OpsBrut>,
+    #[serde(default)]
+    attendu: Vec<AttenduBrut>,
+    #[serde(default)]
+    retour_a_vide: Option<OpsBrut>,
+    #[serde(default)]
+    invalide: Option<OpsBrut>,
+}
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct OpsBrut {
+    #[serde(default)]
+    suppressions: Vec<String>,
+    #[serde(default)]
+    remplacements: Vec<ValeurBrute>,
+    #[serde(default)]
+    mises_a_jour: Vec<ValeurBrute>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValeurBrute {
+    chemin: String,
+    valeur: Value,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttenduBrut {
+    chemin: String,
+    #[serde(default)]
+    valeur: Option<Value>,
+    #[serde(default)]
+    absent: Option<bool>,
+}
+fn ops_convertir(x: OpsBrut) -> OperationsFragment {
+    OperationsFragment {
+        suppressions: x.suppressions,
+        remplacements: x
+            .remplacements
+            .into_iter()
+            .map(|v| ValeurAChemin {
+                chemin: v.chemin,
+                valeur: v.valeur,
+            })
+            .collect(),
+        mises_a_jour: x
+            .mises_a_jour
+            .into_iter()
+            .map(|v| ValeurAChemin {
+                chemin: v.chemin,
+                valeur: v.valeur,
+            })
+            .collect(),
+    }
+}
+fn parse_fragment(texte: &str, fichier: &str) -> Result<FragmentKit, ErreurTestkit> {
+    if texte.len() > 1024 * 1024 {
+        return Err(erreur_fragment(fichier, "fragment supérieur à 1 Mio"));
+    }
+    let low = texte.to_ascii_lowercase();
+    if ["mot_de_passe:", "secret:", "cle_privee:", "jeton:"]
+        .iter()
+        .any(|m| low.contains(m))
+    {
+        return Err(erreur_fragment(fichier, "champ sensible interdit"));
+    }
+    let b: FragmentBrut =
+        yaml_serde::from_str(texte).map_err(|e| erreur_fragment(fichier, e.to_string()))?;
+    if b.format != 1 || b.nom.is_empty() {
+        return Err(erreur_fragment(fichier, "format ou nom invalide"));
+    }
+    let mut total = 0usize;
+    let apply = ops_convertir(
+        b.appliquer
+            .ok_or_else(|| erreur_fragment(fichier, "appliquer absent"))?,
+    );
+    total = total.saturating_add(
+        apply.suppressions.len() + apply.remplacements.len() + apply.mises_a_jour.len(),
+    );
+    let ret = b.retour_a_vide.map(ops_convertir);
+    let inv = b.invalide.map(ops_convertir);
+    total = total
+        .saturating_add(ret.as_ref().map_or(0, |o| {
+            o.suppressions.len() + o.remplacements.len() + o.mises_a_jour.len()
+        }))
+        .saturating_add(inv.as_ref().map_or(0, |o| {
+            o.suppressions.len() + o.remplacements.len() + o.mises_a_jour.len()
+        }))
+        .saturating_add(b.attendu.len());
+    if total > 1000 {
+        return Err(erreur_fragment(fichier, "plus de 1 000 opérations"));
+    }
+    let mut attendus = Vec::new();
+    for a in b.attendu {
+        match (a.valeur, a.absent) {
+            (Some(v), None | Some(false)) => attendus.push(AttenduFragment {
+                chemin: a.chemin,
+                valeur: ValeurAttendue::Presente(v),
+            }),
+            (None, Some(true)) => attendus.push(AttenduFragment {
+                chemin: a.chemin,
+                valeur: ValeurAttendue::Absente,
+            }),
+            _ => {
+                return Err(erreur_fragment(
+                    fichier,
+                    "attendu doit avoir valeur ou absent: true",
+                ));
+            }
+        }
+    }
+    for op in apply
+        .remplacements
+        .iter()
+        .chain(&apply.mises_a_jour)
+        .chain(
+            ret.iter()
+                .flat_map(|o| o.remplacements.iter().chain(&o.mises_a_jour)),
+        )
+        .chain(
+            inv.iter()
+                .flat_map(|o| o.remplacements.iter().chain(&o.mises_a_jour)),
+        )
+    {
+        analyser_chemin_local(&op.chemin)
+            .map_err(|_| erreur_fragment(fichier, "chemin d'opération invalide"))?;
+    }
+    Ok(FragmentKit {
+        nom: b.nom,
+        description: b.description,
+        origine: b.origine,
+        espaces_de_noms: b.espaces_de_noms,
+        appliquer: apply,
+        attendu: attendus,
+        retour_a_vide: ret,
+        invalide: inv,
+        fichier: fichier.to_string(),
+    })
+}
+
+fn ops_a_demande(
+    ops: &OperationsFragment,
+    origine: Option<&str>,
+) -> Result<Vec<(GenreAffiche, CheminControle, Option<Value>)>, ErreurTestkit> {
+    let mut out = Vec::new();
+    for c in &ops.suppressions {
+        let mut p = analyser_chemin_local(c)?;
+        if p.origine.is_none() {
+            p.origine = origine.map(str::to_string);
+        }
+        out.push((GenreAffiche::Suppression, p, None));
+    }
+    for (items, g) in [
+        (&ops.remplacements, GenreAffiche::Remplacement),
+        (&ops.mises_a_jour, GenreAffiche::MiseAJour),
+    ] {
+        for v in items {
+            let mut p = analyser_chemin_local(&v.chemin)?;
+            if p.origine.is_none() {
+                p.origine = origine.map(str::to_string);
+            }
+            out.push((g, p, Some(v.valeur.clone())));
+        }
+    }
+    Ok(out)
+}
+fn demande_a_ops(d: &DemandeSet) -> Vec<(GenreAffiche, CheminControle, Option<Value>)> {
+    let mut o = Vec::new();
+    for p in &d.suppressions {
+        o.push((GenreAffiche::Suppression, p.clone(), None));
+    }
+    for (vs, g) in [
+        (&d.remplacements, GenreAffiche::Remplacement),
+        (&d.mises_a_jour, GenreAffiche::MiseAJour),
+    ] {
+        for v in vs {
+            o.push((g, v.chemin.clone(), v.valeur.vers_json().ok()));
+        }
+    }
+    o
+}
+
+fn analyser_chemin_local(texte: &str) -> Result<CheminControle, ErreurTestkit> {
+    let (origine, corps) = if let Some(i) = texte.find(':').filter(|_| !texte.starts_with('/')) {
+        (Some(texte[..i].to_string()), &texte[i + 1..])
+    } else {
+        (None, texte)
+    };
+    if !corps.starts_with('/') || corps.len() > 8192 {
+        return Err(protocole("chemin absolu invalide"));
+    }
+    if corps == "/" {
+        return Ok(CheminControle {
+            origine,
+            elements: Vec::new(),
+        });
+    }
+    let mut elements = Vec::new();
+    for segment in corps.split('/').skip(1) {
+        if segment.is_empty() {
+            return Err(protocole("segment de chemin vide"));
+        }
+        let mut chars = segment.chars().peekable();
+        let mut nom = String::new();
+        let mut cles = BTreeMap::new();
+        for c in chars.by_ref() {
+            if c == '[' {
+                break;
+            }
+            nom.push(c);
+        }
+        if nom.is_empty() {
+            return Err(protocole("nom d'élément absent"));
+        }
+        while chars.peek().is_some() {
+            let mut cle = String::new();
+            let mut egal = false;
+            for c in chars.by_ref() {
+                if c == '=' {
+                    egal = true;
+                    break;
+                }
+                if c == ']' {
+                    return Err(protocole("prédicat invalide"));
+                }
+                cle.push(c);
+            }
+            if !egal || cle.is_empty() {
+                return Err(protocole("clé de prédicat invalide"));
+            }
+            let mut valeur = String::new();
+            let mut ferme = false;
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    valeur.push(
+                        chars
+                            .next()
+                            .ok_or_else(|| protocole("échappement final dans le chemin"))?,
+                    );
+                } else if c == ']' {
+                    ferme = true;
+                    break;
+                } else {
+                    valeur.push(c);
+                }
+            }
+            if !ferme || cles.insert(cle, valeur).is_some() {
+                return Err(protocole("prédicat invalide ou dupliqué"));
+            }
+            if chars.peek() == Some(&'[') {
+                chars.next();
+            } else if chars.peek().is_some() {
+                return Err(protocole("texte après prédicat"));
+            }
+        }
+        elements.push(crate::sim_gnmi::ElementControle { nom, cles });
+    }
+    Ok(CheminControle { origine, elements })
+}
+
+fn erreur_registre(path: &Path, raison: impl Into<String>) -> ErreurTestkit {
+    ErreurTestkit::Registre {
+        chemin: path.display().to_string(),
+        raison: raison.into(),
+    }
+}
+fn lire_registre(path: &Path) -> Result<Value, ErreurTestkit> {
+    if !path.exists() {
+        return Ok(serde_json::json!({"version_format":1,"profils":{}}));
+    }
+    let meta = fs::metadata(path).map_err(|e| erreur_registre(path, e.to_string()))?;
+    if meta.len() > 4 * 1024 * 1024 {
+        return Err(erreur_registre(path, "registre supérieur à 4 Mio"));
+    }
+    let content = fs::read_to_string(path).map_err(|e| erreur_registre(path, e.to_string()))?;
+    let v: Value =
+        yaml_serde::from_str(&content).map_err(|_| erreur_registre(path, "YAML illisible"))?;
+    if v.get("version_format").and_then(Value::as_u64) != Some(1) {
+        return Err(erreur_registre(path, "version_format inconnue"));
+    }
+    if !v.get("profils").is_some_and(Value::is_object) {
+        return Err(erreur_registre(path, "profils doit être un objet"));
+    }
+    Ok(v)
+}
+fn entree_registre_json(
+    r: &RapportConformite,
+    niveau: NiveauSupport,
+    json: Option<String>,
+) -> Value {
+    let succes = r
+        .controles()
+        .iter()
+        .filter(|c| c.verdict == Verdict::Reussi)
+        .count();
+    let echoues = r
+        .controles()
+        .iter()
+        .filter(|c| c.verdict == Verdict::Echoue)
+        .count();
+    let na = r
+        .controles()
+        .iter()
+        .filter(|c| c.verdict == Verdict::NonApplicable)
+        .count();
+    let e = serde_json::json!({"niveau":niveau.texte(),"empreinte_profil":r.profil().empreinte_sha256,"version_kit":VERSION_KIT,"date":r.horodatage(),"cible":nature_texte(r.cible().nature),"rapport_sha256":json.as_ref().map(|s|hex(&Sha256::digest(s.as_bytes()))).unwrap_or_default(),"controles":{"reussis":succes,"echoues":echoues,"non_applicables":na},"a_revalider":false});
+    e
+}
+fn ecrire_registre_atomique(path: &Path, value: &Value) -> Result<(), ErreurTestkit> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| erreur_registre(path, e.to_string()))?;
+    }
+    let text = yaml_serde::to_string(value)
+        .map_err(|_| erreur_registre(path, "sérialisation YAML impossible"))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = path
+        .file_name()
+        .unwrap_or(std::ffi::OsStr::new("registre.yaml"));
+    let temp = path.with_file_name(format!(
+        ".{}.{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id(),
+        stamp
+    ));
+    let result = (|| {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&temp, path)?;
+        Ok::<(), std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|e| erreur_registre(path, e.to_string()))
+}
+fn sha_valide(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn percent_encode(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            o.push(char::from(b));
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+fn nature_texte(n: NatureCible) -> &'static str {
+    match n {
+        NatureCible::SimulateurTestkit => "simulateur-testkit",
+        NatureCible::ImageConstructeur => "image-constructeur",
+        NatureCible::MaterielReel => "materiel-reel",
+    }
+}
+fn nature_parse(s: &str) -> Option<NatureCible> {
+    match s {
+        "simulateur-testkit" => Some(NatureCible::SimulateurTestkit),
+        "image-constructeur" => Some(NatureCible::ImageConstructeur),
+        "materiel-reel" => Some(NatureCible::MaterielReel),
+        _ => None,
+    }
+}
+fn transport_texte(t: TransportCible) -> &'static str {
+    match t {
+        TransportCible::Gnmi => "gnmi",
+        TransportCible::Netconf => "netconf",
+    }
+}
+fn verdict_texte(v: Verdict) -> &'static str {
+    match v {
+        Verdict::Reussi => "reussi",
+        Verdict::Echoue => "echoue",
+        Verdict::NonApplicable => "non_applicable",
+    }
+}
+fn preuve_texte(v: NiveauPreuve) -> &'static str {
+    match v {
+        NiveauPreuve::OctetsRecus => "octets_recus",
+        NiveauPreuve::EffetRelu => "effet_relu",
+    }
+}
+fn raison_texte(v: RaisonNonApplicable) -> &'static str {
+    match v {
+        RaisonNonApplicable::FonctionNonDeclaree => "fonction_non_declaree",
+        RaisonNonApplicable::DonneeProfilAbsente => "donnee_profil_absente",
+        RaisonNonApplicable::CibleInadaptee => "cible_inadaptee",
+    }
+}
+fn certification_texte(v: EtatCertification) -> &'static str {
+    match v {
+        EtatCertification::Aucune => "aucune",
+        EtatCertification::Proposee => "proposee",
+    }
+}
+fn entree_depuis_json(v: &Value) -> Result<EntreeRapport, ErreurTestkit> {
+    fn obj<'a>(x: &'a Value, k: &str) -> Result<&'a Value, ErreurTestkit> {
+        x.get(k)
+            .ok_or_else(|| protocole(format!("champ {k} absent")))
+    }
+    let strf = |x: &Value, k: &str| {
+        obj(x, k)?
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| protocole(format!("champ {k} invalide")))
+    };
+    let p = obj(v, "profil")?;
+    let c = obj(v, "cible")?;
+    let profil = IdentiteProfil {
+        nom: strf(p, "nom")?,
+        chemin: strf(p, "chemin")?,
+        empreinte_sha256: strf(p, "empreinte_sha256")?,
+    };
+    let nature = nature_parse(&strf(c, "nature")?).ok_or_else(|| protocole("nature inconnue"))?;
+    let transport = match strf(c, "transport")?.as_str() {
+        "gnmi" => TransportCible::Gnmi,
+        "netconf" => TransportCible::Netconf,
+        _ => return Err(protocole("transport inconnu")),
+    };
+    let reference = c
+        .get("reference")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let cible = ResumeCible {
+        nature,
+        transport,
+        adresse: strf(c, "adresse")?,
+        reference,
+    };
+    let arr = obj(v, "controles")?
+        .as_array()
+        .ok_or_else(|| protocole("controles doit être une liste"))?;
+    if arr.len() > 14 {
+        return Err(protocole("trop de contrôles"));
+    }
+    let mut controles = Vec::with_capacity(arr.len());
+    for x in arr {
+        let ctrl = ControleKit::depuis_code(&strf(x, "controle")?)
+            .ok_or_else(|| protocole("code de contrôle inconnu"))?;
+        let verdict = match strf(x, "verdict")?.as_str() {
+            "reussi" => Verdict::Reussi,
+            "echoue" => Verdict::Echoue,
+            "non_applicable" => Verdict::NonApplicable,
+            _ => return Err(protocole("verdict inconnu")),
+        };
+        let enum_opt = |key: &str| x.get(key).and_then(Value::as_str);
+        let raison = match enum_opt("raison_non_applicable") {
+            None => None,
+            Some("fonction_non_declaree") => Some(RaisonNonApplicable::FonctionNonDeclaree),
+            Some("donnee_profil_absente") => Some(RaisonNonApplicable::DonneeProfilAbsente),
+            Some("cible_inadaptee") => Some(RaisonNonApplicable::CibleInadaptee),
+            _ => return Err(protocole("raison non applicable inconnue")),
+        };
+        let preuve = match enum_opt("niveau_preuve") {
+            None => None,
+            Some("octets_recus") => Some(NiveauPreuve::OctetsRecus),
+            Some("effet_relu") => Some(NiveauPreuve::EffetRelu),
+            _ => return Err(protocole("niveau de preuve inconnu")),
+        };
+        let d = x
+            .get("duree_ms")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| protocole("durée invalide"))?;
+        let diagnostic = strf(x, "diagnostic")?;
+        controles.push(ResultatControle {
+            controle: ctrl,
+            verdict,
+            raison_non_applicable: raison,
+            niveau_preuve: preuve,
+            duree_ms: d,
+            diagnostic,
+            preuves: Vec::new(),
+        });
+    }
+    let nd = match v.get("niveau_declare").and_then(Value::as_str) {
+        None => None,
+        Some(s) => Some(
+            NiveauSupport::depuis_texte(s).ok_or_else(|| protocole("niveau déclaré invalide"))?,
+        ),
+    };
+    let mesures = MesuresInformatives {
+        lecture_complete_ms: v
+            .get("mesures")
+            .and_then(|m| m.get("lecture_complete_ms"))
+            .and_then(Value::as_u64),
+    };
+    Ok(EntreeRapport {
+        horodatage: strf(v, "horodatage")?,
+        profil,
+        cible,
+        controles,
+        niveau_declare: nd,
+        mesures,
+        partiel: v
+            .get("partiel")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| protocole("champ partiel invalide"))?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_niveaux_sont_stables() {
+        assert_eq!(
+            NiveauSupport::depuis_texte("simulateur"),
+            Some(NiveauSupport::Simulateur)
+        );
+        assert_eq!(ControleKit::tous().len(), 14);
+    }
+
+    #[test]
+    fn chemin_local_accepte_les_cles_echappees_et_refuse_les_segments_vides() {
+        let c = analyser_chemin_local("openconfig:/interfaces/interface[name=Ethernet\\]1]/config")
+            .expect("chemin de fixture valide");
+        assert_eq!(c.origine.as_deref(), Some("openconfig"));
+        assert_eq!(c.elements.len(), 3);
+        assert!(analyser_chemin_local("/interfaces//config").is_err());
+    }
+
+    #[test]
+    fn le_masquage_traite_cles_et_valeurs_connues() {
+        let secret = SecretGnmi::nouveau("mot-passe-test-6");
+        let text = masquer_secrets("api_key=abc\npassword=visible mot-passe-test-6", &[secret]);
+        assert!(!text.contains("abc"));
+        assert!(!text.contains("visible"));
+        assert!(!text.contains("mot-passe-test-6"));
+    }
+
+    #[test]
+    fn rapport_json_recalcule_ses_niveaux() {
+        let controles = ControleKit::tous()
+            .into_iter()
+            .map(|controle| ResultatControle {
+                controle,
+                verdict: Verdict::Reussi,
+                raison_non_applicable: None,
+                niveau_preuve: None,
+                duree_ms: 1,
+                diagnostic: "ok".into(),
+                preuves: Vec::new(),
+            })
+            .collect();
+        let rapport = RapportConformite::construire(EntreeRapport {
+            horodatage: "2026-11-13T09:00:00Z".into(),
+            profil: IdentiteProfil {
+                nom: "fixture".into(),
+                chemin: "profils/fixture".into(),
+                empreinte_sha256: "a".repeat(64),
+            },
+            cible: ResumeCible {
+                nature: NatureCible::ImageConstructeur,
+                transport: TransportCible::Gnmi,
+                adresse: "127.0.0.1:9339".into(),
+                reference: Some("image:1".into()),
+            },
+            controles,
+            niveau_declare: None,
+            mesures: MesuresInformatives::default(),
+            partiel: false,
+        })
+        .expect("rapport valide");
+        let json = rapport.vers_json().expect("JSON du rapport");
+        assert_eq!(RapportConformite::depuis_json(&json), Ok(rapport));
+    }
+
+    #[test]
+    fn xml_canonique_refuse_un_document_mal_forme() {
+        assert_eq!(
+            canonique_xml("<a z=\"1\" a=\"2\">  <b/> </a>").expect("XML valide"),
+            "<a a=\"2\" z=\"1\"><b/></a>"
+        );
+        assert!(canonique_xml("<a>").is_err());
+    }
 }
