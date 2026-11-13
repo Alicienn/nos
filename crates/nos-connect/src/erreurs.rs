@@ -501,6 +501,21 @@ impl ErreurConnexion {
     }
 }
 
+/// Noms d'opération de [`ErreurConnexion::DelaiDepasse`] qui ne modifient rien : seuls ceux-là donnent
+/// l'effet `Inchange` ; tout autre nom, connu ou non, donne `Incertain`.
+///
+/// ```
+/// assert!(nos_connect::erreurs::OPERATIONS_SANS_ECRITURE.contains(&"get"));
+/// ```
+pub const OPERATIONS_SANS_ECRITURE: [&str; 6] = [
+    "connexion",
+    "hello",
+    "capabilities",
+    "get",
+    "get-config",
+    "get-schema",
+];
+
 /// Ce que devient la configuration en service quand une **écriture** échoue ou réussit : la décision de
 /// M4 (`EffetSurEquipement::pour_echec`) se prend sur ce type, jamais sur un texte.
 ///
@@ -530,16 +545,22 @@ impl ErreurConnexion {
     /// |---|---|
     /// | `GnmiStatut` de code 3, 5, 6, 7, 9, 10, 11, 12, 16 (refus définitif d'une transaction atomique, `gNMI-spec-3.4.3-MUST-1`) | `Inchange` |
     /// | `GnmiStatut` de tout autre code (1, 2, 4, 8, 13, 14, 15, inconnu) | `Incertain` |
-    /// | `DelaiDepasse` avec `operation` = `set` ou `cli` | `Incertain` |
-    /// | `DelaiDepasse` avec une autre opération (`connexion`, `capabilities`, `get`) | `Inchange` |
+    /// | `DelaiDepasse` dont `operation` est **exactement** `connexion`, `hello`, `capabilities`, `get`, `get-config` ou `get-schema` (lectures et ouverture) | `Inchange` |
+    /// | `DelaiDepasse` avec **toute autre** opération (`set`, `cli`, `edit-config`, `commit`, nom inconnu) | `Incertain` (défaut prudent) |
     /// | `ReponseSetInvalide`, `EquipementDesynchronise`, `CommandeCliRefusee` nue | `Incertain` |
     /// | `ApplicationCliAnnulee` | `Inchange` |
     /// | `ErreurPluginCli`, `PluginCliInconnu` (avant tout envoi) | `Inchange` |
     /// | `CertificatInvalide`, `Reseau`, `OperationRefusee`, `FonctionNonSupportee`, `CheminGnmiInvalide`, `ReponseGnmiInvalide`, `SessionFermee` et toute autre variante | `Inchange` |
     ///
-    /// Le `Set` ne rend `ReponseGnmiInvalide` que **avant** l'envoi ; après l'envoi, une réponse
-    /// illisible est `ReponseSetInvalide`. Après l'envoi, le moteur CLI ne rend que
-    /// `EquipementDesynchronise` ou `ApplicationCliAnnulee`.
+    /// **Coupure après l'envoi** : `Reseau` et `SessionFermee` ne décrivent qu'un échec **avant**
+    /// l'envoi (`Inchange`). Après l'envoi d'un `Set`, le client ne les rend **jamais** : une coupure,
+    /// un délai ou un statut du canal sont rendus en `GnmiStatut` (code 14 `UNAVAILABLE`, 2
+    /// `UNKNOWN`, 1, 4, 8, 13, 15 : tous `Incertain` **par le code**, le champ `details` n'est
+    /// qu'informatif) ou en `DelaiDepasse { operation: "set" }`. Après l'envoi d'une ligne CLI, le
+    /// moteur convertit toute coupure ou tout délai en `EquipementDesynchronise`. Le `Set` ne rend
+    /// `ReponseGnmiInvalide` que **avant** l'envoi ; après l'envoi, une réponse illisible est
+    /// `ReponseSetInvalide`. Après l'envoi, le moteur CLI ne rend que `EquipementDesynchronise` ou
+    /// `ApplicationCliAnnulee`.
     ///
     /// ```
     /// use nos_connect::erreurs::{EffetEcriture, ErreurConnexion};
@@ -555,10 +576,10 @@ impl ErreurConnexion {
                 _ => EffetEcriture::Incertain,
             },
             ErreurConnexion::DelaiDepasse { operation, .. } => {
-                if operation == "set" || operation == "cli" {
-                    EffetEcriture::Incertain
-                } else {
+                if OPERATIONS_SANS_ECRITURE.contains(&operation.as_str()) {
                     EffetEcriture::Inchange
+                } else {
+                    EffetEcriture::Incertain
                 }
             }
             ErreurConnexion::ReponseSetInvalide { .. }
