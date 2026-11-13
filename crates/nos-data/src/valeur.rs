@@ -1,18 +1,21 @@
 //! Valeurs typées des feuilles YANG (contrat de WP102).
 //!
-//! Une [`Valeur`] est toujours **conservée en forme canonique** (RFC 7950 §9.1) : l'égalité dérivée
-//! est donc l'égalité sémantique. Une `Valeur` n'entre dans un arbre que si elle est conforme au type
+//! Une [`Valeur`] est toujours **conservée en forme canonique** (RFC 7950 §9.1). `Eq`, `Hash` et
+//! `Ord` utilisent cette forme texte : deux membres d'union qui représentent le même texte ne
+//! créent donc pas de différence sémantique. L'ordre est lexicographique sur la forme canonique
+//! (y compris pour les nombres) et sert au tri des listes « système ». Une `Valeur` n'entre dans un arbre que si elle est conforme au type
 //! de la feuille (invariant I1) ; toute vérification passe par `NoeudSchema::canoniser` de M1.
 //!
 //! # Aller-retour (I14)
 //!
-//! Pour toute valeur `v` issue de `Valeur::depuis_lexical(n, ..)` ou telle que `v.conforme_a(n)` réussit :
-//! `Valeur::depuis_lexical(n, &v.canonique()) == Ok(v)`. Cela vaut pour tous les types, dont :
-//! `union` (l'analyse lexicale XML choisit le membre selon RFC 7950 §9.12 ; `conforme_a` accepte
-//! aussi une `Chaine` déjà choisie depuis JSON lorsqu'une branche `string` l'accepte),
+//! Pour une union chevauchante, la variante peut changer à la relecture XML : `Chaine("42")` et
+//! `Uint8(42)` ont la même identité de comparaison, de hachage et d'ordre, bien que la variante
+//! issue de JSON soit conservée et détermine la forme JSON réémise. L'analyse XML choisit toujours
+//! le premier membre accepté selon RFC 7950 §9.12 (et le JSON suit RFC 7951 §6.10).
 //! `decimal64` (même `mantisse` et même `chiffres`),
 //! `identityref` (`module:nom`), `instance-identifier` (voir la limite ci-dessous) et `bits` (ordre
-//! des positions). `canonique` est donc injective sur les valeurs conformes à un même nœud.
+//! des positions). La forme canonique n'est pas nécessairement injective pour les branches d'une
+//! union.
 //!
 //! # Limite : `instance-identifier`
 //!
@@ -54,10 +57,10 @@ use crate::erreurs::ErreurDonnees;
 
 /// Valeur d'une feuille ou d'une entrée de liste de feuilles, en forme canonique.
 ///
-/// `Eq`, `Hash`, `Ord` dérivés : ordre naturel à l'intérieur d'une variante (numérique pour les
-/// entiers et les décimaux de même `chiffres`, lexicographique par octets UTF-8 pour les chaînes et
-/// les noms, lexicographique pour `Bits` et `Binaire`, `false` < `true`) ; entre variantes, ordre de
-/// déclaration. Cet ordre sert à trier les entrées des listes « système » (invariant I5).
+/// `Eq`, `Hash` et `Ord` comparent la forme canonique texte. Deux branches d'une union
+/// chevauchantes, par exemple `Chaine("42")` et `Uint8(42)`, ont ainsi la même identité. L'ordre
+/// est lexicographique par octets UTF-8, y compris pour les nombres, et sert au tri des listes
+/// « système ».
 ///
 /// ```
 /// use nos_data::valeur::Valeur;
@@ -66,7 +69,7 @@ use crate::erreurs::ErreurDonnees;
 /// assert!(Valeur::Chaine("10".to_owned()) < Valeur::Chaine("9".to_owned()));
 /// assert!(Valeur::Int8(100) < Valeur::Uint8(1)); // variantes : ordre de déclaration
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone)]
 pub enum Valeur {
     /// `int8`.
     Int8(i8),
@@ -109,6 +112,32 @@ pub enum Valeur {
     /// `instance-identifier` : chemin (noms de modules comme préfixes), normalisé par l'arbre à
     /// l'écriture.
     InstanceIdentifier(CheminDonnees),
+}
+
+impl PartialEq for Valeur {
+    fn eq(&self, autre: &Self) -> bool {
+        self.canonique() == autre.canonique()
+    }
+}
+
+impl Eq for Valeur {}
+
+impl std::hash::Hash for Valeur {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.canonique(), state);
+    }
+}
+
+impl PartialOrd for Valeur {
+    fn partial_cmp(&self, autre: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(autre))
+    }
+}
+
+impl Ord for Valeur {
+    fn cmp(&self, autre: &Self) -> std::cmp::Ordering {
+        self.canonique().cmp(&autre.canonique())
+    }
 }
 
 impl Valeur {
@@ -251,7 +280,7 @@ impl Valeur {
             ));
         }
         let relue = Valeur::depuis_canonique(noeud, &canonique)?;
-        if relue != *self {
+        if !meme_representation(&relue, self) {
             return Err(invalide(
                 noeud,
                 &texte,
@@ -309,6 +338,40 @@ impl Valeur {
             GenreType::InstanceIdentifier => lire_instance(noeud, t),
             GenreType::Vide | GenreType::Leafref | GenreType::Union => Err(inattendue()),
         }
+    }
+}
+
+/// Compare la variante et ses données exactes, pour les contrôles de validation qui ne doivent pas
+/// confondre deux branches d'une union ayant le même texte canonique.
+fn meme_representation(gauche: &Valeur, droite: &Valeur) -> bool {
+    use Valeur::*;
+    match (gauche, droite) {
+        (Int8(a), Int8(b)) => a == b,
+        (Int16(a), Int16(b)) => a == b,
+        (Int32(a), Int32(b)) => a == b,
+        (Int64(a), Int64(b)) => a == b,
+        (Uint8(a), Uint8(b)) => a == b,
+        (Uint16(a), Uint16(b)) => a == b,
+        (Uint32(a), Uint32(b)) => a == b,
+        (Uint64(a), Uint64(b)) => a == b,
+        (
+            Decimal64 {
+                mantisse: am,
+                chiffres: ac,
+            },
+            Decimal64 {
+                mantisse: bm,
+                chiffres: bc,
+            },
+        ) => am == bm && ac == bc,
+        (Chaine(a), Chaine(b)) | (Enumeration(a), Enumeration(b)) => a == b,
+        (Booleen(a), Booleen(b)) => a == b,
+        (Bits(a), Bits(b)) => a == b,
+        (Binaire(a), Binaire(b)) => a == b,
+        (Identityref(a), Identityref(b)) => a == b,
+        (Vide, Vide) => true,
+        (InstanceIdentifier(a), InstanceIdentifier(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -980,5 +1043,21 @@ mod tests {
                 .conforme_a(sans_chaine)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn branches_union_de_meme_texte_ont_meme_egalite_ordre_et_hachage() {
+        use std::hash::{Hash, Hasher};
+
+        let chaine = Valeur::Chaine("42".to_owned());
+        let nombre = Valeur::Uint8(42);
+        let mut hash_chaine = std::collections::hash_map::DefaultHasher::new();
+        let mut hash_nombre = std::collections::hash_map::DefaultHasher::new();
+        chaine.hash(&mut hash_chaine);
+        nombre.hash(&mut hash_nombre);
+
+        assert_eq!(chaine, nombre);
+        assert_eq!(chaine.cmp(&nombre), std::cmp::Ordering::Equal);
+        assert_eq!(hash_chaine.finish(), hash_nombre.finish());
     }
 }
