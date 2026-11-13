@@ -23,6 +23,8 @@ axum = "0.8"
 rustls = "0.23"
 tokio-rustls = "0.26"
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+tower = { version = "0.5", features = ["util"] }
+rustls-pki-types = "1"
 # Client HTTP de nos-testkit
 hyper = { version = "1", features = ["client", "http1"] }
 # gRPC (tonic 0.13 : tonic-build compile encore les fichiers .proto)
