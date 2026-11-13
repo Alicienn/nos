@@ -2250,6 +2250,7 @@ impl Extracteur {
             type_: None,
             cible_leafref: None,
             chemin: String::new(),
+            description: chaine_opt(n.dsc),
         };
         let (whens, ajoutes) = self.lire_whens(p);
         donnees.whens = whens;
@@ -3110,6 +3111,9 @@ module m {
         // Les racines ne contiennent ni rpc ni notification.
         let racines: Vec<String> = ctx.racines().iter().map(|r| r.chemin_schema()).collect();
         assert_eq!(racines, ["/m:c"]);
+        // Les rpc de premier niveau sont listés à part (pas les notifications ni les actions).
+        let rpcs: Vec<String> = ctx.rpcs().iter().map(|r| r.chemin_schema()).collect();
+        assert_eq!(rpcs, ["/m:r", "/m:r2"]);
         // Rangs : parcours préfixe, données puis rpc puis notifications.
         let mut vus = Vec::new();
         for r in ctx.racines() {
