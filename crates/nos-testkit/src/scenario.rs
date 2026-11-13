@@ -472,6 +472,8 @@ pub struct ErreurAttendue {
 pub struct Attendu {
     /// La réponse est `<ok/>` ou des données sans `<rpc-error>` de sévérité `error`.
     pub ok: bool,
+    /// Indique si le scénario a explicitement fourni `ok` (distinct de la valeur par défaut).
+    pub ok_explicite: bool,
     /// La réponse contient cette `<rpc-error>`.
     pub erreur: Option<ErreurAttendue>,
     /// Le XML observé contient ce XML (inclusion de sous-arbre).
@@ -1711,6 +1713,7 @@ fn lire_attendu(
     lecture.cles_inconnues(table, &cles, &contexte);
     let mut attendu = Attendu {
         ok: lecture.booleen(table, "ok", &contexte).unwrap_or(false),
+        ok_explicite: action == Some("gnmi") && table.contains_key("ok"),
         echec_connexion: lecture
             .booleen(table, "echec_connexion", &contexte)
             .unwrap_or(false),
@@ -3624,8 +3627,16 @@ impl<'a> Moteur<'a> {
                     attendu.niveau_atteint.as_deref().unwrap_or_default()
                 )));
             }
-        } else if let Some((code, _)) = verdicts.iter().find(|(_, v)| v == "echoue") {
-            return Err(attente(format!("contrôle {code} en échec")));
+        }
+        for (code, verdict) in &verdicts {
+            let echec_attendu = etape
+                .attendu
+                .as_ref()
+                .and_then(|attendu| attendu.verdicts_kit.get(code))
+                .is_some_and(|attendu| attendu == "echoue");
+            if verdict == "echoue" && !echec_attendu {
+                return Err(attente(format!("contrôle {code} en échec")));
+            }
         }
         Ok(())
     }
@@ -5729,5 +5740,78 @@ echo ok
     async fn fermeture_ssh_est_bornee_a_deux_secondes() {
         let fermeture = tokio::spawn(fermer_ssh_borne(std::future::pending::<()>()));
         assert!(matches!(fermeture.await, Ok(Err(_))));
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[tokio::test]
+    async fn kit_echoue_meme_avec_attendu_limite_a_la_duree() {
+        let dossier = std::env::temp_dir().join(aleatoire_hex("wp521-kit-attendu-", 1));
+        let profil = dossier.join("profils/avec_yang");
+        std::fs::create_dir_all(&profil).unwrap();
+        let profil_nominal = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/scenario_multi/valides/profils/nominal/profil.yaml");
+        let contenu = std::fs::read_to_string(profil_nominal).unwrap();
+        std::fs::write(
+            profil.join("profil.yaml"),
+            contenu.replace("\nnom: nominal\n", "\nnom: avec_yang\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            profil.join("modele.yang"),
+            "module demo { namespace 'urn:demo'; prefix d; }",
+        )
+        .unwrap();
+        let texte = "version: 1\nnom: test_kit_echoue\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {type: simulateur-gnmi}\netapes:\n  - nom: audit\n    cible: eq\n    kit: {profil: profils/avec_yang, controles: [KIT-01, KIT-02]}\n    attendu: {duree_max_ms: 60000}\n";
+        let scenario = Scenario::analyser(texte, &dossier).unwrap();
+        assert!(scenario.verifier().is_empty());
+        let options = OptionsExecution {
+            dossier_captures: dossier.join("captures"),
+            environnement: BTreeMap::new(),
+            dossier_binaires: None,
+        };
+        let rapport = scenario.executer(&options).await.unwrap();
+        assert!(!rapport.reussi, "{:?}", rapport.etapes);
+        assert!(matches!(rapport.etapes[0].statut, StatutEtape::Echouee(_)));
+        std::fs::remove_dir_all(dossier).unwrap();
+    }
+
+    #[test]
+    fn gnmi_supprimer_objet_est_refuse_par_le_verificateur() {
+        let texte = "version: 1\nnom: test_gnmi_supprimer\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {type: simulateur-gnmi}\netapes:\n  - nom: suppression\n    cible: eq\n    gnmi:\n      set:\n        supprimer: [{chemin: /a}]\n";
+        let scenario = Scenario::analyser(texte, Path::new(".")).unwrap();
+        assert!(
+            scenario
+                .verifier()
+                .iter()
+                .any(|p| p.message.contains("supprimer")),
+            "le vérificateur doit refuser un objet dans supprimer"
+        );
+    }
+
+    #[test]
+    fn gnmi_set_vide_arguments_inconnus_et_ok_false_sont_refuses() {
+        let cas = [
+            ("set: {}", "opération"),
+            ("get: {chemins: [/a], surprise: true}", "inconnu"),
+            ("capabilities: {}", "ok: false"),
+        ];
+        for (commande, attendu) in cas {
+            let extra = if attendu == "ok: false" {
+                "    attendu: {ok: false}\n"
+            } else {
+                ""
+            };
+            let texte = format!(
+                "version: 1\nnom: test_gnmi_validation\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {{type: simulateur-gnmi}}\netapes:\n  - nom: action\n    cible: eq\n    gnmi: {{{commande}}}\n{extra}"
+            );
+            let scenario = Scenario::analyser(&texte, Path::new(".")).unwrap();
+            assert!(
+                scenario
+                    .verifier()
+                    .iter()
+                    .any(|p| p.message.contains(attendu)),
+                "validation attendue pour {commande}: {attendu}"
+            );
+        }
     }
 }

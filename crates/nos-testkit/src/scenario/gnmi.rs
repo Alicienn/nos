@@ -23,6 +23,20 @@ pub(super) fn verifier(v: &Value, a: Option<&Attendu>) -> Vec<String> {
         return vec![format!("gnmi : sous-commande inconnue « {nom} »")];
     }
     let mut e = Vec::new();
+    let arguments_connus: &[&str] = match nom.as_str() {
+        "get" => &["chemins", "encodage"],
+        "set" => &["supprimer", "remplacer", "mettre_a_jour"],
+        _ => &[],
+    };
+    if let Some(arguments) = args.as_object() {
+        for cle in arguments.keys() {
+            if !arguments_connus.contains(&cle.as_str()) {
+                e.push(format!("gnmi.{nom} : argument inconnu « {cle} »"));
+            }
+        }
+    } else {
+        e.push(format!("gnmi.{nom} : dictionnaire d'arguments attendu"));
+    }
     match nom.as_str() {
         "get" => {
             let paths = args.get("chemins").and_then(Value::as_array);
@@ -56,6 +70,9 @@ pub(super) fn verifier(v: &Value, a: Option<&Attendu>) -> Vec<String> {
                         if p.is_none_or(|s| CheminControle::analyser(s).is_err()) {
                             e.push(format!("gnmi.set.{field} : chemin mal formé"));
                         }
+                        if field == "supprimer" && !x.is_string() {
+                            e.push("gnmi.set.supprimer : une chaîne est attendue".into());
+                        }
                         if field != "supprimer" && x.get("valeur").is_none() {
                             e.push(format!("gnmi.set.{field} : valeur absente"));
                         }
@@ -63,6 +80,16 @@ pub(super) fn verifier(v: &Value, a: Option<&Attendu>) -> Vec<String> {
                 } else if args.get(field).is_some() {
                     e.push(format!("gnmi.set.{field} doit être une liste"));
                 }
+            }
+            if !["supprimer", "remplacer", "mettre_a_jour"]
+                .iter()
+                .any(|field| {
+                    args.get(field)
+                        .and_then(Value::as_array)
+                        .is_some_and(|xs| !xs.is_empty())
+                })
+            {
+                e.push("gnmi.set : au moins une opération est requise".into());
             }
         }
         _ => {
@@ -82,6 +109,9 @@ pub(super) fn verifier(v: &Value, a: Option<&Attendu>) -> Vec<String> {
         }
         if a.code_grpc.is_some() && a.ok {
             e.push("ok et code_grpc sont incompatibles".into());
+        }
+        if a.ok_explicite && !a.ok && a.code_grpc.is_none() {
+            e.push("ok: false exige un code_grpc attendu".into());
         }
     }
     e
@@ -156,8 +186,10 @@ pub(super) async fn executer(
             let paths = xs
                 .iter()
                 .map(|x| {
-                    CheminControle::analyser(x.as_str().unwrap_or_default())
-                        .map_err(|e| e.to_string())
+                    let chemin = x
+                        .as_str()
+                        .ok_or_else(|| "chemin gNMI doit être une chaîne".to_string())?;
+                    CheminControle::analyser(chemin).map_err(|e| e.to_string())
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let enc = match args
@@ -189,10 +221,11 @@ pub(super) async fn executer(
             let mut d = DemandeSet::default();
             if let Some(xs) = args.get("supprimer").and_then(Value::as_array) {
                 for x in xs {
-                    d.suppressions.push(
-                        CheminControle::analyser(x.as_str().unwrap_or_default())
-                            .map_err(|e| e.to_string())?,
-                    );
+                    let chemin = x.as_str().ok_or_else(|| {
+                        "chemin de suppression gNMI doit être une chaîne".to_string()
+                    })?;
+                    d.suppressions
+                        .push(CheminControle::analyser(chemin).map_err(|e| e.to_string())?);
                 }
             }
             for (field, out) in [
@@ -201,10 +234,11 @@ pub(super) async fn executer(
             ] {
                 if let Some(xs) = args.get(field).and_then(Value::as_array) {
                     for x in xs {
-                        let path = CheminControle::analyser(
-                            x.get("chemin").and_then(Value::as_str).unwrap_or_default(),
-                        )
-                        .map_err(|e| e.to_string())?;
+                        let chemin = x
+                            .get("chemin")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| "chemin Set doit être une chaîne".to_string())?;
+                        let path = CheminControle::analyser(chemin).map_err(|e| e.to_string())?;
                         let value = x
                             .get("valeur")
                             .cloned()
