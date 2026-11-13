@@ -2312,19 +2312,14 @@ fn expand_json(
                 for child in values.iter().rev().filter(|v| {
                     element.cles.iter().all(|(k, x)| {
                         v.get(k)
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| x == "*" || s == x)
+                            .and_then(texte_cle)
+                            .is_some_and(|s| x == "*" || s == *x)
                     })
                 }) {
                     let keys = element
                         .cles
                         .keys()
-                        .filter_map(|k| {
-                            child
-                                .get(k)
-                                .and_then(Value::as_str)
-                                .map(|s| (k.clone(), s.to_owned()))
-                        })
+                        .filter_map(|k| child.get(k).and_then(texte_cle).map(|s| (k.clone(), s)))
                         .collect();
                     let mut next = actual.clone();
                     next.push(ElementControle {
@@ -2468,7 +2463,7 @@ fn json_update(
                     first
                         .cles
                         .iter()
-                        .all(|(k, x)| v.get(k).and_then(Value::as_str).is_some_and(|s| s == x))
+                        .all(|(k, x)| v.get(k).and_then(texte_cle).is_some_and(|s| s == *x))
                 });
                 if tail.is_empty() && value.is_none() {
                     if let Some(i) = idx {
@@ -2496,12 +2491,48 @@ fn json_update(
                 } else {
                     json_update(&mut a[i], tail, value, replace)
                 }
+            } else if !map.contains_key(&first.nom) {
+                // Liste encore absente : une écriture la crée avec son premier élément.
+                if value.is_none() {
+                    return true;
+                }
+                let mut o = serde_json::Map::new();
+                for (k, v) in &first.cles {
+                    o.insert(k.clone(), Value::String(v.clone()));
+                }
+                let mut element = Value::Object(o);
+                let ok = if tail.is_empty() {
+                    if let Some(v) = value {
+                        if replace {
+                            element = v;
+                        } else {
+                            fusionner_json(&mut element, v);
+                        }
+                    }
+                    true
+                } else {
+                    json_update(&mut element, tail, value, replace)
+                };
+                if ok {
+                    map.insert(first.nom.clone(), Value::Array(vec![element]));
+                }
+                ok
             } else {
-                let _ = replace;
                 false
             }
         }
         _ => false,
+    }
+}
+
+/// Texte d'une valeur de clé de liste : une clé de chemin gNMI est du texte, la valeur JSON
+/// correspondante peut être une chaîne, un nombre ou un booléen (`vlan-id`, `prefix-length`…).
+fn texte_cle(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
     }
 }
 
@@ -3338,7 +3369,9 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                     }
                     if let Some(keys) = full.elements.last().map(|e| &e.cles) {
                         for (key, expected) in keys {
-                            if value.get(key).and_then(Value::as_str) != Some(expected.as_str()) {
+                            if value.get(key).and_then(texte_cle).as_deref()
+                                != Some(expected.as_str())
+                            {
                                 return Err(Status::invalid_argument(format!(
                                     "clé {key} contredite dans {}",
                                     full
@@ -5543,5 +5576,65 @@ mod tests {
         assert_eq!(simulateur.compteur_requetes(RpcGnmi::Set), 1);
         client.fermer().await;
         simulateur.arreter().await;
+    }
+
+    fn element(nom: &str, cles: &[(&str, &str)]) -> ElementControle {
+        ElementControle {
+            nom: nom.into(),
+            cles: cles
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        }
+    }
+
+    // exigence: BRIEF-PROD-5
+    #[test]
+    fn json_update_cree_une_liste_absente_a_deux_cles() {
+        let mut racine = serde_json::json!({"protocols": {}});
+        let chemin = [
+            element("protocols", &[]),
+            element("protocol", &[("identifier", "BGP"), ("name", "BGP")]),
+        ];
+        let valeur = serde_json::json!({"identifier": "BGP", "name": "BGP", "bgp": {"global": {}}});
+        assert!(json_update(
+            &mut racine,
+            &chemin,
+            Some(valeur.clone()),
+            false
+        ));
+        assert_eq!(racine["protocols"]["protocol"], serde_json::json!([valeur]));
+        // Une suppression sur une liste absente ne crée rien.
+        let mut vide = serde_json::json!({});
+        assert!(json_update(&mut vide, &chemin, None, false));
+        assert_eq!(vide, serde_json::json!({}));
+    }
+
+    // exigence: BRIEF-PROD-5
+    #[test]
+    fn json_update_retrouve_une_cle_numerique() {
+        let mut racine =
+            serde_json::json!({"vlans": {"vlan": [{"vlan-id": 100, "config": {"name": "a"}}]}});
+        let chemin = [
+            element("vlans", &[]),
+            element("vlan", &[("vlan-id", "100")]),
+            element("config", &[]),
+        ];
+        assert!(json_update(
+            &mut racine,
+            &chemin,
+            Some(serde_json::json!({"name": "b"})),
+            false
+        ));
+        let liste = racine["vlans"]["vlan"].as_array().map(Vec::len);
+        assert_eq!(
+            liste,
+            Some(1),
+            "l'élément existant est mis à jour, pas dupliqué"
+        );
+        assert_eq!(racine["vlans"]["vlan"][0]["config"]["name"], "b");
+        assert_eq!(texte_cle(&serde_json::json!(100)).as_deref(), Some("100"));
+        assert_eq!(texte_cle(&serde_json::json!(true)).as_deref(), Some("true"));
+        assert_eq!(texte_cle(&serde_json::json!({"a": 1})), None);
     }
 }
