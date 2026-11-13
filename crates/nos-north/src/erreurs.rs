@@ -21,6 +21,21 @@
 //! | `Equipement(..)` | [`code_sortie_equipement`] |
 //! | `Transaction(..)` | [`code_sortie_transaction`] |
 //! | **J3** `Service(..)` | [`code_sortie_service`] |
+//! | **J4** `Tls`, `Authentification`, `Protocole`, `Limite`, `NomUtilisateurInvalide` | 2 |
+//! | **J4** `UtilisateurInconnu`, `UtilisateurExistant` | 9 |
+//!
+//! **Code de sortie partagé (J4).** Les variantes J4 n'ajoutent aucun `CodeSortie` : les valeurs 0 à 10
+//! sont publiées et des scripts les testent. `Tls`, `Authentification`, `Protocole`, `Limite` et
+//! `NomUtilisateurInvalide` sont des refus de la demande (réglage, identifiants, protocole) et
+//! partagent le code 2 des erreurs d'utilisation ; `UtilisateurInconnu` et `UtilisateurExistant`
+//! partagent le code 9 de `Doublon` / `EquipementInconnu` (« l'objet nommé n'existe pas / existe
+//! déjà »). Les portes, elles, ne rendent pas de code de sortie : elles utilisent
+//! [`statut_http`] ou l'`error-tag`.
+//!
+//! **J4 (WP402)** : les erreurs des portes d'entrée. [`EtiquetteErreur`] (les 19 `error-tag` de la
+//! RFC 6241 annexe A), [`TypeErreur`] et [`SituationHttp`] portent la **table unique** `error-tag` →
+//! statut HTTP de la RFC 8040 §7, [`statut_http`], partagée par RESTCONF et JSON-RPC (le serveur
+//! NETCONF renvoie l'`error-tag` tel quel).
 //!
 //! `ErreurEquipement` (14 variantes de J1, WP105 §6, plus 4 de J2) : `EquipementInconnu`, `Doublon`, `ProfilInconnu`,
 //! `CapacitesInconnues` → 3 (comme `ErreurTxn::Equipement`, code unique) ; `InventaireInvalide`, `NomInvalide` → 2 ; `IdentifiantsAbsents`,
@@ -31,9 +46,12 @@
 //!
 //! # Aucun secret
 //!
-//! Les textes (`Display`) ne contiennent jamais de mot de passe ni de nom d'utilisateur : les
-//! erreurs des modules n'en contiennent pas (seulement des **noms** de variables d'environnement),
-//! et `ErreurNord` n'ajoute que des messages d'utilisation, des chemins de fichiers et des raisons.
+//! Les textes (`Display`) ne contiennent jamais de mot de passe ni de jeton : les erreurs des modules
+//! n'en contiennent pas (seulement des **noms** de variables d'environnement), et `ErreurNord` n'ajoute
+//! que des messages d'utilisation, des chemins de fichiers et des raisons. Les seuls noms
+//! d'utilisateur écrits sont ceux que l'administrateur donne à `utilisateur ...`
+//! (`UtilisateurInconnu`, `UtilisateurExistant`) ; un refus de connexion (`Authentification`) ne dit
+//! jamais si le nom ou le mot de passe était faux.
 //!
 //! # `Connexion` : variante non écrite
 //!
@@ -129,6 +147,75 @@ pub enum ErreurNord {
     /// Code selon [`code_sortie_service`]. Ajoutée en fin d'énumération.
     #[error("{0}")]
     Service(Box<ErreurService>),
+
+    /// **J4** (WP402) : configuration TLS ou SSH invalide (certificat, clé, autorité illisibles,
+    /// algorithme refusé). Le message nomme le fichier ou le réglage, jamais son contenu. Code 2.
+    #[error("TLS : {raison}")]
+    Tls {
+        /// Ce qui est invalide, sans secret.
+        raison: String,
+    },
+
+    /// **J4** : connexion ou requête non authentifiée (mot de passe, clé publique ou certificat
+    /// refusés, ou absents). `raison` ne distingue **jamais** un nom inconnu d'un mot de passe faux
+    /// (`401` en HTTP, refus SSH). Code 2.
+    #[error("authentification refusée : {raison}")]
+    Authentification {
+        /// Raison générale, sans secret ni indice sur le compte.
+        raison: String,
+    },
+
+    /// **J4** : erreur de protocole d'une porte, avec tous les champs d'un `rpc-error` (RFC 6241
+    /// §4.3) : `error-type`, `error-tag`, `error-app-tag`, `error-path`, `error-message` et
+    /// `error-info`. La sévérité est toujours `error`. Code 2.
+    #[error("{message}")]
+    Protocole {
+        /// `error-type`.
+        type_erreur: TypeErreur,
+        /// `error-tag`.
+        etiquette: EtiquetteErreur,
+        /// `error-path` (chemin d'instance XPath ou JSON), si connu.
+        chemin: Option<String>,
+        /// `error-message`.
+        message: String,
+        /// `error-app-tag` (RFC 6241 §4.3, RFC 7950 §15), si connu (par exemple `candidate-perime`).
+        app_tag: Option<String>,
+        /// `error-info` : paires (nom d'élément, valeur), par exemple `("session-id", "4")` pour un
+        /// `lock-denied` ou `("bad-element", "mtu")` pour un `bad-element`. Jamais de secret.
+        info: Vec<(String, String)>,
+    },
+
+    /// **J4** : une limite des portes est dépassée (taille de message, nombre de sessions, nombre de
+    /// requêtes par session). `too-big` / `413`, ou refus de session ; jamais un plantage. Code 2.
+    #[error("limite dépassée : {limite} (maximum {maximum})")]
+    Limite {
+        /// Nom de la limite (`taille-message`, `sessions`, `requetes-par-session`).
+        limite: String,
+        /// Valeur maximale réglée.
+        maximum: u64,
+    },
+
+    /// **J4** : utilisateur inexistant (`utilisateur supprimer` ou `mot-de-passe`). Code 9.
+    #[error("utilisateur inconnu : {nom}")]
+    UtilisateurInconnu {
+        /// Nom donné par l'administrateur.
+        nom: String,
+    },
+
+    /// **J4** : utilisateur déjà créé (`utilisateur ajouter`). Code 9.
+    #[error("utilisateur déjà existant : {nom}")]
+    UtilisateurExistant {
+        /// Nom donné par l'administrateur.
+        nom: String,
+    },
+
+    /// **J4** : nom d'utilisateur refusé (1 à 64 caractères parmi `[A-Za-z0-9._-]`, sans `-` au
+    /// début) ou mot de passe refusé (vide, ou plus de 1 024 octets). Code 2.
+    #[error("nom d'utilisateur ou mot de passe invalide : {raison}")]
+    NomUtilisateurInvalide {
+        /// Pourquoi, sans recopier de mot de passe.
+        raison: String,
+    },
 }
 
 impl ErreurNord {
@@ -144,8 +231,16 @@ impl ErreurNord {
     /// ```
     pub fn code_sortie(&self) -> CodeSortie {
         match self {
-            ErreurNord::Usage { .. } | ErreurNord::Io { .. } | ErreurNord::ConfigServeur { .. } => {
-                CodeSortie::Usage
+            ErreurNord::Usage { .. }
+            | ErreurNord::Io { .. }
+            | ErreurNord::ConfigServeur { .. }
+            | ErreurNord::Tls { .. }
+            | ErreurNord::Authentification { .. }
+            | ErreurNord::Protocole { .. }
+            | ErreurNord::Limite { .. }
+            | ErreurNord::NomUtilisateurInvalide { .. } => CodeSortie::Usage,
+            ErreurNord::UtilisateurInconnu { .. } | ErreurNord::UtilisateurExistant { .. } => {
+                CodeSortie::EquipementInconnu
             }
             ErreurNord::Equipement(e) => code_sortie_equipement(e),
             ErreurNord::Transaction(e) => code_sortie_transaction(e),
@@ -155,6 +250,284 @@ impl ErreurNord {
             ErreurNord::Service(e) => code_sortie_service(e),
         }
     }
+}
+
+/// Le champ `error-type` d'un `rpc-error` (RFC 6241 §4.3).
+///
+/// ```
+/// use nos_north::erreurs::TypeErreur;
+///
+/// assert_eq!(TypeErreur::Application.texte(), "application");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TypeErreur {
+    /// `transport` : couche de transport (SSH, TLS).
+    Transport,
+    /// `rpc` : couche des messages `rpc`.
+    Rpc,
+    /// `protocol` : couche des opérations.
+    Protocol,
+    /// `application` : couche des données et du contenu.
+    Application,
+}
+
+impl TypeErreur {
+    /// Texte de `error-type`. Fonction écrite (table pure).
+    ///
+    /// ```
+    /// use nos_north::erreurs::TypeErreur;
+    ///
+    /// assert_eq!(TypeErreur::Transport.texte(), "transport");
+    /// ```
+    pub fn texte(self) -> &'static str {
+        match self {
+            TypeErreur::Transport => "transport",
+            TypeErreur::Rpc => "rpc",
+            TypeErreur::Protocol => "protocol",
+            TypeErreur::Application => "application",
+        }
+    }
+}
+
+/// Un `error-tag` de la RFC 6241 annexe A : les 19 valeurs en vigueur (`partial-operation`, obsolète
+/// dans la RFC, n'est pas reprise).
+///
+/// ```
+/// use nos_north::erreurs::EtiquetteErreur;
+///
+/// assert_eq!(EtiquetteErreur::TOUTES.len(), 19);
+/// assert_eq!(EtiquetteErreur::LockDenied.texte(), "lock-denied");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EtiquetteErreur {
+    /// `in-use`.
+    InUse,
+    /// `invalid-value`.
+    InvalidValue,
+    /// `too-big`.
+    TooBig,
+    /// `missing-attribute`.
+    MissingAttribute,
+    /// `bad-attribute`.
+    BadAttribute,
+    /// `unknown-attribute`.
+    UnknownAttribute,
+    /// `missing-element`.
+    MissingElement,
+    /// `bad-element`.
+    BadElement,
+    /// `unknown-element`.
+    UnknownElement,
+    /// `unknown-namespace`.
+    UnknownNamespace,
+    /// `access-denied`.
+    AccessDenied,
+    /// `lock-denied`.
+    LockDenied,
+    /// `resource-denied`.
+    ResourceDenied,
+    /// `rollback-failed`.
+    RollbackFailed,
+    /// `data-exists`.
+    DataExists,
+    /// `data-missing`.
+    DataMissing,
+    /// `operation-not-supported`.
+    OperationNotSupported,
+    /// `operation-failed`.
+    OperationFailed,
+    /// `malformed-message`.
+    MalformedMessage,
+}
+
+impl EtiquetteErreur {
+    /// Les 19 valeurs, dans l'ordre de la RFC 6241 annexe A.
+    pub const TOUTES: [EtiquetteErreur; 19] = [
+        EtiquetteErreur::InUse,
+        EtiquetteErreur::InvalidValue,
+        EtiquetteErreur::TooBig,
+        EtiquetteErreur::MissingAttribute,
+        EtiquetteErreur::BadAttribute,
+        EtiquetteErreur::UnknownAttribute,
+        EtiquetteErreur::MissingElement,
+        EtiquetteErreur::BadElement,
+        EtiquetteErreur::UnknownElement,
+        EtiquetteErreur::UnknownNamespace,
+        EtiquetteErreur::AccessDenied,
+        EtiquetteErreur::LockDenied,
+        EtiquetteErreur::ResourceDenied,
+        EtiquetteErreur::RollbackFailed,
+        EtiquetteErreur::DataExists,
+        EtiquetteErreur::DataMissing,
+        EtiquetteErreur::OperationNotSupported,
+        EtiquetteErreur::OperationFailed,
+        EtiquetteErreur::MalformedMessage,
+    ];
+
+    /// Texte exact de `error-tag`. Fonction écrite (table pure).
+    ///
+    /// ```
+    /// use nos_north::erreurs::EtiquetteErreur;
+    ///
+    /// assert_eq!(EtiquetteErreur::DataExists.texte(), "data-exists");
+    /// ```
+    pub fn texte(self) -> &'static str {
+        match self {
+            EtiquetteErreur::InUse => "in-use",
+            EtiquetteErreur::InvalidValue => "invalid-value",
+            EtiquetteErreur::TooBig => "too-big",
+            EtiquetteErreur::MissingAttribute => "missing-attribute",
+            EtiquetteErreur::BadAttribute => "bad-attribute",
+            EtiquetteErreur::UnknownAttribute => "unknown-attribute",
+            EtiquetteErreur::MissingElement => "missing-element",
+            EtiquetteErreur::BadElement => "bad-element",
+            EtiquetteErreur::UnknownElement => "unknown-element",
+            EtiquetteErreur::UnknownNamespace => "unknown-namespace",
+            EtiquetteErreur::AccessDenied => "access-denied",
+            EtiquetteErreur::LockDenied => "lock-denied",
+            EtiquetteErreur::ResourceDenied => "resource-denied",
+            EtiquetteErreur::RollbackFailed => "rollback-failed",
+            EtiquetteErreur::DataExists => "data-exists",
+            EtiquetteErreur::DataMissing => "data-missing",
+            EtiquetteErreur::OperationNotSupported => "operation-not-supported",
+            EtiquetteErreur::OperationFailed => "operation-failed",
+            EtiquetteErreur::MalformedMessage => "malformed-message",
+        }
+    }
+
+    /// Lit un texte d'`error-tag` (par exemple celui de `ErreurDonnees::etiquette_netconf`). `None` si
+    /// le texte n'est pas l'une des 19 valeurs. `partial-operation` (obsolète) se replie sur
+    /// `operation-failed`. Fonction écrite.
+    ///
+    /// ```
+    /// use nos_north::erreurs::EtiquetteErreur;
+    ///
+    /// assert_eq!(EtiquetteErreur::depuis_texte("too-big"), Some(EtiquetteErreur::TooBig));
+    /// assert_eq!(
+    ///     EtiquetteErreur::depuis_texte("partial-operation"),
+    ///     Some(EtiquetteErreur::OperationFailed)
+    /// );
+    /// assert_eq!(EtiquetteErreur::depuis_texte("autre"), None);
+    /// ```
+    pub fn depuis_texte(texte: &str) -> Option<EtiquetteErreur> {
+        if texte == "partial-operation" {
+            return Some(EtiquetteErreur::OperationFailed);
+        }
+        EtiquetteErreur::TOUTES
+            .into_iter()
+            .find(|etiquette| etiquette.texte() == texte)
+    }
+}
+
+/// Le cas HTTP où une erreur se produit, quand la RFC 8040 §7 laisse plusieurs statuts possibles pour
+/// un même `error-tag`. Entrée de [`statut_http`].
+///
+/// ```
+/// use nos_north::erreurs::SituationHttp;
+///
+/// assert_eq!(SituationHttp::Generale, SituationHttp::default());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SituationHttp {
+    /// Cas général (statut par défaut du tag).
+    #[default]
+    Generale,
+    /// `invalid-value` : la ressource cible n'existe pas (`404`).
+    RessourceCibleAbsente,
+    /// `invalid-value` : `Accept` que le serveur ne sert pas (`406`).
+    RepresentationNonServie,
+    /// `access-denied` : le client n'est pas authentifié (`401`).
+    NonAuthentifie,
+    /// `operation-not-supported` : méthode refusée sur cette ressource (`405`).
+    MethodeRefusee,
+    /// `operation-failed` : précondition `If-Match` ou `If-Unmodified-Since` fausse (`412`).
+    PreconditionFausse,
+    /// `too-big` : c'est la **réponse** qui est trop grosse (`400`).
+    ReponseTropGrosse,
+    /// `invalid-value` : type de contenu du corps non pris en charge (`415`).
+    TypeMediaNonSupporte,
+}
+
+/// **Table unique** `error-tag` → statut HTTP (RFC 8040 §7, `RFC8040-7.1-MUST-2`), partagée par
+/// RESTCONF et JSON-RPC. Fonction écrite, pure, `match` exhaustif sur les 19 `error-tag`.
+///
+/// | `error-tag` | Cas général | Autres cas |
+/// |---|---|---|
+/// | `in-use`, `lock-denied`, `resource-denied`, `data-exists`, `data-missing` | 409 | |
+/// | `invalid-value` | 400 | 404 (cible absente), 406 (`Accept`), 415 (type de contenu) |
+/// | `too-big` | 413 | 400 (réponse trop grosse) |
+/// | `missing-attribute`, `bad-attribute`, `unknown-attribute`, `missing-element`, `bad-element`, `unknown-element`, `unknown-namespace`, `malformed-message` | 400 | |
+/// | `access-denied` | 403 | 401 (non authentifié) |
+/// | `rollback-failed` | 500 | |
+/// | `operation-not-supported` | 501 | 405 (méthode refusée) |
+/// | `operation-failed` | 500 | 412 (précondition fausse) |
+///
+/// ```
+/// use nos_north::erreurs::{statut_http, EtiquetteErreur, SituationHttp};
+///
+/// assert_eq!(statut_http(EtiquetteErreur::DataExists, SituationHttp::Generale), 409);
+/// assert_eq!(statut_http(EtiquetteErreur::InvalidValue, SituationHttp::RessourceCibleAbsente), 404);
+/// assert_eq!(statut_http(EtiquetteErreur::AccessDenied, SituationHttp::NonAuthentifie), 401);
+/// assert_eq!(statut_http(EtiquetteErreur::InvalidValue, SituationHttp::TypeMediaNonSupporte), 415);
+/// ```
+pub fn statut_http(etiquette: EtiquetteErreur, situation: SituationHttp) -> u16 {
+    match etiquette {
+        EtiquetteErreur::InUse
+        | EtiquetteErreur::LockDenied
+        | EtiquetteErreur::ResourceDenied
+        | EtiquetteErreur::DataExists
+        | EtiquetteErreur::DataMissing => 409,
+        EtiquetteErreur::InvalidValue => match situation {
+            SituationHttp::RessourceCibleAbsente => 404,
+            SituationHttp::RepresentationNonServie => 406,
+            SituationHttp::TypeMediaNonSupporte => 415,
+            _ => 400,
+        },
+        EtiquetteErreur::TooBig => match situation {
+            SituationHttp::ReponseTropGrosse => 400,
+            _ => 413,
+        },
+        EtiquetteErreur::MissingAttribute
+        | EtiquetteErreur::BadAttribute
+        | EtiquetteErreur::UnknownAttribute
+        | EtiquetteErreur::MissingElement
+        | EtiquetteErreur::BadElement
+        | EtiquetteErreur::UnknownElement
+        | EtiquetteErreur::UnknownNamespace
+        | EtiquetteErreur::MalformedMessage => 400,
+        EtiquetteErreur::AccessDenied => match situation {
+            SituationHttp::NonAuthentifie => 401,
+            _ => 403,
+        },
+        EtiquetteErreur::RollbackFailed => 500,
+        EtiquetteErreur::OperationNotSupported => match situation {
+            SituationHttp::MethodeRefusee => 405,
+            _ => 501,
+        },
+        EtiquetteErreur::OperationFailed => match situation {
+            SituationHttp::PreconditionFausse => 412,
+            _ => 500,
+        },
+    }
+}
+
+/// `error-type` et `error-tag` d'une [`ErreurNord`] telle que les portes la présentent. Le corps est
+/// écrit par WP411 ; la table est dans la proposition WP402 (§ 8) : `Protocole` garde ses champs ;
+/// `Usage` donne `application` / `invalid-value` ; `Donnees` reprend `ErreurDonnees::etiquette_netconf` ;
+/// `Transaction`, `Equipement`, `Stockage`, `Service` donnent `application` / `operation-failed`
+/// (`lock-denied` pour un verrou refusé, `in-use` pour un conflit de transaction ou une confirmation en
+/// cours) ; `Limite` donne `protocol` / `too-big` ; `Authentification` donne `protocol` /
+/// `access-denied` ; `Tls` donne `transport` / `operation-failed`.
+///
+/// ```no_run
+/// use nos_north::erreurs::{etiquette_de, ErreurNord};
+///
+/// let e = ErreurNord::Usage { message: "chemin mal écrit".to_owned() };
+/// let (type_erreur, etiquette) = etiquette_de(&e);
+/// println!("{} {}", type_erreur.texte(), etiquette.texte());
+/// ```
+pub fn etiquette_de(_erreur: &ErreurNord) -> (TypeErreur, EtiquetteErreur) {
+    unimplemented!("WP411")
 }
 
 /// Code de sortie d'une [`ErreurTxn`] : la table complète des 30 variantes (17 de J1, §6 de la
