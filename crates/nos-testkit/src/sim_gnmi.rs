@@ -50,7 +50,7 @@ use prost::Message;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::sim_comportements::{Latence, Repetition};
+use crate::sim_comportements::{Alea, Latence, Repetition};
 
 /// Messages protobuf gNMI privés au module.
 mod proto {
@@ -1814,6 +1814,17 @@ struct EtatGnmi {
 }
 
 impl EtatGnmi {
+    async fn delai(&self, taille: usize) {
+        let mut alea = Alea::nouveau(self.config.comportements.graine);
+        let delai = self
+            .config
+            .comportements
+            .latence
+            .calculer(taille, &mut alea);
+        if !delai.is_zero() {
+            tokio::time::sleep(delai).await;
+        }
+    }
     fn capture(&self, rpc: RpcGnmi, octets: Vec<u8>, metadata: &tonic::metadata::MetadataMap) {
         let Ok(mut counters) = self.compteurs.try_lock() else {
             return;
@@ -1855,21 +1866,6 @@ impl EtatGnmi {
             journal.remove(0);
         }
         journal.push(item);
-    }
-}
-
-fn code_statut(code: i32, message: &str) -> Status {
-    match code {
-        3 => Status::invalid_argument(message.to_owned()),
-        5 => Status::not_found(message.to_owned()),
-        7 => Status::permission_denied(message.to_owned()),
-        8 => Status::resource_exhausted(message.to_owned()),
-        9 => Status::failed_precondition(message.to_owned()),
-        10 => Status::aborted(message.to_owned()),
-        12 => Status::unimplemented(message.to_owned()),
-        14 => Status::unavailable(message.to_owned()),
-        16 => Status::unauthenticated(message.to_owned()),
-        _ => Status::internal(message.to_owned()),
     }
 }
 
@@ -2004,6 +2000,7 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             request.metadata(),
         );
         auth(&request, &self.config)?;
+        self.delai(0).await;
         Ok(Response::new(proto::CapabilityResponse {
             supported_models: self
                 .config
@@ -2041,6 +2038,7 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             request.metadata(),
         );
         auth(&request, &self.config)?;
+        self.delai(0).await;
         let r = request.into_inner();
         let enc = proto::Encoding::try_from(r.encoding).unwrap_or(proto::Encoding::JsonIetf);
         if !self
@@ -2109,6 +2107,7 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             request.metadata(),
         );
         auth(&request, &self.config)?;
+        self.delai(0).await;
         if self.config.mode_datastore == ModeDatastore::LectureSeule {
             return Err(Status::permission_denied("magasin en lecture seule"));
         }
@@ -2842,7 +2841,7 @@ impl ClientControleGnmi {
             .map_err(|e| ErreurTestkit::Transport {
                 raison: e.to_string(),
             })?;
-        let mut client = proto::g_nmi_client::GNmiClient::new(channel)
+        let client = proto::g_nmi_client::GNmiClient::new(channel)
             .max_decoding_message_size(parametres.message_max);
         Ok(ClientControleGnmi {
             parametres,
