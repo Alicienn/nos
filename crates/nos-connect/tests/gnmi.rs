@@ -807,9 +807,8 @@ module t-reseau {
             certificat_pem:
                 "-----BEGIN CERTIFICATE-----\ncertificat-public\n-----END CERTIFICATE-----"
                     .to_owned(),
-            cle_privee_pem: Secret::nouveau(format!(
-                "-----BEGIN PRIVATE KEY-----\n{faux_cle}\n-----END PRIVATE KEY-----"
-            )),
+            // Pas de marqueur PEM : aucune clé privée, même factice, dans le dépôt (BRIEF-SEC-5).
+            cle_privee_pem: Secret::nouveau(format!("cle-privee-factice\n{faux_cle}\n")),
         });
 
         let affichages = [
