@@ -623,12 +623,13 @@ impl Intention {
                     }
                     if port.chars().count() > 255
                         || port.contains('\'')
+                        || port.contains('\\')
                         || port.chars().any(char::is_control)
                     {
                         return Err(invalide(
                             "ports_acces",
                             resume_valeur(port),
-                            "noms de 1 à 255 caractères sans apostrophe ni contrôle",
+                            "noms de 1 à 255 caractères sans apostrophe, barre oblique inverse ni contrôle",
                         ));
                     }
                     if !ports.insert(port) {
@@ -1318,12 +1319,20 @@ mod tests {
         let mut ports = IntentionVlan {
             id: 10,
             nom: None,
-            ports_acces: vec!["e".into(); 4097],
+            // Noms distincts : sans le plafond, aucun autre contrôle ne refuserait cette liste.
+            ports_acces: (0..4097).map(|i| format!("e{i}")).collect(),
         };
         assert!(
             matches!(Intention::Vlan(ports.clone()).valider(), Err(ErreurConnexion::IntentionInvalide { ref champ, .. }) if champ == "ports_acces")
         );
+        ports.ports_acces = (0..4096).map(|i| format!("e{i}")).collect();
+        assert!(Intention::Vlan(ports.clone()).valider().is_ok());
         ports.ports_acces = vec!["e".repeat(256)];
+        assert!(
+            matches!(Intention::Vlan(ports.clone()).valider(), Err(ErreurConnexion::IntentionInvalide { ref champ, .. }) if champ == "ports_acces")
+        );
+        // Une barre oblique inverse serait écrite `a\\b` dans le chemin (aucun échappement entre apostrophes).
+        ports.ports_acces = vec!["a\\b".to_owned()];
         assert!(
             matches!(Intention::Vlan(ports).valider(), Err(ErreurConnexion::IntentionInvalide { ref champ, .. }) if champ == "ports_acces")
         );
