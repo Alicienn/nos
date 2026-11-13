@@ -1033,6 +1033,10 @@ impl SessionCli for SessionCliSupervisee {
         }
         self.numero_ligne = self.numero_ligne.saturating_add(1);
         self.journal.push(ligne.to_owned());
+        if self.plan_impose.is_none() && self.journal.len() >= JOURNAL_HORS_PLAN_MAX {
+            let a_retirer = self.journal.len() - JOURNAL_HORS_PLAN_CIBLE;
+            self.journal.drain(..a_retirer);
+        }
         if self.validation_native_active {
             self.lignes_validation_native.push(ligne.to_owned());
         }
@@ -1162,10 +1166,7 @@ impl SessionCli for SessionCliSupervisee {
         if let Some(page) = &self.regles.pagination {
             propre = propre.replace(page, "");
         }
-        let suffix = propre.rfind(invite);
-        if let Some(pos) = suffix {
-            propre.truncate(pos);
-        }
+        retirer_derniere_ligne_invite(&mut propre, invite);
         Ok(propre)
     }
 }
@@ -1230,10 +1231,16 @@ impl SessionCliSupervisee {
         if let Some(page) = &self.regles.pagination {
             sortie = sortie.replace(page, "");
         }
-        if let Some(pos) = sortie.rfind(&self.regles.invite) {
-            sortie.truncate(pos);
-        }
+        retirer_derniere_ligne_invite(&mut sortie, &self.regles.invite);
         Ok(sortie)
+    }
+}
+
+/// Retire toute la dernière ligne lorsqu'elle se termine par l'invite reconnue.
+fn retirer_derniere_ligne_invite(sortie: &mut String, invite: &str) {
+    let debut = sortie.rfind('\n').map_or(0, |position| position + 1);
+    if sortie[debut..].ends_with(invite) {
+        sortie.truncate(debut);
     }
 }
 
@@ -1442,6 +1449,11 @@ pub fn nettoyer_sortie(octets: &[u8]) -> String {
 /// ```
 pub const MOTS_SECRETS_PAR_DEFAUT: [&str; 5] = ["password", "secret", "key", "community", "token"];
 
+/// Plafond du journal des échanges hors plan.
+const JOURNAL_HORS_PLAN_MAX: usize = 20_000;
+/// Seuil auquel les lignes anciennes sont jetées par tranches.
+const JOURNAL_HORS_PLAN_CIBLE: usize = JOURNAL_HORS_PLAN_MAX / 2;
+
 /// Masque les valeurs secrètes d'une commande avant journal ou erreur : **tout ce qui suit** un mot-clé
 /// (`MOTS_SECRETS_PAR_DEFAUT` et `motifs_supplementaires`, sans tenir compte de la casse), **jusqu'à la
 /// fin de la ligne**, devient `***` (un secret peut compter plusieurs mots : `password 7 0822455D0A16`).
@@ -1556,8 +1568,23 @@ pub fn construire_plan_cli(
             ));
         }
     };
-    let commandes = appel_plugin(&nom, || plugin.calculer_commandes(diff))
-        .map_err(|e| masquer_erreur(e, &capacites.motifs_secrets))?;
+    construire_plan_cli_avec_capacites(plugin, diff, regles, &nom, capacites).map_err(|(e, _)| e)
+}
+
+fn construire_plan_cli_avec_capacites(
+    plugin: &dyn PluginCli,
+    diff: &Difference,
+    regles: &ReglesSessionCli,
+    nom: &str,
+    capacites: CapacitesPluginCli,
+) -> Result<PlanCli, (ErreurConnexion, bool)> {
+    let commandes = match catch_unwind(AssertUnwindSafe(|| plugin.calculer_commandes(diff))) {
+        Ok(Ok(commandes)) => commandes,
+        Ok(Err(erreur)) => {
+            return Err((masquer_erreur(erreur, &capacites.motifs_secrets), false));
+        }
+        Err(_) => return Err((plugin_error(nom, "panique du plugin"), true)),
+    };
     let plan = PlanCli {
         entrer: capacites.entrer_config,
         commandes,
@@ -1570,9 +1597,9 @@ pub fn construire_plan_cli(
             .iter()
             .any(|l| !ligne_valide(l, regles.ligne_max))
     {
-        return Err(plugin_error(
-            &nom,
-            "plan invalide ou dépasse les limites de la session",
+        return Err((
+            plugin_error(nom, "plan invalide ou dépasse les limites de la session"),
+            false,
         ));
     }
     Ok(plan)
@@ -1675,11 +1702,19 @@ pub fn appliquer_avec_retour(
             ));
         }
     };
-    let mut plan = match construire_plan_cli(plugin, diff, &session.regles) {
+    let mut plan = match construire_plan_cli_avec_capacites(
+        plugin,
+        diff,
+        &session.regles,
+        &nom,
+        capacites.clone(),
+    ) {
         Ok(plan) => plan,
-        Err(error) => {
-            session.utilisable = false;
-            return Err(masquer_erreur(error, &capacites.motifs_secrets));
+        Err((error, panique)) => {
+            if panique {
+                session.utilisable = false;
+            }
+            return Err(error);
         }
     };
     if plan.commandes.is_empty() {
@@ -1724,7 +1759,6 @@ pub fn appliquer_avec_retour(
         let lignes_native = std::mem::take(&mut session.lignes_validation_native);
         if !lignes_native.is_empty() {
             plan.valider.splice(0..0, lignes_native.clone());
-            session.curseur_plan = session.curseur_plan.saturating_add(lignes_native.len());
             if let Some(plan_impose) = session.plan_impose.as_mut() {
                 plan_impose.valider.splice(0..0, lignes_native);
             }
@@ -1963,6 +1997,7 @@ mod revue_tests {
         erreur_calcul: bool,
         panique_validation: bool,
         commit_validation_echoue: bool,
+        commit_validation_reussit: bool,
         erreur_lecture: bool,
     }
 
@@ -1978,6 +2013,7 @@ mod revue_tests {
                 erreur_calcul: false,
                 panique_validation: false,
                 commit_validation_echoue: false,
+                commit_validation_reussit: false,
                 erreur_lecture: false,
             }
         }
@@ -2065,6 +2101,9 @@ mod revue_tests {
                 session.envoyer_ligne("commit")?;
                 return Err(plugin_error("revue-test", "échec après commit"));
             }
+            if self.commit_validation_reussit {
+                session.envoyer_ligne("commit")?;
+            }
             Ok(())
         }
         fn abandonner_natif(&self, session: &mut dyn SessionCli) -> Result<(), ErreurConnexion> {
@@ -2107,6 +2146,40 @@ mod revue_tests {
             SessionCliSupervisee::nouvelle(Box::new(transport), ReglesSessionCli::par_defaut("#")),
             writes,
         )
+    }
+
+    struct WirePrompts {
+        writes: Arc<Mutex<Vec<String>>>,
+        prompts: VecDeque<String>,
+        replies: VecDeque<Vec<u8>>,
+        refuse_line: Option<String>,
+    }
+
+    impl TransportCli for WirePrompts {
+        fn ecrire(&mut self, octets: &[u8]) -> Result<(), ErreurConnexion> {
+            let line = String::from_utf8_lossy(octets)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
+            self.writes.lock().unwrap().push(line.clone());
+            let prompt = self
+                .prompts
+                .pop_front()
+                .unwrap_or_else(|| "sw1#".to_owned());
+            let contenu = if self.refuse_line.as_deref() == Some(&line) {
+                "% Invalid input"
+            } else {
+                ""
+            };
+            self.replies
+                .push_back(format!("{line}\r\n{contenu}\r\n{prompt}").into_bytes());
+            Ok(())
+        }
+
+        fn lire(&mut self, _delai: Duration) -> Result<Vec<u8>, ErreurConnexion> {
+            self.replies
+                .pop_front()
+                .ok_or(ErreurConnexion::SessionFermee)
+        }
     }
 
     // exigence: BRIEF-PROD-4, BRIEF-TEST-6
@@ -2516,5 +2589,139 @@ mod revue_tests {
         assert!(message.len() <= 512);
         assert!(!message.contains(&"x".repeat(64)));
         assert_eq!(message, "credential ***");
+    }
+
+    // exigence: BRIEF-SIG-1, BRIEF-TEST-6
+    #[test]
+    fn t15_application_supervisee_reconnait_les_invites_hash_entieres() {
+        let ctx = contexte();
+        let diff = difference_non_vide(&ctx);
+        let plugin = PluginTest::nouveau(CapacitesRetourArriere::Aucun);
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let wire = WirePrompts {
+            writes: Arc::clone(&writes),
+            prompts: VecDeque::from([
+                "sw1#".to_owned(),
+                "r1(config)#".to_owned(),
+                "r1(config)#".to_owned(),
+            ]),
+            replies: VecDeque::new(),
+            refuse_line: None,
+        };
+        let mut session =
+            SessionCliSupervisee::nouvelle(Box::new(wire), ReglesSessionCli::par_defaut("#"));
+
+        let rapport = appliquer_avec_retour(&plugin, &mut session, &diff, "sw1").unwrap();
+
+        assert_eq!(rapport.parties, 3);
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            ["begin", "set host edge", "end"]
+        );
+        assert!(session.est_utilisable());
+    }
+
+    // exigence: BRIEF-PROD-4, BRIEF-TEST-6
+    #[test]
+    fn t16_erreur_equipement_avant_invite_reste_un_refus() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let wire = WirePrompts {
+            writes,
+            prompts: VecDeque::from(["sw1#".to_owned()]),
+            replies: VecDeque::new(),
+            refuse_line: Some("set host edge".to_owned()),
+        };
+        let mut session =
+            SessionCliSupervisee::nouvelle(Box::new(wire), ReglesSessionCli::par_defaut("#"));
+        session
+            .imposer_plan(PlanCli {
+                entrer: Vec::new(),
+                commandes: vec!["set host edge".to_owned()],
+                valider: Vec::new(),
+                sortir: Vec::new(),
+            })
+            .unwrap();
+
+        let erreur = session.envoyer_ligne("set host edge").unwrap_err();
+
+        assert!(matches!(
+            erreur,
+            ErreurConnexion::CommandeCliRefusee { ref reponse, .. }
+                if reponse.contains("% Invalid input")
+        ));
+    }
+
+    // exigence: BRIEF-TEST-6
+    #[test]
+    fn t17_erreur_ordinaire_de_plan_garde_la_session_utilisable() {
+        let ctx = contexte();
+        let diff = difference_non_vide(&ctx);
+        let plugin = PluginTest {
+            erreur_calcul: true,
+            ..PluginTest::nouveau(CapacitesRetourArriere::Aucun)
+        };
+        let (mut session, writes) = session(None);
+
+        let erreur = appliquer_avec_retour(&plugin, &mut session, &diff, "sw1").unwrap_err();
+        assert_eq!(
+            erreur.effet_ecriture(),
+            crate::erreurs::EffetEcriture::Inchange
+        );
+        assert!(session.est_utilisable());
+        assert!(writes.lock().unwrap().is_empty());
+        assert!(lire_config_isole(&plugin, &mut session, &ctx).is_ok());
+        assert_eq!(writes.lock().unwrap().as_slice(), ["show"]);
+    }
+
+    // exigence: BRIEF-PROD-4, BRIEF-SIG-1
+    #[test]
+    fn t18_validation_native_envoie_commit_sans_decaler_la_sortie() {
+        let ctx = contexte();
+        let diff = difference_non_vide(&ctx);
+        let mut plugin = PluginTest::nouveau(CapacitesRetourArriere::CommitNatif);
+        plugin.commit_validation_reussit = true;
+        let (mut session, writes) = session(None);
+
+        let rapport = appliquer_avec_retour(&plugin, &mut session, &diff, "sw1").unwrap();
+
+        assert_eq!(rapport.parties, 4);
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            ["begin", "set host edge", "commit", "end"]
+        );
+        assert!(session.est_utilisable());
+    }
+
+    // exigence: BRIEF-PROD-4, BRIEF-TEST-6
+    #[test]
+    fn t19_envoyer_ligne_est_refuse_apres_un_rollback_reussi() {
+        let ctx = contexte();
+        let diff = difference_non_vide(&ctx);
+        let mut plugin = PluginTest::nouveau(CapacitesRetourArriere::CommandesInverses);
+        plugin.mode = ModeAppliquer::EchecApresEnvoi;
+        let (mut session, writes) = session(None);
+
+        let erreur = appliquer_avec_retour(&plugin, &mut session, &diff, "sw1").unwrap_err();
+
+        assert!(matches!(
+            erreur,
+            ErreurConnexion::ApplicationCliAnnulee { .. }
+        ));
+        assert!(writes.lock().unwrap().contains(&"undo host".to_owned()));
+        assert!(matches!(
+            session.envoyer_ligne("set host later"),
+            Err(ErreurConnexion::OperationRefusee { .. })
+        ));
+    }
+
+    // exigence: BRIEF-TEST-6
+    #[test]
+    fn t20_journal_hors_plan_reste_borne() {
+        let (mut session, _) = session(None);
+        for indice in 0..(JOURNAL_HORS_PLAN_MAX + 1) {
+            session.envoyer_ligne(&format!("ligne {indice}")).unwrap();
+        }
+        assert_eq!(session.journal().len(), JOURNAL_HORS_PLAN_CIBLE + 1);
+        assert_eq!(session.journal()[0], "ligne 10000");
     }
 }
