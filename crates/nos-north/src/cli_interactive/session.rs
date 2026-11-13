@@ -970,6 +970,12 @@ impl SessionCli {
             .await;
         let mut arbre = match lu {
             Ok(Some(a)) => a,
+            Ok(None) if cible.equipement().is_some() => {
+                return (
+                    "Erreur : configuration de l'équipement absente\r\n".to_owned(),
+                    false,
+                );
+            }
             Ok(None) => {
                 nos_data::arbre::ArbreDonnees::nouveau(self.contexte_portes.coeur.schema_serveur())
             }
