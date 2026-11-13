@@ -63,6 +63,9 @@ mod proto {
     tonic::include_proto!("gnmi");
 }
 
+type SendSubscribe = tokio::sync::mpsc::Sender<proto::SubscribeRequest>;
+type SendSubscribeSlot = tokio::sync::Mutex<Option<SendSubscribe>>;
+
 fn _verifier_types_proto() {
     let _ = proto::CapabilityRequest {};
     let _ = proto::GetResponse::default();
@@ -4215,6 +4218,8 @@ impl ParametresControleGnmi {
 pub struct ClientControleGnmi {
     parametres: ParametresControleGnmi,
     client: tokio::sync::Mutex<proto::g_nmi_client::GNmiClient<tonic::transport::Channel>>,
+    flux: Arc<std::sync::Mutex<Vec<std::sync::Weak<tokio::task::AbortHandle>>>>,
+    senders: Arc<std::sync::Mutex<Vec<std::sync::Weak<SendSubscribeSlot>>>>,
 }
 
 impl fmt::Debug for ClientControleGnmi {
@@ -4432,6 +4437,8 @@ impl ClientControleGnmi {
         Ok(ClientControleGnmi {
             parametres,
             client: tokio::sync::Mutex::new(client),
+            flux: Arc::new(std::sync::Mutex::new(Vec::new())),
+            senders: Arc::new(std::sync::Mutex::new(Vec::new())),
         })
     }
 
@@ -4586,10 +4593,39 @@ impl ClientControleGnmi {
             .await
             .map_err(status_erreur)?
             .into_inner();
+        let (tx_reponse, rx_reponse) = tokio::sync::mpsc::channel(16);
+        let tache = tokio::spawn(async move {
+            let mut flux = response;
+            loop {
+                match flux.message().await {
+                    Ok(Some(message)) => {
+                        if tx_reponse.send(Ok(message)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => return,
+                    Err(status) => {
+                        let _ = tx_reponse.send(Err(status)).await;
+                        return;
+                    }
+                }
+            }
+        });
+        let arret = Arc::new(tache.abort_handle());
+        if let Ok(mut flux_ouverts) = self.flux.lock() {
+            flux_ouverts.retain(|faible| faible.strong_count() > 0);
+            flux_ouverts.push(Arc::downgrade(&arret));
+        }
+        let sender = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+        if let Ok(mut senders) = self.senders.lock() {
+            senders.retain(|faible| faible.strong_count() > 0);
+            senders.push(Arc::downgrade(&sender));
+        }
         Ok(FluxSouscription {
             mode: demande.mode,
-            sender: Some(tx),
-            stream: response,
+            sender,
+            receiver: rx_reponse,
+            arret,
         })
     }
 
@@ -4635,7 +4671,44 @@ impl ClientControleGnmi {
     }
 
     /// Ferme le canal.
-    pub async fn fermer(self) {}
+    pub async fn fermer(self) {
+        let senders = self
+            .senders
+            .lock()
+            .ok()
+            .map(|liste| {
+                liste
+                    .iter()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for sender in senders {
+            sender.lock().await.take();
+        }
+        if let Ok(flux) = self.flux.lock() {
+            for arret in flux.iter().filter_map(std::sync::Weak::upgrade) {
+                arret.abort();
+            }
+        }
+    }
+}
+
+impl Drop for ClientControleGnmi {
+    fn drop(&mut self) {
+        if let Ok(senders) = self.senders.lock() {
+            for sender in senders.iter().filter_map(std::sync::Weak::upgrade) {
+                if let Ok(mut sender) = sender.try_lock() {
+                    sender.take();
+                }
+            }
+        }
+        if let Ok(flux) = self.flux.lock() {
+            for arret in flux.iter().filter_map(std::sync::Weak::upgrade) {
+                arret.abort();
+            }
+        }
+    }
 }
 
 fn enc_code(e: EncodageControle) -> i32 {
@@ -4866,8 +4939,9 @@ fn notification_depuis_proto(
 /// Flux `Subscribe` ouvert par [`ClientControleGnmi::souscrire`].
 pub struct FluxSouscription {
     mode: ModeSouscription,
-    sender: Option<tokio::sync::mpsc::Sender<proto::SubscribeRequest>>,
-    stream: tonic::Streaming<proto::SubscribeResponse>,
+    sender: Arc<SendSubscribeSlot>,
+    receiver: tokio::sync::mpsc::Receiver<Result<proto::SubscribeResponse, Status>>,
+    arret: Arc<tokio::task::AbortHandle>,
 }
 
 impl fmt::Debug for FluxSouscription {
@@ -4891,13 +4965,13 @@ impl FluxSouscription {
         &mut self,
         delai: Duration,
     ) -> Result<Option<EvenementSouscription>, ErreurTestkit> {
-        let next = tokio::time::timeout(delai, self.stream.message())
+        let next = tokio::time::timeout(delai, self.receiver.recv())
             .await
             .map_err(|_| ErreurTestkit::DelaiDepasse {
                 operation: "subscribe".into(),
-            })?
-            .map_err(status_erreur)?;
-        let Some(msg) = next else { return Ok(None) };
+            })?;
+        let Some(next) = next else { return Ok(None) };
+        let msg = next.map_err(status_erreur)?;
         match msg.response {
             Some(proto::subscribe_response::Response::Sync(_)) => {
                 Ok(Some(EvenementSouscription::SynchroTerminee))
@@ -4924,7 +4998,8 @@ impl FluxSouscription {
                 resultats_set: vec![],
             });
         }
-        self.sender
+        let sender = self.sender.lock().await;
+        sender
             .as_ref()
             .ok_or_else(|| erreur_protocole("flux fermé"))?
             .send(proto::SubscribeRequest {
@@ -4938,7 +5013,16 @@ impl FluxSouscription {
 
     /// Annule le RPC (le client met fin à l'abonnement : `gNMI-spec-3.5.1.1-MUST-2`).
     pub async fn fermer(self) {
-        drop(self.sender);
+        self.arret.abort();
+    }
+}
+
+impl Drop for FluxSouscription {
+    fn drop(&mut self) {
+        self.arret.abort();
+        if let Ok(mut sender) = self.sender.try_lock() {
+            sender.take();
+        }
     }
 }
 
