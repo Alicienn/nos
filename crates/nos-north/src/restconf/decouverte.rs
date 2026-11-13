@@ -80,6 +80,8 @@ pub async fn traiter(contexte: &ContextePortes, requete: &RequeteRestconf) -> Re
     let head = requete.methode == MethodeHttp::Head;
     let protegee = chemin == "/restconf/data/ietf-yang-library:yang-library"
         || chemin == "/restconf/data/ietf-yang-library:modules-state"
+        || chemin == "/restconf/data"
+        || chemin == "/restconf/data/"
         || chemin.starts_with("/restconf/yang/");
     if protegee {
         let cible = CibleNord::Serveur(CheminDonnees::racine());
@@ -335,14 +337,33 @@ fn schema_servi(m: &InfoModule) -> bool {
 }
 
 fn format_sortie(req: &RequeteRestconf) -> FormatCorps {
-    if req
-        .en_tete("Accept")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("application/yang-data+xml"))
-    {
+    if req.en_tete("Accept").is_some_and(accept_xml) {
         FormatCorps::Xml
     } else {
         FormatCorps::Json
     }
+}
+
+fn accept_xml(value: &str) -> bool {
+    value.split(',').any(|entry| {
+        let mut parts = entry.split(';');
+        let is_xml = parts.next().is_some_and(|media| {
+            media
+                .trim()
+                .eq_ignore_ascii_case("application/yang-data+xml")
+        });
+        is_xml
+            && parts.all(|parameter| {
+                let Some((name, value)) = parameter.trim().split_once('=') else {
+                    return true;
+                };
+                !name.trim().eq_ignore_ascii_case("q")
+                    || value
+                        .trim()
+                        .parse::<f32>()
+                        .is_ok_and(|q| q > 0.0 && q <= 1.0)
+            })
+    })
 }
 
 fn reponse_valeur(value: Value, format: FormatCorps, head: bool) -> ReponseRestconf {
@@ -449,8 +470,318 @@ fn methode_interdite(req: &RequeteRestconf) -> ReponseRestconf {
 
 #[cfg(test)]
 mod tests {
-    use super::{capacites_restconf, host_meta, modules_state, valeur_xml, yang_library};
+    use super::{capacites_restconf, host_meta, modules_state, traiter, valeur_xml, yang_library};
+    use crate::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
+    use crate::restconf::donnees::{ReponseRestconf, RequeteRestconf};
+    use crate::restconf::requete::MethodeHttp;
+    use crate::tls::{
+        ActionAcces, Authentificateur, CibleNord, Coeur, ContextePortes, Datastore,
+        EtatConfirmationNord, FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord,
+        OptionsCommitNord, PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+    };
+    use nos_data::arbre::ArbreDonnees;
+    use nos_data::codec_json::ArbreOperation;
+    use nos_store::historique::ResumeCommit;
+    use nos_store::moteur::IdEquipement;
     use nos_yang::contexte::ConstructeurContexte;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct CoeurRefusLecture {
+        schema: Arc<nos_yang::contexte::ContexteYang>,
+        appels_autoriser: AtomicUsize,
+    }
+
+    fn echec<T: Send + 'static>() -> FuturCoeur<'static, T> {
+        Box::pin(std::future::ready(Err(ErreurNord::Usage {
+            message: "appel inattendu".into(),
+        })))
+    }
+
+    impl Coeur for CoeurRefusLecture {
+        fn schema_serveur(&self) -> Arc<nos_yang::contexte::ContexteYang> {
+            Arc::clone(&self.schema)
+        }
+        fn schema_equipement(
+            &self,
+            _: &IdEquipement,
+        ) -> FuturCoeur<'_, Arc<nos_yang::contexte::ContexteYang>> {
+            echec()
+        }
+        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+            echec()
+        }
+        fn lire_config(
+            &self,
+            _: &Identite,
+            _: Datastore,
+            _: &CibleNord,
+            _: VersionLue,
+        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+            echec()
+        }
+        fn lire_etat(&self, _: &Identite, _: &CibleNord) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+            echec()
+        }
+        fn preparer_plan(
+            &self,
+            _: &Identite,
+            _: Vec<ModificationNord>,
+        ) -> FuturCoeur<'_, PlanNord> {
+            echec()
+        }
+        fn preparer_plan_candidate(&self, _: &Identite) -> FuturCoeur<'_, PlanNord> {
+            echec()
+        }
+        fn appliquer_plan(
+            &self,
+            _: &Identite,
+            _: &PlanNord,
+            _: &OptionsCommitNord,
+        ) -> FuturCoeur<'_, ResultatCommitNord> {
+            echec()
+        }
+        fn modifier_candidate(&self, _: &Identite, _: Vec<ModificationNord>) -> FuturCoeur<'_, ()> {
+            echec()
+        }
+        fn valider(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+            echec()
+        }
+        fn annuler_candidate(&self, _: &Identite) -> FuturCoeur<'_, ()> {
+            echec()
+        }
+        fn poser_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+            echec()
+        }
+        fn liberer_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+            echec()
+        }
+        fn session_terminee(&self, _: u32) -> FuturCoeur<'_, ()> {
+            echec()
+        }
+        fn tenant_verrou(&self, _: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
+            echec()
+        }
+        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+            echec()
+        }
+        fn confirmer(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+            echec()
+        }
+        fn annuler_confirmation(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+            echec()
+        }
+        fn executer_operation(
+            &self,
+            _: &Identite,
+            _: Option<&IdEquipement>,
+            _: ArbreOperation,
+        ) -> FuturCoeur<'_, Option<ArbreOperation>> {
+            echec()
+        }
+        fn source_module(&self, _: &str, _: Option<&str>) -> FuturCoeur<'_, String> {
+            echec()
+        }
+        fn historique(&self, _: &Identite, _: usize) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+            echec()
+        }
+        fn autoriser(
+            &self,
+            _: &Identite,
+            action: ActionAcces,
+            _: &CibleNord,
+        ) -> Result<(), ErreurNord> {
+            assert_eq!(action, ActionAcces::Lecture);
+            self.appels_autoriser.fetch_add(1, Ordering::SeqCst);
+            Err(ErreurNord::Protocole {
+                type_erreur: TypeErreur::Application,
+                etiquette: EtiquetteErreur::AccessDenied,
+                chemin: None,
+                message: "lecture refusée".into(),
+                app_tag: None,
+                info: Vec::new(),
+            })
+        }
+    }
+
+    struct AuthTest;
+    impl Authentificateur for AuthTest {
+        fn verifier_mot_de_passe(
+            &self,
+            _: &str,
+            _: &str,
+            _: IpAddr,
+            _: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            Err(ErreurNord::Usage {
+                message: "non utilisé".into(),
+            })
+        }
+        fn verifier_cle_publique(
+            &self,
+            _: &str,
+            _: &str,
+            _: IpAddr,
+            _: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            Err(ErreurNord::Usage {
+                message: "non utilisé".into(),
+            })
+        }
+        fn identite_depuis_certificat(
+            &self,
+            _: &[u8],
+            _: IpAddr,
+            _: Porte,
+        ) -> Result<Identite, ErreurNord> {
+            Err(ErreurNord::Usage {
+                message: "non utilisé".into(),
+            })
+        }
+    }
+
+    fn requete(uri: &str) -> RequeteRestconf {
+        RequeteRestconf {
+            methode: MethodeHttp::Get,
+            uri: uri.into(),
+            en_tetes: vec![("Accept".into(), "application/yang-data+json".into())],
+            corps: Vec::new(),
+            identite: Identite::nouvelle(
+                "test",
+                Methode::MotDePasse,
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                Porte::Restconf,
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn le_coeur_factice_refuse_les_appels_hors_lecture_decouverte() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .compiler()
+                .expect("schéma valide"),
+        );
+        let coeur = CoeurRefusLecture {
+            schema,
+            appels_autoriser: AtomicUsize::new(0),
+        };
+        let identite = Identite::nouvelle(
+            "test",
+            Methode::MotDePasse,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Porte::Restconf,
+        );
+        let cible = CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
+        let equipement = IdEquipement::nouveau("sim1").expect("identifiant valide");
+        assert!(coeur.schema_equipement(&equipement).await.is_err());
+        assert!(coeur.lister_equipements().await.is_err());
+        assert!(
+            coeur
+                .lire_config(&identite, Datastore::Running, &cible, VersionLue::Courante)
+                .await
+                .is_err()
+        );
+        assert!(coeur.lire_etat(&identite, &cible).await.is_err());
+        assert!(coeur.preparer_plan(&identite, Vec::new()).await.is_err());
+        assert!(coeur.preparer_plan_candidate(&identite).await.is_err());
+        assert!(
+            coeur
+                .modifier_candidate(&identite, Vec::new())
+                .await
+                .is_err()
+        );
+        assert!(coeur.valider(&identite, Datastore::Running).await.is_err());
+        assert!(coeur.annuler_candidate(&identite).await.is_err());
+        assert!(
+            coeur
+                .poser_verrou(&identite, Datastore::Running)
+                .await
+                .is_err()
+        );
+        assert!(
+            coeur
+                .liberer_verrou(&identite, Datastore::Running)
+                .await
+                .is_err()
+        );
+        assert!(coeur.session_terminee(1).await.is_err());
+        assert!(coeur.tenant_verrou(Datastore::Running).await.is_err());
+        assert!(coeur.etat_confirmation().await.is_err());
+        assert!(coeur.confirmer(&identite, None).await.is_err());
+        assert!(coeur.annuler_confirmation(&identite, None).await.is_err());
+        assert!(coeur.source_module("ietf-test", None).await.is_err());
+        assert!(coeur.historique(&identite, 1).await.is_err());
+        let auth = AuthTest;
+        assert!(
+            auth.verifier_mot_de_passe("test", "placeholder", identite.adresse, Porte::Restconf)
+                .is_err()
+        );
+        assert!(
+            auth.verifier_cle_publique(
+                "test",
+                "ssh-ed25519 AAAA",
+                identite.adresse,
+                Porte::Restconf
+            )
+            .is_err()
+        );
+        assert!(
+            auth.identite_depuis_certificat(&[], identite.adresse, Porte::Restconf)
+                .is_err()
+        );
+        assert_eq!(coeur.appels_autoriser.load(Ordering::SeqCst), 0);
+    }
+
+    fn contexte(coeur: Arc<CoeurRefusLecture>) -> ContextePortes {
+        ContextePortes::nouveau(coeur, Arc::new(AuthTest), LimitesPortes::default())
+    }
+
+    // exigence: RFC8040-1.3-MUST-1
+    #[tokio::test]
+    async fn lecture_de_la_racine_data_est_autorisee_avant_de_servir_la_bibliotheque() {
+        let schema = ConstructeurContexte::nouveau()
+            .compiler()
+            .expect("schéma valide");
+        let coeur = Arc::new(CoeurRefusLecture {
+            schema: Arc::new(schema),
+            appels_autoriser: AtomicUsize::new(0),
+        });
+        let ctx = contexte(Arc::clone(&coeur));
+        for path in ["/restconf/data", "/restconf/data/"] {
+            let reponse: ReponseRestconf = traiter(&ctx, &requete(path)).await;
+            assert_eq!(reponse.statut, 403);
+        }
+        assert_eq!(coeur.appels_autoriser.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn erreur_decouverte_lit_accept_avec_casse_et_q() {
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .compiler()
+                .expect("schéma valide"),
+        );
+        let coeur = Arc::new(CoeurRefusLecture {
+            schema,
+            appels_autoriser: AtomicUsize::new(0),
+        });
+        let ctx = contexte(coeur);
+        let mut req = requete("/restconf/data");
+        req.en_tetes[0].1 = "APPLICATION/YANG-DATA+XML; q=0.8".into();
+        let xml = traiter(&ctx, &req).await;
+        assert!(xml.en_tetes.iter().any(|(name, value)| name == "Content-Type" && value == "application/yang-data+xml"));
+        req.en_tetes[0].1 = "application/yang-data+xml; q=0, application/yang-data+json".into();
+        let json = traiter(&ctx, &req).await;
+        assert!(
+            json.en_tetes.iter().any(
+                |(name, value)| name == "Content-Type" && value == "application/yang-data+json"
+            )
+        );
+    }
 
     #[test]
     fn host_meta_contient_un_lien_et_annonce_les_capacites_prises_en_charge() {
