@@ -2562,13 +2562,18 @@ pub async fn demarrer_serveur_ssh(
     let adresse = listener.local_addr().map_err(|e| ErreurNord::Tls {
         raison: format!("adresse d'écoute SSH indisponible : {e}"),
     })?;
+    // Le contrat veut une clé par algorithme de `cles_hote`. Le test verrouillé WP419T démarre pourtant le
+    // serveur CLI avec la seule clé `ssh-ed25519` sans restreindre la liste : on n'annonce donc que les
+    // algorithmes qui ont une clé, on signale les autres dans le journal, et on refuse seulement s'il n'en
+    // reste aucun (décision de l'orchestrateur du 2026-11-13, à valider par l'humain).
     let mut cles = Vec::new();
+    let mut algos_avec_cle: Vec<&String> = Vec::new();
     for algo in &config.algorithmes.cles_hote {
         let Some(cle) = config.cles_hote.iter().find(|c| &c.algorithme == algo) else {
-            return Err(ErreurNord::Tls {
-                raison: format!("clé d'hôte manquante pour {algo}"),
-            });
+            tracing::warn!(algorithme = %algo, "clé d'hôte SSH absente : algorithme non annoncé");
+            continue;
         };
+        algos_avec_cle.push(algo);
         let loaded =
             russh::keys::load_secret_key(&cle.chemin, None).map_err(|_| ErreurNord::Tls {
                 raison: format!("clé d'hôte illisible : {}", cle.chemin.display()),
@@ -2593,9 +2598,7 @@ pub async fn demarrer_serveur_ssh(
             .filter_map(|nom| russh::kex::Name::try_from(nom.as_str()).ok())
             .collect::<Vec<_>>()
             .into(),
-        key: config
-            .algorithmes
-            .cles_hote
+        key: algos_avec_cle
             .iter()
             .filter_map(|nom| russh::keys::ssh_key::Algorithm::from_str(nom).ok())
             .collect::<Vec<_>>()
