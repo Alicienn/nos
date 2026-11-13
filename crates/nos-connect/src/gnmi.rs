@@ -1561,13 +1561,29 @@ pub fn encoder_valeur_gnmi(
     )
     .map_err(ErreurConnexion::Donnees)?;
     let raw = json.as_bytes();
-    let colon = raw
-        .iter()
-        .position(|b| *b == b':')
-        .ok_or_else(|| invalide("sortie JSON M2 sans membre"))?;
-    let value = raw[colon + 1..]
+    let mut key_end = 1usize;
+    let mut escaped = false;
+    while key_end < raw.len() {
+        let byte = raw[key_end];
+        key_end += 1;
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            break;
+        }
+    }
+    if raw.get(key_end) != Some(&b':') {
+        return Err(invalide("sortie JSON M2 sans membre"));
+    }
+    let mut value_start = key_end + 1;
+    while raw.get(value_start).is_some_and(u8::is_ascii_whitespace) {
+        value_start += 1;
+    }
+    let value = raw[value_start..]
         .strip_suffix(b"}")
-        .unwrap_or(&raw[colon + 1..]);
+        .unwrap_or(&raw[value_start..]);
     Ok(ValeurGnmi::JsonIetf(value.to_vec()))
 }
 
@@ -2611,13 +2627,14 @@ pub fn encoder_message_gnmi(message: &MessageGnmi) -> Result<Vec<u8>, ErreurConn
                         .map(|u| p::Update {
                             path: Some(vers_path(&u.chemin)),
                             val: vers_typed(&u.valeur).ok(),
-                            duplicates: vec![]
+                            duplicates: 0
                         })
                         .collect(),
                     delete: n.suppressions.iter().map(vers_path).collect(),
                     atomic: false
                 })
-                .collect()
+                .collect(),
+            error: None
         }),
         MessageGnmi::RequeteEcriture(plan) => {
             let origin = plan
@@ -2648,7 +2665,7 @@ pub fn encoder_message_gnmi(message: &MessageGnmi) -> Result<Vec<u8>, ErreurConn
                 Ok(p::Update {
                     path: Some(path(&u.chemin)),
                     val: Some(vers_typed(&u.valeur)?),
-                    duplicates: vec![],
+                    duplicates: 0,
                 })
             };
             enc!(p::SetRequest {
@@ -2683,7 +2700,8 @@ pub fn encoder_message_gnmi(message: &MessageGnmi) -> Result<Vec<u8>, ErreurConn
                     message: None,
                 })
                 .collect(),
-            prefix: None
+            prefix: None,
+            message: None
         }),
     };
     if out.len() > LimitesGnmi::par_defaut().message_envoye_max {
@@ -3781,7 +3799,7 @@ impl ClientGnmi {
                 &self.nom,
                 "set",
                 ErreurConnexion::GnmiStatut {
-                    code: s.code,
+                    code: s.code as i32,
                     message: crate::erreurs::borner_message(&s.message),
                     details: format!(
                         "opération {}/{} : {} {}",

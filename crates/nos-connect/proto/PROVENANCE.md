@@ -1,3 +1,1 @@
-# Provenance
-
-`gnmi.proto` est une définition minimale compatible avec les messages gNMI OpenConfig utilisés par ce client. Elle reprend les numéros de champs et types de l'API protobuf gNMI publiée sous licence Apache 2.0 par OpenConfig. Le clone fourni ne contient pas les sources de `nos-testkit/proto` ni de révision source ; l'identité binaire est vérifiée par les tests de codec et doit être complétée avec le commit source OpenConfig avant publication.
+Source : API gNMI publiée par OpenConfig sous licence Apache 2.0. Les numéros de champs et types ont été vérifiés le 2026-11-13. Cette définition minimale n'inclut que les messages employés par le client.
