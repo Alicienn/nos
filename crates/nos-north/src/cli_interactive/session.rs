@@ -986,31 +986,26 @@ impl SessionCli {
         if let Err(e) = resultat {
             return (format!("Erreur : {e}\r\n"), false);
         }
-        let cible_modification = if cible.equipement().is_some() {
-            let operation = if suppression {
-                GenreOperation::Effacement
-            } else {
-                GenreOperation::Remplacement
-            };
-            let valeur = if suppression {
-                None
-            } else {
-                arbre
-                    .obtenir(cible.chemin())
-                    .and_then(|vue| vue.valeur())
-                    .cloned()
-            };
-            let mut edition = Edition::nouvelle(arbre.schema().clone());
-            if let Err(e) = edition.ajouter(cible.chemin(), Some(operation), valeur, None) {
-                return (format!("Erreur : {e}\r\n"), false);
-            }
-            CibleModification::Edition(edition)
+        let operation = if suppression {
+            GenreOperation::Effacement
         } else {
-            CibleModification::Voulue(arbre)
+            GenreOperation::Remplacement
         };
+        let valeur = if suppression {
+            None
+        } else {
+            arbre
+                .obtenir(cible.chemin())
+                .and_then(|vue| vue.valeur())
+                .cloned()
+        };
+        let mut edition = Edition::nouvelle(arbre.schema().clone());
+        if let Err(e) = edition.ajouter(cible.chemin(), Some(operation), valeur, None) {
+            return (format!("Erreur : {e}\r\n"), false);
+        }
         let modification = ModificationNord {
             equipement: cible.equipement().cloned(),
-            cible: cible_modification,
+            cible: CibleModification::Edition(edition),
         };
         match self
             .contexte_portes
