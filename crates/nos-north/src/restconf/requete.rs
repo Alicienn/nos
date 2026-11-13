@@ -544,6 +544,43 @@ mod tests {
     }
 
     #[test]
+    fn point_accepte_cle_composite_et_apostrophe_encodee() {
+        let composite = analyser(
+            "insert=after&point=/restconf/data/ex-req:top/item=alpha,beta",
+            MethodeHttp::Post,
+            GenreCible::Donnees,
+        );
+        let Ok(ParametresRequete {
+            insertion: Some(PositionInsertion::Apres(point)),
+            ..
+        }) = composite
+        else {
+            panic!("point composite accepté");
+        };
+        assert!(matches!(
+            point.etapes().last().map(|step| &step.predicat),
+            Some(nos_data::chemin::Predicat::Valeur(value)) if value == "alpha,beta"
+        ));
+
+        let apostrophe = analyser(
+            "insert=before&point=/restconf/data/ex-req:top/item=O%27Reilly",
+            MethodeHttp::Post,
+            GenreCible::Donnees,
+        );
+        let Ok(ParametresRequete {
+            insertion: Some(PositionInsertion::Avant(point)),
+            ..
+        }) = apostrophe
+        else {
+            panic!("point avec apostrophe accepté");
+        };
+        assert!(matches!(
+            point.etapes().last().map(|step| &step.predicat),
+            Some(nos_data::chemin::Predicat::Valeur(value)) if value == "O'Reilly"
+        ));
+    }
+
+    #[test]
     fn requete_de_taille_maximale_reste_bornee() {
         let mut requete = String::from("fields=a");
         while requete.len() + 2 <= TAILLE_REQUETE_MAX {

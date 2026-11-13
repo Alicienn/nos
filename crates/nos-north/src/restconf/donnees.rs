@@ -794,6 +794,16 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
         }
         arbre = filtrer_champs(&arbre, ressource.chemin(), selecteurs);
     } else if let Some(selecteurs) = parametres.exclure.as_deref() {
+        if !selecteurs_valides(schema_lecture, ressource.chemin(), selecteurs) {
+            return reponse_erreur(
+                &protocole(
+                    EtiquetteErreur::InvalidValue,
+                    "exclude désigne un nœud inconnu",
+                ),
+                SituationHttp::Generale,
+                format_accept(requete),
+            );
+        }
         arbre = exclure_champs(&arbre, ressource.chemin(), selecteurs);
     }
     if !ressource.chemin().est_racine()
@@ -1073,7 +1083,9 @@ fn chemins_selecteur(
             {
                 let instance =
                     CheminDonnees::depuis_etapes(chemin.etapes()[..cible.etapes().len()].to_vec());
-                instances_liste.insert(instance);
+                if instance != *cible {
+                    instances_liste.insert(instance);
+                }
             }
         }
     }
@@ -1129,7 +1141,11 @@ fn resoudre_selecteur(
     }
     if selecteur.sous.is_empty() {
         let mut pile = courants;
+        let mut visites = HashSet::new();
         while let Some(chemin) = pile.pop() {
+            if !visites.insert(chemin.clone()) {
+                continue;
+            }
             selection.insert(chemin.clone());
             if let Some(descendants) = enfants.get(&chemin) {
                 pile.extend(descendants.iter().cloned());
@@ -1159,6 +1175,15 @@ fn selecteur_valide(
     parent: &CheminDonnees,
     selecteur: &super::requete::ElementChamps,
 ) -> bool {
+    if selecteur.chemin.len() == 1
+        && parent.etapes().last().is_some_and(|etape| {
+            !matches!(etape.predicat, Predicat::Aucun)
+                && selecteur.chemin[0].rsplit(':').next() == Some(etape.nom.as_str())
+        })
+        && selecteur.sous.is_empty()
+    {
+        return true;
+    }
     let mut chemin = parent.clone();
     for nom in &selecteur.chemin {
         if nom == "*" {
@@ -1269,6 +1294,12 @@ fn encoder_cible_vide(
             Some(serde_json::json!({ (nom): empty }).to_string())
         }
         FormatCorps::Xml => {
+            if matches!(
+                kind,
+                nos_yang::schema::GenreNoeud::Liste | nos_yang::schema::GenreNoeud::ListeFeuilles
+            ) {
+                return Some(String::new());
+            }
             let module = etape.module.as_deref().unwrap_or_default();
             let espace = schema
                 .module(module)
@@ -4702,5 +4733,287 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&response.corps)
         );
+    }
+
+    // Les sélecteurs d'une entrée de liste terminent même si l'index contient un cycle.
+    // exigence: NSO-NB-RCPARAM-06
+    #[tokio::test]
+    async fn exclude_sur_instance_liste_ne_boucle_pas() {
+        const ENFANT: &str = "WP413_EXCLUDE_INSTANCE_CHILD";
+        if std::env::var_os(ENFANT).is_none() {
+            let executable = std::env::current_exe().expect("binaire du test disponible");
+            let mut child = std::process::Command::new(executable)
+                .arg("--exact")
+                .arg("restconf::donnees::tests::exclude_sur_instance_liste_ne_boucle_pas")
+                .arg("--nocapture")
+                .env(ENFANT, "1")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("sous-processus de test lancé");
+            let debut = std::time::Instant::now();
+            loop {
+                if let Some(status) = child.try_wait().expect("état du sous-processus lisible") {
+                    assert!(status.success(), "le test enfant a échoué: {status}");
+                    return;
+                }
+                if debut.elapsed() >= std::time::Duration::from_secs(2) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("traiter n'a pas terminé en deux secondes");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/item[id='42']/id").expect("chemin clé"),
+            "42",
+        )
+        .expect("clé définie");
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/item[id='42']/secret").expect("chemin secret"),
+            "visible",
+        )
+        .expect("secret défini");
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+
+        for uri in [
+            "/restconf/data/ex-rest:top/item=42?exclude=*",
+            "/restconf/data/ex-rest:top/item=42?exclude=item",
+        ] {
+            let response = traiter(&context, &requete_test(MethodeHttp::Get, uri, None, &[])).await;
+            assert_eq!(response.statut, 200, "{uri}");
+        }
+    }
+
+    // exclude applique la validation de fields, y compris son joker, avant de filtrer.
+    // exigence: NSO-NB-RCPARAM-06
+    #[tokio::test]
+    async fn exclude_valide_schema_et_accepte_le_joker() {
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/secret").expect("chemin secret"),
+            "visible",
+        )
+        .expect("secret défini");
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let wildcard = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top?exclude=*",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(wildcard.statut, 200);
+        let invalid = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top?exclude=unknown",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(invalid.statut, 400);
+    }
+
+    // Une collection absente filtrée en XML ne produit pas d'entrée fictive.
+    // exigence: RFC8040-4.8-MUST-1
+    #[tokio::test]
+    async fn liste_absente_filtrees_xml_est_un_corps_vide() {
+        let schema = schema_test();
+        let tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        for filtre in ["fields=id", "exclude=*"] {
+            let mut request = requete_test(
+                MethodeHttp::Get,
+                &format!("/restconf/data/ex-rest:top/item?{filtre}"),
+                None,
+                &[],
+            );
+            request.en_tetes[0].1 = "application/yang-data+xml".into();
+            let response = traiter(&context, &request).await;
+            assert_eq!(response.statut, 200, "{filtre}");
+            assert!(response.corps.is_empty(), "{filtre}: {:?}", response.corps);
+        }
+    }
+
+    // Une feuille absente est 404, tandis qu'une collection liste absente encode [].
+    // exigence: RFC8040-4.8-MUST-1
+    #[tokio::test]
+    async fn cible_vide_feuille_absente_404_et_liste_absente_tableau_vide() {
+        let schema = schema_test();
+        let tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let leaf = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top/secret?fields=secret",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(leaf.statut, 404);
+        let list = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top/item?fields=id",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(list.statut, 200);
+        let json: serde_json::Value = serde_json::from_slice(&list.corps).expect("JSON valide");
+        assert_eq!(json["ex-rest:item"], serde_json::json!([]));
+    }
+
+    // PUT conserve insert=first pour déplacer une entrée déjà présente.
+    // exigence: RFC8040-4.5-MUST-5
+    #[tokio::test]
+    async fn put_insert_first_sur_entree_existante_est_applique() {
+        let schema = std::sync::Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    r#"module ex-rest { yang-version 1.1; namespace "urn:ex:rest"; prefix ex;
+                       container top {
+                         list item { key "id"; ordered-by user;
+                           leaf id { type string; } leaf name { type string; }
+                         }
+                       } }"#,
+                    nos_yang::contexte::FormatSource::Yang,
+                )
+                .expect("module valide")
+                .compiler()
+                .expect("schéma valide"),
+        );
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        for (id, name) in [("a", "A"), ("b", "B")] {
+            tree.definir_texte(
+                &CheminDonnees::analyser(&format!("/ex-rest:top/item[id='{id}']/id"))
+                    .expect("chemin clé"),
+                id,
+            )
+            .expect("clé définie");
+            tree.definir_texte(
+                &CheminDonnees::analyser(&format!("/ex-rest:top/item[id='{id}']/name"))
+                    .expect("chemin name"),
+                name,
+            )
+            .expect("name défini");
+        }
+        let appels_plan = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let context = contexte_requete_avec_compteurs(
+            schema.clone(),
+            schema,
+            tree,
+            None,
+            appels_plan.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        );
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Put,
+                "/restconf/data/ex-rest:top/item=a?insert=first",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:item":[{"id":"a","name":"updated"}]}"#,
+            ),
+        )
+        .await;
+        assert_ne!(
+            response.statut,
+            400,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
+        );
+        assert_eq!(appels_plan.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    // POST résout les points à clé composite et les apostrophes encodées par le vrai lecteur URI.
+    // exigence: RFC8040-4.8.6-MUST-1
+    #[tokio::test]
+    async fn point_composite_et_apostrophe_passent_par_traiter() {
+        let schema = std::sync::Arc::new(
+            nos_yang::contexte::ConstructeurContexte::nouveau()
+                .ajouter_module_texte(
+                    r#"module ex-rest { yang-version 1.1; namespace "urn:ex:rest"; prefix ex;
+                       container top {
+                         list composite { key "k1 k2"; ordered-by user;
+                           leaf k1 { type string; } leaf k2 { type string; }
+                         }
+                         list simple { key "id"; ordered-by user; leaf id { type string; } }
+                       } }"#,
+                    nos_yang::contexte::FormatSource::Yang,
+                )
+                .expect("module valide")
+                .compiler()
+                .expect("schéma valide"),
+        );
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        for (path, value) in [
+            ("/ex-rest:top/composite[k1='alpha'][k2='beta']/k1", "alpha"),
+            ("/ex-rest:top/composite[k1='alpha'][k2='beta']/k2", "beta"),
+            ("/ex-rest:top/simple[id=\"O'Reilly\"]/id", "O'Reilly"),
+        ] {
+            tree.definir_texte(
+                &CheminDonnees::analyser(path).expect("chemin valide"),
+                value,
+            )
+            .expect("valeur définie");
+        }
+        let appels_plan = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let context = contexte_requete_avec_compteurs(
+            schema.clone(),
+            schema,
+            tree,
+            None,
+            appels_plan.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        );
+        let composite = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Post,
+                "/restconf/data/ex-rest:top?insert=after&point=/restconf/data/ex-rest:top/composite=alpha,beta",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:composite":[{"k1":"new","k2":"entry"}]}"#,
+            ),
+        )
+        .await;
+        assert_ne!(
+            composite.statut,
+            400,
+            "{}",
+            String::from_utf8_lossy(&composite.corps)
+        );
+
+        let apostrophe = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Post,
+                "/restconf/data/ex-rest:top?insert=before&point=/restconf/data/ex-rest:top/simple=O%27Reilly",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:simple":[{"id":"new"}]}"#,
+            ),
+        )
+        .await;
+        assert_ne!(
+            apostrophe.statut,
+            400,
+            "{}",
+            String::from_utf8_lossy(&apostrophe.corps)
+        );
+        assert_eq!(appels_plan.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }
