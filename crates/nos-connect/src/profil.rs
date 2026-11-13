@@ -1124,12 +1124,12 @@ impl ProfilEquipement {
     /// # let _ = p; Ok(()) }
     /// ```
     pub fn depuis_yaml(yaml: &str) -> Result<ProfilEquipement, ErreurConnexion> {
-        if yaml_depasse_limites_produites(yaml) {
+        if yaml_echoue_mesure_limites(yaml) {
             return Err(invalide(
                 "(texte)",
                 None,
                 Some("fichier"),
-                "le contenu YAML développé dépasse les limites de nœuds ou de chaînes",
+                "le parcours du contenu YAML a échoué ou dépasse les limites de nœuds ou de chaînes",
             ));
         }
         let brut: ProfilYaml = yaml_serde::from_str(yaml).map_err(|e| {
@@ -2219,14 +2219,24 @@ impl<'de> serde::de::Visitor<'de> for VisiteurYaml<'_> {
         }
         Ok(())
     }
+
+    fn visit_enum<A>(self, data: A) -> Result<(), A::Error>
+    where
+        A: serde::de::EnumAccess<'de>,
+    {
+        use serde::de::VariantAccess;
+
+        let (_variant, contenu) = data.variant::<String>()?;
+        contenu.newtype_variant_seed(NoeudYaml(self.0))
+    }
 }
 
-fn yaml_depasse_limites_produites(yaml: &str) -> bool {
+fn yaml_echoue_mesure_limites(yaml: &str) -> bool {
     use serde::de::DeserializeSeed;
 
     let mut limites = LimitesYaml::default();
     let resultat = NoeudYaml(&mut limites).deserialize(yaml_serde::Deserializer::from_str(yaml));
-    resultat.is_err_and(|erreur| erreur.to_string().contains(YAML_LIMITE_DEPASSEE))
+    resultat.is_err()
 }
 
 fn url_contient_secret(url: &str) -> bool {
@@ -2239,12 +2249,24 @@ fn url_contient_secret(url: &str) -> bool {
 }
 
 fn valeur_fixe_mot_secret(valeur: &str) -> bool {
+    const MOTS_COMPOSES_BENINS: [&str; 2] = ["keepalive-key", "token-bucket"];
+
     crate::plugin_cli::MOTS_SECRETS_PAR_DEFAUT
         .iter()
         .any(|mot| {
             valeur
                 .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-                .any(|partie| partie.eq_ignore_ascii_case(mot))
+                .any(|partie| {
+                    if MOTS_COMPOSES_BENINS
+                        .iter()
+                        .any(|benin| partie.eq_ignore_ascii_case(benin))
+                    {
+                        return false;
+                    }
+                    partie
+                        .split(['-', '_'])
+                        .any(|mot_partie| mot_partie.eq_ignore_ascii_case(mot))
+                })
         })
 }
 
@@ -2839,7 +2861,9 @@ mod tests {
             resultat.is_ok(),
             "le profil J5 de taille maximale doit être accepté : {resultat:?}"
         );
-        eprintln!("WP512 parse YAML J5 de 1 Mio (release, en mémoire) : {ecoule:?}");
+        eprintln!(
+            "WP512 mesure + désérialisation YAML J5 de 1 Mio (release, en mémoire) : {ecoule:?}"
+        );
     }
 
     // exigence: BRIEF-TEST-7
@@ -2885,6 +2909,81 @@ mod tests {
             .expect("les apostrophes et scalaires bloc sont des valeurs YAML valides");
         assert_eq!(profil.marque, "l'interface");
         assert!(profil.modele.contains("routeur l'interface"));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn chargement_refuse_contenu_de_balises_yaml_qui_depasse_les_limites() {
+        let charge = "s".repeat(300_000);
+        let scalaire = yaml("").replace(
+            "marque: x",
+            &format!("marque: !x '{}'", "s".repeat(1_048_577)),
+        );
+        let sequence = yaml("")
+            .replace("marque: x", &format!("marque: &charge '{charge}'"))
+            .replace(
+                "reconnaissance: [\"urn:x*\"]",
+                "reconnaissance: !x [*charge, *charge, *charge, *charge]",
+            );
+        let mapping = yaml("")
+            .replace("marque: x", &format!("marque: &charge '{charge}'"))
+            .replace(
+                "modules:\n  depart: [x]",
+                "modules: !x { depart: [*charge, *charge, *charge, *charge] }",
+            );
+
+        for (nom, texte) in [
+            ("scalaire", scalaire),
+            ("séquence", sequence),
+            ("mapping", mapping),
+        ] {
+            let erreur = ProfilEquipement::depuis_yaml(&texte)
+                .expect_err("le contenu développé d'une balise doit respecter les plafonds");
+            assert!(
+                matches!(&erreur, ErreurConnexion::ProfilInvalide { .. }),
+                "le refus du {nom} balisé doit être ProfilInvalide"
+            );
+            assert!(
+                erreur.to_string().contains("parcours du contenu YAML")
+                    || erreur
+                        .to_string()
+                        .contains("limites de nœuds ou de chaînes"),
+                "le {nom} balisé doit être refusé pendant la mesure : {erreur}"
+            );
+        }
+
+        let mut bombe = yaml("").replace("nom: test", "nom: !x exemple");
+        bombe = bombe.replace(
+            "marque: x",
+            &format!("marque: &charge '{}'", "s".repeat(500_000)),
+        );
+        let mut aliases = String::from("filtres_lecture: [");
+        for index in 0..50_000 {
+            if index != 0 {
+                aliases.push(',');
+            }
+            aliases.push_str("*charge");
+        }
+        aliases.push_str("]\n");
+        bombe = bombe.replace("filtres_lecture: ['<x/>']", &aliases);
+        let erreur = ProfilEquipement::depuis_yaml(&bombe)
+            .expect_err("la bombe d'alias sous une balise doit être refusée");
+        assert!(
+            matches!(&erreur, ErreurConnexion::ProfilInvalide { .. }),
+            "le refus de la bombe balisée doit être ProfilInvalide"
+        );
+        assert!(
+            erreur.to_string().contains("parcours du contenu YAML")
+                || erreur
+                    .to_string()
+                    .contains("limites de nœuds ou de chaînes"),
+            "la mesure doit refuser la bombe avant sa désérialisation complète : {erreur}"
+        );
+
+        assert!(
+            ProfilEquipement::depuis_yaml(&yaml("")).is_ok(),
+            "un profil légitime sans balise reste accepté"
+        );
     }
 
     // exigence: BRIEF-SEC-5
@@ -2943,7 +3042,13 @@ mod tests {
                 "l'erreur désigne le champ de valeur fixe : {erreur}"
             );
         }
-        for valeur in ["username:password@host", "password secret"] {
+        for valeur in [
+            "username:password@host",
+            "password secret",
+            "db_password=x",
+            "api-key abc",
+            "snmp-community public",
+        ] {
             let texte = yaml(&format!(
                 "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '{valeur}' }}, explication: test }}]"
             ));
