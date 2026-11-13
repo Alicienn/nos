@@ -502,7 +502,10 @@ impl SessionCli {
                 .sessions
                 .lister()
                 .into_iter()
-                .map(|s| format!("{} {}\r\n", s.id, s.identite.nom))
+                .map(|s| {
+                    let courant = if s.id == self.info.id { "* " } else { "  " };
+                    format!("{courant}{} {}\r\n", s.id, s.identite.nom)
+                })
                 .collect::<String>();
             return (s, false);
         }
@@ -524,7 +527,10 @@ impl SessionCli {
                         .sessions
                         .demander_fermeture(id, &self.info.identite)
                     {
-                        Ok(()) => "Fermeture demandée.\r\n".to_owned(),
+                        Ok(()) => match self.contexte_portes.coeur.session_terminee(id).await {
+                            Ok(()) => "Fermeture demandée.\r\n".to_owned(),
+                            Err(erreur) => format!("Erreur : {erreur}\r\n"),
+                        },
                         Err(e) => format!("Erreur : {e}\r\n"),
                     },
                     false,
@@ -1310,5 +1316,23 @@ impl FabriqueSessionCli for FabriqueCli {
                 .session_terminee(session.id)
                 .await;
         })
+    }
+}
+
+impl Drop for SessionCli {
+    fn drop(&mut self) {
+        // Le serveur appelle `session_fermee` pour les fermetures propres. Sur une coupure SSH
+        // brutale, russh peut abandonner le canal sans livrer `channel_close` à son handler ; la
+        // destruction de la session CLI assure alors le nettoyage des verrous du cœur.
+        if self.fermee {
+            return;
+        }
+        let coeur = self.contexte_portes.coeur.clone();
+        let session = self.info.id;
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = coeur.session_terminee(session).await;
+            });
+        }
     }
 }
