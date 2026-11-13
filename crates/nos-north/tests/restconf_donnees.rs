@@ -1288,6 +1288,7 @@ mod tests {
         exiger_erreur(&r, 400, "invalid-value");
         let r = banc.envoyer(get("/restconf/data/ex:top/item=a,b,c")).await;
         exiger_erreur(&r, 400, "invalid-value");
+        assert_eq!(r.statut, 400);
     }
 
     // exigence: RFC8040-3.5.3-MUST-1, NSO-NB-RCRESSOURCE-06
@@ -1314,6 +1315,7 @@ mod tests {
         exiger_erreur(&r, 400, "unknown-element");
         let r = banc.envoyer(get("/restconf/data/devices")).await;
         exiger_erreur(&r, 400, "unknown-element");
+        assert_eq!(r.statut, 400);
     }
 
     // exigence: RFC8040-3.5.3-MUST-2, RFC8040-3.5.3-MUST-3, RFC8040-3.5.3-MUST-4
@@ -1347,6 +1349,8 @@ mod tests {
             let r = banc.envoyer(get(uri)).await;
             exiger_statut(&r, 400);
         }
+        let r = banc.envoyer(get("/restconf/data/ex:top/1abc")).await;
+        assert_eq!(r.statut, 400);
     }
 
     // exigence: RFC8040-3.5.3-MUST-1
@@ -1359,6 +1363,7 @@ mod tests {
             .envoyer(get("/restconf/data/inconnu:top/simple=a"))
             .await;
         exiger_erreur(&r, 400, "unknown-element");
+        assert_eq!(r.statut, 400);
     }
 
     // ================================================================== GET et HEAD (§4.3, §4.2)
@@ -1399,6 +1404,7 @@ mod tests {
             .envoyer(get("/restconf/data/ex:top/simple=zzz/valeur"))
             .await;
         exiger_erreur(&r, 404, "invalid-value");
+        assert_eq!(r.statut, 404);
     }
 
     // exigence: RFC8040-4.3-MUST-5, RFC8040-4.3-MUST-8
@@ -1539,6 +1545,8 @@ mod tests {
             let r = banc.envoyer(get(uri)).await;
             exiger_statut(&r, 404);
         }
+        let r = banc.envoyer(get("/")).await;
+        assert_eq!(r.statut, 404);
     }
 
     // exigence: RFC8040-4.2-MUST-2
