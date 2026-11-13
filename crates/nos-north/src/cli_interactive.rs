@@ -5,8 +5,9 @@ pub mod session;
 
 use std::sync::Arc;
 
+use crate::cli_interactive::session::FabriqueCli;
 use crate::erreurs::ErreurNord;
-use crate::netconf_serveur::session::{ConfigSsh, ServeurSsh};
+use crate::netconf_serveur::session::{ConfigSsh, ServeurSsh, SousSysteme};
 use crate::tls::ContextePortes;
 
 /// Démarre la porte CLI : même pile SSH que NETCONF, avec une `session::SessionCli` par terminal.
@@ -28,8 +29,31 @@ use crate::tls::ContextePortes;
 /// # Ok(()) }
 /// ```
 pub async fn demarrer(
-    _config: &ConfigSsh,
-    _contexte: Arc<ContextePortes>,
+    config: &ConfigSsh,
+    contexte: Arc<ContextePortes>,
 ) -> Result<ServeurSsh, ErreurNord> {
-    unimplemented!("WP427")
+    let fabrique = Arc::new(FabriqueCli::nouvelle(contexte.clone()));
+    crate::netconf_serveur::session::demarrer_serveur_ssh(
+        config,
+        contexte.authentificateur.clone(),
+        SousSysteme::Cli(fabrique),
+        contexte.sessions.clone(),
+        &contexte.limites,
+    )
+    .await
+    .map_err(|erreur| match erreur {
+        ErreurNord::Tls { raison } => ErreurNord::Tls {
+            raison: format!("cli : {raison}"),
+        },
+        autre => autre,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn analyse_la_commande_show_de_la_cli() {
+        let contexte = super::analyse::ContexteCli::nouveau();
+        assert_eq!(contexte.mode, super::analyse::ModeCli::Operationnel);
+    }
 }

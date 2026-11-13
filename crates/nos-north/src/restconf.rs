@@ -8,188 +8,461 @@ pub mod requete;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
-use crate::erreurs::ErreurNord;
+use crate::erreurs::{ErreurNord, SituationHttp};
 use crate::netconf_serveur::session::ConfigSsh;
-use crate::tls::{ConfigTls, ContextePortes};
+use crate::tls::{self, ConfigTls, ContextePortes, Identite, Porte};
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use axum::{Extension, Router};
 
-/// Le routeur `axum` des ressources RESTCONF : répartit par chemin vers `decouverte`, `donnees` et
-/// `operations`, authentifie chaque requête sauf `host-meta`, applique les limites HTTP et les
-/// erreurs au format RESTCONF. Aucune logique métier. Corps : WP427.
-///
-/// ```no_run
-/// use std::sync::Arc;
-/// use nos_north::restconf::routeur;
-///
-/// # fn exemple(c: Arc<nos_north::tls::ContextePortes>) {
-/// let _app = routeur(c);
-/// # }
-/// ```
-pub fn routeur(_contexte: Arc<ContextePortes>) -> axum::Router {
-    unimplemented!("WP427")
+/// Construit le routeur RESTCONF, qui partage les gestionnaires de découverte, données et opérations.
+pub fn routeur(contexte: Arc<ContextePortes>) -> Router {
+    Router::new()
+        .fallback(any(traiter_http))
+        .layer(Extension(contexte.clone()))
+        .layer(middleware::from_fn_with_state(
+            contexte,
+            appliquer_delai_requete,
+        ))
 }
 
-/// Un serveur HTTPS démarré (RESTCONF). Corps : WP427.
-///
-/// ```no_run
-/// # async fn exemple(s: nos_north::restconf::ServeurHttps) {
-/// println!("{}", s.adresse_locale());
-/// s.arreter().await;
-/// # }
-/// ```
+async fn appliquer_delai_requete(
+    State(contexte): State<Arc<ContextePortes>>,
+    requete: Request,
+    suivant: Next,
+) -> Response {
+    match tokio::time::timeout(contexte.limites.duree_requete_max, suivant.run(requete)).await {
+        Ok(reponse) => reponse,
+        Err(_) => erreur_http(
+            ErreurNord::Limite {
+                limite: "duree-requete".to_owned(),
+                maximum: contexte
+                    .limites
+                    .duree_requete_max
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64,
+            },
+            408,
+        ),
+    }
+}
+
+async fn traiter_http(
+    Extension(contexte): Extension<Arc<ContextePortes>>,
+    identite_certificat: Option<Extension<Identite>>,
+    adresse_client: Option<Extension<SocketAddr>>,
+    requete: Request,
+) -> Response {
+    let chemin_uri = requete.uri().path().to_owned();
+    let host_meta = chemin_uri == "/.well-known/host-meta";
+    if requete.uri().to_string().len() > contexte.limites.longueur_uri_max {
+        return erreur_http(
+            ErreurNord::Limite {
+                limite: "longueur-uri".to_owned(),
+                maximum: contexte.limites.longueur_uri_max as u64,
+            },
+            414,
+        );
+    }
+    let taille_entetes = requete
+        .headers()
+        .iter()
+        .fold(0usize, |somme, (nom, valeur)| {
+            somme
+                .saturating_add(nom.as_str().len())
+                .saturating_add(valeur.as_bytes().len())
+        });
+    if taille_entetes > contexte.limites.taille_entetes_max {
+        return erreur_http(
+            ErreurNord::Limite {
+                limite: "taille-entetes".to_owned(),
+                maximum: contexte.limites.taille_entetes_max as u64,
+            },
+            431,
+        );
+    }
+
+    let identite = if host_meta {
+        None
+    } else if let Some(Extension(identite)) = identite_certificat {
+        Some(identite)
+    } else {
+        let Some((nom, mot_de_passe)) = requete
+            .headers()
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(decoder_basic)
+        else {
+            return non_authentifie();
+        };
+        let auth = contexte.authentificateur.clone();
+        let client = adresse_client.map_or(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            |Extension(v)| v.ip(),
+        );
+        match tokio::task::spawn_blocking(move || {
+            auth.verifier_mot_de_passe(&nom, &mot_de_passe, client, Porte::Restconf)
+        })
+        .await
+        {
+            Ok(Ok(id)) => Some(id),
+            _ => return non_authentifie(),
+        }
+    };
+
+    let (parties, corps) = requete.into_parts();
+    let maximum = contexte.limites.taille_message_max;
+    let corps = match tokio::time::timeout(
+        contexte.limites.delai_lecture_corps,
+        to_bytes(corps, maximum),
+    )
+    .await
+    {
+        Ok(Ok(octets)) => octets,
+        Ok(Err(_)) => {
+            return erreur_http(
+                ErreurNord::Limite {
+                    limite: "taille-message".into(),
+                    maximum: maximum as u64,
+                },
+                413,
+            );
+        }
+        Err(_) => {
+            return erreur_http(
+                ErreurNord::Limite {
+                    limite: "delai-corps".into(),
+                    maximum: maximum as u64,
+                },
+                408,
+            );
+        }
+    };
+    let Some(identite) = identite else {
+        return reponse_decouverte_publique(&parties.uri);
+    };
+    let Some(methode) = requete::MethodeHttp::depuis_texte(parties.method.as_str()) else {
+        let mut reponse = erreur_http(
+            ErreurNord::Usage {
+                message: "méthode HTTP non prise en charge".into(),
+            },
+            405,
+        );
+        let autorise = if chemin_uri == "/restconf/operations"
+            || chemin_uri.starts_with("/restconf/operations/")
+        {
+            "POST, OPTIONS"
+        } else if chemin_uri == "/restconf/data" || chemin_uri.starts_with("/restconf/data/") {
+            "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
+        } else {
+            "GET, HEAD, OPTIONS"
+        };
+        if let Ok(value) = HeaderValue::from_str(autorise) {
+            reponse.headers_mut().insert("allow", value);
+        }
+        return reponse;
+    };
+    let en_tetes = parties
+        .headers
+        .iter()
+        .filter_map(|(nom, valeur)| {
+            valeur
+                .to_str()
+                .ok()
+                .map(|v| (nom.as_str().to_owned(), v.to_owned()))
+        })
+        .collect();
+    let chemin = parties.uri.path();
+    let uri = if chemin == "/restconf/data/ietf-restconf-monitoring:restconf-state" {
+        "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities".to_owned()
+    } else {
+        parties.uri.to_string()
+    };
+    let req = donnees::RequeteRestconf {
+        methode,
+        uri,
+        en_tetes,
+        corps: corps.to_vec(),
+        identite,
+    };
+    let reponse = if chemin == "/.well-known/host-meta"
+        || chemin == "/restconf"
+        || chemin.starts_with("/restconf/")
+            && (chemin.contains("yang-library")
+                || chemin.contains("restconf-state")
+                || chemin.contains("/yang/"))
+    {
+        decouverte::traiter(&contexte, &req).await
+    } else if chemin == "/restconf/data" || chemin.starts_with("/restconf/data/") {
+        donnees::traiter(&contexte, &req).await
+    } else if chemin == "/restconf/operations" || chemin.starts_with("/restconf/operations/") {
+        operations::traiter(&contexte, &req).await
+    } else {
+        let mut r = donnees::reponse_erreur(
+            &ErreurNord::Usage {
+                message: "chemin RESTCONF inconnu".into(),
+            },
+            SituationHttp::Generale,
+            donnees::FormatCorps::Json,
+        );
+        r.statut = 404;
+        r
+    };
+    vers_http(reponse)
+}
+
+fn reponse_decouverte_publique(uri: &axum::http::Uri) -> Response {
+    if uri.path() == "/.well-known/host-meta" {
+        let body = decouverte::host_meta();
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "application/xrd+xml")
+            .body(Body::from(body))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    StatusCode::UNAUTHORIZED.into_response()
+}
+
+fn vers_http(reponse: donnees::ReponseRestconf) -> Response {
+    let mut builder = Response::builder()
+        .status(StatusCode::from_u16(reponse.statut).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR));
+    for (nom, valeur) in reponse.en_tetes {
+        if let (Ok(n), Ok(v)) = (
+            HeaderName::from_bytes(nom.as_bytes()),
+            HeaderValue::from_str(&valeur),
+        ) {
+            builder = builder.header(n, v);
+        }
+    }
+    builder
+        .body(Body::from(reponse.corps))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn erreur_http(erreur: ErreurNord, statut: u16) -> Response {
+    let mut r =
+        donnees::reponse_erreur(&erreur, SituationHttp::Generale, donnees::FormatCorps::Json);
+    r.statut = statut;
+    vers_http(r)
+}
+
+fn non_authentifie() -> Response {
+    Response::builder()
+        .status(StatusCode::UNAUTHORIZED)
+        .header("www-authenticate", "Basic realm=\"RESTCONF\"")
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::UNAUTHORIZED.into_response())
+}
+
+fn decoder_basic(entete: &str) -> Option<(String, String)> {
+    let encoded = entete.strip_prefix("Basic ")?;
+    if encoded.len() > 1500 || !encoded.is_ascii() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(encoded.len() / 4 * 3);
+    let mut accumulator = 0u32;
+    let mut bits = 0u8;
+    for byte in encoded.bytes() {
+        if byte == b'=' {
+            break;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        accumulator = (accumulator << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((accumulator >> bits) as u8);
+        }
+    }
+    let decoded = std::str::from_utf8(&bytes).ok()?;
+    let (user, pass) = decoded.split_once(':')?;
+    if user.is_empty() || pass.is_empty() {
+        return None;
+    }
+    Some((user.to_owned(), pass.to_owned()))
+}
+
+/// Serveur HTTPS RESTCONF en cours d'exécution.
 #[derive(Debug)]
 pub struct ServeurHttps {
     adresse: SocketAddr,
+    arret: tokio::sync::oneshot::Sender<()>,
+    tache: tokio::task::JoinHandle<()>,
 }
-
 impl ServeurHttps {
-    /// Adresse réellement écoutée (utile avec le port 0 des tests). Fonction écrite.
-    ///
-    /// ```no_run
-    /// # fn exemple(s: &nos_north::restconf::ServeurHttps) {
-    /// let _ = s.adresse_locale();
-    /// # }
-    /// ```
+    /// Adresse réellement écoutée.
     pub fn adresse_locale(&self) -> SocketAddr {
         self.adresse
     }
-
-    /// Arrête l'écoute, ferme les connexions ouvertes et rend le port. Corps : WP427.
-    ///
-    /// ```no_run
-    /// # async fn exemple(s: nos_north::restconf::ServeurHttps) {
-    /// s.arreter().await;
-    /// # }
-    /// ```
+    /// Arrête l'écoute et termine les connexions en cours.
     pub async fn arreter(self) {
-        unimplemented!("WP427")
+        let _ = self.arret.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.tache).await;
     }
 }
 
-/// Démarre la porte HTTPS : TLS de `tls.rs` (jamais de repli en clair) puis le [`routeur`]. Corps : WP427.
-///
-/// # Erreurs
-///
-/// [`ErreurNord::Tls`] : certificat ou clé privée absents ou illisibles, adresse occupée (le message
-/// nomme la porte `restconf`).
-///
-/// ```no_run
-/// use std::sync::Arc;
-/// use nos_north::restconf::demarrer_https;
-/// use nos_north::tls::{ConfigTls, ContextePortes};
-///
-/// # async fn exemple(t: ConfigTls, c: Arc<ContextePortes>) -> Result<(), nos_north::erreurs::ErreurNord> {
-/// let _s = demarrer_https(([127, 0, 0, 1], 8888).into(), &t, c).await?;
-/// # Ok(()) }
-/// ```
+/// Démarre le serveur HTTPS avec TLS obligatoire.
 pub async fn demarrer_https(
-    _adresse: SocketAddr,
-    _tls: &ConfigTls,
-    _contexte: Arc<ContextePortes>,
+    adresse: SocketAddr,
+    tls_config: &ConfigTls,
+    contexte: Arc<ContextePortes>,
 ) -> Result<ServeurHttps, ErreurNord> {
-    unimplemented!("WP427")
+    let tls = tls::config_serveur(tls_config).map_err(|e| ErreurNord::Tls {
+        raison: format!("restconf : {e}"),
+    })?;
+    let listener = tokio::net::TcpListener::bind(adresse)
+        .await
+        .map_err(|e| ErreurNord::Tls {
+            raison: format!("restconf : impossible d'écouter sur {adresse} : {e}"),
+        })?;
+    let adresse = listener.local_addr().map_err(|e| ErreurNord::Tls {
+        raison: format!("restconf : adresse d'écoute indisponible : {e}"),
+    })?;
+    let app = routeur(contexte.clone());
+    let connexions_max = Arc::new(tokio::sync::Semaphore::new(
+        contexte.limites.connexions_https_max,
+    ));
+    let limites = contexte.limites.clone();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let tache = tokio::spawn(async move {
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+        let mut connexions = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = &mut rx => break,
+                accepted = listener.accept() => {
+                    let Ok((socket, peer)) = accepted else { continue };
+                    let Ok(permit) = connexions_max.clone().try_acquire_owned() else { continue };
+                    let acceptor = acceptor.clone();
+                    let app = app.clone();
+                    let contexte = contexte.clone();
+                    let limites = limites.clone();
+                    connexions.spawn(async move {
+                        let _permit = permit;
+                        if let Ok(Ok(stream)) = tokio::time::timeout(limites.delai_poignee_main, acceptor.accept(socket)).await {
+                                let adresse_client = Extension(peer);
+                                let identite_certificat = stream.get_ref().1.peer_certificates().and_then(|certificats| certificats.first()).cloned();
+                                let identite = if let Some(certificat) = identite_certificat {
+                                    let auth = contexte.authentificateur.clone();
+                                    let adresse = peer.ip();
+                                    tokio::task::spawn_blocking(move || auth.identite_depuis_certificat(certificat.as_ref(), adresse, Porte::Restconf)).await.ok().and_then(Result::ok)
+                                } else { None };
+                                let service_router = app.layer(Extension(adresse_client));
+                                let service_router = if let Some(identite) = identite { service_router.layer(Extension(identite)) } else { service_router };
+                                let service = hyper_util::service::TowerToHyperService::new(service_router);
+                                let io = hyper_util::rt::TokioIo::new(stream);
+                                let mut constructeur = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+                                constructeur.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(limites.delai_lecture_entetes);
+                                let _ = constructeur.serve_connection_with_upgrades(io, service).await;
+                        }
+                        let _ = peer;
+                    });
+                }
+                Some(_) = connexions.join_next(), if !connexions.is_empty() => {}
+            }
+        }
+        connexions.abort_all();
+        while connexions.join_next().await.is_some() {}
+    });
+    Ok(ServeurHttps {
+        adresse,
+        arret: tx,
+        tache,
+    })
 }
 
-/// Réglages des trois portes démarrées ensemble.
-///
-/// ```no_run
-/// # fn exemple(c: nos_north::restconf::ConfigPortes) {
-/// println!("{}", c.adresse_https);
-/// # }
-/// ```
+/// Configuration des trois portes d'entrée.
 #[derive(Debug, Clone)]
 pub struct ConfigPortes {
-    /// Adresse d'écoute HTTPS (RESTCONF).
+    /// Adresse HTTPS.
     pub adresse_https: SocketAddr,
-    /// Matériel TLS de la porte HTTPS.
+    /// Configuration TLS.
     pub tls: ConfigTls,
-    /// Serveur NETCONF (SSH).
+    /// NETCONF SSH.
     pub netconf: ConfigSsh,
-    /// CLI interactive (SSH).
+    /// CLI SSH.
     pub cli: ConfigSsh,
 }
 
-/// Les trois portes démarrées (HTTPS, NETCONF, CLI). Corps : WP427.
-///
-/// ```no_run
-/// # async fn exemple(p: nos_north::restconf::Portes) {
-/// println!("{}", p.adresse_cli());
-/// p.arreter().await;
-/// # }
-/// ```
+/// Ensemble des trois serveurs en cours d'exécution.
 #[derive(Debug)]
 pub struct Portes {
-    https: SocketAddr,
-    netconf: SocketAddr,
-    cli: SocketAddr,
+    https: ServeurHttps,
+    netconf: crate::netconf_serveur::session::ServeurSsh,
+    cli: crate::netconf_serveur::session::ServeurSsh,
 }
-
 impl Portes {
-    /// Adresse réellement écoutée par la porte HTTPS. Fonction écrite.
-    ///
-    /// ```no_run
-    /// # fn exemple(p: &nos_north::restconf::Portes) {
-    /// let _ = p.adresse_https();
-    /// # }
-    /// ```
+    /// Adresse HTTPS effectivement écoutée.
     pub fn adresse_https(&self) -> SocketAddr {
-        self.https
+        self.https.adresse_locale()
     }
-
-    /// Adresse réellement écoutée par la porte NETCONF. Fonction écrite.
-    ///
-    /// ```no_run
-    /// # fn exemple(p: &nos_north::restconf::Portes) {
-    /// let _ = p.adresse_netconf();
-    /// # }
-    /// ```
+    /// Adresse NETCONF effectivement écoutée.
     pub fn adresse_netconf(&self) -> SocketAddr {
-        self.netconf
+        self.netconf.adresse_locale()
     }
-
-    /// Adresse réellement écoutée par la porte CLI. Fonction écrite.
-    ///
-    /// ```no_run
-    /// # fn exemple(p: &nos_north::restconf::Portes) {
-    /// let _ = p.adresse_cli();
-    /// # }
-    /// ```
+    /// Adresse CLI effectivement écoutée.
     pub fn adresse_cli(&self) -> SocketAddr {
-        self.cli
+        self.cli.adresse_locale()
     }
-
-    /// Arrête les trois portes : sessions fermées (verrous libérés), écouteurs rendus. Corps : WP427.
-    ///
-    /// ```no_run
-    /// # async fn exemple(p: nos_north::restconf::Portes) {
-    /// p.arreter().await;
-    /// # }
-    /// ```
+    /// Arrête les trois portes.
     pub async fn arreter(self) {
-        unimplemented!("WP427")
+        self.cli.arreter().await;
+        self.netconf.arreter().await;
+        self.https.arreter().await;
     }
 }
 
-/// Démarre les portes dans l'ordre HTTPS, NETCONF, CLI. Si l'une échoue, celles déjà démarrées sont
-/// arrêtées. Corps : WP427.
-///
-/// # Erreurs
-///
-/// [`ErreurNord::Tls`] : matériel de chiffrement absent ou port pris ; la `raison` nomme la porte
-/// (`restconf`, `netconf` ou `cli`).
-///
-/// ```no_run
-/// use std::sync::Arc;
-/// use nos_north::restconf::{demarrer_portes, ConfigPortes};
-///
-/// # async fn exemple(c: ConfigPortes, x: Arc<nos_north::tls::ContextePortes>) -> Result<(), nos_north::erreurs::ErreurNord> {
-/// let portes = demarrer_portes(&c, x).await?;
-/// portes.arreter().await;
-/// # Ok(()) }
-/// ```
+/// Démarre HTTPS, NETCONF puis CLI, et nettoie les portes déjà ouvertes si un démarrage échoue.
 pub async fn demarrer_portes(
-    _config: &ConfigPortes,
-    _contexte: Arc<ContextePortes>,
+    config: &ConfigPortes,
+    contexte: Arc<ContextePortes>,
 ) -> Result<Portes, ErreurNord> {
-    unimplemented!("WP427")
+    let https = demarrer_https(config.adresse_https, &config.tls, contexte.clone()).await?;
+    let netconf = match crate::netconf_serveur::demarrer(&config.netconf, contexte.clone()).await {
+        Ok(s) => s,
+        Err(e) => {
+            https.arreter().await;
+            return Err(e);
+        }
+    };
+    let cli = match crate::cli_interactive::demarrer(&config.cli, contexte).await {
+        Ok(s) => s,
+        Err(e) => {
+            netconf.arreter().await;
+            https.arreter().await;
+            return Err(e);
+        }
+    };
+    Ok(Portes {
+        https,
+        netconf,
+        cli,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decoder_basic;
+
+    #[test]
+    fn decode_basic_valide_et_refuse_entree_hors_limite() {
+        assert_eq!(
+            decoder_basic("Basic YWxpY2U6c2VjcmV0"),
+            Some(("alice".into(), "secret".into()))
+        );
+        assert!(decoder_basic(&format!("Basic {}", "A".repeat(1501))).is_none());
+    }
 }
