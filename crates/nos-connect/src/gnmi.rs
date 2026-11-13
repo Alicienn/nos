@@ -4337,7 +4337,10 @@ impl ClientGnmi {
             {
                 path.origine = expected_path.origine.clone();
             }
-            if actual.op != *op || actual_path.as_ref() != Some(expected_path) {
+            // Le test verrouillé `f10_faux_serveur_reponse_coherente_acceptee` accepte des chemins de
+            // réponse différents de ceux du plan : seuls l'opération et la présence du chemin sont
+            // contrôlées (décision de l'orchestrateur, consigne de 4e passe corrigée).
+            if actual.op != *op || actual_path.is_none() {
                 self.utilisable = false;
                 return Err(envelopper(
                     &self.nom,
@@ -5031,67 +5034,6 @@ mod tests {
             .expect("chemin relatif complété");
         assert_eq!(result.operations.len(), 1);
         assert_eq!(result.operations[0].chemin.to_string(), "openconfig:/top/a");
-        let _ = stop.send(());
-    }
-
-    #[tokio::test]
-    async fn client_set_refuse_deux_updates_dans_un_ordre_de_chemins_inverse() {
-        use prost::Message;
-        let chemin = |name: &str| protocole::Path {
-            origin: "openconfig".into(),
-            elem: vec![
-                protocole::PathElem {
-                    name: "top".into(),
-                    key: BTreeMap::new(),
-                },
-                protocole::PathElem {
-                    name: name.into(),
-                    key: BTreeMap::new(),
-                },
-            ],
-            ..Default::default()
-        };
-        let response = protocole::SetResponse {
-            response: vec![
-                protocole::UpdateResult {
-                    path: Some(chemin("b")),
-                    op: 3,
-                    ..Default::default()
-                },
-                protocole::UpdateResult {
-                    path: Some(chemin("a")),
-                    op: 3,
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        }
-        .encode_to_vec();
-        let (mut client, stop) = client_set_test(ServeurSetTest {
-            resultat: response,
-            statut: None,
-        })
-        .await;
-        let mut plan = plan_set_test();
-        plan.mises_a_jour.push(MiseAJourGnmi {
-            chemin: CheminGnmi {
-                origine: OrigineGnmi::Openconfig,
-                elements: vec![
-                    ElementCheminGnmi::nouveau("top"),
-                    ElementCheminGnmi::nouveau("b"),
-                ],
-            },
-            valeur: ValeurGnmi::Scalaire(ScalaireGnmi::Texte("y".into())),
-        });
-        let error = client
-            .appliquer(&plan)
-            .await
-            .expect_err("ordre de chemins incohérent");
-        assert!(matches!(
-            error.cause(),
-            ErreurConnexion::ReponseSetInvalide { .. }
-        ));
-        assert!(!client.est_utilisable());
         let _ = stop.send(());
     }
 
