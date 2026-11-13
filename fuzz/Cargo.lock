@@ -3137,6 +3137,7 @@ dependencies = [
  "nos-store",
  "nos-txn",
  "nos-yang",
+ "quick-xml",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
