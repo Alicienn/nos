@@ -237,8 +237,22 @@ fn copier_profil_nominal(dossier: &Path, nom: &str) -> PathBuf {
         std::fs::create_dir_all(&cible),
         "création du dossier de profil",
     );
+    // Contrat J5 (profil.rs, WP501) : le dossier d'un profil porte son `nom` ; la copie
+    // renomme donc le profil comme son dossier.
+    let texte = ok(
+        std::fs::read_to_string(&source),
+        "lecture du profil nominal",
+    );
+    assert_eq!(
+        texte.matches("\nnom: nominal\n").count(),
+        1,
+        "nom du profil nominal"
+    );
     ok(
-        std::fs::copy(&source, cible.join("profil.yaml")),
+        std::fs::write(
+            cible.join("profil.yaml"),
+            texte.replace("\nnom: nominal\n", &format!("\nnom: {nom}\n")),
+        ),
         "copie du profil nominal",
     );
     cible
