@@ -68,9 +68,9 @@
 //! # Ok(()) }
 //! ```
 //!
-//! [`ProfilEquipement::depuis_yaml`] does not limit the total size of the input string. The
-//! file-based [`ProfilEquipement::charger`] entry point limits profile files to 1 MiB; both paths
-//! enforce limits on the expanded YAML content.
+//! Both [`ProfilEquipement::depuis_yaml`] and the file-based
+//! [`ProfilEquipement::charger`] entry point limit profile input to 1 MiB and enforce limits on
+//! the expanded YAML content.
 //!
 //! # Format étendu (J5, contrat WP501)
 //!
@@ -113,7 +113,7 @@
 //! `datastore_cible` ; `set-gnmi` exige un transport gNMI et refuse `datastore_cible`. Voir
 //! [`ProfilEquipement::valider_structure`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -1108,8 +1108,8 @@ impl RegistreProfils {
 impl ProfilEquipement {
     /// Lit un profil YAML.
     ///
-    /// Cette méthode ne plafonne pas la taille totale de `yaml`. [`Self::charger`] limite les
-    /// fichiers lus à 1 Mio ; les deux méthodes bornent le contenu YAML développé.
+    /// Refuse `yaml` au-delà de 1 Mio avant toute analyse. [`Self::charger`] applique le même
+    /// plafond aux fichiers lus. Les deux méthodes bornent également le contenu YAML développé.
     ///
     /// # Validation
     ///
@@ -1131,6 +1131,14 @@ impl ProfilEquipement {
     /// # let _ = p; Ok(()) }
     /// ```
     pub fn depuis_yaml(yaml: &str) -> Result<ProfilEquipement, ErreurConnexion> {
+        if yaml.len() > 1024 * 1024 {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("fichier"),
+                "taille maximale dépassée : 1 Mio",
+            ));
+        }
         if let Err(erreur) = yaml_mesure_limites(yaml) {
             let message = message_yaml_borne(erreur.to_string());
             if message.contains(YAML_LIMITE_DEPASSEE) {
@@ -2522,96 +2530,7 @@ fn yaml_mesure_limites(yaml: &str) -> Result<(), yaml_serde::Error> {
     use serde::de::DeserializeSeed;
 
     let mut limites = LimitesYaml::default();
-    mesurer_cout_aliases_yaml::<yaml_serde::Error>(yaml, &mut limites)?;
     NoeudYaml(&mut limites).deserialize(yaml_serde::Deserializer::from_str(yaml))
-}
-
-fn mesurer_cout_aliases_yaml<E: serde::de::Error>(
-    yaml: &str,
-    limites: &mut LimitesYaml,
-) -> Result<(), E> {
-    let mut ancres = HashMap::<&str, usize>::new();
-    let mut quote = None;
-    for ligne in yaml.lines() {
-        let octets = ligne.as_bytes();
-        let mut index = 0;
-        while index < octets.len() {
-            let byte = octets[index];
-            if let Some(delimiteur) = quote {
-                if byte == delimiteur {
-                    if delimiteur == b'\'' && octets.get(index + 1) == Some(&b'\'') {
-                        index += 2;
-                        continue;
-                    }
-                    if delimiteur == b'"' && index > 0 && octets[index - 1] == b'\\' {
-                        index += 1;
-                        continue;
-                    }
-                    quote = None;
-                }
-                index += 1;
-                continue;
-            }
-            if byte == b'#' && (index == 0 || octets[index - 1].is_ascii_whitespace()) {
-                break;
-            }
-            if byte == b'\'' || byte == b'"' {
-                quote = Some(byte);
-                index += 1;
-                continue;
-            }
-            let frontiere = index == 0
-                || octets[index - 1].is_ascii_whitespace()
-                || matches!(octets[index - 1], b'[' | b'{' | b',' | b':' | b'?');
-            if frontiere && matches!(byte, b'&' | b'*') {
-                let debut_nom = index + 1;
-                let mut fin_nom = debut_nom;
-                while octets
-                    .get(fin_nom)
-                    .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                {
-                    fin_nom += 1;
-                }
-                if fin_nom == debut_nom {
-                    index += 1;
-                    continue;
-                }
-                if fin_nom - debut_nom > YAML_OCTETS_CHAINES_MAX {
-                    return Err(E::custom(YAML_LIMITE_DEPASSEE));
-                }
-                let nom = std::str::from_utf8(&octets[debut_nom..fin_nom])
-                    .map_err(|_| E::custom(YAML_LIMITE_DEPASSEE))?;
-                if byte == b'&' {
-                    if ancres.len() >= YAML_NOEUDS_MAX {
-                        return Err(E::custom(YAML_LIMITE_DEPASSEE));
-                    }
-                    let mut debut_valeur = fin_nom;
-                    while octets
-                        .get(debut_valeur)
-                        .is_some_and(u8::is_ascii_whitespace)
-                    {
-                        debut_valeur += 1;
-                    }
-                    let fin_valeur = octets[debut_valeur..]
-                        .iter()
-                        .position(|b| *b == b'#')
-                        .map_or(octets.len(), |offset| debut_valeur + offset);
-                    let cout =
-                        (fin_valeur.saturating_sub(debut_valeur)).max(YAML_COUT_SCALAIRE_TYPE);
-                    ancres.insert(nom, cout);
-                } else if let Some(cout) = ancres.get(nom).copied() {
-                    limites.octets_chaines = limites.octets_chaines.saturating_add(cout);
-                    if limites.octets_chaines > YAML_OCTETS_CHAINES_MAX {
-                        return Err(E::custom(YAML_LIMITE_DEPASSEE));
-                    }
-                }
-                index = fin_nom;
-                continue;
-            }
-            index += 1;
-        }
-    }
-    Ok(())
 }
 
 fn url_contient_secret(url: &str) -> bool {
@@ -3241,6 +3160,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn depuis_yaml_refuse_une_entree_superieure_a_un_mio() {
+        let texte = "!".repeat(1024 * 1024 + 1);
+        let erreur = ProfilEquipement::depuis_yaml(&texte)
+            .expect_err("le plafond de taille est appliqué avant l’analyse YAML");
+        assert!(
+            erreur
+                .to_string()
+                .contains("taille maximale dépassée : 1 Mio"),
+            "le refus doit provenir du plafond d’entrée : {erreur}"
+        );
+    }
+
+    #[test]
+    fn depuis_yaml_mesure_le_pire_cas_alias_yaml_en_moins_de_dix_secondes() {
+        const PLAFOND: usize = 1024 * 1024;
+
+        fn entree_maximale(prefixe: &str) -> String {
+            let marqueur = "@nombre@";
+            let mut texte = yaml("").replace("marque: x", prefixe);
+            let mut aliases = String::from("filtres_lecture: [");
+            for index in 0..1_000 {
+                if index != 0 {
+                    aliases.push(',');
+                }
+                aliases.push_str("*charge");
+            }
+            aliases.push(']');
+            texte = texte.replace("filtres_lecture: ['<x/>']", &aliases);
+            let base = texte.len() - marqueur.len();
+            let chiffres = PLAFOND - base - 2;
+            texte = texte.replace(marqueur, &format!("0.{}", "1".repeat(chiffres)));
+            assert_eq!(texte.len(), PLAFOND);
+            texte
+        }
+
+        let variantes = [
+            ("ancre sur la ligne suivante", "marque: &charge\n  @nombre@"),
+            (
+                "apostrophe avant l’ancre sur la ligne suivante",
+                "marque: l'interface\nmodele: &charge\n  @nombre@",
+            ),
+        ];
+        for (nom, prefixe) in variantes {
+            let texte = entree_maximale(prefixe);
+            let debut = std::time::Instant::now();
+            let resultat = ProfilEquipement::depuis_yaml(&texte);
+            let ecoule = debut.elapsed();
+            let statut = if resultat.is_ok() {
+                "chargé"
+            } else {
+                "refusé"
+            };
+            eprintln!("WP512 pire cas alias YAML ({nom}, release, 1 Mio) : {statut}, {ecoule:?}");
+            assert!(
+                ecoule < Duration::from_secs(10),
+                "depuis_yaml a dépassé 10 s pour {nom} : {ecoule:?}; résultat : {resultat:?}"
+            );
+        }
+    }
+
     // exigence: BRIEF-TEST-7
     #[test]
     fn chargement_refuse_alias_yaml_avant_deserialisation() {
@@ -3291,23 +3271,31 @@ mod tests {
         }
 
         let cas = [
-            profil_avec_alias(&format!("0.{}1", "0".repeat(500_000)), 8),
-            profil_avec_alias(&"9".repeat(300), 5_000),
-            profil_avec_alias("true", 300_000),
-            profil_avec_alias("null", 300_000),
-            profil_avec_alias("!x 0.0000000001", 100_000),
-            profil_avec_alias("!!str 123", 400_000),
-            profil_avec_alias("!!binary eA==", 300_000),
+            (
+                "long nombre décimal",
+                profil_avec_alias(&format!("0.{}1", "0".repeat(500_000)), 8),
+            ),
+            ("nombre", profil_avec_alias(&"9".repeat(300), 5_000)),
+            ("booléen", profil_avec_alias("true", 1_100)),
+            ("null", profil_avec_alias("null", 1_100)),
+            (
+                "balise numérique",
+                profil_avec_alias("!x 0.0000000001", 1_100),
+            ),
+            (
+                "chaîne longue",
+                profil_avec_alias(&format!("!!str {}", "s".repeat(1_200)), 1_000),
+            ),
         ];
 
-        for texte in cas {
+        for (nom, texte) in cas {
             let erreur = ProfilEquipement::depuis_yaml(&texte)
                 .expect_err("le texte développé des alias doit respecter le plafond");
             assert!(
                 erreur
                     .to_string()
                     .contains("limites de nœuds ou de chaînes"),
-                "le refus doit provenir de la limite du contenu développé : {erreur}"
+                "le refus de {nom} doit provenir de la limite du contenu développé : {erreur}"
             );
         }
 
@@ -3318,43 +3306,44 @@ mod tests {
     }
 
     #[test]
-    fn chargement_refuse_rapidement_aliases_numeriques_et_balises_longues() {
-        let enorme_nombre = format!("0.{}1", "0".repeat(500_000));
-        let mut nombres = yaml("").replace("marque: x", &format!("marque: &c {enorme_nombre}"));
-        let mut filtres = String::from("filtres_lecture: [");
-        for index in 0..170_000 {
-            if index != 0 {
-                filtres.push(',');
-            }
-            filtres.push_str("*c");
+    fn chargement_borne_le_forfait_des_nombres_booleens_et_null() {
+        for (nom, scalaire) in [("nombre", "1"), ("booléen", "true"), ("null", "null")] {
+            let valeurs = std::iter::repeat_n(scalaire, 1_100)
+                .collect::<Vec<_>>()
+                .join(",");
+            let texte = format!(
+                "{}
+valeurs_inconnues: [{valeurs}]
+",
+                yaml("")
+            );
+            assert!(texte.len() <= 1024 * 1024);
+            let erreur = ProfilEquipement::depuis_yaml(&texte)
+                .expect_err("le forfait des scalaires doit s'appliquer au premier parcours");
+            assert!(
+                erreur
+                    .to_string()
+                    .contains("limites de nœuds ou de chaînes"),
+                "le forfait de {nom} doit arrêter la mesure : {erreur}"
+            );
         }
-        filtres.push(']');
-        nombres = nombres.replace("filtres_lecture: ['<x/>']", &filtres);
-        let debut = std::time::Instant::now();
-        let erreur = ProfilEquipement::depuis_yaml(&nombres)
-            .expect_err("le coût des conversions numériques répétées doit être borné");
-        assert!(
-            erreur
-                .to_string()
-                .contains("limites de nœuds ou de chaînes"),
-            "le refus doit venir du budget de mesure : {erreur}"
-        );
-        assert!(
-            debut.elapsed() < Duration::from_secs(10),
-            "la bombe numérique doit être refusée rapidement, durée : {:?}",
-            debut.elapsed()
-        );
+    }
 
-        let balise = format!("tag:example.com,2020:{}", "x".repeat(500_000));
-        let mut texte = yaml("").replace("marque: x", &format!("marque: &c !<{balise}> valeur"));
-        texte = texte.replace("filtres_lecture: ['<x/>']", "filtres_lecture: [*c, *c, *c]");
+    #[test]
+    fn chargement_compte_la_balise_yaml_par_le_deserialiseur() {
+        let valeurs = std::iter::repeat_n("true", 800)
+            .collect::<Vec<_>>()
+            .join(",");
+        let balise = format!("!{}", "x".repeat(300_000));
+        let texte = format!("{}\nvaleurs_inconnues: {balise} [{valeurs}]\n", yaml(""));
+        assert!(texte.len() <= 1024 * 1024);
         let erreur = ProfilEquipement::depuis_yaml(&texte)
-            .expect_err("la longueur des balises répétées doit entrer dans le budget");
+            .expect_err("le coût du tag doit se cumuler aux scalaires mesurés");
         assert!(
             erreur
                 .to_string()
                 .contains("limites de nœuds ou de chaînes"),
-            "le refus doit venir du budget de mesure : {erreur}"
+            "le tag doit être compté pendant la mesure : {erreur}"
         );
     }
 
@@ -3427,10 +3416,6 @@ mod tests {
     #[test]
     fn chargement_refuse_contenu_de_balises_yaml_qui_depasse_les_limites() {
         let charge = "s".repeat(300_000);
-        let scalaire = yaml("").replace(
-            "marque: x",
-            &format!("marque: !x '{}'", "s".repeat(1_048_577)),
-        );
         let sequence = yaml("")
             .replace("marque: x", &format!("marque: &charge '{charge}'"))
             .replace(
@@ -3444,11 +3429,7 @@ mod tests {
                 "modules: !x { depart: [*charge, *charge, *charge, *charge] }",
             );
 
-        for (nom, texte) in [
-            ("scalaire", scalaire),
-            ("séquence", sequence),
-            ("mapping", mapping),
-        ] {
+        for (nom, texte) in [("séquence", sequence), ("mapping", mapping)] {
             let erreur = ProfilEquipement::depuis_yaml(&texte)
                 .expect_err("le contenu développé d'une balise doit respecter les plafonds");
             assert!(
