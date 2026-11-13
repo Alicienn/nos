@@ -354,12 +354,21 @@ fn analyser_point(point: &str) -> Result<CheminDonnees, ErreurNord> {
         .map(|segment| {
             segment.split_once('=').map_or_else(
                 || segment.to_owned(),
-                |(nom, valeur)| format!("{nom}[.='{valeur}']"),
+                |(nom, valeur)| format!("{nom}[.={}]", citer_valeur_point(valeur)),
             )
         })
         .collect::<Vec<_>>()
         .join("/");
     CheminDonnees::analyser(&converti).map_err(|_| erreur("syntaxe du point invalide"))
+}
+
+fn citer_valeur_point(valeur: &str) -> String {
+    if valeur.contains('\'') {
+        let echappe = valeur.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{echappe}\"")
+    } else {
+        format!("'{valeur}'")
+    }
 }
 
 struct AnalyserChamps<'a> {

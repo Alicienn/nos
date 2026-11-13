@@ -46,6 +46,7 @@
 //! # }
 //! ```
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nos_data::chemin::{CheminDonnees, Etape, Predicat};
@@ -750,6 +751,33 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
     if !defaut_cible_direct && parametres.avec_defauts.is_some() {
         arbre = nos_data::defauts::vue_recuperation(&arbre, mode_defauts);
     }
+    let cible_presente_avant_filtres =
+        ressource.chemin().est_racine() || arbre.obtenir(ressource.chemin()).is_some();
+    if !cible_presente_avant_filtres && !ressource.chemin().est_racine() {
+        let noeud = schema_lecture.noeud(&chemin_schema_sans_predicats(ressource.chemin()));
+        let collection_liste_vide = noeud.as_ref().is_ok_and(|n| {
+            matches!(
+                n.genre(),
+                nos_yang::schema::GenreNoeud::Liste | nos_yang::schema::GenreNoeud::ListeFeuilles
+            ) && ressource
+                .chemin()
+                .etapes()
+                .last()
+                .is_some_and(|e| matches!(e.predicat, Predicat::Aucun))
+        });
+        let conteneur_implicitement_present = noeud.as_ref().is_ok_and(|n| {
+            matches!(
+                n.genre(),
+                nos_yang::schema::GenreNoeud::Conteneur { presence: false }
+            )
+        });
+        let filtre_peut_vider = parametres.profondeur.is_some()
+            || parametres.champs.is_some()
+            || parametres.exclure.is_some();
+        if !collection_liste_vide && !(conteneur_implicitement_present && filtre_peut_vider) {
+            return absent(requete);
+        }
+    }
     if let Some(profondeur) = parametres.profondeur {
         arbre = filtrer_profondeur(&arbre, ressource.chemin(), profondeur);
     }
@@ -768,7 +796,20 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
     } else if let Some(selecteurs) = parametres.exclure.as_deref() {
         arbre = exclure_champs(&arbre, ressource.chemin(), selecteurs);
     }
-    if !ressource.chemin().est_racine() && arbre.obtenir(ressource.chemin()).is_none() {
+    if !ressource.chemin().est_racine()
+        && arbre.obtenir(ressource.chemin()).is_none()
+        && (parametres.champs.is_some()
+            || parametres.exclure.is_some()
+            || parametres.profondeur.is_some())
+        && schema_lecture
+            .noeud(&chemin_schema_sans_predicats(ressource.chemin()))
+            .is_ok_and(|n| {
+                matches!(
+                    n.genre(),
+                    nos_yang::schema::GenreNoeud::Conteneur { presence: false }
+                )
+            })
+    {
         let _ = arbre.creer(ressource.chemin());
     }
     let format = format_accept(requete);
@@ -822,11 +863,19 @@ pub async fn lire(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repon
         return rep;
     }
     let chemin = ressource.chemin();
-    let encoded = if !chemin.est_racine()
+    let cible_sans_donnees = !chemin.est_racine()
         && arbre.obtenir(chemin).is_none()
+        && !arbre
+            .parcourir()
+            .any(|(path, _)| path != *chemin && sous_chemin(&path, chemin));
+    let encoded = if !chemin.est_racine()
+        && cible_sans_donnees
         && (parametres.champs.is_some() || parametres.exclure.is_some())
     {
-        Ok(encoder_cible_vide(chemin, schema_lecture, format).into_bytes())
+        match encoder_cible_vide(chemin, schema_lecture, format) {
+            Some(body) => Ok(body.into_bytes()),
+            None => return absent(requete),
+        }
     } else {
         match format {
             FormatCorps::Json if chemin.est_racine() => Ok(encoder_json(
@@ -1007,24 +1056,92 @@ fn chemins_selecteur(
     cible: &CheminDonnees,
     selecteurs: &[super::requete::ElementChamps],
 ) -> Vec<CheminDonnees> {
-    let chemins = arbre
-        .parcourir()
-        .map(|(chemin, _)| chemin)
-        .collect::<Vec<_>>();
-    let mut selection = Vec::new();
-    for chemin in chemins {
-        if !sous_chemin(&chemin, cible) {
-            continue;
-        }
-        let suffixe = &chemin.etapes()[cible.etapes().len()..];
-        if selecteurs
-            .iter()
-            .any(|selecteur| correspond_selecteur(suffixe, selecteur))
+    let mut enfants: HashMap<CheminDonnees, Vec<CheminDonnees>> = HashMap::new();
+    let mut instances_liste = HashSet::new();
+    for chemin in arbre.parcourir().map(|(chemin, _)| chemin) {
+        if sous_chemin(&chemin, cible)
+            && chemin != *cible
+            && let Some(parent) = chemin.parent()
         {
-            selection.push(chemin);
+            enfants.entry(parent).or_default().push(chemin.clone());
+            if let (Some(cible_etape), Some(instance_etape)) = (
+                cible.etapes().last(),
+                chemin.etapes().get(cible.etapes().len().saturating_sub(1)),
+            ) && chemin.etapes().len() > cible.etapes().len()
+                && cible_etape.nom == instance_etape.nom
+                && !matches!(instance_etape.predicat, Predicat::Aucun)
+            {
+                let instance =
+                    CheminDonnees::depuis_etapes(chemin.etapes()[..cible.etapes().len()].to_vec());
+                instances_liste.insert(instance);
+            }
         }
     }
-    selection
+    enfants
+        .entry(cible.clone())
+        .or_default()
+        .extend(instances_liste);
+    let mut selection = HashSet::new();
+    for selecteur in selecteurs {
+        resoudre_selecteur(&enfants, cible, selecteur, &mut selection);
+    }
+    selection.into_iter().collect()
+}
+
+fn resoudre_selecteur(
+    enfants: &HashMap<CheminDonnees, Vec<CheminDonnees>>,
+    parent: &CheminDonnees,
+    selecteur: &super::requete::ElementChamps,
+    selection: &mut HashSet<CheminDonnees>,
+) {
+    let parent_name = parent.etapes().last().map(|step| step.nom.as_str());
+    let instances = enfants.get(parent).into_iter().flatten().filter(|chemin| {
+        chemin.etapes().last().is_some_and(|step| {
+            Some(step.nom.as_str()) == parent_name && !matches!(step.predicat, Predicat::Aucun)
+        })
+    });
+    let mut courants = instances.cloned().collect::<Vec<_>>();
+    if courants.is_empty() {
+        courants.push(parent.clone());
+    }
+    for nom in &selecteur.chemin {
+        let (module, local) = nom
+            .split_once(':')
+            .map_or((None, nom.as_str()), |(module, local)| {
+                (Some(module), local)
+            });
+        courants = courants
+            .iter()
+            .filter_map(|parent| enfants.get(parent))
+            .flatten()
+            .filter(|chemin| {
+                let Some(etape) = chemin.etapes().last() else {
+                    return false;
+                };
+                (local == "*" || etape.nom == local)
+                    && module.is_none_or(|m| etape.module.as_deref() == Some(m))
+            })
+            .cloned()
+            .collect();
+        if courants.is_empty() {
+            return;
+        }
+    }
+    if selecteur.sous.is_empty() {
+        let mut pile = courants;
+        while let Some(chemin) = pile.pop() {
+            selection.insert(chemin.clone());
+            if let Some(descendants) = enfants.get(&chemin) {
+                pile.extend(descendants.iter().cloned());
+            }
+        }
+    } else {
+        for courant in courants {
+            for sous in &selecteur.sous {
+                resoudre_selecteur(enfants, &courant, sous, selection);
+            }
+        }
+    }
 }
 
 fn selecteurs_valides(
@@ -1060,7 +1177,10 @@ fn selecteur_valide(
             nom: local.to_owned(),
             predicat: Predicat::Aucun,
         });
-        if schema.noeud(&chemin.to_string()).is_err() {
+        if schema
+            .noeud(&chemin_schema_sans_predicats(&chemin))
+            .is_err()
+        {
             return false;
         }
     }
@@ -1070,27 +1190,6 @@ fn selecteur_valide(
         .all(|sous| selecteur_valide(schema, &chemin, sous))
 }
 
-fn correspond_selecteur(suffixe: &[Etape], selecteur: &super::requete::ElementChamps) -> bool {
-    let longueur = selecteur.chemin.len();
-    if suffixe.len() < longueur
-        || !selecteur
-            .chemin
-            .iter()
-            .zip(suffixe)
-            .all(|(nom, etape)| nom == "*" || nom.rsplit(':').next() == Some(etape.nom.as_str()))
-    {
-        return false;
-    }
-    if selecteur.sous.is_empty() {
-        return true;
-    }
-    let reste = &suffixe[longueur..];
-    selecteur
-        .sous
-        .iter()
-        .any(|enfant| correspond_selecteur(reste, enfant))
-}
-
 fn filtrer_champs(
     arbre: &nos_data::arbre::ArbreDonnees,
     cible: &CheminDonnees,
@@ -1098,14 +1197,20 @@ fn filtrer_champs(
 ) -> nos_data::arbre::ArbreDonnees {
     let chemins = chemins_selecteur(arbre, cible, selecteurs);
     let originaux = arbre.parcourir().map(|(path, _)| path).collect::<Vec<_>>();
+    let mut garder = HashSet::new();
+    for chemin in chemins {
+        let mut courant = chemin;
+        while courant != *cible && sous_chemin(&courant, cible) {
+            garder.insert(courant.clone());
+            let Some(parent) = courant.parent() else {
+                break;
+            };
+            courant = parent;
+        }
+    }
     let mut resultat = arbre.clone();
     for chemin in originaux.into_iter().rev() {
-        if sous_chemin(&chemin, cible)
-            && chemin != *cible
-            && !chemins.iter().any(|selection| {
-                selection.est_prefixe_de(&chemin) || chemin.est_prefixe_de(selection)
-            })
-        {
+        if sous_chemin(&chemin, cible) && chemin != *cible && !garder.contains(&chemin) {
             let _ = resultat.supprimer(&chemin);
         }
     }
@@ -1132,10 +1237,20 @@ fn encoder_cible_vide(
     chemin: &CheminDonnees,
     schema: &ContexteYang,
     format: FormatCorps,
-) -> String {
-    let Some(etape) = chemin.etapes().last() else {
-        return String::new();
-    };
+) -> Option<String> {
+    let etape = chemin.etapes().last()?;
+    let kind = schema
+        .noeud(&chemin_schema_sans_predicats(chemin))
+        .ok()?
+        .genre();
+    if !matches!(
+        kind,
+        nos_yang::schema::GenreNoeud::Liste
+            | nos_yang::schema::GenreNoeud::ListeFeuilles
+            | nos_yang::schema::GenreNoeud::Conteneur { presence: false }
+    ) {
+        return None;
+    }
     match format {
         FormatCorps::Json => {
             let nom = format!(
@@ -1143,17 +1258,25 @@ fn encoder_cible_vide(
                 etape.module.as_deref().unwrap_or_default(),
                 etape.nom
             );
-            serde_json::json!({ (nom): {} }).to_string()
+            let empty = if matches!(
+                kind,
+                nos_yang::schema::GenreNoeud::Liste | nos_yang::schema::GenreNoeud::ListeFeuilles
+            ) {
+                serde_json::json!([])
+            } else {
+                serde_json::json!({})
+            };
+            Some(serde_json::json!({ (nom): empty }).to_string())
         }
         FormatCorps::Xml => {
             let module = etape.module.as_deref().unwrap_or_default();
             let espace = schema
                 .module(module)
                 .map_or_else(String::new, |info| info.espace_de_noms);
-            format!(
+            Some(format!(
                 "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><{} xmlns=\"{}\"></{}></data>",
                 etape.nom, espace, etape.nom
-            )
+            ))
         }
     }
 }
@@ -1168,6 +1291,7 @@ fn positionner_insertion(
     parent: &CheminDonnees,
     insertion: &PositionInsertion,
     schema: &ContexteYang,
+    cible_existante: Option<&CheminDonnees>,
 ) -> Result<(), ErreurNord> {
     let position = match insertion {
         PositionInsertion::Premier => nos_data::arbre::Position::Premier,
@@ -1193,9 +1317,17 @@ fn positionner_insertion(
                 _ => None,
             } && let Ok(node) = schema.noeud(&chemin_schema_sans_predicats(point))
                 && matches!(node.genre(), nos_yang::schema::GenreNoeud::Liste)
-                && let Some(key) = node.cles().first()
             {
-                predicate = Predicat::Cles(vec![(key.nom().to_owned(), valeur)]);
+                let values = valeur.split(',').collect::<Vec<_>>();
+                if values.len() == node.cles().len() {
+                    predicate = Predicat::Cles(
+                        node.cles()
+                            .iter()
+                            .zip(values)
+                            .map(|(key, value)| (key.nom().to_owned(), value.to_owned()))
+                            .collect(),
+                    );
+                }
                 if let Some(last) = point_etapes.last_mut() {
                     last.predicat = predicate.clone();
                 }
@@ -1211,6 +1343,21 @@ fn positionner_insertion(
             }
         }
     };
+    if let Some(cible) = cible_existante.filter(|c| avant.obtenir(c).is_some()) {
+        if !schema
+            .noeud(&chemin_schema_sans_predicats(cible))
+            .is_ok_and(|n| n.ordonne_par_utilisateur())
+        {
+            return Err(protocole(
+                EtiquetteErreur::InvalidValue,
+                "insert exige une liste ordered-by user",
+            ));
+        }
+        apres
+            .placer(cible, position)
+            .map_err(|error| erreur_donnees(error, false))?;
+        return Ok(());
+    }
     let difference =
         nos_data::diff::diff(avant, apres).map_err(|error| erreur_donnees(error, false))?;
     let mut changements = difference.changements().to_vec();
@@ -1359,13 +1506,12 @@ pub async fn creer(contexte: &ContextePortes, requete: &RequeteRestconf) -> Repo
             format,
         );
     }
-    let avant_insertion = running.clone();
+    let avant_insertion = parametres.insertion.as_ref().map(|_| running.clone());
     if let Err(e) = fusionner_arbre(&mut running, &decoded) {
         return reponse_erreur(&erreur_donnees(e, false), SituationHttp::Generale, format);
     }
-    if let Some(position) = parametres.insertion.as_ref()
-        && let Err(e) =
-            positionner_insertion(&avant_insertion, &mut running, &parent, position, &schema)
+    if let (Some(position), Some(avant)) = (parametres.insertion.as_ref(), avant_insertion.as_ref())
+        && let Err(e) = positionner_insertion(avant, &mut running, &parent, position, &schema, None)
     {
         return reponse_erreur(&e, SituationHttp::Generale, format);
     }
@@ -2133,15 +2279,21 @@ async fn ecrire(ctx: &ContextePortes, req: &RequeteRestconf, fusion: bool) -> Re
     if fusion && !existait {
         return absent(req);
     }
-    let avant_ecriture = arbre.clone();
+    let avant_ecriture = parametres.insertion.as_ref().map(|_| arbre.clone());
     if let Err(e) = appliquer_corps_ecriture(&mut arbre, &voulue, &resource, fusion) {
         return reponse_erreur(&erreur_donnees(e, false), SituationHttp::Generale, format);
     }
-    if let Some(position) = parametres.insertion.as_ref()
+    if let (Some(position), Some(avant)) = (parametres.insertion.as_ref(), avant_ecriture.as_ref())
         && !resource.est_racine()
         && let Some(parent) = resource.parent()
-        && let Err(e) =
-            positionner_insertion(&avant_ecriture, &mut arbre, &parent, position, &schema)
+        && let Err(e) = positionner_insertion(
+            avant,
+            &mut arbre,
+            &parent,
+            position,
+            &schema,
+            Some(&resource),
+        )
     {
         return reponse_erreur(&e, SituationHttp::Generale, format);
     }
@@ -4437,6 +4589,118 @@ mod tests {
             "PERF release GET target=60MiB response_bytes={} elapsed_ms={}",
             response.corps.len(),
             elapsed.as_millis()
+        );
+    }
+
+    // La validation fields sur une cible d'entrée de liste enlève les prédicats avant le schéma.
+    // exigence: RFC8040-4.8-MUST-1
+    #[tokio::test]
+    async fn get_fields_sur_entree_liste_valide_la_cible_schema() {
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/item[id='42']/id").expect("chemin"),
+            "42",
+        )
+        .expect("clé");
+        tree.definir_texte(
+            &CheminDonnees::analyser("/ex-rest:top/item[id='42']/secret").expect("chemin"),
+            "visible",
+        )
+        .expect("valeur");
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top/item=42?fields=secret",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(
+            response.statut,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&response.corps).expect("JSON");
+        assert_eq!(json["ex-rest:item"][0]["secret"], "visible");
+        assert_eq!(json["ex-rest:item"][0]["id"], 42);
+    }
+
+    // L'index des sélections garde un résultat exact sur une liste réaliste de 20 000 entrées.
+    // exigence: NSO-NB-RCPARAM-05
+    #[tokio::test]
+    async fn get_fields_sur_vingt_mille_entrees_garde_exactement_le_champ() {
+        let schema = schema_test();
+        let mut tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        for id in 0..20_000 {
+            let entry = format!("/ex-rest:top/item[id='{id}']");
+            tree.definir_texte(
+                &CheminDonnees::analyser(&format!("{entry}/id")).expect("chemin clé"),
+                &id.to_string(),
+            )
+            .expect("clé");
+            tree.definir_texte(
+                &CheminDonnees::analyser(&format!("{entry}/secret")).expect("chemin secret"),
+                "s",
+            )
+            .expect("secret");
+        }
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top/item?fields=secret",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(
+            response.statut,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&response.corps).expect("JSON");
+        let items = json["ex-rest:item"]
+            .as_array()
+            .or_else(|| json["item"].as_array())
+            .expect("liste JSON");
+        assert_eq!(items.len(), 20_000);
+        assert!(items.iter().all(|item| item.as_object().is_some_and(|o| {
+            o.len() == 2
+                && o.contains_key("id")
+                && o.get("secret") == Some(&serde_json::Value::String("s".into()))
+        })));
+    }
+
+    // Une entrée de liste absente ne devient pas une ressource vide à la lecture.
+    // exigence: RFC8040-4.8-MUST-1
+    #[tokio::test]
+    async fn get_entree_liste_absente_renvoie_404() {
+        let schema = schema_test();
+        let tree = nos_data::arbre::ArbreDonnees::nouveau(schema.clone());
+        let context = contexte_requete(schema.clone(), schema, tree, None);
+        let response = traiter(
+            &context,
+            &requete_test(
+                MethodeHttp::Get,
+                "/restconf/data/ex-rest:top/item=999",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(
+            response.statut,
+            404,
+            "{}",
+            String::from_utf8_lossy(&response.corps)
         );
     }
 }
