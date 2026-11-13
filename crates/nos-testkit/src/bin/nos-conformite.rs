@@ -14,10 +14,60 @@ fn main() -> ExitCode {
     match executer(std::env::args().skip(1).collect()) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(2)),
         Err(e) => {
-            eprintln!("nos-conformite : {}", e);
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            let secrets = secrets_environnement(&args);
+            eprintln!(
+                "nos-conformite : {}",
+                masquer_courts(&e.to_string(), &secrets)
+            );
             ExitCode::from(2)
         }
     }
+}
+
+fn secrets_environnement(args: &[String]) -> Vec<String> {
+    ["--variable-mot-de-passe", "--variable-jeton"]
+        .into_iter()
+        .filter_map(|option| {
+            args.windows(2)
+                .find(|p| p[0] == option)
+                .and_then(|p| std::env::var(&p[1]).ok())
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn masquer_courts(texte: &str, secrets: &[String]) -> String {
+    let mut resultat = texte.to_string();
+    for secret in secrets.iter().filter(|s| s.len() < 6) {
+        let mut sortie = String::with_capacity(resultat.len());
+        let mut debut = 0;
+        while let Some(offset) = resultat[debut..].find(secret) {
+            let index = debut + offset;
+            let fin = index + secret.len();
+            let bord_gauche = index == 0
+                || !resultat[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            let bord_droit = fin == resultat.len()
+                || !resultat[fin..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            if bord_gauche && bord_droit {
+                sortie.push_str(&resultat[debut..index]);
+                sortie.push_str("***");
+                debut = fin;
+            } else {
+                sortie.push_str(&resultat[debut..fin]);
+                debut = fin;
+            }
+        }
+        sortie.push_str(&resultat[debut..]);
+        resultat = sortie;
+    }
+    resultat
 }
 
 fn executer(args: Vec<String>) -> Result<i32, ErreurTestkit> {
@@ -145,7 +195,12 @@ fn executer(args: Vec<String>) -> Result<i32, ErreurTestkit> {
     };
     let sonde: Box<dyn SondeEquipement> = match transport {
         TransportCible::Gnmi => Box::new(SondeGnmi::externe(access.clone(), nature, None)?),
-        TransportCible::Netconf => Box::new(SondeNetconf::nouvelle(access.clone(), nature, None)?),
+        TransportCible::Netconf => Box::new(SondeNetconf::nouvelle_pour_profil(
+            access.clone(),
+            nature,
+            None,
+            &profil,
+        )?),
     };
     let capacites = runtime.block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(10), sonde.capacites()).await
@@ -192,25 +247,38 @@ fn executer(args: Vec<String>) -> Result<i32, ErreurTestkit> {
     let capacites_apres_audit = runtime.block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(10), sonde.capacites()).await
     });
-    if !matches!(capacites_apres_audit, Ok(Ok(_))) {
-        eprintln!(
-            "nos-conformite : configuration : sonde de la cible indisponible après audit ; registre non modifié"
-        );
-        return Ok(4);
-    }
-    if let Some(path) = rapport {
-        let mut json = audit.vers_json()?;
-        let mut markdown = audit.vers_markdown();
-        for secret in &secrets_courts {
-            json = json.replace(secret, "***");
-            markdown = markdown.replace(secret, "***");
+    si_sonde_disponible_apres_audit(capacites_apres_audit, || {
+        if let Some(path) = rapport {
+            let mut json = audit.vers_json()?;
+            let mut markdown = audit.vers_markdown();
+            for secret in &secrets_courts {
+                json = masquer_courts(&json, std::slice::from_ref(secret));
+                markdown = masquer_courts(&markdown, std::slice::from_ref(secret));
+            }
+            ecrire_rapports(&path, &json, &markdown)?;
         }
-        ecrire_rapports(&path, &json, &markdown)?;
+        if let Some(path) = registre {
+            mettre_a_jour_registre(&path, &audit)?;
+        }
+        Ok(audit.code_sortie())
+    })
+}
+
+fn si_sonde_disponible_apres_audit<T, E, F>(
+    capacites: Result<Result<T, E>, tokio::time::error::Elapsed>,
+    suite: F,
+) -> Result<i32, ErreurTestkit>
+where
+    F: FnOnce() -> Result<i32, ErreurTestkit>,
+{
+    if matches!(capacites, Ok(Ok(_))) {
+        suite()
+    } else {
+        eprintln!(
+            "nos-conformite : sonde de la cible indisponible après audit ; registre non modifié"
+        );
+        Ok(4)
     }
-    if let Some(path) = registre {
-        mettre_a_jour_registre(&path, &audit)?;
-    }
-    Ok(audit.code_sortie())
 }
 fn ecrire_rapports(dossier: &Path, json: &str, markdown: &str) -> Result<(), ErreurTestkit> {
     std::fs::create_dir_all(dossier).map_err(|e| ErreurTestkit::Io {
@@ -272,5 +340,54 @@ mod tests {
             contenu.as_bytes()
         );
         std::fs::remove_dir_all(dir).expect("nettoyage fixture");
+    }
+
+    #[test]
+    fn secrets_courts_sont_masques_sans_corrompre_cles_ou_empreintes() {
+        let sortie = masquer_courts(
+            r#"{"password":"a","nom":"route-a","empreinte":"12abcdef"}"#,
+            &["a".into(), "12".into()],
+        );
+        assert!(sortie.contains(r#""password":"***""#));
+        assert!(sortie.contains(r#""nom":"route-a""#));
+        assert!(sortie.contains(r#""empreinte":"12abcdef""#));
+    }
+
+    #[tokio::test]
+    async fn capacites_perdues_apres_audit_rendent_code_4_sans_sorties() {
+        let initiales: Result<Result<Vec<String>, ()>, tokio::time::error::Elapsed> =
+            Ok(Ok(Vec::new()));
+        assert!(matches!(initiales, Ok(Ok(_))));
+        let capacites_apres = tokio::time::timeout(
+            std::time::Duration::ZERO,
+            std::future::pending::<Result<Vec<String>, ()>>(),
+        )
+        .await;
+        let dir = std::env::temp_dir().join(format!(
+            "nos-conformite-caps-apres-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("dossier fixture");
+        let registre = dir.join("registre.yaml");
+        let contenu = "registre signé préexistant".as_bytes();
+        std::fs::write(&registre, contenu).expect("registre initial");
+        let rapport = dir.join("rapport");
+        let mut ecritures = 0;
+        let code = si_sonde_disponible_apres_audit(capacites_apres, || {
+            ecritures += 1;
+            ecrire_rapports(&rapport, "{}", "rapport")?;
+            std::fs::write(&registre, "modifié").map_err(|e| ErreurTestkit::Io {
+                chemin: registre.display().to_string(),
+                raison: e.to_string(),
+            })?;
+            Ok(0)
+        })
+        .expect("code du binaire");
+        assert_eq!(code, 4);
+        assert_eq!(ecritures, 0);
+        assert_eq!(std::fs::read(&registre).expect("registre relu"), contenu);
+        assert!(!rapport.exists());
+        std::fs::remove_dir_all(dir).expect("nettoyage");
     }
 }
