@@ -793,7 +793,7 @@ impl ProfilVu {
         {
             return Err(erreur_profil(&path, "datastore_cible vide"));
         }
-        Ok(ProfilVu {
+        let profil_vu = ProfilVu {
             nom: brut.nom,
             marque: brut.marque,
             transports,
@@ -804,7 +804,12 @@ impl ProfilVu {
             mode_defauts: brut.mode_defauts,
             fonctions_openconfig: fonctions,
             fragments: brut.kit_conformite.map(|k| k.fragments).unwrap_or_default(),
-        })
+        };
+        for fragment in &profil_vu.fragments {
+            FragmentKit::charger(profil, fragment)
+                .map_err(|_| erreur_profil(&path, "fragment déclaré absent ou invalide"))?;
+        }
+        Ok(profil_vu)
     }
 }
 
@@ -1098,6 +1103,20 @@ pub fn plan_egal_requete(
     let attendu = ops_a_demande(fragment, origine_defaut).map_err(|e| e.to_string())?;
     let recu_ops = demande_a_ops(recu);
     if attendu != recu_ops {
+        let mismatch = attendu
+            .iter()
+            .zip(&recu_ops)
+            .position(|(a, b)| a != b)
+            .or_else(|| Some(attendu.len().min(recu_ops.len())));
+        if let Some(i) = mismatch
+            && let Some((_, chemin, _)) = recu_ops.get(i).or_else(|| attendu.get(i))
+        {
+            return Err(format!(
+                "opération {} : requête différente au chemin {}",
+                i + 1,
+                chemin
+            ));
+        }
         return Err("la requête reçue diffère du fragment".into());
     }
     if plan.operations.len() != recu_ops.len() {
@@ -1115,7 +1134,11 @@ pub fn plan_egal_requete(
             _ => false,
         };
         if !affiche_val {
-            return Err(format!("opération {} : valeur différente", i + 1));
+            return Err(format!(
+                "opération {} : valeur différente au chemin {}",
+                i + 1,
+                chemin
+            ));
         }
     }
     Ok(())
@@ -1144,38 +1167,101 @@ pub fn canonique_xml(xml: &str) -> Result<String, ErreurTestkit> {
     let mut reader = quick_xml::Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut writer = quick_xml::Writer::new(Vec::new());
-    let mut balises: Vec<String> = Vec::new();
+    let mut noms: Vec<String> = Vec::new();
+    let mut espaces: Vec<BTreeMap<String, String>> = Vec::new();
     loop {
         match reader.read_event() {
             Ok(quick_xml::events::Event::Eof) => {
-                if !balises.is_empty() {
+                if !noms.is_empty() {
                     return Err(protocole("balise XML non refermée"));
                 }
                 break;
             }
             Ok(quick_xml::events::Event::Start(e)) => {
-                let mut attrs = e
+                let attrs = e
                     .attributes()
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|_| protocole("attribut XML invalide"))?;
-                attrs.sort_by(|a, b| a.key.as_ref().cmp(b.key.as_ref()));
-                let nom = e.name().as_ref().to_string();
-                balises.push(nom.clone());
-                let mut start = quick_xml::events::BytesStart::new(nom);
+                let mut ns = espaces.last().cloned().unwrap_or_default();
+                for a in &attrs {
+                    let k = a.key.as_ref();
+                    if k == "xmlns" || k.starts_with("xmlns:") {
+                        let prefixe = k.strip_prefix("xmlns:").unwrap_or("");
+                        ns.insert(prefixe.to_string(), a.value.as_ref().to_string());
+                    }
+                }
+                let nom = nom_xml_etendu(e.name().as_ref(), &ns, false)?;
+                noms.push(nom.clone());
+                espaces.push(ns.clone());
+                let mut attrs_etendus = Vec::new();
                 for a in attrs {
-                    start.push_attribute((a.key.as_ref(), a.value.as_ref()));
+                    let k = a.key.as_ref();
+                    if k == "xmlns" || k.starts_with("xmlns:") {
+                        continue;
+                    }
+                    attrs_etendus.push((
+                        nom_xml_etendu(a.key.as_ref(), &ns, true)?,
+                        a.value.into_owned(),
+                    ));
+                }
+                attrs_etendus.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut start = quick_xml::events::BytesStart::new(nom);
+                for (k, v) in attrs_etendus {
+                    start.push_attribute((k.as_str(), v.as_str()));
                 }
                 writer
                     .write_event(quick_xml::events::Event::Start(start))
                     .map_err(|_| protocole("écriture XML impossible"))?;
             }
             Ok(quick_xml::events::Event::End(e)) => {
-                let nom = e.name().as_ref().to_string();
-                if balises.pop().as_deref() != Some(nom.as_str()) {
+                let nom = nom_xml_etendu(
+                    e.name().as_ref(),
+                    espaces
+                        .last()
+                        .ok_or_else(|| protocole("fermeture XML inattendue"))?,
+                    false,
+                )?;
+                if noms.pop().as_deref() != Some(nom.as_str()) {
                     return Err(protocole("balises XML non correspondantes"));
                 }
+                espaces.pop();
                 writer
-                    .write_event(quick_xml::events::Event::End(e))
+                    .write_event(quick_xml::events::Event::End(
+                        quick_xml::events::BytesEnd::new(nom),
+                    ))
+                    .map_err(|_| protocole("écriture XML impossible"))?;
+            }
+            Ok(quick_xml::events::Event::Empty(e)) => {
+                let attrs = e
+                    .attributes()
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| protocole("attribut XML invalide"))?;
+                let mut ns = espaces.last().cloned().unwrap_or_default();
+                for a in &attrs {
+                    let k = a.key.as_ref();
+                    if k == "xmlns" || k.starts_with("xmlns:") {
+                        let prefixe = k.strip_prefix("xmlns:").unwrap_or("");
+                        ns.insert(prefixe.to_string(), a.value.as_ref().to_string());
+                    }
+                }
+                let nom = nom_xml_etendu(e.name().as_ref(), &ns, false)?;
+                let mut attrs_etendus = Vec::new();
+                for a in attrs {
+                    let k = a.key.as_ref();
+                    if k != "xmlns" && !k.starts_with("xmlns:") {
+                        attrs_etendus.push((
+                            nom_xml_etendu(a.key.as_ref(), &ns, true)?,
+                            a.value.into_owned(),
+                        ));
+                    }
+                }
+                attrs_etendus.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut empty = quick_xml::events::BytesStart::new(nom);
+                for (k, v) in attrs_etendus {
+                    empty.push_attribute((k.as_str(), v.as_str()));
+                }
+                writer
+                    .write_event(quick_xml::events::Event::Empty(empty))
                     .map_err(|_| protocole("écriture XML impossible"))?;
             }
             Ok(event) => writer
@@ -1185,6 +1271,24 @@ pub fn canonique_xml(xml: &str) -> Result<String, ErreurTestkit> {
         }
     }
     String::from_utf8(writer.into_inner()).map_err(|_| protocole("XML non UTF-8"))
+}
+
+fn nom_xml_etendu(
+    nom: &str,
+    espaces: &BTreeMap<String, String>,
+    attribut: bool,
+) -> Result<String, ErreurTestkit> {
+    let (prefixe, local) = nom.split_once(':').unwrap_or(("", nom));
+    let uri = if prefixe.is_empty() && attribut {
+        None
+    } else {
+        espaces.get(prefixe).map(String::as_str)
+    };
+    match (prefixe.is_empty(), uri) {
+        (false, None) => Err(protocole("préfixe XML non déclaré")),
+        (_, Some(uri)) if !uri.is_empty() => Ok(format!("{{{uri}}}{local}")),
+        _ => Ok(local.to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1818,6 +1922,15 @@ impl RapportConformite {
     /// par code ; `partiel` vrai si les 14 ne sont pas là ; diagnostics sans secret) et **calcule**
     /// les niveaux avec [`calculer_niveaux`]. Erreur : [`ErreurTestkit::Configuration`].
     pub fn construire(entree: EntreeRapport) -> Result<RapportConformite, ErreurTestkit> {
+        if entree
+            .controles
+            .iter()
+            .any(|c| diagnostic_contient_champ_sensible_non_masque(&c.diagnostic))
+        {
+            return Err(ErreurTestkit::Configuration {
+                raison: "un diagnostic contient un champ sensible".into(),
+            });
+        }
         if entree.controles.len() > 14
             || entree
                 .controles
@@ -2021,9 +2134,18 @@ impl RapportConformite {
     pub fn verifier_sans_secret(&self, secrets: &[SecretGnmi]) -> Result<(), ErreurTestkit> {
         let texte = format!("{}\n{}", self.vers_json()?, self.vers_markdown());
         if secrets.iter().any(|s| {
-            s.valeur().len() >= 6
-                && (texte.contains(s.valeur())
-                    || texte.contains(&serde_json::to_string(s.valeur()).unwrap_or_default()))
+            let valeur = s.valeur();
+            valeur.len() >= 6
+                && [
+                    valeur.to_string(),
+                    serde_json::to_string(valeur)
+                        .unwrap_or_default()
+                        .trim_matches('"')
+                        .to_string(),
+                    percent_encode(valeur),
+                ]
+                .iter()
+                .any(|forme| texte.contains(forme))
         }) {
             return Err(ErreurTestkit::Interne {
                 raison: "un secret connu est présent dans le rapport".into(),
@@ -2045,7 +2167,7 @@ impl RapportConformite {
 /// Mots qui déclenchent le masquage **et** que `KIT-02` cherche comme noms de champ dans un profil
 /// (une seule liste pour les deux : ce que le kit masque est ce qu'il refuse de trouver). Casse
 /// ignorée.
-pub const MOTS_SECRETS: [&str; 7] = [
+pub const MOTS_SECRETS: [&str; 8] = [
     "password",
     "passwd",
     "secret",
@@ -2053,7 +2175,34 @@ pub const MOTS_SECRETS: [&str; 7] = [
     "community",
     "token",
     "api_key",
+    "jeton",
 ];
+
+fn diagnostic_contient_champ_sensible_non_masque(texte: &str) -> bool {
+    let lower = texte.to_ascii_lowercase();
+    MOTS_SECRETS.iter().any(|mot| {
+        [format!("{mot}="), format!("{mot}:")]
+            .iter()
+            .any(|marqueur| {
+                let mut debut = 0;
+                while let Some(rel) = lower[debut..].find(marqueur) {
+                    let valeur = debut + rel + marqueur.len();
+                    let fin = texte[valeur..]
+                        .find('\n')
+                        .map(|n| valeur + n)
+                        .unwrap_or(texte.len());
+                    if !texte[valeur..fin].trim_start().starts_with("***") {
+                        return true;
+                    }
+                    debut = fin.saturating_add(1);
+                    if debut >= lower.len() {
+                        break;
+                    }
+                }
+                false
+            })
+    })
+}
 
 /// Remplace dans `texte` chaque valeur de `secrets` **sous ses formes brute, échappée JSON et
 /// encodée en pourcentage**, et tout ce qui suit un des mots de [`MOTS_SECRETS`] jusqu'à la fin de
@@ -2147,6 +2296,17 @@ pub async fn auditer(
     if sonde.nature() != cible.nature() {
         return Err(ErreurTestkit::Configuration {
             raison: "la nature déclarée ne correspond pas à la sonde".into(),
+        });
+    }
+    let meta_dossier =
+        fs::symlink_metadata(profil.dossier()).map_err(|e| ErreurTestkit::Profil {
+            chemin: profil.dossier().display().to_string(),
+            raison: e.to_string(),
+        })?;
+    if !meta_dossier.is_dir() || meta_dossier.file_type().is_symlink() {
+        return Err(ErreurTestkit::Profil {
+            chemin: profil.dossier().display().to_string(),
+            raison: "dossier de profil absent ou non ordinaire".into(),
         });
     }
     let debut = Instant::now();
@@ -2408,6 +2568,8 @@ pub async fn executer_controle(
                 return no(RaisonNonApplicable::DonneeProfilAbsente);
             }
             let mut preuve = None;
+            let mut preuves = Vec::new();
+            let mut fonctions_verifiees = Vec::new();
             for f in fragments {
                 let origine = f
                     .origine
@@ -2416,6 +2578,10 @@ pub async fn executer_controle(
                 if controle == ControleKit::Kit13 {
                     if vu.fonctions_openconfig.is_empty() {
                         return no(RaisonNonApplicable::FonctionNonDeclaree);
+                    }
+                    let fonctions_touchees = fonctions_openconfig_touchees(&f);
+                    if !fonctions_touchees.is_empty() {
+                        fonctions_verifiees.extend(fonctions_touchees);
                     }
                     if f.attendu.is_empty() {
                         return fail("fragment OpenConfig sans attendu vérifiable".into());
@@ -2458,7 +2624,13 @@ pub async fn executer_controle(
                         Ok(v) => v,
                         Err(e) => return fail(e.to_string()),
                     };
-                    let during = sonde.requetes_recues().await.ok().flatten();
+                    let during =
+                        match limite(sonde.requetes_recues(), options.delai_controle, "journal")
+                            .await
+                        {
+                            Ok(v) => v,
+                            Err(e) => return fail(e.to_string()),
+                        };
                     if journal_count(&during) > journal_count(&before) {
                         return fail("l'affichage du plan a envoyé une écriture".into());
                     }
@@ -2475,7 +2647,16 @@ pub async fn executer_controle(
                     if !applied.succes {
                         return fail("le serveur a refusé le fragment d'application".into());
                     }
-                    let after = sonde.requetes_recues().await.ok().flatten();
+                    if applied.plan != plan {
+                        return fail("le plan utilisé diffère du plan affiché".into());
+                    }
+                    let after =
+                        match limite(sonde.requetes_recues(), options.delai_controle, "journal")
+                            .await
+                        {
+                            Ok(v) => v,
+                            Err(e) => return fail(e.to_string()),
+                        };
                     if let (Some(SourceRequetes::Gnmi(_)), Some(SourceRequetes::Gnmi(_))) =
                         (&before, &after)
                     {
@@ -2488,11 +2669,25 @@ pub async fn executer_controle(
                         if let Some(last) = j.last() {
                             let req = crate::sim_gnmi::decoder_demande_set(&last.octets);
                             if let Ok(req) = req {
-                                if plan_egal_requete(&plan, &req, &f.appliquer, origine).is_err() {
-                                    return fail(
-                                        "plan, requête reçue et fragment différents".into(),
-                                    );
+                                if let Err(diagnostic) =
+                                    plan_egal_requete(&plan, &req, &f.appliquer, origine)
+                                {
+                                    return fail(diagnostic);
                                 }
+                                if let Err(diagnostic) =
+                                    requete_egale_fragment(&req, &f.appliquer, origine)
+                                {
+                                    return fail(diagnostic);
+                                }
+                                preuves.push(PreuveEchange {
+                                    sens: SensPreuve::Envoye,
+                                    protocole: ProtocolePreuve::Gnmi,
+                                    resume: format!(
+                                        "Set reçu : {} opération(s)",
+                                        demande_a_ops(&req).len()
+                                    ),
+                                    sha256: hex(&Sha256::digest(&last.octets)),
+                                });
                             } else {
                                 return fail("requête reçue illisible".into());
                             }
@@ -2501,13 +2696,20 @@ pub async fn executer_controle(
                         }
                         preuve = Some(NiveauPreuve::OctetsRecus);
                     } else {
-                        let lu = sonde.lire(&[]).await;
-                        if lu.is_err()
-                            || !attendus_conformes(&f.attendu, &lu.unwrap_or(Value::Null))
-                        {
-                            return fail("effet observé différent du plan".into());
-                        }
                         preuve = Some(NiveauPreuve::EffetRelu);
+                    }
+                    let lu = match limite(
+                        sonde.lire(&[]),
+                        options.delai_controle,
+                        "relecture après application",
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(e) => return fail(e.to_string()),
+                    };
+                    if !attendus_conformes(&f.attendu, &lu) {
+                        return fail("effet observé différent du plan".into());
                     }
                     if controle == ControleKit::Kit07
                         && let Some(ret) = &f.retour_a_vide
@@ -2564,7 +2766,8 @@ pub async fn executer_controle(
                                             .unwrap_or(true)
                                 })
                                 .unwrap_or(true)
-                                || journal_count(&j) <= journal_count(&journal_avant_combo)
+                                || (cible.nature() == NatureCible::SimulateurTestkit
+                                    && journal_count(&j) <= journal_count(&journal_avant_combo))
                                 || state.as_ref().map(|v| v != &avant).unwrap_or(true)
                             {
                                 return fail(
@@ -2594,6 +2797,19 @@ pub async fn executer_controle(
                 debut.elapsed(),
             );
             r.niveau_preuve = preuve;
+            if controle == ControleKit::Kit06 {
+                r.preuves = preuves;
+            }
+            if controle == ControleKit::Kit13
+                && !vu
+                    .fonctions_openconfig
+                    .iter()
+                    .all(|f| fonctions_verifiees.contains(&f.as_str()))
+            {
+                return fail(
+                    "une fonction OpenConfig déclarée n'est couverte par aucun fragment".into(),
+                );
+            }
             Ok(r)
         }
         ControleKit::Kit09 => {
@@ -2624,16 +2840,46 @@ pub async fn executer_controle(
                 .and_then(|t| t.origine.as_ref())
                 .map(|_| "/interfaces/interface[name=Ethernet2]/config/mtu")
                 .unwrap_or("/interfaces/interface[name=Ethernet2]/config/mtu");
-            if sonde
-                .modifier_hors_bande(chemin, &serde_json::json!(1600))
-                .await
-                .is_err()
+            let avant =
+                match limite(sonde.lire(&[]), options.delai_controle, "lecture KIT-10").await {
+                    Ok(v) => v,
+                    Err(e) => return fail(e.to_string()),
+                };
+            let Some(valeur_initiale) = valeur_chemin(&avant, chemin).cloned() else {
+                return fail("chemin de test absent avant l'écart hors bande".into());
+            };
+            if limite(
+                sonde.modifier_hors_bande(chemin, &serde_json::json!(1600)),
+                options.delai_controle,
+                "écriture hors bande",
+            )
+            .await
+            .is_err()
             {
                 return fail("écriture hors bande impossible".into());
             }
-            match serveur.verifier_synchro(&acces.nom).await {
-                Ok(EtatSynchro::HorsSynchro { .. }) => ok("écart hors bande détecté".into()),
-                _ => fail("écart hors bande non détecté".into()),
+            let detecte = matches!(
+                limite(
+                    serveur.verifier_synchro(&acces.nom),
+                    options.delai_controle,
+                    "vérification de synchronisation",
+                )
+                .await,
+                Ok(EtatSynchro::HorsSynchro { .. })
+            );
+            let restauration = limite(
+                sonde.modifier_hors_bande(chemin, &valeur_initiale),
+                options.delai_controle,
+                "restauration KIT-10",
+            )
+            .await;
+            if restauration.is_err() {
+                return fail("restauration de l'état après KIT-10 impossible".into());
+            }
+            if detecte {
+                ok("écart hors bande détecté et valeur restaurée".into())
+            } else {
+                fail("écart hors bande non détecté".into())
             }
         }
         ControleKit::Kit11 => {
@@ -2803,6 +3049,38 @@ fn charger_fragments(
         .map(|f| FragmentKit::charger(profil, f))
         .collect()
 }
+
+fn fonctions_openconfig_touchees(fragment: &FragmentKit) -> Vec<&'static str> {
+    let chemins = fragment
+        .appliquer
+        .suppressions
+        .iter()
+        .chain(fragment.appliquer.remplacements.iter().map(|x| &x.chemin))
+        .chain(fragment.appliquer.mises_a_jour.iter().map(|x| &x.chemin))
+        .chain(fragment.attendu.iter().map(|x| &x.chemin));
+    let mut fonctions = Vec::new();
+    for chemin in chemins {
+        let c = chemin.to_ascii_lowercase();
+        let fonction = if c.contains("/interfaces/") {
+            Some("interfaces")
+        } else if c.contains("/bgp") || c.contains("/protocols/protocol[identifier=bgp]") {
+            Some("bgp")
+        } else if c.contains("/vlans/") {
+            Some("vlan")
+        } else if c.contains("/static-routes/") || c.contains("/static-routes[") {
+            Some("routage-statique")
+        } else {
+            None
+        };
+        if let Some(fonction) = fonction
+            && !fonctions.contains(&fonction)
+        {
+            fonctions.push(fonction);
+        }
+    }
+    fonctions
+}
+
 fn modules_requis(profil: &CheminProfil) -> Result<Vec<String>, ErreurTestkit> {
     let text = fs::read_to_string(profil.fichier_profil())
         .map_err(|e| erreur_profil(&profil.fichier_profil(), e.to_string()))?;
