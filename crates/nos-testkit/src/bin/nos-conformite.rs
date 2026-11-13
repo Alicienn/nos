@@ -70,6 +70,32 @@ fn masquer_courts(texte: &str, secrets: &[String]) -> String {
     resultat
 }
 
+fn masquer_json_courts(json: &str, secret: &str) -> String {
+    fn parcourir(valeur: &mut serde_json::Value, secret: &str) {
+        match valeur {
+            serde_json::Value::Object(objet) => {
+                for valeur in objet.values_mut() {
+                    parcourir(valeur, secret);
+                }
+            }
+            serde_json::Value::Array(valeurs) => {
+                for valeur in valeurs {
+                    parcourir(valeur, secret);
+                }
+            }
+            serde_json::Value::String(texte) => {
+                *texte = masquer_courts(texte, &[secret.to_string()]);
+            }
+            _ => {}
+        }
+    }
+    let Ok(mut valeur) = serde_json::from_str::<serde_json::Value>(json) else {
+        return masquer_courts(json, &[secret.to_string()]);
+    };
+    parcourir(&mut valeur, secret);
+    serde_json::to_string(&valeur).unwrap_or_else(|_| masquer_courts(json, &[secret.to_string()]))
+}
+
 fn executer(args: Vec<String>) -> Result<i32, ErreurTestkit> {
     let mut profil = None;
     let mut cible = None;
@@ -252,7 +278,7 @@ fn executer(args: Vec<String>) -> Result<i32, ErreurTestkit> {
             let mut json = audit.vers_json()?;
             let mut markdown = audit.vers_markdown();
             for secret in &secrets_courts {
-                json = masquer_courts(&json, std::slice::from_ref(secret));
+                json = masquer_json_courts(&json, secret);
                 markdown = masquer_courts(&markdown, std::slice::from_ref(secret));
             }
             ecrire_rapports(&path, &json, &markdown)?;
@@ -344,10 +370,9 @@ mod tests {
 
     #[test]
     fn secrets_courts_sont_masques_sans_corrompre_cles_ou_empreintes() {
-        let sortie = masquer_courts(
-            r#"{"password":"a","nom":"route-a","empreinte":"12abcdef"}"#,
-            &["a".into(), "12".into()],
-        );
+        let json = r#"{"a":"cle","password":"a","nom":"route-a","empreinte":"12abcdef"}"#;
+        let sortie = masquer_json_courts(&masquer_json_courts(json, "a"), "12");
+        assert!(sortie.contains(r#""a":"cle""#));
         assert!(sortie.contains(r#""password":"***""#));
         assert!(sortie.contains(r#""nom":"route-a""#));
         assert!(sortie.contains(r#""empreinte":"12abcdef""#));
