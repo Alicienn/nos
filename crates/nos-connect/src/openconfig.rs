@@ -35,8 +35,10 @@
 //! - **Routes statiques** : `static` de clé `prefix` (`a.b.c.d/n`), un `next-hop` d'`index` `0`
 //!   avec `next-hop` = adresse du saut.
 //! - **VLAN** : `vlan` de clé `vlan-id` ; l'affectation d'un port d'accès passe par
-//!   `openconfig-vlan` sous l'interface (`switched-vlan`, `interface-mode` `ACCESS`,
+//!   `openconfig-vlan` sous `interface/ethernet/switched-vlan` (`interface-mode` `ACCESS`,
 //!   `access-vlan`).
+//! - **Type d'interface** : `config/type` vaut `iana-if-type:ethernetCsmacd` pour les noms
+//!   Ethernet reconnus ; les autres familles de noms n'ont pas de type implicite.
 //!
 //! # Déviations et lecture
 //!
@@ -528,7 +530,17 @@ impl Intention {
         match self {
             Intention::Interface(i) => {
                 if i.nom.is_empty() || i.nom.chars().count() > 255 {
-                    return Err(invalide("nom", i.nom.clone(), "1 à 255 caractères"));
+                    return Err(invalide("nom", resume_valeur(&i.nom), "1 à 255 caractères"));
+                }
+                if i.nom.contains('\'')
+                    || i.nom.contains('\\')
+                    || i.nom.chars().any(char::is_control)
+                {
+                    return Err(invalide(
+                        "nom",
+                        resume_valeur(&i.nom),
+                        "nom sans apostrophe, barre oblique inverse ni contrôle",
+                    ));
                 }
                 if let Some(mtu) = i.mtu
                     && !(68..=65_535).contains(&mtu)
@@ -584,6 +596,22 @@ impl Intention {
                         "0 à 128 caractères",
                     ));
                 }
+                if let Some(n) = &v.nom
+                    && n.chars().any(char::is_control)
+                {
+                    return Err(invalide(
+                        "nom",
+                        resume_valeur(n),
+                        "nom sans caractère de contrôle",
+                    ));
+                }
+                if v.ports_acces.len() > 4096 {
+                    return Err(invalide(
+                        "ports_acces",
+                        v.ports_acces.len().to_string(),
+                        "0 à 4096 éléments",
+                    ));
+                }
                 let mut ports = BTreeSet::new();
                 for port in &v.ports_acces {
                     if port.is_empty() {
@@ -593,10 +621,20 @@ impl Intention {
                             "noms non vides et uniques",
                         ));
                     }
+                    if port.chars().count() > 255
+                        || port.contains('\'')
+                        || port.chars().any(char::is_control)
+                    {
+                        return Err(invalide(
+                            "ports_acces",
+                            resume_valeur(port),
+                            "noms de 1 à 255 caractères sans apostrophe ni contrôle",
+                        ));
+                    }
                     if !ports.insert(port) {
                         return Err(invalide(
                             "ports_acces",
-                            port.clone(),
+                            resume_valeur(port),
                             "noms non vides et uniques",
                         ));
                     }
@@ -703,13 +741,18 @@ pub fn construire_fragment(
                 );
                 for (suffixe, valeur) in [
                     ("/config/name", Some(i.nom.as_str())),
-                    ("/config/type", Some("iana-if-type:ethernetCsmacd")),
                     (
                         "/config/enabled",
                         Some(if i.active { "true" } else { "false" }),
                     ),
                 ] {
                     c.inserer(&format!("{base}{suffixe}"), valeur)?;
+                }
+                if est_interface_ethernet(&i.nom) {
+                    c.inserer(
+                        &format!("{base}/config/type"),
+                        Some("iana-if-type:ethernetCsmacd"),
+                    )?;
                 }
                 if let Some(mtu) = i.mtu {
                     c.inserer(&format!("{base}/config/mtu"), Some(&mtu.to_string()))?;
@@ -745,11 +788,11 @@ pub fn construire_fragment(
                         echapper_cle(port)
                     );
                     c.inserer(
-                        &format!("{base}/openconfig-vlan:switched-vlan/config/interface-mode"),
+                        &format!("{base}/openconfig-if-ethernet:ethernet/openconfig-vlan:switched-vlan/config/interface-mode"),
                         Some("ACCESS"),
                     )?;
                     c.inserer(
-                        &format!("{base}/openconfig-vlan:switched-vlan/config/access-vlan"),
+                        &format!("{base}/openconfig-if-ethernet:ethernet/openconfig-vlan:switched-vlan/config/access-vlan"),
                         Some(&v.id.to_string()),
                     )?;
                 }
@@ -866,6 +909,33 @@ fn echapper_cle(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
+fn resume_valeur(value: &str) -> String {
+    const MAX: usize = 64;
+    let mut chars = value.chars();
+    let prefixe: String = chars.by_ref().take(MAX).collect();
+    if chars.next().is_some() {
+        format!("{}… ({} caractères)", prefixe, value.chars().count())
+    } else {
+        prefixe
+    }
+}
+
+fn est_interface_ethernet(nom: &str) -> bool {
+    [
+        "Ethernet",
+        "GigabitEthernet",
+        "FastEthernet",
+        "TenGigE",
+        "TwentyFiveGigE",
+        "HundredGigE",
+        "et-",
+        "xe-",
+        "ge-",
+    ]
+    .iter()
+    .any(|prefixe| nom.starts_with(prefixe))
+}
+
 fn erreur_chemin(chemin: &str) -> ErreurConnexion {
     ErreurConnexion::Donnees(nos_data::erreurs::ErreurDonnees::CheminSyntaxe {
         texte: chemin.to_owned(),
@@ -893,7 +963,7 @@ fn trouver_chemins(arbre: &ArbreDonnees, wanted: &str) -> Vec<CheminDonnees> {
 fn chemin_deviation(
     arbre: &ArbreDonnees,
     text: &str,
-) -> Result<(String, CheminDonnees), ErreurConnexion> {
+) -> Result<(String, CheminDonnees, nos_yang::schema::GenreNoeud), ErreurConnexion> {
     let bare = text.trim_start_matches('/');
     let racine = bare.split('/').next().unwrap_or_default();
     let module = match racine.split(':').next_back().unwrap_or(racine) {
@@ -908,14 +978,24 @@ fn chemin_deviation(
         format!("/{module}:{bare}")
     };
     let wanted = CheminDonnees::analyser(&normalise).map_err(|_| erreur_chemin(text))?;
+    if wanted
+        .etapes()
+        .iter()
+        .any(|step| step.predicat != nos_data::chemin::Predicat::Aucun)
+    {
+        return Err(ErreurConnexion::OperationRefusee {
+            raison: "les chemins de déviation ne peuvent pas cibler une instance de liste"
+                .to_owned(),
+        });
+    }
     let schema = schema_path(&wanted);
     // Vérifie le chemin même si l'instance n'existe pas dans les données.
-    if arbre.schema().noeud(&normalise).is_err() {
-        return Err(ErreurConnexion::Donnees(
-            nos_data::erreurs::ErreurDonnees::CheminInconnu { chemin: wanted },
-        ));
-    }
-    Ok((schema, wanted))
+    let schema_node = arbre.schema().noeud(&normalise).map_err(|_| {
+        ErreurConnexion::Donnees(nos_data::erreurs::ErreurDonnees::CheminInconnu {
+            chemin: wanted.clone(),
+        })
+    })?;
+    Ok((schema, wanted, schema_node.genre()))
 }
 
 fn transformer_deviations(
@@ -927,8 +1007,13 @@ fn transformer_deviations(
     let Some(config) = profil.extensions.openconfig.as_ref() else {
         return Ok(arbre);
     };
-    for dev in config.deviations.iter().filter(|d| d.fonction == fonction) {
-        let (source_schema, _) = chemin_deviation(&arbre, &dev.chemin)?;
+    let deviations: Box<dyn Iterator<Item = &DeviationOpenconfig>> = if ecriture {
+        Box::new(config.deviations.iter())
+    } else {
+        Box::new(config.deviations.iter().rev())
+    };
+    for dev in deviations.filter(|d| d.fonction == fonction) {
+        let (source_schema, _, source_genre) = chemin_deviation(&arbre, &dev.chemin)?;
         let chemins = trouver_chemins(&arbre, &source_schema);
         match &dev.action {
             ActionDeviation::Ignorer => {
@@ -939,7 +1024,7 @@ fn transformer_deviations(
                 }
             }
             ActionDeviation::Fixer { valeur } => {
-                let (_, target) = chemin_deviation(&arbre, &dev.chemin)?;
+                let (_, target, _) = chemin_deviation(&arbre, &dev.chemin)?;
                 if ecriture {
                     for p in chemins {
                         arbre.definir_texte(&p, valeur)?;
@@ -990,11 +1075,21 @@ fn transformer_deviations(
                 }
             }
             ActionDeviation::Deplacer { vers } => {
+                if ecriture && source_genre != nos_yang::schema::GenreNoeud::Feuille {
+                    return Err(ErreurConnexion::OperationRefusee {
+                        raison: "Deplacer ne prend en charge que les feuilles".to_owned(),
+                    });
+                }
                 let (source_schema, target_path, sources) = if ecriture {
-                    let (_, target_path) = chemin_deviation(&arbre, vers)?;
+                    let (_, target_path, _) = chemin_deviation(&arbre, vers)?;
                     (source_schema.clone(), target_path, chemins)
                 } else {
-                    let (source_schema, source_path) = chemin_deviation(&arbre, vers)?;
+                    let (source_schema, source_path, genre) = chemin_deviation(&arbre, vers)?;
+                    if genre != nos_yang::schema::GenreNoeud::Feuille {
+                        return Err(ErreurConnexion::OperationRefusee {
+                            raison: "Deplacer ne prend en charge que les feuilles".to_owned(),
+                        });
+                    }
                     (
                         source_schema.clone(),
                         source_path,
@@ -1004,7 +1099,7 @@ fn transformer_deviations(
                 let destination_schema = if ecriture {
                     schema_path(&target_path)
                 } else {
-                    let (_, original) = chemin_deviation(&arbre, &dev.chemin)?;
+                    let (_, original, _) = chemin_deviation(&arbre, &dev.chemin)?;
                     schema_path(&original)
                 };
                 let common = source_schema
@@ -1023,11 +1118,16 @@ fn transformer_deviations(
                         continue;
                     };
                     let Some(value) = node.valeur().map(|v| v.canonique()) else {
-                        continue;
+                        return Err(ErreurConnexion::OperationRefusee {
+                            raison: "Deplacer ne prend en charge que les feuilles".to_owned(),
+                        });
                     };
                     let mut steps = source.etapes()[..common].to_vec();
                     steps.extend(destination_path.etapes().iter().skip(common).cloned());
                     let dest = CheminDonnees::depuis_etapes(steps);
+                    if dest == source {
+                        continue;
+                    }
                     arbre.definir_texte(&dest, &value)?;
                     arbre.supprimer(&source)?;
                 }
@@ -1040,6 +1140,70 @@ fn transformer_deviations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    const IF_SCHEMA: &str = r#"module openconfig-interfaces {
+      yang-version 1.1; namespace "urn:oc:test:if"; prefix if;
+      container interfaces { list interface { key "name"; leaf name { type string; }
+        container config { leaf name { type string; } leaf type { type string; }
+          leaf enabled { type boolean; } leaf mtu { type uint16; } leaf description { type string; } }
+        container hardware-port { container config { leaf mtu { type uint16; } leaf description { type string; } leaf alias { type string; } } }
+      } }
+    }"#;
+    const ETH_SCHEMA: &str = r#"module openconfig-if-ethernet {
+      yang-version 1.1; namespace "urn:oc:test:eth"; prefix eth;
+      import openconfig-interfaces { prefix if; }
+      augment "/if:interfaces/if:interface" { container ethernet { } }
+    }"#;
+    const VLAN_SCHEMA: &str = r#"module openconfig-vlan {
+      yang-version 1.1; namespace "urn:oc:test:vlan"; prefix vlan;
+      import openconfig-interfaces { prefix if; }
+      import openconfig-if-ethernet { prefix eth; }
+      augment "/if:interfaces/if:interface/eth:ethernet" { container switched-vlan {
+        container config { leaf interface-mode { type string; } leaf access-vlan { type uint16; } }
+      } }
+      container vlans { list vlan { key "vlan-id"; leaf vlan-id { type uint16; }
+        container config { leaf vlan-id { type uint16; } leaf name { type string; } }
+      } }
+    }"#;
+
+    fn contexte_test() -> Arc<ContexteYang> {
+        let builder = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(IF_SCHEMA, FormatSource::Yang)
+            .expect("if schema")
+            .ajouter_module_texte(ETH_SCHEMA, FormatSource::Yang)
+            .expect("ethernet schema")
+            .ajouter_module_texte(VLAN_SCHEMA, FormatSource::Yang)
+            .expect("vlan schema");
+        Arc::new(builder.compiler().expect("compile schéma"))
+    }
+
+    fn profil_test(deviations: Vec<DeviationOpenconfig>) -> ProfilEquipement {
+        let mut p = ProfilEquipement::depuis_yaml(
+            "nom: test\nmarque: exemple\nmodele: test\nfamille: test\nniveau_support: simulateur\nreconnaissance: [\"urn:test\"]\nmodules: {depart: [\"test\"]}\ndatastore_cible: running\nfiltres_lecture: ['<x/>']\n",
+        ).expect("profil");
+        p.extensions.openconfig = Some(crate::profil::ParametresOpenconfig {
+            modules: vec!["openconfig-interfaces".into(), "openconfig-vlan".into()],
+            deviations,
+        });
+        p
+    }
+
+    fn deviation(chemin: &str, action: ActionDeviation) -> DeviationOpenconfig {
+        DeviationOpenconfig {
+            fonction: FonctionCourante::Interfaces,
+            chemin: chemin.into(),
+            action,
+            explication: "test".into(),
+        }
+    }
+
+    fn feuilles_test(arbre: &ArbreDonnees) -> BTreeSet<(CheminDonnees, String)> {
+        arbre
+            .parcourir()
+            .filter_map(|(chemin, noeud)| noeud.valeur().map(|valeur| (chemin, valeur.canonique())))
+            .collect()
+    }
 
     #[test]
     fn catalogue_ferme_aux_quatre_fonctions() {
@@ -1059,5 +1223,238 @@ mod tests {
             i.valider(),
             Err(ErreurConnexion::IntentionInvalide { .. })
         ));
+    }
+
+    // exigence: WP514-R1
+    #[test]
+    fn lecture_defait_les_deviations_en_ordre_inverse() {
+        let ctx = contexte_test();
+        let i = IntentionInterface {
+            nom: "Ethernet1".into(),
+            active: true,
+            mtu: None,
+            description: None,
+            sous_interfaces: vec![],
+        };
+        let standard =
+            construire_fragment(&ctx, &profil_test(vec![]), &Intention::Interface(i.clone()))
+                .expect("standard");
+        let fixer_puis_deplacer = profil_test(vec![
+            deviation(
+                "/interfaces/interface/config/mtu",
+                ActionDeviation::Fixer {
+                    valeur: "9000".into(),
+                },
+            ),
+            deviation(
+                "/interfaces/interface/config/mtu",
+                ActionDeviation::Deplacer {
+                    vers: "/interfaces/interface/hardware-port/config/mtu".into(),
+                },
+            ),
+        ]);
+        let relu =
+            construire_fragment(&ctx, &fixer_puis_deplacer, &Intention::Interface(i.clone()))
+                .expect("écriture");
+        assert_eq!(
+            inverser_deviations(&fixer_puis_deplacer, FonctionCourante::Interfaces, relu)
+                .expect("lecture"),
+            standard
+        );
+
+        let i_deplace = IntentionInterface {
+            description: Some("original".into()),
+            ..i.clone()
+        };
+        let standard_deplace = construire_fragment(
+            &ctx,
+            &profil_test(vec![]),
+            &Intention::Interface(i_deplace.clone()),
+        )
+        .expect("standard sans déviation");
+        let deux_deplacements = profil_test(vec![
+            deviation(
+                "/interfaces/interface/config/description",
+                ActionDeviation::Deplacer {
+                    vers: "/interfaces/interface/hardware-port/config/description".into(),
+                },
+            ),
+            deviation(
+                "/interfaces/interface/hardware-port/config/description",
+                ActionDeviation::Deplacer {
+                    vers: "/interfaces/interface/hardware-port/config/alias".into(),
+                },
+            ),
+        ]);
+        let relu = construire_fragment(&ctx, &deux_deplacements, &Intention::Interface(i_deplace))
+            .expect("écriture");
+        let inverse = inverser_deviations(&deux_deplacements, FonctionCourante::Interfaces, relu)
+            .expect("lecture");
+        assert_eq!(feuilles_test(&inverse), feuilles_test(&standard_deplace));
+    }
+
+    // exigence: WP514-R2
+    #[test]
+    fn noms_non_echappables_sont_refuses_sans_elargir_les_cles() {
+        let ctx = contexte_test();
+        let profile = profil_test(vec![]);
+        for nom in ["a'b", "a\\b"] {
+            let intention = Intention::Interface(IntentionInterface {
+                nom: nom.into(),
+                active: true,
+                mtu: None,
+                description: None,
+                sous_interfaces: vec![],
+            });
+            assert!(
+                matches!(construire_fragment(&ctx, &profile, &intention), Err(ErreurConnexion::IntentionInvalide { ref champ, .. }) if champ == "nom")
+            );
+        }
+    }
+
+    // exigence: WP514-R3
+    #[test]
+    fn vlan_refuse_nombre_et_longueur_de_ports_au_dela_des_plafonds() {
+        let mut ports = IntentionVlan {
+            id: 10,
+            nom: None,
+            ports_acces: vec!["e".into(); 4097],
+        };
+        assert!(
+            matches!(Intention::Vlan(ports.clone()).valider(), Err(ErreurConnexion::IntentionInvalide { ref champ, .. }) if champ == "ports_acces")
+        );
+        ports.ports_acces = vec!["e".repeat(256)];
+        assert!(
+            matches!(Intention::Vlan(ports).valider(), Err(ErreurConnexion::IntentionInvalide { ref champ, .. }) if champ == "ports_acces")
+        );
+    }
+
+    // exigence: WP514-R4
+    #[test]
+    fn deviation_avec_predicat_est_refusee_explicitement() {
+        let ctx = contexte_test();
+        let profile = profil_test(vec![deviation(
+            "/interfaces/interface[name='Ethernet1']/config/mtu",
+            ActionDeviation::Ignorer,
+        )]);
+        let intention = Intention::Interface(IntentionInterface {
+            nom: "Ethernet1".into(),
+            active: true,
+            mtu: Some(1500),
+            description: None,
+            sous_interfaces: vec![],
+        });
+        assert!(matches!(
+            construire_fragment(&ctx, &profile, &intention),
+            Err(ErreurConnexion::OperationRefusee { .. })
+        ));
+    }
+
+    // exigence: WP514-R5
+    #[test]
+    fn vlan_place_switched_vlan_sous_ethernet() {
+        let ctx = contexte_test();
+        let profile = profil_test(vec![]);
+        let intention = Intention::Vlan(IntentionVlan {
+            id: 10,
+            nom: None,
+            ports_acces: vec!["Ethernet1".into()],
+        });
+        let fragment = construire_fragment(&ctx, &profile, &intention).expect("fragment");
+        let path = CheminDonnees::analyser("/openconfig-interfaces:interfaces/interface[name='Ethernet1']/openconfig-if-ethernet:ethernet/openconfig-vlan:switched-vlan/config/access-vlan").expect("path");
+        assert_eq!(
+            fragment
+                .obtenir(&path)
+                .and_then(|node| node.valeur())
+                .map(|value| value.canonique()),
+            Some("10".into())
+        );
+    }
+
+    // exigence: WP514-R6
+    #[test]
+    fn le_type_est_emis_seulement_pour_les_interfaces_ethernet() {
+        let ctx = contexte_test();
+        let profile = profil_test(vec![]);
+        for (nom, expected) in [
+            ("Ethernet1", Some("iana-if-type:ethernetCsmacd")),
+            ("Loopback0", None),
+            ("Vlan10", None),
+        ] {
+            let intention = Intention::Interface(IntentionInterface {
+                nom: nom.into(),
+                active: true,
+                mtu: None,
+                description: None,
+                sous_interfaces: vec![],
+            });
+            let fragment = construire_fragment(&ctx, &profile, &intention).expect("fragment");
+            let path = CheminDonnees::analyser(&format!(
+                "/openconfig-interfaces:interfaces/interface[name='{nom}']/config/type"
+            ))
+            .expect("path");
+            assert_eq!(
+                fragment
+                    .obtenir(&path)
+                    .and_then(|node| node.valeur())
+                    .map(|value| value.canonique())
+                    .as_deref(),
+                expected
+            );
+        }
+    }
+
+    // exigence: WP514-R7
+    #[test]
+    fn deplacer_vers_soi_conserve_la_valeur_et_conteneur_est_refuse() {
+        let ctx = contexte_test();
+        let intention = Intention::Interface(IntentionInterface {
+            nom: "Ethernet1".into(),
+            active: true,
+            mtu: Some(1500),
+            description: None,
+            sous_interfaces: vec![],
+        });
+        let same = profil_test(vec![deviation(
+            "/interfaces/interface/config/mtu",
+            ActionDeviation::Deplacer {
+                vers: "/interfaces/interface/config/mtu".into(),
+            },
+        )]);
+        let fragment =
+            construire_fragment(&ctx, &profil_test(vec![]), &intention).expect("standard");
+        assert_eq!(
+            appliquer_deviations(&same, FonctionCourante::Interfaces, fragment.clone())
+                .expect("same move"),
+            fragment
+        );
+        let container = profil_test(vec![deviation(
+            "/interfaces/interface/config",
+            ActionDeviation::Deplacer {
+                vers: "/interfaces/interface/hardware-port/config".into(),
+            },
+        )]);
+        assert!(matches!(
+            construire_fragment(&ctx, &container, &intention),
+            Err(ErreurConnexion::OperationRefusee { .. })
+        ));
+    }
+
+    // exigence: WP514-R8
+    #[test]
+    fn erreur_ne_reproduit_pas_un_nom_de_port_de_plusieurs_mio() {
+        let long = "p".repeat(2_000_000);
+        let intention = Intention::Vlan(IntentionVlan {
+            id: 10,
+            nom: None,
+            ports_acces: vec![long],
+        });
+        let error = intention.valider().expect_err("port trop long").to_string();
+        assert!(
+            error.len() < 512,
+            "message trop long: {} octets",
+            error.len()
+        );
+        assert!(!error.contains(&"p".repeat(4096)));
     }
 }
