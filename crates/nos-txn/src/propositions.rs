@@ -149,12 +149,21 @@ impl fmt::Display for StatutProposition {
 }
 
 /// Ce que propose l'auteur.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ContenuProposition {
     /// Modifications par équipement (non vide).
     pub modifications: BTreeMap<IdEquipement, CibleModification>,
     /// Déploiement par vagues (`None` : commit direct).
     pub strategie: Option<StrategieVagues>,
+}
+
+impl fmt::Debug for ContenuProposition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContenuProposition")
+            .field("nombre_modifications", &self.modifications.len())
+            .field("strategie_presente", &self.strategie.is_some())
+            .finish()
+    }
 }
 
 /// Ligne visée par un commentaire.
@@ -167,7 +176,7 @@ pub struct RefLigne {
 }
 
 /// Un commentaire de revue.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CommentairePlan {
     /// Auteur.
     pub auteur: IdentiteActeur,
@@ -175,12 +184,27 @@ pub struct CommentairePlan {
     pub horodatage: Horodatage,
     /// Ligne visée (`None` : la proposition entière).
     pub ligne: Option<RefLigne>,
+    /// Vrai si un recalcul a changé l'empreinte du plan auquel cette ligne se référait.
+    /// Les commentaires généraux (`ligne == None`) ne deviennent pas obsolètes.
+    pub obsolete: bool,
     /// Texte.
     pub texte: String,
 }
 
+impl fmt::Debug for CommentairePlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommentairePlan")
+            .field("auteur", &"[EXPURGE]")
+            .field("horodatage", &self.horodatage)
+            .field("ligne_presente", &self.ligne.is_some())
+            .field("texte_octets", &self.texte.len())
+            .field("obsolete", &self.obsolete)
+            .finish()
+    }
+}
+
 /// Une décision (approbation ou rejet).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Avis {
     /// Qui.
     pub acteur: IdentiteActeur,
@@ -192,6 +216,18 @@ pub struct Avis {
     pub motif: Option<String>,
     /// Empreinte de contenu approuvée.
     pub empreinte: Option<EmpreintePlan>,
+}
+
+impl fmt::Debug for Avis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Avis")
+            .field("acteur", &"[EXPURGE]")
+            .field("horodatage", &self.horodatage)
+            .field("approuve", &self.approuve)
+            .field("motif_present", &self.motif.is_some())
+            .field("empreinte", &self.empreinte)
+            .finish()
+    }
 }
 
 /// Une proposition. `Debug` : tailles et identifiants seulement.

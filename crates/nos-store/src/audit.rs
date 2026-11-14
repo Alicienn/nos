@@ -23,6 +23,8 @@
 //!
 //! Fait **avant** l'encodage et le chaînage : aucun secret n'est jamais écrit
 //! ([`ReglesMasquage`], [`masquer_texte`] ; `NSO-OPS-AUDIT-06` pour les traces NED brutes).
+//! Les rendus `Debug` expurgent identités, chemins, valeurs, causes et textes libres ; les erreurs
+//! d'audit n'incluent pas les chaînes brutes reçues.
 //!
 //! # Échec fermé
 //!
@@ -63,6 +65,15 @@ pub const PAGE_MAX: usize = 1000;
 
 /// Nombre maximal d'événements dans un lot.
 pub const LOT_MAX: usize = 10_000;
+
+/// Nombre maximal de chemins touchés par événement, vérifié avant copie ou encodage.
+pub const CHEMINS_EVENEMENT_MAX: usize = 10_000;
+
+/// Nombre maximal de détails par événement, vérifié avant copie ou encodage.
+pub const DETAILS_EVENEMENT_MAX: usize = 256;
+
+/// Taille maximale d'un champ texte d'événement, en octets UTF-8.
+pub const TEXTE_EVENEMENT_MAX: usize = 16 * 1024;
 
 /// Clé d'annexe de l'entrée `index` : `audit/entree/` suivi de l'index sur 20 chiffres (l'ordre des
 /// clés est donc l'ordre des index).
@@ -122,7 +133,7 @@ impl fmt::Display for PorteEntree {
 /// assert_eq!(alice.utilisateur, "alice");
 /// # Ok(()) }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct IdentiteActeur {
     /// Nom de l'utilisateur authentifié.
     pub utilisateur: String,
@@ -132,6 +143,17 @@ pub struct IdentiteActeur {
     pub adresse_source: Option<IpAddr>,
     /// Identifiant de session, si connu.
     pub session: Option<String>,
+}
+
+impl fmt::Debug for IdentiteActeur {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IdentiteActeur")
+            .field("utilisateur", &"[EXPURGE]")
+            .field("porte", &self.porte)
+            .field("adresse_source", &"[EXPURGEE]")
+            .field("session_presente", &self.session.is_some())
+            .finish()
+    }
 }
 
 impl IdentiteActeur {
@@ -222,7 +244,7 @@ pub enum OperationChemin {
 }
 
 /// Un chemin touché par l'opération auditée.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CheminTouche {
     /// Équipement, ou `None` pour une donnée de service.
     pub equipement: Option<IdEquipement>,
@@ -235,20 +257,40 @@ pub struct CheminTouche {
     pub valeur: Option<String>,
 }
 
+impl fmt::Debug for CheminTouche {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CheminTouche")
+            .field("equipement_present", &self.equipement.is_some())
+            .field("chemin_octets", &self.chemin.len())
+            .field("operation", &self.operation)
+            .field("valeur_presente", &self.valeur.is_some())
+            .finish()
+    }
+}
+
 /// Résultat de l'opération auditée.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Resultat {
     /// Réussite.
     Succes,
     /// Échec ; `cause` est masquée et bornée à 1 024 octets à l'écriture.
     Echec {
-        /// Cause en clair.
+        /// Cause avant masquage ; elle n'est jamais rendue par `Debug` ou `Display`.
         cause: String,
     },
 }
 
+impl fmt::Debug for Resultat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Resultat::Succes => f.write_str("Succes"),
+            Resultat::Echec { .. } => f.write_str("Echec { cause: [EXPURGEE] }"),
+        }
+    }
+}
+
 /// Ce que l'appelant demande d'auditer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EvenementAudit {
     /// Heure UTC, millisecondes (fournie par l'appelant ; le journal ne lit pas l'horloge).
     pub horodatage: Horodatage,
@@ -267,8 +309,24 @@ pub struct EvenementAudit {
     pub chemins: Vec<CheminTouche>,
     /// Résultat.
     pub resultat: Resultat,
-    /// Textes libres (messages, trace NED) ; masqués par [`masquer_texte`] avant écriture.
+    /// Textes libres (messages, trace NED) ; au plus 256 éléments de 1 Kio, masqués avant écriture.
     pub details: Vec<String>,
+}
+
+impl fmt::Debug for EvenementAudit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EvenementAudit")
+            .field("horodatage", &self.horodatage)
+            .field("genre", &self.genre)
+            .field("acteur", &"[EXPURGE]")
+            .field("transaction_presente", &self.transaction.is_some())
+            .field("trace_presente", &self.trace.is_some())
+            .field("commit_present", &self.commit.is_some())
+            .field("nombre_chemins", &self.chemins.len())
+            .field("resultat", &self.resultat)
+            .field("nombre_details", &self.details.len())
+            .finish()
+    }
 }
 
 impl EvenementAudit {

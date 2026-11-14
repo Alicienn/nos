@@ -916,6 +916,9 @@ pub enum ErreurRegle {
     /// Justification de dérogation vide, trop longue ou avec un caractère interdit.
     #[error("dérogation : justification absente ou invalide")]
     JustificationAbsente,
+    /// L'auteur du plan tente de lever lui-même son blocage.
+    #[error("l'auteur du plan ne peut pas déroger à son propre blocage")]
+    AuteurPlanDerogationInterdite,
     /// L'acteur n'a pas le droit demandé.
     #[error("utilisateur {utilisateur} : droit {droit} absent")]
     DroitsInsuffisants {
@@ -1029,6 +1032,12 @@ pub enum ErreurVagues {
     /// L'audit n'a pas pu être écrit (échec fermé).
     #[error("audit impossible : {0}")]
     Audit(#[source] Box<ErreurAudit>),
+    /// Le rejeu du plan inverse après arrêt n'a restauré qu'une partie des équipements.
+    #[error("reprise partielle du déploiement ; état à examiner pour {} équipements", .equipements.len())]
+    ReprisePartielle {
+        /// Équipements qui n'ont pas été restaurés avec certitude.
+        equipements: Vec<IdEquipement>,
+    },
 }
 
 /// Erreur du parcours de propositions (J7, contrat WP701 §6.3 ; corps WP720).
