@@ -146,7 +146,10 @@ impl IdentiteActeur {
     /// use nos_store::audit::{IdentiteActeur, PorteEntree};
     /// assert!(IdentiteActeur::nouvelle("", PorteEntree::Cli).is_err());
     /// ```
-    pub fn nouvelle(_utilisateur: &str, _porte: PorteEntree) -> Result<IdentiteActeur, ErreurAudit> {
+    pub fn nouvelle(
+        _utilisateur: &str,
+        _porte: PorteEntree,
+    ) -> Result<IdentiteActeur, ErreurAudit> {
         unimplemented!("WP711")
     }
 
@@ -584,7 +587,10 @@ impl JournalAudit {
     /// let _j = JournalAudit::ouvrir(m, ConfigAudit::default())?;
     /// # Ok(()) }
     /// ```
-    pub fn ouvrir(_magasin: Arc<Magasin>, _config: ConfigAudit) -> Result<JournalAudit, ErreurAudit> {
+    pub fn ouvrir(
+        _magasin: Arc<Magasin>,
+        _config: ConfigAudit,
+    ) -> Result<JournalAudit, ErreurAudit> {
         unimplemented!("WP711")
     }
 

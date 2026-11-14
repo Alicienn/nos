@@ -271,7 +271,8 @@ pub struct WorkflowProposition {
 
 impl fmt::Debug for WorkflowProposition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WorkflowProposition").finish_non_exhaustive()
+        f.debug_struct("WorkflowProposition")
+            .finish_non_exhaustive()
     }
 }
 
