@@ -2820,8 +2820,8 @@ mod tests {
         let r = banc.envoyer(get("/restconf/data/ex:top/tags=a%2Fb")).await;
         exiger_statut(&r, 200);
         assert!(contient_chaine(&r, "a/b"), "{}", texte(&r));
-        // Une entrée absente.
-        let r = banc.envoyer(get("/restconf/data/ex:top/tags=vert")).await;
+        // Une entrée absente (`vert` existe dans le contenu initial du banc : `peupler_serveur`).
+        let r = banc.envoyer(get("/restconf/data/ex:top/tags=jaune")).await;
         exiger_erreur(&r, 404, "invalid-value");
         r
     }
@@ -3232,7 +3232,8 @@ mod tests {
         assert_eq!(simples.map(Vec::len), Some(ENTREES_SIMPLE), "{}", texte(&r));
         // Le contenu par défaut est `all` : les données d'état sont servies avec la configuration.
         let compteur = membre(top, "etat").and_then(|e| membre(e, "compteur"));
-        assert_eq!(compteur.and_then(Value::as_u64), Some(1), "{}", texte(&r));
+        // Valeur posée par `peupler_etat`.
+        assert_eq!(compteur.and_then(Value::as_u64), Some(42), "{}", texte(&r));
         r
     }
 

@@ -1036,7 +1036,7 @@ mod tests {
     use super::*;
 
     // Le nom combine une séquence atomique et huit octets du générateur système.
-    // exigence: WP425-SEC-01
+    // exigence: NSO-OPS-AAA-02
     #[test]
     fn ecriture_nettoie_les_temporaires_et_genere_des_noms_uniques() {
         let dossier = std::env::temp_dir().join(format!(
@@ -1060,7 +1060,7 @@ mod tests {
     }
 
     // Chaque expiration retire aussi son entrée FIFO; le cache reste borné après une longue série.
-    // exigence: WP425-SEC-02
+    // exigence: NSO-OPS-AAA-03
     #[test]
     fn dix_mille_expirations_gardent_table_et_file_coherentes() {
         let mut cache = (HashMap::new(), VecDeque::new());
@@ -1076,7 +1076,7 @@ mod tests {
     }
 
     // Le constructeur prépare l'empreinte factice avant toute vérification.
-    // exigence: WP425-SEC-03
+    // exigence: BRIEF-TECH-13
     #[test]
     fn constructeur_precalcule_empreinte_factice_argon2id() {
         let auth = AuthentificateurLocal::try_nouveau(
@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     // Une source d'entropie absente remonte une erreur au lieu d'une clé nulle.
-    // exigence: WP425-SEC-04
+    // exigence: BRIEF-SEC-5
     #[test]
     fn echec_aleatoire_est_propage() {
         let mut cle = [0u8; 32];
@@ -1102,7 +1102,7 @@ mod tests {
     }
 
     // L'instant de relecture reste valide même si le recul ne peut être représenté.
-    // exigence: WP425-SEC-06
+    // exigence: NSO-OPS-AAA-01
     #[test]
     fn instant_initial_de_relecture_est_borne() {
         let maintenant = Instant::now();
@@ -1110,7 +1110,7 @@ mod tests {
     }
 
     // Le chargement refuse un algorithme différent ou des paramètres trop coûteux.
-    // exigence: WP425-SEC-07
+    // exigence: BRIEF-TECH-13
     #[test]
     fn chargement_refuse_algorithme_et_parametres_phc_hors_bornes() {
         let valide = hacher("test-parametres-phc").unwrap();
@@ -1122,7 +1122,7 @@ mod tests {
     }
 
     // La longueur explicite sépare les frontières nom / mot de passe.
-    // exigence: WP425-SEC-10
+    // exigence: NSO-OPS-AAA-03
     #[test]
     fn empreinte_cache_prefixe_la_longueur_du_nom() {
         let auth = AuthentificateurLocal::try_nouveau(
