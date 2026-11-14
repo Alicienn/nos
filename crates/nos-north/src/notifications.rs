@@ -1,6 +1,7 @@
 //! Flux de notifications nord, rejeu borné et abonnements isolés (WP703).
 
 use std::collections::VecDeque;
+use std::sync::mpsc::Receiver;
 
 pub use crate::erreurs::ErreurFluxNord;
 
@@ -10,6 +11,8 @@ pub const EVENEMENTS_REJEU_MAX: usize = 10_000;
 pub const TAILLE_EVENEMENT_MAX: usize = 1024 * 1024;
 /// Borne totale du tampon de rejeu, indépendante du nombre d'abonnés.
 pub const TAILLE_TAMPON_REJEU_MAX: usize = 64 * 1024 * 1024;
+/// Borne maximale de tous les délais de souscription, en secondes.
+pub const DELAI_SOUSCRIPTION_MAX_SECONDES: u64 = 7 * 24 * 60 * 60;
 
 /// Instant UTC d'un événement nord, en nanosecondes depuis l'époque Unix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,16 +33,109 @@ pub struct NotificationNord {
     pub nom: String,
     /// Charge XML bornée avant décodage et diffusion.
     pub contenu: Vec<u8>,
+    /// Format logique de la charge utile déjà sérialisée selon le schéma YANG.
+    pub encodage: EncodageNotificationNord,
+}
+
+/// Encodage demandé ou livré par un protocole de souscription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodageNotificationNord {
+    /// XML selon le schéma de notification NETCONF.
+    Xml,
+    /// JSON selon le nom de module et le schéma de notification.
+    Json,
+}
+
+/// Filtre de sélection transportable sans interprétation shell.
+#[derive(Clone, PartialEq, Eq)]
+pub enum FiltreNotificationNord {
+    /// Filtre de sous-arbre XML, limité à 16 Kio.
+    SousArbreXml(Vec<u8>),
+    /// Expression XPath déjà bornée à 16 Kio.
+    XPath(String),
+    /// Aucun filtre applicatif.
+    Aucun,
+}
+
+impl std::fmt::Debug for FiltreNotificationNord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FiltreNotificationNord([expurgé])")
+    }
+}
+
+/// Requête commune aux souscriptions NETCONF et RESTCONF.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DemandeSouscriptionNord {
+    /// Flux public ciblé, `NETCONF` par défaut pour RFC 5277.
+    pub flux: FluxEvenementsNord,
+    /// Filtre de contenu.
+    pub filtre: FiltreNotificationNord,
+    /// Début inclusif du rejeu. `Last-Event-ID` est normalisé en son heure associée avant appel.
+    pub depuis: Option<DateHeureNord>,
+    /// Fin inclusive du rejeu ou de la livraison.
+    pub jusqua: Option<DateHeureNord>,
+    /// Encodage de sortie.
+    pub encodage: EncodageNotificationNord,
+    /// Capacité de la file de sortie, entre 1 et 10 000.
+    pub capacite_file: usize,
+    /// Protocole et opérations de cycle de vie.
+    pub protocole: ProtocoleSouscriptionNord,
+}
+
+impl std::fmt::Debug for DemandeSouscriptionNord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DemandeSouscriptionNord")
+            .field("flux", &"[expurgé]")
+            .field("filtre", &"[expurgé]")
+            .field("dates", &"[expurgées]")
+            .field("encodage", &self.encodage)
+            .field("capacite_file", &self.capacite_file)
+            .field("protocole", &self.protocole)
+            .finish()
+    }
+}
+
+/// Événement observable sur un flux de souscription.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvenementLivraisonNord {
+    /// Événement métier après filtrage NACM et encodage demandé.
+    Notification(EvenementNord),
+    /// Fin immédiate du rejeu, après la réponse positive de création.
+    RejeuTermine,
+    /// `stop-time` atteint; l'abonnement est ensuite terminé.
+    NotificationTerminee,
+    /// Changement d'état RFC 8639, non filtrable ni supprimable par le filtre métier.
+    EtatChangement(EtatSouscriptionNord),
+}
+
+/// État de vie envoyé aux clients RFC 8639.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EtatSouscriptionNord {
+    /// Abonnement créé.
+    Demarree,
+    /// Filtre ou intervalle modifié.
+    Modifiee,
+    /// Abonnement arrêté par le serveur.
+    Terminee,
+}
+
+/// Variante de protocole pour une demande de création ou de modification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocoleSouscriptionNord {
+    /// `create-subscription` RFC 5277; une seule souscription par session.
+    Netconf5277,
+    /// `establish-subscription` ou `modify-subscription` RFC 8639.
+    Netconf8639,
+    /// RESTCONF SSE; exige l'identité commune authentifiée sur TLS.
+    RestconfSse,
 }
 
 impl std::fmt::Debug for NotificationNord {
     /// Ne révèle pas le corps de la notification.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NotificationNord")
-            .field("flux", &self.flux)
-            .field("heure_evenement", &self.heure_evenement)
-            .field("espace_noms", &self.espace_noms)
-            .field("nom", &self.nom)
+            .field("metadonnees", &"[expurgées]")
+            .field("heure_evenement", &"[expurgée]")
             .field("taille", &self.contenu.len())
             .finish()
     }
@@ -57,7 +153,7 @@ pub enum FluxEvenementsNord {
 }
 
 /// Événement nord avec identifiant stable pour la reprise SSE.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EvenementNord {
     /// Identifiant strictement croissant dans le flux.
     pub id: u64,
@@ -69,23 +165,19 @@ pub struct EvenementNord {
     pub notification: NotificationNord,
 }
 
-/// Filtres de sélection d'un abonnement.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FiltreEvenements {
-    /// Flux demandé.
-    pub flux: FluxEvenementsNord,
-    /// Nom de flux public optionnel, contrôlé avant allocation.
-    pub nom: String,
-    /// Rejeu à partir de cet instant inclus.
-    pub depuis: Option<DateHeureNord>,
-    /// Arrêt à cet instant inclus.
-    pub jusqua: Option<DateHeureNord>,
-    /// Capacité maximale de la file dédiée à cet abonné.
-    pub capacite_file: usize,
+impl std::fmt::Debug for EvenementNord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EvenementNord")
+            .field("identifiant", &"[expurgé]")
+            .field("flux", &self.flux)
+            .field("heure", &"[expurgée]")
+            .field("notification", &self.notification)
+            .finish()
+    }
 }
 
 /// Identité authentifiée et figée d'un client nord.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionNord {
     /// Identifiant de session opaque.
     pub identifiant: String,
@@ -95,19 +187,39 @@ pub struct SessionNord {
     pub transport_securise: bool,
 }
 
+impl std::fmt::Debug for SessionNord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionNord")
+            .field("identifiant", &"[expurgé]")
+            .field("nacm", &self.nacm)
+            .field("transport_securise", &self.transport_securise)
+            .finish()
+    }
+}
+
 /// Identifiant opaque d'abonnement nord.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IdentifiantAbonnement(pub u64);
 
 /// Abonnement détenu par une session nord.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AbonnementNord {
     /// Identifiant attribué par le gestionnaire.
     pub identifiant: IdentifiantAbonnement,
     /// Session propriétaire.
     pub session: String,
     /// Filtre retenu.
-    pub filtre: FiltreEvenements,
+    pub filtre: DemandeSouscriptionNord,
+}
+
+impl std::fmt::Debug for AbonnementNord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AbonnementNord")
+            .field("identifiant", &self.identifiant)
+            .field("session", &"[expurgée]")
+            .field("demande", &"[expurgée]")
+            .finish()
+    }
 }
 
 /// Tampon FIFO de rejeu borné en nombre d'événements et en octets.
@@ -202,29 +314,10 @@ impl GestionnaireSouscriptionsNord {
     pub fn abonner(
         &mut self,
         session: SessionNord,
-        filtre: FiltreEvenements,
-    ) -> Result<AbonnementNord, ErreurFluxNord> {
-        if !session.transport_securise
-            || filtre.nom.len() > 256
-            || filtre.capacite_file == 0
-            || filtre.capacite_file > EVENEMENTS_REJEU_MAX
-        {
-            return Err(ErreurFluxNord::CapaciteAbsente);
-        }
-        if filtre.nom.is_empty() {
-            return Err(ErreurFluxNord::FluxInconnu);
-        }
-        self.prochain = self
-            .prochain
-            .checked_add(1)
-            .ok_or(ErreurFluxNord::CapaciteAbsente)?;
-        let abonnement = AbonnementNord {
-            identifiant: IdentifiantAbonnement(self.prochain),
-            session: session.identifiant,
-            filtre,
-        };
-        self.abonnements.push(abonnement.clone());
-        Ok(abonnement)
+        demande: DemandeSouscriptionNord,
+    ) -> Result<(AbonnementNord, Receiver<EvenementLivraisonNord>), ErreurFluxNord> {
+        let _ = (session, demande);
+        unimplemented!("WP703")
     }
 
     /// Publie un événement et rend le nombre de sessions destinataires potentielles.
@@ -257,6 +350,33 @@ impl GestionnaireSouscriptionsNord {
         }
         self.abonnements.remove(index);
         Ok(())
+    }
+
+    /// Modifie une souscription RFC 8639; aucun événement filtré ne précède la réponse RPC.
+    pub fn modifier(
+        &mut self,
+        identifiant: IdentifiantAbonnement,
+        session: &SessionNord,
+        filtre: DemandeSouscriptionNord,
+    ) -> Result<AbonnementNord, ErreurFluxNord> {
+        let _ = (identifiant, session, filtre);
+        unimplemented!("WP716")
+    }
+
+    /// Termine une souscription; aucun événement ne suit le retour positif.
+    pub fn terminer(
+        &mut self,
+        identifiant: IdentifiantAbonnement,
+        session: &SessionNord,
+    ) -> Result<(), ErreurFluxNord> {
+        let _ = (identifiant, session);
+        unimplemented!("WP716")
+    }
+
+    /// Résilie une souscription par action administrative avec marqueur d'état.
+    pub fn tuer(&mut self, identifiant: IdentifiantAbonnement) -> Result<(), ErreurFluxNord> {
+        let _ = identifiant;
+        unimplemented!("WP716")
     }
 }
 

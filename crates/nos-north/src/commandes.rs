@@ -7830,7 +7830,7 @@ mod tests {
 }
 
 /// Commandes d'exploitation disponibles au jalon J7.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CommandeJ7 {
     /// Liste les alarmes après filtrage NACM.
     AlarmesLister {
@@ -7954,13 +7954,115 @@ pub enum CommandeJ7 {
     },
 }
 
+impl std::fmt::Debug for CommandeJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CommandeJ7([arguments expurgés])")
+    }
+}
+
 /// Résultat stable d'une commande J7.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SortieCommande {
     /// Texte UTF-8 destiné à stdout.
     pub texte: String,
     /// Représentation JSON optionnelle destinée aux scripts.
     pub json: Option<String>,
+}
+
+/// Pagination commune aux commandes de liste; les limites sont contrôlées avant l'accès au moteur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaginationJ7 {
+    /// Décalage non signé dans le résultat filtré.
+    pub debut: usize,
+    /// Nombre d'éléments demandé, entre 1 et 1 000.
+    pub limite: usize,
+}
+
+/// Filtre structuré des alarmes pour les handlers J7.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FiltreAlarmesJ7 {
+    /// Inclure seulement les alarmes actives si vrai.
+    pub actives: Option<bool>,
+    /// Gravité textuelle bornée.
+    pub gravite: Option<String>,
+    /// Identifiant opaque d'équipement.
+    pub equipement: Option<String>,
+    /// Type d'alarme.
+    pub type_alarme: Option<String>,
+    /// Page à rendre.
+    pub page: PaginationJ7,
+}
+
+impl std::fmt::Debug for FiltreAlarmesJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FiltreAlarmesJ7([valeurs expurgées])")
+    }
+}
+
+/// Filtre structuré du journal d'audit pour les handlers J7.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FiltreAuditJ7 {
+    /// Bornes RFC 3339.
+    pub depuis: Option<String>,
+    /// Borne RFC 3339 supérieure.
+    pub jusqua: Option<String>,
+    /// Utilisateur ciblé.
+    pub utilisateur: Option<String>,
+    /// Équipement ciblé.
+    pub equipement: Option<String>,
+    /// Porte nord ciblée.
+    pub porte: Option<String>,
+    /// Page demandée.
+    pub page: PaginationJ7,
+}
+
+impl std::fmt::Debug for FiltreAuditJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FiltreAuditJ7([valeurs expurgées])")
+    }
+}
+
+/// Points de délégation métier distincts pour les commandes J7.
+pub trait DelegueCommandesJ7 {
+    /// Handler des alarmes.
+    fn alarmes(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler du journal d'audit.
+    fn audit(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler d'historique.
+    fn historique(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler des vagues de déploiement.
+    fn vagues(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler du cycle de vie des propositions.
+    fn propositions(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler des règles de sécurité.
+    fn regles(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+}
+
+impl std::fmt::Debug for SortieCommande {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SortieCommande")
+            .field("texte", &"[expurgé]")
+            .field("json", &self.json.as_ref().map(|_| "[expurgé]"))
+            .finish()
+    }
 }
 
 /// Contexte authentifié d'exécution d'une commande J7.
@@ -7976,6 +8078,14 @@ pub struct CommandesJ7;
 
 const ARGUMENT_J7_MAX: usize = 16 * 1024;
 
+/// Normalise les alias CLI en forme canonique avant contrôle NACM; aucun argument n'est journalisé.
+pub fn normaliser_alias_j7(
+    arguments: &[String],
+) -> Result<Vec<String>, crate::erreurs::ErreurCommandeJ7> {
+    let _ = arguments;
+    unimplemented!("WP721")
+}
+
 impl CommandesJ7 {
     /// Autorise la commande par NACM avant de signaler un moteur métier non raccordé.
     pub fn executer(
@@ -7983,9 +8093,7 @@ impl CommandesJ7 {
         contexte: &ContexteCommande<'_>,
     ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
         if !arguments_j7_valides(&commande) {
-            return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide(
-                "argument absent ou au-dessus de la limite de 16 Kio".to_owned(),
-            ));
+            return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
         }
         let demande = crate::nacm::DemandeNacm {
             module: "nos-north".to_owned(),
@@ -7993,6 +8101,11 @@ impl CommandesJ7 {
             acces: crate::nacm::TypeAcces::Exec,
             default_deny_all: false,
             commande_tokenisee: None,
+            type_regle: Some(crate::nacm::TypeRegleNacm::OperationProtocole),
+            default_deny_write: false,
+            close_session: false,
+            operation_protegee: false,
+            module_annonce: true,
         };
         match contexte
             .nacm
@@ -8004,9 +8117,7 @@ impl CommandesJ7 {
             }
         }
         let _ = commande;
-        Err(crate::erreurs::ErreurCommandeJ7::Execution(
-            "le moteur de commandes J7 n'est pas raccordé".to_owned(),
-        ))
+        Err(crate::erreurs::ErreurCommandeJ7::Execution)
     }
 }
 

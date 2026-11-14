@@ -358,6 +358,25 @@ fn erreur_http(erreur: ErreurNord, statut: u16) -> Response {
     vers_http(r)
 }
 
+/// Réponse canonique pour une cible absente ou masquée par NACM.
+///
+/// Les deux cas passent par cette même construction afin d'avoir le même statut, corps et en-têtes
+/// visibles (RFC 8341 §5). L'appelant ne fournit ni chemin ni identifiant à cette fonction.
+pub fn reponse_cible_invisible() -> Response {
+    let erreur = ErreurNord::Protocole {
+        type_erreur: crate::erreurs::TypeErreur::Application,
+        etiquette: crate::erreurs::EtiquetteErreur::InvalidValue,
+        chemin: None,
+        message: "cible indisponible".to_owned(),
+        app_tag: None,
+        info: Vec::new(),
+    };
+    let mut reponse =
+        donnees::reponse_erreur(&erreur, SituationHttp::Generale, donnees::FormatCorps::Json);
+    reponse.statut = 404;
+    vers_http(reponse)
+}
+
 fn non_authentifie() -> Response {
     Response::builder()
         .status(StatusCode::UNAUTHORIZED)

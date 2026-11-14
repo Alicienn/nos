@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 pub use crate::erreurs::ErreurEvenementRestconf;
-use crate::notifications::{EvenementNord, FluxEvenementsNord};
+use crate::notifications::EvenementNord;
 
 /// Taille maximale d'un événement SSE encodé, en octets.
 pub const TAILLE_SSE_MAX: usize = 1024 * 1024;
@@ -57,54 +57,14 @@ pub fn decouvrir_flux(
     ])
 }
 
-/// Encode un événement comme bloc SSE UTF-8 avec `id`, `event` et une ligne `data` par segment.
+/// Encode le contenu d'une notification RESTCONF complète comme bloc SSE, sans champs `id`/`event`.
+///
+/// La sortie doit conserver l'enveloppe `ietf-restconf:notification`, `eventTime` au premier niveau
+/// et le payload XML ou JSON validé par le sérialiseur YANG. La taille complète est validée avant
+/// allocation; `start-time` est le seul curseur de reprise.
 pub fn encoder_sse(evenement: &EvenementNord) -> Result<String, ErreurEvenementRestconf> {
-    let payload = std::str::from_utf8(&evenement.notification.contenu)
-        .map_err(|_| ErreurEvenementRestconf::Encodage)?;
-    let nom_flux = match evenement.flux {
-        FluxEvenementsNord::Netconf => "NETCONF",
-        FluxEvenementsNord::Alarmes => "alarmes",
-        FluxEvenementsNord::Audit => "audit",
-    };
-    let taille_entete = 16usize
-        .saturating_add(evenement.id.to_string().len())
-        .saturating_add(nom_flux.len());
-    let taille_donnees = payload.split('\n').fold(0usize, |total, ligne| {
-        total
-            .saturating_add(7)
-            .saturating_add(ligne.strip_suffix('\r').unwrap_or(ligne).len())
-    });
-    let taille_estimee = taille_entete
-        .saturating_add(taille_donnees)
-        .saturating_add(1);
-    if taille_estimee > TAILLE_SSE_MAX {
-        return Err(ErreurEvenementRestconf::TailleDepassee {
-            maximum: TAILLE_SSE_MAX,
-        });
-    }
-    let mut sortie = String::with_capacity(taille_estimee);
-    sortie.push_str("id: ");
-    sortie.push_str(&evenement.id.to_string());
-    sortie.push_str("\nevent: ");
-    sortie.push_str(nom_flux);
-    sortie.push('\n');
-    for ligne in payload.split('\n') {
-        sortie.push_str("data: ");
-        sortie.push_str(ligne.strip_suffix('\r').unwrap_or(ligne));
-        sortie.push('\n');
-        if sortie.len() > TAILLE_SSE_MAX {
-            return Err(ErreurEvenementRestconf::TailleDepassee {
-                maximum: TAILLE_SSE_MAX,
-            });
-        }
-    }
-    sortie.push('\n');
-    if sortie.len() > TAILLE_SSE_MAX {
-        return Err(ErreurEvenementRestconf::TailleDepassee {
-            maximum: TAILLE_SSE_MAX,
-        });
-    }
-    Ok(sortie)
+    let _ = evenement;
+    unimplemented!("WP703")
 }
 
 #[cfg(test)]
