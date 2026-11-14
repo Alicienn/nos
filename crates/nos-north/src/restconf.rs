@@ -440,6 +440,10 @@ pub async fn demarrer_https(
                         }
                     };
                     let Ok(permit) = connexions_max.clone().try_acquire_owned() else { continue };
+                    // Sans TCP_NODELAY, Nagle et l'ACK retardé ajoutent ~40 ms par échange (WP530).
+                    if socket.set_nodelay(true).is_err() {
+                        continue;
+                    }
                     let acceptor = acceptor.clone();
                     let app = app.clone();
                     let contexte = contexte.clone();
