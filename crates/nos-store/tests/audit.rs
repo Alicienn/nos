@@ -206,7 +206,6 @@ fn test_audit_correlation_historique() {
     );
 }
 
-// exigence: BRIEF-SEC-1
 // exigence: BRIEF-SEC-5
 #[test]
 fn test_audit_masquage_secrets() {
@@ -502,5 +501,61 @@ fn test_audit_concurrence_ecritures() {
     assert!(
         liste.windows(2).all(|w| w[0].index < w[1].index),
         "l'ordre d'index doit être total et croissant"
+    );
+}
+
+// exigence: BRIEF-PERF-8
+#[test]
+fn test_audit_pages_et_utilisateurs_bornes() {
+    let m = magasin();
+    let j = journal(&m);
+    for (nom, temps) in [("zoe", 10), ("alice", 20), ("zoe", 30)] {
+        assert!(
+            j.enregistrer(&evenement(nom, temps, GenreEvenement::Action))
+                .is_ok(),
+            "chaque entrée doit être écrite"
+        );
+    }
+
+    let erreur_zero = j.lister(&FiltreAudit::page(0));
+    assert!(
+        matches!(erreur_zero, Err(ErreurAudit::FiltreInvalide { .. })),
+        "une page de taille zéro doit être refusée typiquement"
+    );
+
+    let premiere = j
+        .lister(&FiltreAudit::page(1))
+        .unwrap_or_else(|erreur| panic!("première page : {erreur:?}"));
+    assert_eq!(premiere.len(), 1);
+    assert_eq!(premiere[0].evenement.acteur.utilisateur, "zoe");
+
+    let mut suivante = FiltreAudit::page(1);
+    suivante.apres_index = Some(premiere[0].index);
+    let seconde = j
+        .lister(&suivante)
+        .unwrap_or_else(|erreur| panic!("page après curseur : {erreur:?}"));
+    assert_eq!(seconde.len(), 1);
+    assert_eq!(seconde[0].evenement.acteur.utilisateur, "alice");
+    assert!(seconde[0].index > premiere[0].index);
+
+    let page_max = j
+        .lister(&FiltreAudit::page(1_000))
+        .unwrap_or_else(|erreur| panic!("page maximale : {erreur:?}"));
+    assert_eq!(page_max.len(), 3);
+    assert!(page_max.windows(2).all(|w| w[0].index < w[1].index));
+
+    let erreur_trop_grand = j.lister(&FiltreAudit::page(1_001));
+    assert!(
+        matches!(erreur_trop_grand, Err(ErreurAudit::FiltreInvalide { .. })),
+        "une page au-dessus de 1 000 doit être refusée typiquement"
+    );
+
+    let utilisateurs = j
+        .utilisateurs()
+        .unwrap_or_else(|erreur| panic!("utilisateurs : {erreur:?}"));
+    assert_eq!(
+        utilisateurs.into_iter().collect::<Vec<_>>(),
+        vec!["alice".to_owned(), "zoe".to_owned()],
+        "les utilisateurs doivent être distincts et ordonnés de façon déterministe"
     );
 }
