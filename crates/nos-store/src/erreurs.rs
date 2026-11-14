@@ -432,4 +432,12 @@ pub enum ErreurGit {
         /// Explication en clair.
         message: String,
     },
+    /// Une limite de taille ou de nombre a été dépassée avant allocation ou décodage.
+    #[error("limite Git dépassée pour {champ} (maximum {maximum})")]
+    LimiteDepassee {
+        /// Donnée concernée, sans inclure son contenu.
+        champ: String,
+        /// Limite contractuelle.
+        maximum: usize,
+    },
 }

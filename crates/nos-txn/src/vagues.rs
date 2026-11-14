@@ -105,6 +105,12 @@ pub struct OptionsVagues {
     pub delai_observation: Duration,
     /// Délai d'une sonde (1 ms à 10 min ; défaut 30 s) ; dépassé : échec.
     pub delai_sante: Duration,
+    /// Borne d'exécution réseau/applicative d'une vague avant confirmation (1 ms à 1 h).
+    pub delai_application_max: Duration,
+    /// Borne du retour et d'une éventuelle annulation/réapplication (1 ms à 1 h).
+    pub delai_reprise_max: Duration,
+    /// Borne cumulée des RPC de confirmation/annulation (1 ms à 1 min).
+    pub delai_confirmation_rpc_max: Duration,
     /// Sondes en même temps (1 à 256 ; défaut 16).
     pub parallelisme_sante: usize,
     /// Pourcentage d'équipements malades toléré dans une vague (0 à 100 ; défaut 0).
@@ -121,6 +127,9 @@ impl Default for OptionsVagues {
             delai_confirmation: Duration::from_secs(600),
             delai_observation: Duration::from_secs(30),
             delai_sante: Duration::from_secs(30),
+            delai_application_max: Duration::from_secs(120),
+            delai_reprise_max: Duration::from_secs(120),
+            delai_confirmation_rpc_max: Duration::from_secs(30),
             parallelisme_sante: 16,
             seuil_tolerance: 0,
             politique: PolitiqueEchec::ToutLeDeploiement,
@@ -130,8 +139,9 @@ impl Default for OptionsVagues {
 }
 
 impl OptionsVagues {
-    /// Contrôle les bornes et que `delai_observation + delai_sante` laisse une marge avant
-    /// `delai_confirmation`.
+    /// Contrôle les bornes et vérifie par additions contrôlées que la fenêtre conservatrice
+    /// `observation + ceil(n/parallelisme)*sonde + application + reprise + confirmation` tient
+    /// strictement dans `delai_confirmation` pour toute vague jusqu'à `EQUIPEMENTS_MAX`.
     ///
     /// # Erreurs
     ///
@@ -142,14 +152,24 @@ impl OptionsVagues {
 }
 
 /// Résultat d'une sonde (détail masqué et borné à 1 024 octets par l'exécuteur).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResultatSante {
-    /// `true` : sain.
+    /// `true` : sain. Toute sonde en erreur, expirée ou mal formée doit valoir `false`.
     pub sain: bool,
     /// Nom de la sonde.
     pub sonde: String,
-    /// Détail en clair.
+    /// Détail masqué et borné à 1 024 octets avant stockage, audit ou rendu.
     pub detail: String,
+}
+
+impl std::fmt::Debug for ResultatSante {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResultatSante")
+            .field("sain", &self.sain)
+            .field("sonde", &"[EXPURGEE]")
+            .field("detail", &"[EXPURGE]")
+            .finish()
+    }
 }
 
 /// Futur rendu par une sonde.
@@ -180,6 +200,11 @@ pub enum EtatDeploiement {
     Echoue {
         /// Raison en clair.
         raison: String,
+    },
+    /// Déploiement interrompu dont le rejeu du plan inverse a échoué ; état et audit conservés.
+    Partiel {
+        /// Identifiants des équipements dont l'état n'a pas pu être restauré.
+        equipements: Vec<IdEquipement>,
     },
     /// Annulé par l'opérateur.
     Annule,
@@ -259,8 +284,10 @@ pub struct RapportVagues {
 /// Rapport de [`DeploiementVagues::reprendre_apres_arret`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepriseVagues {
-    /// Déploiements marqués `Echoue` (raison « arrêt du serveur »).
+    /// Déploiements complètement rejoués et marqués échoués après leur restauration.
     pub echoues: Vec<IdTransaction>,
+    /// Déploiements dont une partie du plan inverse n'a pas pu être rejouée.
+    pub partiels: Vec<IdTransaction>,
 }
 
 /// L'exécuteur de déploiements.
@@ -334,14 +361,19 @@ impl DeploiementVagues {
         unimplemented!("WP718")
     }
 
-    /// Après un redémarrage : marque `Echoue` chaque déploiement non terminé (les équipements sont
-    /// revenus seuls par expiration du `confirm-timeout`). Ne relance rien.
+    /// Après redémarrage, rejoue depuis le magasin le plan inverse persistant de tout déploiement
+    /// non terminé. Le plan inverse a été enregistré avant le premier envoi réseau. Un rejeu
+    /// incomplet est marqué `Partiel`, audité et rendu dans `RepriseVagues::partiels` ; aucun retour
+    /// matériel n'est annoncé comme réussi sans confirmation effective. Chaque appel réseau reste
+    /// borné par les délais du contexte fourni.
     ///
     /// # Erreurs
     ///
     /// `Persistance`.
-    pub fn reprendre_apres_arret(
+    pub fn reprendre_apres_arret<C: Connecteur>(
         _magasin: &Magasin,
+        _ctx: &ContexteTransaction<'_, C>,
+        _audit: &JournalAudit,
         _maintenant: Horodatage,
     ) -> Result<RepriseVagues, ErreurVagues> {
         unimplemented!("WP718")

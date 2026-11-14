@@ -330,12 +330,14 @@ pub fn regles_bloquantes(verdicts: &[VerdictRegle]) -> Vec<String> {
 }
 
 /// Dérogation à une règle, liée au plan exact.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Derogation {
     /// Règle visée.
     pub regle: String,
     /// Qui déroge.
     pub acteur: IdentiteActeur,
+    /// Auteur du plan, distinct de `acteur` ; les deux identités sont auditées.
+    pub auteur_plan: IdentiteActeur,
     /// Pourquoi.
     pub justification: String,
     /// Empreinte du plan visé (`PlanTransaction::empreinte`).
@@ -344,9 +346,22 @@ pub struct Derogation {
     pub horodatage: Horodatage,
 }
 
+impl std::fmt::Debug for Derogation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Derogation")
+            .field("regle", &self.regle)
+            .field("acteur", &"[EXPURGE]")
+            .field("auteur_plan", &"[EXPURGE]")
+            .field("justification", &"[EXPURGEE]")
+            .field("empreinte_plan", &self.empreinte_plan)
+            .finish()
+    }
+}
+
 impl Derogation {
     /// Construit une dérogation après contrôle de la justification (non vide sans espaces, au plus
-    /// [`JUSTIFICATION_MAX`] octets, aucun caractère de contrôle sauf `\n`).
+    /// [`JUSTIFICATION_MAX`] octets, aucun caractère de contrôle sauf `\n`) et vérification que
+    /// l'acteur diffère de l'auteur du plan.
     ///
     /// # Erreurs
     ///
@@ -354,6 +369,7 @@ impl Derogation {
     pub fn nouvelle(
         _regle: &str,
         _acteur: IdentiteActeur,
+        _auteur_plan: IdentiteActeur,
         _justification: &str,
         _empreinte_plan: EmpreintePlan,
         _horodatage: Horodatage,
