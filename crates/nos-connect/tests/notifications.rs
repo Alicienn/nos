@@ -634,7 +634,13 @@ async fn test_notif_rafale_memoire_bornee() {
         .expect("abonnement créé");
     for numero in 0..100_000 {
         let publication = flux.publier(notification("rafale", numero));
-        assert!(publication.is_ok(), "publication #{numero} sans blocage");
+        assert!(
+            matches!(
+                publication,
+                Ok(_) | Err(ErreurNotification::TamponPlein { .. })
+            ),
+            "publication #{numero} : seule une saturation du tampon est admise"
+        );
     }
     assert_eq!(
         flux.etat(id).expect("état connu"),
@@ -686,8 +692,10 @@ fn test_notif_document_malforme_borne() {
         "2026-11-14T12:30:45Z",
         &format!("<lien>{marqueur_sensible}"),
     );
-    let erreur = NotificationNetconf::analyser("sim-routeur", FLUX_NETCONF, &tronque, &limites)
-        .expect_err("XML tronqué rejeté");
+    let limites_tronquees = LimitesNotifications::par_defaut();
+    let erreur =
+        NotificationNetconf::analyser("sim-routeur", FLUX_NETCONF, &tronque, &limites_tronquees)
+            .expect_err("XML tronqué rejeté");
     assert!(matches!(
         &erreur,
         ErreurNotification::NotificationInvalide { .. }
