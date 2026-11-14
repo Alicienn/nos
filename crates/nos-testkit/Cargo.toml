@@ -17,13 +17,20 @@ serde.workspace = true
 yaml_serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-tonic.workspace = true
+tonic = { workspace = true, features = ["tls-aws-lc"] }
 prost.workspace = true
 serde_json.workspace = true
 hyper.workspace = true
 rustls.workspace = true
 sha2.workspace = true
 tokio-rustls.workspace = true
+# Simulateur gNMI (WP511, contrat WP502 § 6.4) : serveur TLS sur flux TCP et client de contrôle.
+tokio-stream.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
+rustls-pki-types.workspace = true
+# FixtureTls::generer (contrat WP502) : certificats de test en mémoire ; nos-testkit n'est jamais livré (BRIEF-TECH-13).
+rcgen.workspace = true
 
 [build-dependencies]
 tonic-build.workspace = true
@@ -31,4 +38,3 @@ tonic-build.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 tracing-subscriber.workspace = true
-rcgen.workspace = true
