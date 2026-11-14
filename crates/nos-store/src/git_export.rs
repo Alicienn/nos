@@ -65,6 +65,15 @@ pub const LIGNE_TRACE: &str = "nos-trace: ";
 /// Longueur maximale d'un composant encodé (octets).
 pub const COMPOSANT_MAX: usize = 255;
 
+/// Nombre maximal de fichiers suivis par lecture de branche.
+pub const FICHIERS_BRANCHE_MAX: usize = 20_000;
+
+/// Taille maximale d'un fichier lu dans une branche, contrôlée avant allocation.
+pub const FICHIER_BRANCHE_MAX_OCTETS: usize = 16 * 1024 * 1024;
+
+/// Taille totale maximale d'une branche importée, contrôlée avant lecture complète.
+pub const BRANCHE_MAX_OCTETS: usize = 256 * 1024 * 1024;
+
 /// Encode un composant de chemin : octets hors `[A-Za-z0-9._-]` écrits `%XX` (hexadécimal
 /// majuscule). Pure. Le refus de `.`, `..`, du vide et des composants trop longs est fait par
 /// [`DisposeFichiers::preparer`].
@@ -390,6 +399,9 @@ impl ExportGit {
     }
 
     /// Fichiers `equipements/` et `services/` d'une autre branche locale (propositions, WP720).
+    /// Refuse avant allocation si elle contient plus de [`FICHIERS_BRANCHE_MAX`] fichiers, si un
+    /// fichier dépasse [`FICHIER_BRANCHE_MAX_OCTETS`] ou si le total dépasse
+    /// [`BRANCHE_MAX_OCTETS`].
     ///
     /// # Erreurs
     ///

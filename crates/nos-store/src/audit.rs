@@ -316,7 +316,7 @@ impl fmt::Debug for EvenementAudit {
         f.debug_struct("EvenementAudit")
             .field("horodatage", &self.horodatage)
             .field("genre", &self.genre)
-            .field("acteur", &"[EXPURGE]" )
+            .field("acteur", &"[EXPURGE]")
             .field("transaction_presente", &self.transaction.is_some())
             .field("trace_presente", &self.trace.is_some())
             .field("commit_present", &self.commit.is_some())

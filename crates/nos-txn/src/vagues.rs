@@ -86,6 +86,27 @@ pub struct PlanVagues {
     pub vagues: Vec<Vague>,
 }
 
+/// Plan de retour complet conservé avant le premier envoi réseau d'une vague.
+#[derive(Clone)]
+pub struct PlanInversePersistant {
+    /// Déploiement auquel appartient ce plan.
+    pub deploiement: IdTransaction,
+    /// Vague dont il restaure la configuration précédente.
+    pub vague: usize,
+    /// Modifications inverses, indexées par équipement.
+    pub modifications_inverse: BTreeMap<IdEquipement, CibleModification>,
+}
+
+impl std::fmt::Debug for PlanInversePersistant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanInversePersistant")
+            .field("deploiement", &self.deploiement)
+            .field("vague", &self.vague)
+            .field("nombre_equipements", &self.modifications_inverse.len())
+            .finish()
+    }
+}
+
 /// Que faire quand une vague échoue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolitiqueEchec {
@@ -141,12 +162,12 @@ impl Default for OptionsVagues {
 impl OptionsVagues {
     /// Contrôle les bornes et vérifie par additions contrôlées que la fenêtre conservatrice
     /// `observation + ceil(n/parallelisme)*sonde + application + reprise + confirmation` tient
-    /// strictement dans `delai_confirmation` pour toute vague jusqu'à `EQUIPEMENTS_MAX`.
+    /// strictement dans `delai_confirmation` pour une vague de `nombre_equipements`.
     ///
     /// # Erreurs
     ///
     /// [`ErreurVagues::StrategieInvalide`] qui nomme le champ.
-    pub fn verifier(&self) -> Result<(), ErreurVagues> {
+    pub fn verifier(&self, _nombre_equipements: usize) -> Result<(), ErreurVagues> {
         unimplemented!("WP718")
     }
 }
@@ -322,7 +343,7 @@ impl DeploiementVagues {
     ///
     /// # Erreurs
     ///
-    /// `StrategieInvalide` (liste vide, taille 0, pourcentage hors bornes, groupe vide, doublon,
+    /// Un plan vide est rendu sans vague. `StrategieInvalide` (taille 0, pourcentage hors bornes, groupe vide, doublon,
     /// plus de [`EQUIPEMENTS_MAX`] équipements ou [`VAGUES_MAX`] vagues), `CibleInconnue`.
     ///
     /// ```no_run

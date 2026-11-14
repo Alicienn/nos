@@ -276,30 +276,30 @@ pub enum ErreurStockage {
 /// use nos_store::erreurs::ErreurAudit;
 ///
 /// let e = ErreurAudit::ChaineAlteree { index: 7, raison: "empreinte différente".to_owned() };
-/// assert_eq!(e.to_string(), "chaîne d'audit altérée à l'entrée 7 : empreinte différente");
+/// assert_eq!(e.to_string(), "chaîne d'audit altérée à l'entrée 7");
 /// ```
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum ErreurAudit {
     /// Le journal ne peut pas être ouvert.
-    #[error("ouverture du journal d'audit impossible : {message}")]
+    #[error("ouverture du journal d'audit impossible")]
     Ouverture {
         /// Explication en clair.
         message: String,
     },
     /// Donnée mal formée (tête, identité, événement, lot).
-    #[error("audit : format invalide ({raison})")]
+    #[error("audit : format invalide")]
     FormatInvalide {
         /// Règle non respectée.
         raison: String,
     },
     /// Écriture refusée par le magasin (hors manque de place).
-    #[error("écriture de l'audit impossible : {message}")]
+    #[error("écriture de l'audit impossible")]
     Ecriture {
         /// Explication en clair.
         message: String,
     },
     /// Disque plein ou quota d'audit dépassé ; rien n'est écrit.
-    #[error("audit : place insuffisante ({message})")]
+    #[error("audit : place insuffisante")]
     DisquePlein {
         /// Explication en clair.
         message: String,
@@ -308,19 +308,19 @@ pub enum ErreurAudit {
     #[error("audit : écriture déjà ouverte dans ce fil")]
     Verrouille,
     /// Lecture refusée par le magasin.
-    #[error("lecture de l'audit impossible : {message}")]
+    #[error("lecture de l'audit impossible")]
     Lecture {
         /// Explication en clair.
         message: String,
     },
     /// Filtre incohérent.
-    #[error("filtre d'audit invalide : {raison}")]
+    #[error("filtre d'audit invalide")]
     FiltreInvalide {
         /// Règle non respectée.
         raison: String,
     },
     /// La chaîne est rompue ; `index` est la première entrée compromise.
-    #[error("chaîne d'audit altérée à l'entrée {index} : {raison}")]
+    #[error("chaîne d'audit altérée à l'entrée {index}")]
     ChaineAlteree {
         /// Première entrée compromise.
         index: u64,
@@ -334,14 +334,42 @@ pub enum ErreurAudit {
         index: u64,
     },
     /// Encodage impossible.
-    #[error("encodage de l'entrée d'audit impossible : {raison}")]
+    #[error("encodage de l'entrée d'audit impossible")]
     Encodage {
         /// Explication en clair.
         raison: String,
     },
     /// Le commit audité est refusé par le magasin ; rien n'est écrit.
-    #[error("commit audité refusé : {0}")]
-    Stockage(#[source] ErreurStockage),
+    #[error("commit audité refusé")]
+    Stockage(ErreurStockage),
+}
+
+impl std::fmt::Debug for ErreurAudit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErreurAudit::Ouverture { .. } => f.write_str("Ouverture { details: [EXPURGES] }"),
+            ErreurAudit::FormatInvalide { .. } => {
+                f.write_str("FormatInvalide { details: [EXPURGES] }")
+            }
+            ErreurAudit::Ecriture { .. } => f.write_str("Ecriture { details: [EXPURGES] }"),
+            ErreurAudit::DisquePlein { .. } => f.write_str("DisquePlein { details: [EXPURGES] }"),
+            ErreurAudit::Verrouille => f.write_str("Verrouille"),
+            ErreurAudit::Lecture { .. } => f.write_str("Lecture { details: [EXPURGES] }"),
+            ErreurAudit::FiltreInvalide { .. } => {
+                f.write_str("FiltreInvalide { details: [EXPURGES] }")
+            }
+            ErreurAudit::ChaineAlteree { index, .. } => f
+                .debug_struct("ChaineAlteree")
+                .field("index", index)
+                .finish(),
+            ErreurAudit::EntreeAbsente { index } => f
+                .debug_struct("EntreeAbsente")
+                .field("index", index)
+                .finish(),
+            ErreurAudit::Encodage { .. } => f.write_str("Encodage { details: [EXPURGES] }"),
+            ErreurAudit::Stockage(_) => f.write_str("Stockage { details: [EXPURGES] }"),
+        }
+    }
 }
 
 /// Erreur de l'export Git (J7, contrat WP701 §3.4 ; corps : WP719).
@@ -353,12 +381,12 @@ pub enum ErreurAudit {
 /// use nos_store::erreurs::ErreurGit;
 ///
 /// let e = ErreurGit::Verrouille { chemin: PathBuf::from("depot/.git/index.lock") };
-/// assert!(e.to_string().contains("index.lock"));
+/// assert_eq!(e.to_string(), "dépôt Git verrouillé");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Clone, PartialEq, Eq, Error)]
 pub enum ErreurGit {
     /// Le dossier n'est pas un dépôt Git utilisable.
-    #[error("dépôt Git invalide {} : {raison}", .chemin.display())]
+    #[error("dépôt Git invalide")]
     DepotInvalide {
         /// Dossier du dépôt.
         chemin: PathBuf,
@@ -366,43 +394,43 @@ pub enum ErreurGit {
         raison: String,
     },
     /// La branche d'export n'existe pas dans un dépôt non vide.
-    #[error("branche Git {branche} absente")]
+    #[error("branche Git absente")]
     BrancheAbsente {
         /// Nom de la branche.
         branche: String,
     },
     /// Erreur du dépôt (objets, références).
-    #[error("erreur du dépôt Git : {message}")]
+    #[error("opération du dépôt Git impossible")]
     Depot {
         /// Explication en clair.
         message: String,
     },
     /// La tête de la branche n'est pas le dernier commit écrit par l'export.
-    #[error("conflit sur la branche {branche} : sa tête n'est pas le dernier export")]
+    #[error("conflit sur la branche d'export")]
     Conflit {
         /// Nom de la branche.
         branche: String,
     },
     /// Écriture d'un objet ou d'une référence impossible.
-    #[error("écriture Git impossible : {message}")]
+    #[error("écriture Git impossible")]
     Ecriture {
         /// Explication en clair.
         message: String,
     },
     /// Une valeur sensible n'est pas masquée après masquage ; rien n'est écrit.
-    #[error("secret détecté dans {fichier} : export refusé")]
+    #[error("secret détecté : export refusé")]
     SecretDetecte {
         /// Fichier relatif concerné (jamais la valeur).
         fichier: String,
     },
     /// Lecture du dépôt impossible.
-    #[error("lecture Git impossible : {message}")]
+    #[error("lecture Git impossible")]
     Lecture {
         /// Explication en clair.
         message: String,
     },
     /// Nom de fichier impossible (composant vide, `.`, `..`, trop long, hors arborescence).
-    #[error("chemin invalide {chemin:?} : {raison}")]
+    #[error("chemin invalide")]
     CheminInvalide {
         /// Chemin refusé.
         chemin: String,
@@ -410,7 +438,7 @@ pub enum ErreurGit {
         raison: String,
     },
     /// Encodage XML impossible.
-    #[error("encodage de {fichier} impossible : {raison}")]
+    #[error("encodage Git impossible")]
     Encodage {
         /// Fichier relatif concerné.
         fichier: String,
@@ -418,7 +446,7 @@ pub enum ErreurGit {
         raison: String,
     },
     /// Un verrou Git (`index.lock`, verrou de référence) est présent ; rien n'est écrit.
-    #[error("dépôt Git verrouillé ({})", .chemin.display())]
+    #[error("dépôt Git verrouillé")]
     Verrouille {
         /// Fichier de verrou trouvé.
         chemin: PathBuf,
@@ -440,4 +468,32 @@ pub enum ErreurGit {
         /// Limite contractuelle.
         maximum: usize,
     },
+}
+
+impl std::fmt::Debug for ErreurGit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErreurGit::DepotInvalide { .. } => f.write_str("DepotInvalide { details: [EXPURGES] }"),
+            ErreurGit::BrancheAbsente { .. } => {
+                f.write_str("BrancheAbsente { details: [EXPURGES] }")
+            }
+            ErreurGit::Depot { .. } => f.write_str("Depot { details: [EXPURGES] }"),
+            ErreurGit::Conflit { .. } => f.write_str("Conflit { details: [EXPURGES] }"),
+            ErreurGit::Ecriture { .. } => f.write_str("Ecriture { details: [EXPURGES] }"),
+            ErreurGit::SecretDetecte { .. } => f.write_str("SecretDetecte { details: [EXPURGES] }"),
+            ErreurGit::Lecture { .. } => f.write_str("Lecture { details: [EXPURGES] }"),
+            ErreurGit::CheminInvalide { .. } => {
+                f.write_str("CheminInvalide { details: [EXPURGES] }")
+            }
+            ErreurGit::Encodage { .. } => f.write_str("Encodage { details: [EXPURGES] }"),
+            ErreurGit::Verrouille { .. } => f.write_str("Verrouille { details: [EXPURGES] }"),
+            ErreurGit::FileArretee => f.write_str("FileArretee"),
+            ErreurGit::Source { .. } => f.write_str("Source { details: [EXPURGES] }"),
+            ErreurGit::LimiteDepassee { champ, maximum } => f
+                .debug_struct("LimiteDepassee")
+                .field("champ", champ)
+                .field("maximum", maximum)
+                .finish(),
+        }
+    }
 }
