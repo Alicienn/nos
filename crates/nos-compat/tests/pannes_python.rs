@@ -127,7 +127,11 @@ noter("adresse", CHEMIN_SOCKET)
 
 canal = grpc.insecure_channel(
     CIBLE,
-    options=[("grpc.max_send_message_length", 64 << 20), ("grpc.max_receive_message_length", 64 << 20)],
+    options=[
+        ("grpc.default_authority", "localhost"),
+        ("grpc.max_send_message_length", 64 << 20),
+        ("grpc.max_receive_message_length", 64 << 20),
+    ],
 )
 stub = pbg.ServeurStub(canal)
 
