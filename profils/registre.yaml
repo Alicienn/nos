@@ -1,2 +1,8 @@
 version_format: 1
-profils: {}
+profils:
+  juniper-junos:
+    niveau: simulateur
+  arista-eos:
+    niveau: simulateur
+  nokia-sros:
+    niveau: simulateur

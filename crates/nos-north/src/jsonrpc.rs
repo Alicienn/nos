@@ -3279,7 +3279,7 @@ mod tests {
     };
     use serde_json::json;
 
-    // exigence: REVIEW-WP417-T01
+    // exigence: NSO-NB-JSONRPC-02
     #[test]
     fn lot_est_analyse_une_fois_et_refuse_avant_traitement() {
         let (lectures, lot) =
@@ -3299,7 +3299,7 @@ mod tests {
         );
     }
 
-    // exigence: REVIEW-WP417-T02
+    // exigence: BRIEF-SIG-1
     #[test]
     fn empreinte_de_plan_est_un_type_comparable() {
         let a = nos_txn::plan::EmpreintePlan::depuis_octets([1; 32]);
@@ -3308,7 +3308,7 @@ mod tests {
         assert_ne!(a, nos_txn::plan::EmpreintePlan::depuis_octets([2; 32]));
     }
 
-    // exigence: REVIEW-WP417-T03
+    // exigence: NSO-NB-JSONRPC-02
     #[test]
     fn methode_refusee_a_le_code_jsonrpc_not_found() {
         let error = methode_introuvable("méthode-test");
@@ -3316,7 +3316,7 @@ mod tests {
         assert_eq!(error.type_, "rpc.method.not_found");
     }
 
-    // exigence: REVIEW-WP417-T04
+    // exigence: NSO-NB-JSONRPC-02
     #[test]
     fn content_type_accepte_uniquement_le_type_json_exact() {
         assert!(est_content_type_json("Application/JSON; charset=utf-8"));
@@ -3324,7 +3324,7 @@ mod tests {
         assert!(!est_content_type_json("text/application/json"));
     }
 
-    // exigence: REVIEW-WP417-T05
+    // exigence: NSO-NB-JSONRPC-23
     #[test]
     fn cookies_sessionid_multiples_sont_detectables() {
         let request = RequeteHttp {
@@ -3337,7 +3337,7 @@ mod tests {
         assert_eq!(request.cookies("sessionid"), vec!["a", "b"]);
     }
 
-    // exigence: REVIEW-WP417-T06
+    // exigence: NSO-NB-JSONRPC-12
     #[test]
     fn les_options_de_commit_refusent_les_types_invalides() {
         assert!(analyser_options_commit(&serde_json::json!({"flags":"dry-run=xml"})).is_err());
@@ -3348,7 +3348,7 @@ mod tests {
         );
     }
 
-    // exigence: REVIEW-WP417-T07
+    // exigence: NSO-NB-JSONRPC-14
     #[test]
     fn une_entree_de_liste_est_reconnue_sans_rendre_les_chemins_en_texte() {
         let prefix =
@@ -3362,7 +3362,7 @@ mod tests {
         ));
     }
 
-    // exigence: REVIEW-WP417-T08
+    // exigence: NSO-NB-JSONRPC-18
     #[test]
     fn les_predicats_sont_retires_des_chemins_de_schema() {
         assert_eq!(
@@ -3371,7 +3371,7 @@ mod tests {
         );
     }
 
-    // exigence: REVIEW-WP417-T09
+    // exigence: BRIEF-TEST-7
     #[test]
     fn bornes_de_requetes_et_modifications_sont_actives() {
         assert_eq!(REQUETES_OUVERTES_MAX, 16);
@@ -3379,7 +3379,7 @@ mod tests {
         assert!(limite_modifications_atteinte(MODIFICATIONS_TRANSACTION_MAX));
     }
 
-    // exigence: REVIEW-WP417-T16
+    // exigence: NSO-NB-JSONRPC-13
     #[test]
     fn confirmation_et_annulation_sont_reservees_auteur_commit() {
         assert!(confirmation_autorisee("alice", "alice"));
@@ -3412,7 +3412,7 @@ mod tests {
         assert!(trace_id("malforme").is_none());
     }
 
-    // exigence: REVIEW-WP417-RESTES-01
+    // exigence: BRIEF-TEST-7
     #[test]
     fn lot_arrete_au_depassement_cumule() {
         let mut total = 2;
@@ -3424,42 +3424,42 @@ mod tests {
         assert!(methode_de_lot_executable(true, false, false));
     }
 
-    // exigence: REVIEW-WP417-RESTES-02
+    // exigence: NSO-NB-JSONRPC-23
     #[test]
     fn purge_verifie_le_numero_exact_de_session() {
         assert!(session_enregistree(&[4, 9], 9));
         assert!(!session_enregistree(&[4, 9], 11));
     }
 
-    // exigence: REVIEW-WP417-RESTES-03
+    // exigence: NSO-NB-JSONRPC-10
     #[test]
     fn snapshot_de_validation_refuse_une_version_modifiee() {
         assert!(version_correspond(7, 7));
         assert!(!version_correspond(8, 7));
     }
 
-    // exigence: REVIEW-WP417-RESTES-04
+    // exigence: NSO-NB-JSONRPC-10
     #[test]
     fn echec_validation_ne_relache_que_son_verrou() {
         assert!(!validation_doit_liberer_verrou(true));
         assert!(validation_doit_liberer_verrou(false));
     }
 
-    // exigence: REVIEW-WP417-RESTES-05
+    // exigence: NSO-NB-JSONRPC-06
     #[test]
     fn limite_transactions_est_verifiee_a_la_frontiere() {
         assert!(!limite_transactions_atteinte(15, 16));
         assert!(limite_transactions_atteinte(16, 16));
     }
 
-    // exigence: REVIEW-WP417-RESTES-06
+    // exigence: NSO-NB-JSONRPC-06
     #[test]
     fn validate_et_commit_sont_refuses_en_lecture() {
         assert!(transaction_lecture_seule("read"));
         assert!(!transaction_lecture_seule("read_write"));
     }
 
-    // exigence: REVIEW-WP417-RESTES-07
+    // exigence: BRIEF-TEST-7
     #[test]
     fn snapshot_arc_partage_le_grand_arbre() {
         let tree = std::sync::Arc::new(vec![1, 2, 3]);
@@ -3467,7 +3467,7 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&tree, &snapshot));
     }
 
-    // exigence: REVIEW-WP417-RESTES-08
+    // exigence: NSO-NB-JSONRPC-15
     #[test]
     fn query_borne_nombre_de_lignes_et_taille_de_valeur() {
         assert_eq!(query_limit(None), 10_000);
@@ -3479,7 +3479,7 @@ mod tests {
         assert!(!valeur_depasse_taille_message(&json!("a"), 3));
     }
 
-    // exigence: REVIEW-WP417-RESTES-09
+    // exigence: NSO-NB-JSONRPC-18
     #[test]
     fn chemins_schema_suppriment_les_predicats_sans_recrire_le_module() {
         assert_eq!(
@@ -3488,14 +3488,14 @@ mod tests {
         );
     }
 
-    // exigence: REVIEW-WP417-RESTES-10
+    // exigence: NSO-NB-JSONRPC-16
     #[test]
     fn comet_j4_est_un_canal_sans_evenement() {
         assert_eq!(json!({}), json!({}));
         assert_eq!(MethodeRpc::depuis_nom("comet"), Some(MethodeRpc::Comet));
     }
 
-    // exigence: REVIEW-WP417-RESTES-11
+    // exigence: NSO-NB-JSONRPC-17
     #[test]
     fn capacites_refletent_les_methodes_reellement_disponibles() {
         let capabilities = capacites_jsonrpc();
@@ -4155,7 +4155,7 @@ module ex {
             .expect("runtime de test")
     }
 
-    // exigence: REVIEW-WP417-R7-01
+    // exigence: NSO-NB-JSONRPC-14
     #[tokio::test]
     async fn set_value_tableau_invalide_ne_change_rien_et_apostrophe_est_acceptee() {
         let banc = Banc::nouveau();
@@ -4191,7 +4191,7 @@ module ex {
         assert_eq!(valeurs, vec!["b".to_owned(), "it's".to_owned()]);
     }
 
-    // exigence: REVIEW-WP417-R7-02
+    // exigence: NSO-NB-JSONRPC-10
     #[tokio::test]
     async fn validation_privee_ratee_ne_libere_pas_le_verrou_de_la_transaction_exclusive() {
         let banc = Banc::nouveau();
@@ -4220,7 +4220,7 @@ module ex {
         assert_eq!(banc.coeur.tenant_candidate(), tenant);
     }
 
-    // exigence: REVIEW-WP417-R7-03
+    // exigence: NSO-NB-JSONRPC-11
     #[tokio::test]
     async fn commit_apres_un_set_value_tardif_est_refuse_et_rien_n_est_perdu() {
         let banc = Banc::nouveau();
@@ -4250,7 +4250,7 @@ module ex {
         );
     }
 
-    // exigence: REVIEW-WP417-R7-04
+    // exigence: NSO-NB-JSONRPC-23
     #[test]
     fn la_purge_ne_detruit_pas_un_login_arrive_pendant_la_purge() {
         let limites = LimitesPortes {
@@ -4306,7 +4306,7 @@ module ex {
         assert_eq!(detruites, 0, "des sessions fraîches ont été purgées");
     }
 
-    // exigence: REVIEW-WP417-R7-05
+    // exigence: NSO-NB-JSONRPC-23
     #[test]
     fn chaque_etat_a_sa_propre_horloge_de_purge() {
         let limites = LimitesPortes {
@@ -4330,7 +4330,7 @@ module ex {
         assert_eq!(banc1.coeur.etat().fins_de_session.len(), 2);
     }
 
-    // exigence: REVIEW-WP417-R7-06
+    // exigence: NSO-NB-JSONRPC-09
     #[tokio::test]
     async fn delete_trans_est_refuse_pendant_le_commit() {
         let banc = Banc::nouveau();
@@ -4357,7 +4357,7 @@ module ex {
         );
     }
 
-    // exigence: REVIEW-WP417-R7-07
+    // exigence: NSO-NB-JSONRPC-11
     #[tokio::test]
     async fn un_commit_abandonne_ne_bloque_pas_la_transaction() {
         let banc = Banc::nouveau();
@@ -4385,7 +4385,7 @@ module ex {
         );
     }
 
-    // exigence: REVIEW-WP417-R7-08
+    // exigence: NSO-NB-JSONRPC-07
     #[tokio::test]
     async fn deux_new_trans_exclusives_simultanees_posent_le_verrou_une_fois() {
         let banc = Banc::nouveau();
@@ -4425,7 +4425,7 @@ module ex {
         }
     }
 
-    // exigence: REVIEW-WP417-R7-09
+    // exigence: NSO-NB-JSONRPC-15
     #[tokio::test]
     async fn query_dont_le_cumul_depasse_la_limite_est_tronquee_et_annoncee() {
         let limites = LimitesPortes {
@@ -4449,7 +4449,7 @@ module ex {
         assert_eq!(resultat["truncated"], json!(true));
     }
 
-    // exigence: REVIEW-WP417-R7-10
+    // exigence: NSO-NB-JSONRPC-15
     #[tokio::test]
     async fn run_query_compte_l_enveloppe_et_ne_perd_aucune_ligne() {
         // Deux lignes tiendraient seules, mais pas avec l'enveloppe `{"results":…,"truncated":…}`.
@@ -4507,7 +4507,7 @@ module ex {
         (recues, reponse)
     }
 
-    // exigence: REVIEW-WP417-R7-11
+    // exigence: NSO-NB-JSONRPC-15
     #[tokio::test]
     async fn run_query_n_avance_que_si_la_reponse_est_envoyee() {
         // 1. La seconde réponse du lot dépasse le plafond : elle devient `too_big` (le lot part) ;
@@ -4530,7 +4530,7 @@ module ex {
         assert_eq!(recues.len(), 4, "des lignes ont été perdues : {recues:?}");
     }
 
-    // exigence: REVIEW-WP417-R7-12
+    // exigence: NSO-NB-JSONRPC-14
     #[tokio::test]
     async fn les_lectures_de_listes_et_de_valeurs_sont_bornees() {
         let limites = LimitesPortes {

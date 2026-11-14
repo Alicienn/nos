@@ -3153,6 +3153,7 @@ mod tests {
     use crate::erreurs::ErreurDonnees;
     use nos_yang::contexte::{ConstructeurContexte, FormatSource};
     use std::borrow::Cow;
+    use std::fmt::Write as _;
     use std::sync::Arc;
 
     fn schema_ordre() -> Arc<nos_yang::contexte::ContexteYang> {
@@ -3161,6 +3162,7 @@ mod tests {
                 leaf ok { type uint8; }
                 leaf flag { type boolean; }
                 leaf choice { type union { type boolean; type string { length "2..4"; pattern "[a-z]+"; } } }
+                leaf numeric-choice { type union { type uint8; type string; } }
                 leaf decimal-choice { type union { type decimal64 { fraction-digits 2; } type string; } }
                 list items { key k; leaf k { type uint8; } leaf descr { type string; }
                     leaf-list ll { type string; default a; default b; } }
@@ -3882,10 +3884,32 @@ mod tests {
             analyser_json(&deep, &options),
             Err(ErreurDonnees::ProfondeurExcessive { limite: 256 })
         ));
-        let huge = format!("{}{}]", "[", "0,".repeat(16 * 1024 * 1024 / 2 - 1));
-        assert_eq!(huge.len(), 16 * 1024 * 1024);
+        let limite_octets = 16 * 1024 * 1024;
+        let mut huge = String::with_capacity(limite_octets);
+        huge.push_str("{\"devices\":[");
+        for index in 0..200_000_u32 {
+            let separator = if index == 0 { "" } else { "," };
+            let avant_entree = huge.len();
+            write!(
+                huge,
+                "{separator}{{\"name\":\"edge-router-{index:06}\",\"management\":\"2001:db8::{index:x}\",\"description\":\"uplink-port-{index:06}-site-paris\"}}"
+            )
+            .expect("écriture dans la chaîne de test");
+            if huge.len().saturating_add(2) > limite_octets {
+                huge.truncate(avant_entree);
+                break;
+            }
+        }
+        huge.push_str("]}");
+        huge.extend(std::iter::repeat_n(' ', limite_octets - huge.len()));
+        assert_eq!(huge.len(), limite_octets);
+        let debut = std::time::Instant::now();
+        let resultat = analyser_json(&huge, &OptionsDecodageJson::default());
+        println!("analyse JSON réaliste de 16 Mio: {:?}", debut.elapsed());
+        assert!(resultat.is_ok());
+        let trop_de_valeurs = format!("[{}0]", "0,".repeat(1_000_000));
         assert!(matches!(
-            AnalyseurJson::parse(huge.as_bytes(), 256),
+            AnalyseurJson::parse(trop_de_valeurs.as_bytes(), 256),
             Err(super::ParseJsonError::TropDeValeurs)
         ));
         let long = format!(
@@ -3978,6 +4002,28 @@ mod tests {
             tree.obtenir(&bool_path).and_then(|v| v.valeur()).cloned(),
             Some(crate::valeur::Valeur::Chaine("abc".to_owned()))
         );
+        let numeric_union_path =
+            CheminDonnees::analyser("/ordre:root/numeric-choice").expect("chemin numeric-choice");
+        for (document, attendu) in [
+            (
+                br#"{"ordre:root":{"numeric-choice":42}}"#.as_slice(),
+                crate::valeur::Valeur::Uint8(42),
+            ),
+            (
+                br#"{"ordre:root":{"numeric-choice":"abc"}}"#.as_slice(),
+                crate::valeur::Valeur::Chaine("abc".to_owned()),
+            ),
+        ] {
+            let (tree, _) =
+                decoder_json_detaille(&schema, document, &ContexteDecodageJson::Donnees, &options)
+                    .expect("forme JSON choisit le membre correspondant de l'union");
+            assert_eq!(
+                tree.obtenir(&numeric_union_path)
+                    .and_then(|node| node.valeur())
+                    .cloned(),
+                Some(attendu)
+            );
+        }
         let bad_string = br#"{"ordre:root":{"choice":"A1"}}"#;
         assert!(matches!(
             decoder_json_detaille(

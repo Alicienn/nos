@@ -13,8 +13,8 @@
 //!    `redimensionner`), écrit la bannière et l'invite `nos# ` (mode opérationnel).
 //! 2. **Saisie** : édition de ligne (retour arrière, flèches gauche et droite, historique des lignes
 //!    avec haut et bas, `Ctrl-C` efface la ligne, `Ctrl-D` à ligne vide quitte, tabulation et `?`
-//!    complètent par [`completer`](super::analyse::completer)) ; la ligne validée par Entrée est
-//!    analysée par [`analyser_ligne`](super::analyse::analyser_ligne).
+//!    complètent par [`super::analyse::completer`]) ; la ligne validée par Entrée est
+//!    analysée par [`super::analyse::analyser_ligne`].
 //! 3. **Commandes** : chaque commande appelle le [`Coeur`](crate::tls::Coeur) avec l'identité de
 //!    l'utilisateur. `configure` entre en mode configuration sur `candidate` ; `commit` publie
 //!    (une transaction M4, message `cli commit`, commentaire et étiquette repris) ; `abort` rend
