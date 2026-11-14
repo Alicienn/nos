@@ -8,8 +8,9 @@
 //!
 //! Pour toute valeur `v` issue de `Valeur::depuis_lexical(n, ..)` ou telle que `v.conforme_a(n)` réussit :
 //! `Valeur::depuis_lexical(n, &v.canonique()) == Ok(v)`. Cela vaut pour tous les types, dont :
-//! `union` (le même membre est retenu : `conforme_a` refuse une valeur dont la variante n'est pas
-//! celle que M1 retient pour sa forme canonique), `decimal64` (même `mantisse` et même `chiffres`),
+//! `union` (l'analyse lexicale XML choisit le membre selon RFC 7950 §9.12 ; `conforme_a` accepte
+//! aussi une `Chaine` déjà choisie depuis JSON lorsqu'une branche `string` l'accepte),
+//! `decimal64` (même `mantisse` et même `chiffres`),
 //! `identityref` (`module:nom`), `instance-identifier` (voir la limite ci-dessous) et `bits` (ordre
 //! des positions). `canonique` est donc injective sur les valeurs conformes à un même nœud.
 //!
@@ -209,7 +210,9 @@ impl Valeur {
     }
 
     /// Vérifie que la valeur est valide pour la feuille `noeud` **et** sous sa forme canonique :
-    /// `noeud.canoniser(&self.canonique())` doit réussir, rendre le même texte et la même variante.
+    /// `noeud.canoniser(&self.canonique())` doit réussir, rendre le même texte et la même variante,
+    /// sauf pour une `Chaine` d'union préalablement choisie depuis JSON : RFC 7951 choisit la
+    /// branche selon la forme JSON, tandis que `depuis_lexical` conserve l'ordre de RFC 7950 §9.12.
     ///
     /// Erreurs : `ValeurInvalide` (type, plage, longueur, motif... ; variante qui ne correspond
     /// pas au type effectif de la valeur canonisée ; `InstanceIdentifier` dont une valeur de clé mêle
@@ -226,6 +229,14 @@ impl Valeur {
     /// ```
     pub fn conforme_a(&self, noeud: NoeudSchema<'_>) -> Result<(), ErreurDonnees> {
         let texte = self.canonique();
+        if matches!(self, Valeur::Chaine(_))
+            && noeud
+                .type_feuille()
+                .is_some_and(|type_feuille| type_feuille.genre() == GenreType::Union)
+            && union_accepte_chaine(noeud, &texte)
+        {
+            return Ok(());
+        }
         let canonique = noeud
             .canoniser(&texte)
             .map_err(|e| convertir_erreur(noeud, &texte, e))?;
@@ -299,6 +310,62 @@ impl Valeur {
             GenreType::Vide | GenreType::Leafref | GenreType::Union => Err(inattendue()),
         }
     }
+}
+
+/// Détermine si une branche `string` de l'union accepte la valeur JSON sous forme de chaîne.
+/// L'analyse lexicale XML continue d'utiliser `depuis_lexical`, qui suit l'ordre YANG des branches.
+fn union_accepte_chaine(noeud: NoeudSchema<'_>, texte: &str) -> bool {
+    fn branche_accepte(
+        genre: GenreType,
+        type_feuille: &nos_yang::schema::TypeFeuille<'_>,
+        noeud: NoeudSchema<'_>,
+        texte: &str,
+    ) -> bool {
+        match genre {
+            GenreType::Chaine => {
+                let Ok(longueur) = i128::try_from(texte.chars().count()) else {
+                    return false;
+                };
+                let longueur_acceptee = type_feuille.longueurs().is_empty()
+                    || type_feuille
+                        .longueurs()
+                        .iter()
+                        .any(|p| match (p.min, p.max) {
+                            (
+                                nos_yang::schema::Borne::Entier(min),
+                                nos_yang::schema::Borne::Entier(max),
+                            ) => min <= longueur && longueur <= max,
+                            _ => false,
+                        });
+                if !longueur_acceptee {
+                    return false;
+                }
+                // Les motifs sont validés par libyang pendant la canonicalisation normale. Si un
+                // autre membre a déjà gagné cette canonicalisation, nous ne pouvons pas conclure
+                // qu'un motif de cette branche est satisfait à partir des seules métadonnées.
+                type_feuille.motifs().is_empty()
+                    || noeud
+                        .canoniser(texte)
+                        .is_ok_and(|v| v.genre == GenreType::Chaine)
+            }
+            GenreType::Union => type_feuille
+                .membres_union()
+                .iter()
+                .any(|membre| branche_accepte(membre.genre(), membre, noeud, texte)),
+            _ => false,
+        }
+    }
+
+    let Some(type_feuille) = noeud.type_feuille() else {
+        return false;
+    };
+    if type_feuille.genre() != GenreType::Union {
+        return false;
+    }
+    type_feuille
+        .membres_union()
+        .iter()
+        .any(|membre| branche_accepte(membre.genre(), membre, noeud, texte))
 }
 
 /// Chemin de schéma d'un nœud, sous forme de `CheminDonnees` sans prédicat (le `chemin` des erreurs
@@ -509,6 +576,8 @@ module t-unite {
       leaf mtu { type uint16 { range "68..9216"; } default 1500; }
       leaf description { type string; }
       leaf poids { type decimal64 { fraction-digits 2; } }
+    leaf union-nombre { type union { type uint8; type string; } }
+    leaf union-sans-chaine { type union { type uint8; type boolean; } }
       leaf-list groupes { type string; ordered-by user; }
       leaf-list etiquettes { type string; default "e1"; default "e2"; }
       container surveillance { presence "x"; leaf seuil { type uint8; } }
@@ -890,5 +959,26 @@ mod tests {
             }
             autre => panic!("ValeurInvalide attendue, obtenu {autre:?}"),
         }
+    }
+
+    // exigence: RFC7951-6.10-MUST-1
+    #[test]
+    fn union_json_preserve_la_branche_string_sans_changer_l_ordre_xml() {
+        let union = noeud("/t-unite:racine/interface/union-nombre");
+        let chaine = Valeur::Chaine("42".to_owned());
+        assert_eq!(chaine.conforme_a(union), Ok(()));
+        assert_eq!(chaine, Valeur::Chaine("42".to_owned()));
+        assert_eq!(Valeur::Uint8(42).conforme_a(union), Ok(()));
+        assert_eq!(Valeur::depuis_lexical(union, "42"), Ok(Valeur::Uint8(42)));
+        let texte = Valeur::Chaine("abc".to_owned());
+        assert_eq!(texte.conforme_a(union), Ok(()));
+        assert_eq!(texte, Valeur::Chaine("abc".to_owned()));
+
+        let sans_chaine = noeud("/t-unite:racine/interface/union-sans-chaine");
+        assert!(
+            Valeur::Chaine("42".to_owned())
+                .conforme_a(sans_chaine)
+                .is_err()
+        );
     }
 }

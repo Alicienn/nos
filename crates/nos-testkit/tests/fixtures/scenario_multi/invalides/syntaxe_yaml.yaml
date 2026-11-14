@@ -1,0 +1,6 @@
+version: 1
+nom: syntaxe_yaml
+description: "YAML cassé : crochet jamais fermé"
+exigences: [BRIEF-TEST-4
+cibles: {eq: {type: simulateur-gnmi}}
+etapes: [

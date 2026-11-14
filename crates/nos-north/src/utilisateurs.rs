@@ -42,13 +42,17 @@
 //! assert!(valider_mot_de_passe("").is_err());
 //! ```
 
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::erreurs::ErreurNord;
-use crate::tls::{Authentificateur, Identite, Porte, RegleNomCertificat};
+use crate::tls::{Authentificateur, Identite, Methode, Porte, RegleNomCertificat};
 
 /// Nombre maximal de caractères d'un nom d'utilisateur.
 pub const NOM_MAX: usize = 64;
@@ -155,299 +159,619 @@ pub fn egalite_temps_constant(a: &[u8], b: &[u8]) -> bool {
     difference == 0
 }
 
-/// Nombre de calculs `argon2id` faits depuis le démarrage du processus (diagnostic) : un nom inconnu
-/// et un mot de passe faux l'augmentent tous deux de 1. Compteur global atomique. Corps : WP425.
-///
-/// ```no_run
-/// use nos_north::utilisateurs::{nombre_verifications_argon2, BaseUtilisateurs};
-///
-/// let avant = nombre_verifications_argon2();
-/// let _ = BaseUtilisateurs::verifier_empreinte(None, "x");
-/// assert_eq!(nombre_verifications_argon2(), avant + 1);
-/// ```
+/// Nombre de calculs `argon2id` faits depuis le démarrage du processus.
 pub fn nombre_verifications_argon2() -> u64 {
-    unimplemented!("WP425")
+    COMPTEUR_ARGON2.load(Ordering::Relaxed)
+}
+
+static COMPTEUR_ARGON2: AtomicU64 = AtomicU64::new(0);
+static EMPREINTE_FICTIVE: OnceLock<Option<String>> = OnceLock::new();
+static COMPTEUR_TEMPORAIRES: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone)]
+struct Utilisateur {
+    empreinte: String,
+    cles: Vec<String>,
 }
 
 /// La base des utilisateurs du serveur.
 ///
 /// Le `Debug` écrit le nombre d'utilisateurs, jamais une empreinte.
-///
-/// ```no_run
-/// use nos_north::utilisateurs::BaseUtilisateurs;
-///
-/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
-/// let mut base = BaseUtilisateurs::vide();
-/// base.creer("alice", "un mot de passe")?;
-/// let empreinte = base.empreinte("alice");
-/// assert!(BaseUtilisateurs::verifier_empreinte(empreinte.as_deref(), "un mot de passe"));
-/// # Ok(()) }
-/// ```
 pub struct BaseUtilisateurs {
-    nombre: usize,
+    utilisateurs: BTreeMap<String, Utilisateur>,
     chemin: Option<PathBuf>,
+    modification: Option<SystemTime>,
+    taille: Option<u64>,
 }
 
 impl BaseUtilisateurs {
-    /// Base vide en mémoire (tests), sans fichier. Fonction écrite.
-    ///
-    /// ```
-    /// use nos_north::utilisateurs::BaseUtilisateurs;
-    ///
-    /// assert!(BaseUtilisateurs::vide().lister().is_empty());
-    /// ```
+    /// Construit une base vide en mémoire.
     pub fn vide() -> BaseUtilisateurs {
         BaseUtilisateurs {
-            nombre: 0,
+            utilisateurs: BTreeMap::new(),
             chemin: None,
+            modification: None,
+            taille: None,
         }
     }
 
-    /// Ouvre le fichier d'utilisateurs ; absent : base vide liée à ce chemin. Corps : WP425.
-    ///
-    /// # Erreurs
-    ///
-    /// [`ErreurNord::Io`] : fichier illisible ou corrompu (jamais son contenu dans le message).
-    ///
-    /// ```no_run
-    /// use std::path::Path;
-    /// use nos_north::utilisateurs::BaseUtilisateurs;
-    ///
-    /// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
-    /// let base = BaseUtilisateurs::ouvrir(Path::new("donnees/utilisateurs"))?;
-    /// println!("{}", base.lister().len());
-    /// # Ok(()) }
-    /// ```
-    pub fn ouvrir(_chemin: &Path) -> Result<BaseUtilisateurs, ErreurNord> {
-        unimplemented!("WP425")
+    /// Ouvre la base JSON dédiée aux utilisateurs. Un fichier absent représente une base vide.
+    pub fn ouvrir(chemin: &Path) -> Result<BaseUtilisateurs, ErreurNord> {
+        let mut base = BaseUtilisateurs {
+            utilisateurs: BTreeMap::new(),
+            chemin: Some(chemin.to_path_buf()),
+            modification: None,
+            taille: None,
+        };
+        if chemin.exists() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(chemin)
+                    .map(|metadata| metadata.permissions().mode())
+                    .unwrap_or(0);
+                if mode & 0o022 != 0 {
+                    return Err(io_raison(
+                        chemin,
+                        "base utilisateurs modifiable par le groupe ou les autres",
+                    ));
+                }
+                if mode & 0o044 != 0 {
+                    tracing::warn!(chemin = %chemin.display(), "base utilisateurs lisible par le groupe ou les autres");
+                }
+            }
+            base.charger()?;
+        }
+        Ok(base)
     }
 
-    /// Recharge le fichier si sa date de modification ou sa taille a changé depuis la dernière
-    /// lecture ; rend `true` si la base a changé. Sans fichier (`vide`) : `false`. Corps : WP425.
-    ///
-    /// # Erreurs
-    ///
-    /// [`ErreurNord::Io`].
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &mut nos_north::utilisateurs::BaseUtilisateurs) -> Result<(), nos_north::erreurs::ErreurNord> {
-    /// if b.recharger_si_modifie()? {
-    ///     println!("base rechargée");
-    /// }
-    /// # Ok(()) }
-    /// ```
+    fn charger(&mut self) -> Result<(), ErreurNord> {
+        let chemin = match &self.chemin {
+            Some(p) => p,
+            None => return Ok(()),
+        };
+        let meta = fs::metadata(chemin).map_err(|e| io_erreur(chemin, e))?;
+        if meta.len() > 4 * 1024 * 1024 {
+            return Err(io_raison(chemin, "base utilisateurs supérieure à 4 Mio"));
+        }
+        let fichier = File::open(chemin).map_err(|e| io_erreur(chemin, e))?;
+        let mut octets = Vec::new();
+        fichier
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut octets)
+            .map_err(|e| io_erreur(chemin, e))?;
+        let valeur: serde_json::Value = serde_json::from_slice(&octets)
+            .map_err(|_| io_raison(chemin, "base utilisateurs illisible ou corrompue"))?;
+        let objet = valeur
+            .as_object()
+            .ok_or_else(|| io_raison(chemin, "base utilisateurs corrompue"))?;
+        if objet.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+            return Err(io_raison(chemin, "version de base utilisateurs inconnue"));
+        }
+        let lignes = objet
+            .get("utilisateurs")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| io_raison(chemin, "liste d'utilisateurs corrompue"))?;
+        let mut utilisateurs = BTreeMap::new();
+        for ligne in lignes {
+            let nom = ligne
+                .get("nom")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| io_raison(chemin, "nom utilisateur absent"))?;
+            valider_nom(nom)
+                .map_err(|_| io_raison(chemin, "nom utilisateur invalide dans la base"))?;
+            let empreinte = ligne
+                .get("empreinte")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| io_raison(chemin, "empreinte absente dans la base"))?;
+            verifier_phc_charge(empreinte)
+                .map_err(|_| io_raison(chemin, "empreinte corrompue dans la base"))?;
+            let cles_json = ligne
+                .get("cles")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| io_raison(chemin, "clés corrompues dans la base"))?;
+            if cles_json.len() > 256 {
+                return Err(io_raison(chemin, "trop de clés dans la base"));
+            }
+            let mut cles = Vec::new();
+            for cle in cles_json {
+                let texte = cle
+                    .as_str()
+                    .ok_or_else(|| io_raison(chemin, "clé corrompue dans la base"))?;
+                parser_cle(texte)
+                    .map_err(|_| io_raison(chemin, "clé publique corrompue dans la base"))?;
+                cles.push(texte.to_owned());
+            }
+            if utilisateurs
+                .insert(
+                    nom.to_owned(),
+                    Utilisateur {
+                        empreinte: empreinte.to_owned(),
+                        cles,
+                    },
+                )
+                .is_some()
+            {
+                return Err(io_raison(chemin, "nom utilisateur dupliqué dans la base"));
+            }
+        }
+        self.utilisateurs = utilisateurs;
+        self.modification = meta.modified().ok();
+        self.taille = Some(meta.len());
+        Ok(())
+    }
+
+    /// Recharge le fichier si sa date ou sa taille a changé depuis la dernière lecture.
     pub fn recharger_si_modifie(&mut self) -> Result<bool, ErreurNord> {
-        let _ = &self.chemin;
-        unimplemented!("WP425")
+        let Some(chemin) = self.chemin.as_ref() else {
+            return Ok(false);
+        };
+        let meta = match fs::metadata(chemin) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let change = !self.utilisateurs.is_empty();
+                self.utilisateurs.clear();
+                self.modification = None;
+                self.taille = None;
+                return Ok(change);
+            }
+            Err(e) => return Err(io_erreur(chemin, e)),
+        };
+        let modifie = meta.modified().ok() != self.modification || Some(meta.len()) != self.taille;
+        if modifie {
+            self.charger()?;
+        }
+        Ok(modifie)
     }
 
-    /// Crée un utilisateur (sous le verrou de fichier). Corps : WP425.
-    ///
-    /// # Erreurs
-    ///
-    /// `NomUtilisateurInvalide` (nom ou mot de passe), `UtilisateurExistant`, `Io` (écriture).
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &mut nos_north::utilisateurs::BaseUtilisateurs) -> Result<(), nos_north::erreurs::ErreurNord> {
-    /// b.creer("bob", "secret-de-bob")?;
-    /// # Ok(()) }
-    /// ```
-    pub fn creer(&mut self, _nom: &str, _mot_de_passe: &str) -> Result<(), ErreurNord> {
-        let _ = self.nombre;
-        unimplemented!("WP425")
+    fn modifier<F>(&mut self, action: F) -> Result<(), ErreurNord>
+    where
+        F: FnOnce(&mut BTreeMap<String, Utilisateur>) -> Result<(), ErreurNord>,
+    {
+        if let Some(chemin) = self.chemin.clone() {
+            let mut nom_verrou = chemin.as_os_str().to_os_string();
+            nom_verrou.push(".verrou");
+            let verrou = PathBuf::from(nom_verrou);
+            let fichier_verrou = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&verrou)
+                .map_err(|e| io_erreur(&verrou, e))?;
+            fichier_verrou.lock().map_err(|e| io_erreur(&verrou, e))?;
+            let mut courant = BaseUtilisateurs::ouvrir(&chemin)?;
+            action(&mut courant.utilisateurs)?;
+            courant.ecrire()?;
+            self.utilisateurs = courant.utilisateurs;
+            self.modification = courant.modification;
+            self.taille = courant.taille;
+            Ok(())
+        } else {
+            action(&mut self.utilisateurs)
+        }
     }
 
-    /// Supprime un utilisateur et ses clés publiques. Corps : WP425.
-    ///
-    /// # Erreurs
-    ///
-    /// `UtilisateurInconnu`, `Io`.
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &mut nos_north::utilisateurs::BaseUtilisateurs) -> Result<(), nos_north::erreurs::ErreurNord> {
-    /// b.supprimer("bob")?;
-    /// # Ok(()) }
-    /// ```
-    pub fn supprimer(&mut self, _nom: &str) -> Result<(), ErreurNord> {
-        unimplemented!("WP425")
+    fn ecrire(&mut self) -> Result<(), ErreurNord> {
+        let Some(chemin) = self.chemin.as_ref() else {
+            return Ok(());
+        };
+        let lignes: Vec<serde_json::Value> = self
+            .utilisateurs
+            .iter()
+            .map(|(nom, u)| serde_json::json!({"nom":nom,"empreinte":u.empreinte,"cles":u.cles}))
+            .collect();
+        let octets = serde_json::to_vec(&serde_json::json!({"version":1,"utilisateurs":lignes}))
+            .map_err(|_| io_raison(chemin, "encodage de la base utilisateurs impossible"))?;
+        let parent = chemin
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        nettoyer_temporaires_perimes(parent);
+        let temporaire = parent.join(nom_temporaire()?);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let resultat = (|| {
+            let mut f = options
+                .open(&temporaire)
+                .map_err(|e| io_erreur(&temporaire, e))?;
+            f.write_all(&octets)
+                .map_err(|e| io_erreur(&temporaire, e))?;
+            f.sync_all().map_err(|e| io_erreur(&temporaire, e))?;
+            fs::rename(&temporaire, chemin).map_err(|e| io_erreur(chemin, e))?;
+            File::open(parent)
+                .and_then(|dossier| dossier.sync_all())
+                .map_err(|e| io_erreur(parent, e))?;
+            let meta = fs::metadata(chemin).map_err(|e| io_erreur(chemin, e))?;
+            self.modification = meta.modified().ok();
+            self.taille = Some(meta.len());
+            Ok(())
+        })();
+        if resultat.is_err() {
+            let _ = fs::remove_file(&temporaire);
+        }
+        resultat
     }
 
-    /// Change le mot de passe. Corps : WP425.
-    ///
-    /// # Erreurs
-    ///
-    /// `UtilisateurInconnu`, `NomUtilisateurInvalide` (mot de passe), `Io`.
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &mut nos_north::utilisateurs::BaseUtilisateurs) -> Result<(), nos_north::erreurs::ErreurNord> {
-    /// b.changer_mot_de_passe("bob", "nouveau-secret")?;
-    /// # Ok(()) }
-    /// ```
+    /// Crée un utilisateur avec une empreinte `argon2id`.
+    pub fn creer(&mut self, nom: &str, mot_de_passe: &str) -> Result<(), ErreurNord> {
+        valider_nom(nom)?;
+        valider_mot_de_passe(mot_de_passe)?;
+        let empreinte = hacher(mot_de_passe)?;
+        self.modifier(|us| {
+            if us.contains_key(nom) {
+                return Err(ErreurNord::UtilisateurExistant {
+                    nom: nom.to_owned(),
+                });
+            }
+            us.insert(
+                nom.to_owned(),
+                Utilisateur {
+                    empreinte,
+                    cles: Vec::new(),
+                },
+            );
+            Ok(())
+        })
+    }
+
+    /// Supprime un utilisateur et ses clés publiques.
+    pub fn supprimer(&mut self, nom: &str) -> Result<(), ErreurNord> {
+        self.modifier(|us| {
+            if us.remove(nom).is_some() {
+                Ok(())
+            } else {
+                Err(ErreurNord::UtilisateurInconnu {
+                    nom: nom.to_owned(),
+                })
+            }
+        })
+    }
+
+    /// Change le mot de passe d'un utilisateur.
     pub fn changer_mot_de_passe(
         &mut self,
-        _nom: &str,
-        _mot_de_passe: &str,
+        nom: &str,
+        mot_de_passe: &str,
     ) -> Result<(), ErreurNord> {
-        unimplemented!("WP425")
+        valider_mot_de_passe(mot_de_passe)?;
+        let empreinte = hacher(mot_de_passe)?;
+        self.modifier(|us| {
+            let u = us
+                .get_mut(nom)
+                .ok_or_else(|| ErreurNord::UtilisateurInconnu {
+                    nom: nom.to_owned(),
+                })?;
+            u.empreinte = empreinte;
+            Ok(())
+        })
     }
 
-    /// L'empreinte `argon2id` (format PHC) de l'utilisateur, copiée pour que l'appelant relâche le
-    /// verrou avant de calculer. `None` si le nom est inconnu. Corps : WP425.
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &nos_north::utilisateurs::BaseUtilisateurs) {
-    /// let _phc: Option<String> = b.empreinte("bob");
-    /// # }
-    /// ```
-    pub fn empreinte(&self, _nom: &str) -> Option<String> {
-        unimplemented!("WP425")
+    /// Copie l'empreinte PHC, ou `None` si le nom est inconnu.
+    pub fn empreinte(&self, nom: &str) -> Option<String> {
+        self.utilisateurs.get(nom).map(|u| u.empreinte.clone())
     }
 
-    /// Vérifie un mot de passe contre une empreinte. `empreinte` à `None` (nom inconnu) : le calcul
-    /// est fait contre une empreinte factice de mêmes paramètres, puis le résultat est `false`
-    /// (coût égal). Comparaison en temps constant ; compte pour [`nombre_verifications_argon2`].
-    /// Fonction associée : n'a besoin d'aucun verrou. Un mot de passe de plus de
-    /// [`MOT_DE_PASSE_MAX`] octets rend `false` **sans calcul**. Corps : WP425.
-    ///
-    /// ```no_run
-    /// use nos_north::utilisateurs::BaseUtilisateurs;
-    ///
-    /// assert!(!BaseUtilisateurs::verifier_empreinte(None, "x"));
-    /// ```
-    pub fn verifier_empreinte(_empreinte: Option<&str>, _mot_de_passe: &str) -> bool {
-        unimplemented!("WP425")
+    /// Vérifie une empreinte `argon2id`, avec coût factice pour un nom inconnu.
+    pub fn verifier_empreinte(empreinte: Option<&str>, mot_de_passe: &str) -> bool {
+        let fictive =
+            EMPREINTE_FICTIVE.get_or_init(|| hacher("valeur-factice-pour-cout-constant").ok());
+        let Some(fictive) = fictive.as_deref() else {
+            return false;
+        };
+        Self::verifier_empreinte_avec_factice(empreinte, mot_de_passe, fictive)
     }
 
-    /// Ajoute une clé publique SSH (ligne `authorized_keys`) à un utilisateur. Corps : WP425.
-    ///
-    /// # Erreurs
-    ///
-    /// `UtilisateurInconnu`, `Usage` (clé mal écrite ou d'un algorithme refusé), `Io`.
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &mut nos_north::utilisateurs::BaseUtilisateurs) -> Result<(), nos_north::erreurs::ErreurNord> {
-    /// b.ajouter_cle_publique("bob", "ssh-ed25519 AAAA...")?;
-    /// # Ok(()) }
-    /// ```
-    pub fn ajouter_cle_publique(
-        &mut self,
-        _nom: &str,
-        _cle_openssh: &str,
-    ) -> Result<(), ErreurNord> {
-        unimplemented!("WP425")
-    }
-
-    /// Retire la clé publique d'empreinte `empreinte` (`SHA256:...`, comme `ssh-keygen -l`).
-    /// Corps : WP425.
-    ///
-    /// # Erreurs
-    ///
-    /// `UtilisateurInconnu`, `Usage` (aucune clé de cette empreinte), `Io`.
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &mut nos_north::utilisateurs::BaseUtilisateurs) -> Result<(), nos_north::erreurs::ErreurNord> {
-    /// b.supprimer_cle_publique("bob", "SHA256:abc")?;
-    /// # Ok(()) }
-    /// ```
-    pub fn supprimer_cle_publique(
-        &mut self,
-        _nom: &str,
-        _empreinte: &str,
-    ) -> Result<(), ErreurNord> {
-        unimplemented!("WP425")
-    }
-
-    /// Les empreintes (`SHA256:...`) des clés publiques de l'utilisateur, triées. Corps : WP425.
-    ///
-    /// # Erreurs
-    ///
-    /// `UtilisateurInconnu`.
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &nos_north::utilisateurs::BaseUtilisateurs) -> Result<(), nos_north::erreurs::ErreurNord> {
-    /// for e in b.cles_publiques("bob")? {
-    ///     println!("{e}");
-    /// }
-    /// # Ok(()) }
-    /// ```
-    pub fn cles_publiques(&self, _nom: &str) -> Result<Vec<String>, ErreurNord> {
-        unimplemented!("WP425")
-    }
-
-    /// `true` si `cle_openssh` est l'une des clés de l'utilisateur (comparaison en temps constant).
-    /// Corps : WP425.
-    ///
-    /// ```no_run
-    /// # fn exemple(b: &nos_north::utilisateurs::BaseUtilisateurs) {
-    /// let _ = b.cle_publique_connue("bob", "ssh-ed25519 AAAA...");
-    /// # }
-    /// ```
-    pub fn cle_publique_connue(&self, _nom: &str, _cle_openssh: &str) -> bool {
-        unimplemented!("WP425")
-    }
-
-    /// Les noms des utilisateurs, triés. Corps : WP425 (la base vide rend la liste vide).
-    ///
-    /// ```
-    /// use nos_north::utilisateurs::BaseUtilisateurs;
-    ///
-    /// assert!(BaseUtilisateurs::vide().lister().is_empty());
-    /// ```
-    pub fn lister(&self) -> Vec<String> {
-        if self.nombre == 0 {
-            return Vec::new();
+    fn verifier_empreinte_avec_factice(
+        empreinte: Option<&str>,
+        mot_de_passe: &str,
+        fictive: &str,
+    ) -> bool {
+        if valider_mot_de_passe(mot_de_passe).is_err() {
+            return false;
         }
-        unimplemented!("WP425")
+        COMPTEUR_ARGON2.fetch_add(1, Ordering::Relaxed);
+        let inconnue = empreinte.is_none();
+        let texte = empreinte.unwrap_or(fictive);
+        let Ok(phc) = argon2::PasswordHash::new(texte) else {
+            return false;
+        };
+        use argon2::PasswordVerifier;
+        let resultat = argon2::Argon2::default()
+            .verify_password(mot_de_passe.as_bytes(), &phc)
+            .is_ok();
+        resultat && !inconnue
+    }
+
+    /// Ajoute une clé publique SSH valide au compte.
+    pub fn ajouter_cle_publique(&mut self, nom: &str, cle_openssh: &str) -> Result<(), ErreurNord> {
+        let canonique = canoniser_cle(cle_openssh).map_err(|_| ErreurNord::Usage {
+            message: "clé publique SSH invalide".to_owned(),
+        })?;
+        self.modifier(|us| {
+            let u = us
+                .get_mut(nom)
+                .ok_or_else(|| ErreurNord::UtilisateurInconnu {
+                    nom: nom.to_owned(),
+                })?;
+            if !u.cles.iter().any(|c| cle_egale(c, &canonique)) {
+                u.cles.push(canonique);
+            }
+            Ok(())
+        })
+    }
+
+    /// Retire une clé correspondant à son empreinte OpenSSH SHA-256.
+    pub fn supprimer_cle_publique(&mut self, nom: &str, empreinte: &str) -> Result<(), ErreurNord> {
+        self.modifier(|us| {
+            let u = us
+                .get_mut(nom)
+                .ok_or_else(|| ErreurNord::UtilisateurInconnu {
+                    nom: nom.to_owned(),
+                })?;
+            let avant = u.cles.len();
+            u.cles
+                .retain(|c| empreinte_cle(c).as_deref() != Some(empreinte));
+            if avant == u.cles.len() {
+                return Err(ErreurNord::Usage {
+                    message: "empreinte de clé publique absente".to_owned(),
+                });
+            }
+            Ok(())
+        })
+    }
+
+    /// Liste les empreintes SHA-256 des clés publiques triées.
+    pub fn cles_publiques(&self, nom: &str) -> Result<Vec<String>, ErreurNord> {
+        let u = self
+            .utilisateurs
+            .get(nom)
+            .ok_or_else(|| ErreurNord::UtilisateurInconnu {
+                nom: nom.to_owned(),
+            })?;
+        let mut v: Vec<String> = u.cles.iter().filter_map(|c| empreinte_cle(c)).collect();
+        v.sort();
+        Ok(v)
+    }
+
+    /// Dit si une clé publique présentée est connue du compte.
+    pub fn cle_publique_connue(&self, nom: &str, cle_openssh: &str) -> bool {
+        let Some(u) = self.utilisateurs.get(nom) else {
+            return false;
+        };
+        u.cles.iter().any(|c| cle_egale(c, cle_openssh))
+    }
+
+    /// Liste les noms d'utilisateurs triés.
+    pub fn lister(&self) -> Vec<String> {
+        self.utilisateurs.keys().cloned().collect()
     }
 }
 
 impl std::fmt::Debug for BaseUtilisateurs {
-    /// Sans empreinte ni clé.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BaseUtilisateurs")
-            .field("utilisateurs", &self.nombre)
+            .field("utilisateurs", &self.utilisateurs.len())
             .finish()
     }
 }
 
-/// L'[`Authentificateur`] local : mots de passe et clés publiques de la [`BaseUtilisateurs`], noms
-/// tirés des certificats par les règles de la config TLS.
-///
-/// - **Cache** des vérifications de mot de passe réussies pendant `duree_cache` : clé =
-///   SHA-256 (clé ‖ nom ‖ 0x00 ‖ mot de passe) avec une clé aléatoire de 32 octets tirée au
-///   démarrage du processus (hachage à clé : `hmac` n'est pas dans les dépendances permises), jamais
-///   le mot de passe ; au plus [`CACHE_MAX_ENTREES`] entrées (la plus ancienne sort
-///   la première) ; vidé à tout changement de la base (y compris par rechargement du fichier).
-///   `duree_cache` à zéro : pas de cache.
-/// - **Sémaphore** : au plus `calculs_simultanes` calculs `argon2id` en même temps ; les autres
-///   attendent (jamais de verrou de la base pendant l'attente).
-/// - **Même coût** pour un nom inconnu et un mot de passe faux ; refus **avant hachage** d'un mot de
-///   passe de plus de 1 024 octets (`Authentification`).
-///
-/// ```no_run
-/// use std::sync::{Arc, RwLock};
-/// use std::time::Duration;
-/// use nos_north::utilisateurs::{AuthentificateurLocal, BaseUtilisateurs};
-///
-/// let base = Arc::new(RwLock::new(BaseUtilisateurs::vide()));
-/// let _auth = AuthentificateurLocal::nouveau(base, Vec::new(), Duration::from_secs(300), 4);
-/// ```
+fn sha256(octets: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(octets).into()
+}
+fn verifier_phc_charge(texte: &str) -> Result<(), ()> {
+    let phc = argon2::PasswordHash::new(texte).map_err(|_| ())?;
+    if phc.algorithm.as_str() != "argon2id" {
+        return Err(());
+    }
+    let memoire = phc.params.get_decimal("m").ok_or(())?;
+    let iterations = phc.params.get_decimal("t").ok_or(())?;
+    let parallelisme = phc.params.get_decimal("p").ok_or(())?;
+    if !(8..=65_536).contains(&memoire)
+        || !(1..=10).contains(&iterations)
+        || !(1..=8).contains(&parallelisme)
+    {
+        return Err(());
+    }
+    Ok(())
+}
+fn nettoyer_temporaires_perimes(parent: &Path) {
+    if let Ok(entrees) = fs::read_dir(parent) {
+        for entree in entrees.flatten() {
+            let nom = entree.file_name();
+            if nom.to_string_lossy().starts_with(".utilisateurs-")
+                && nom.to_string_lossy().ends_with(".tmp")
+                && entree
+                    .file_type()
+                    .is_ok_and(|type_fichier| type_fichier.is_file())
+            {
+                let _ = fs::remove_file(entree.path());
+            }
+        }
+    }
+}
+fn instant_relecture_initial(now: Instant) -> Instant {
+    now.checked_sub(Duration::from_secs(2)).unwrap_or(now)
+}
+fn nom_temporaire() -> Result<String, ErreurNord> {
+    let mut alea = [0u8; 8];
+    remplir_aleatoire(Path::new("/dev/urandom"), &mut alea)?;
+    let compteur = COMPTEUR_TEMPORAIRES.fetch_add(1, Ordering::Relaxed);
+    Ok(format!(
+        ".utilisateurs-{}-{compteur}-{}.tmp",
+        std::process::id(),
+        u64::from_ne_bytes(alea)
+    ))
+}
+fn remplir_aleatoire(chemin: &Path, sortie: &mut [u8]) -> Result<(), ErreurNord> {
+    File::open(chemin)
+        .and_then(|mut source| source.read_exact(sortie))
+        .map_err(|e| io_erreur(chemin, e))
+}
+fn io_erreur(chemin: &Path, e: std::io::Error) -> ErreurNord {
+    io_raison(chemin, &e.to_string())
+}
+fn io_raison(chemin: &Path, message: &str) -> ErreurNord {
+    ErreurNord::Io {
+        chemin: chemin.to_path_buf(),
+        message: message.to_owned(),
+    }
+}
+fn hacher(mdp: &str) -> Result<String, ErreurNord> {
+    use argon2::password_hash::PasswordHasher;
+    let params = argon2::Params::new(
+        ARGON2_MEMOIRE_KIO,
+        ARGON2_ITERATIONS,
+        ARGON2_PARALLELISME,
+        Some(32),
+    )
+    .map_err(|_| ErreurNord::NomUtilisateurInvalide {
+        raison: "paramètres argon2 invalides".to_owned(),
+    })?;
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password(mdp.as_bytes())
+        .map(|h| h.to_string())
+        .map_err(|_| ErreurNord::NomUtilisateurInvalide {
+            raison: "hachage du mot de passe impossible".to_owned(),
+        })
+}
+fn parser_cle(ligne: &str) -> Result<russh::keys::PublicKey, ()> {
+    let s = ligne.trim();
+    let mut pieces = s.split_whitespace();
+    let alg = pieces.next().ok_or(())?;
+    let data = pieces.next().ok_or(())?;
+    if pieces.next().is_some_and(|v| v.len() > 1024) {
+        return Err(());
+    }
+    let key = russh::keys::PublicKey::from_openssh(&format!("{alg} {data}")).map_err(|_| ())?;
+    let a = key.algorithm().to_string();
+    if ![
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+    ]
+    .contains(&a.as_str())
+    {
+        return Err(());
+    }
+    Ok(key)
+}
+fn canoniser_cle(ligne: &str) -> Result<String, ()> {
+    let key = parser_cle(ligne)?;
+    key.to_openssh().map_err(|_| ())
+}
+fn empreinte_cle(ligne: &str) -> Option<String> {
+    parser_cle(ligne)
+        .ok()
+        .map(|k| k.fingerprint(russh::keys::HashAlg::Sha256).to_string())
+}
+fn cle_egale(a: &str, b: &str) -> bool {
+    let (Ok(ka), Ok(kb)) = (parser_cle(a), parser_cle(b)) else {
+        return false;
+    };
+    let (Ok(ba), Ok(bb)) = (ka.to_bytes(), kb.to_bytes()) else {
+        return false;
+    };
+    egalite_temps_constant(&ba, &bb)
+}
+
+/// L'authentificateur local utilise la base et valide les noms de certificats configurés.
+type EntreesCacheMotsDePasse = (HashMap<[u8; 32], (Instant, [u8; 32])>, VecDeque<[u8; 32]>);
+type CacheMotsDePasse = Mutex<EntreesCacheMotsDePasse>;
+
+fn retirer_cle_cache(cache: &mut EntreesCacheMotsDePasse, cle: &[u8; 32]) {
+    cache.0.remove(cle);
+    cache.1.retain(|ancienne| ancienne != cle);
+}
+
+fn inserer_cle_cache(cache: &mut EntreesCacheMotsDePasse, cle: [u8; 32], valeur: [u8; 32]) {
+    retirer_cle_cache(cache, &cle);
+    while cache.0.len() >= CACHE_MAX_ENTREES {
+        if let Some(ancienne) = cache.1.pop_front() {
+            cache.0.remove(&ancienne);
+        } else {
+            cache.0.clear();
+        }
+    }
+    cache.1.push_back(cle);
+    cache.0.insert(cle, (Instant::now(), valeur));
+}
+
+/// Authentificateur local des mots de passe, clés SSH et certificats clients.
 pub struct AuthentificateurLocal {
     base: Arc<RwLock<BaseUtilisateurs>>,
     regles: Vec<RegleNomCertificat>,
     duree_cache: Duration,
     calculs_simultanes: usize,
+    cle_cache: [u8; 32],
+    empreinte_fictive: String,
+    initialisation_ok: bool,
+    cache: CacheMotsDePasse,
+    actifs: Mutex<usize>,
+    attenteurs: Mutex<usize>,
+    signal: Condvar,
+    derniere_relecture: Mutex<Instant>,
 }
-
 impl AuthentificateurLocal {
-    /// Crée l'authentificateur. Fonction écrite.
-    ///
-    /// ```no_run
-    /// # fn exemple(b: std::sync::Arc<std::sync::RwLock<nos_north::utilisateurs::BaseUtilisateurs>>) {
-    /// let _ = nos_north::utilisateurs::AuthentificateurLocal::nouveau(b, Vec::new(), std::time::Duration::ZERO, 4);
-    /// # }
-    /// ```
+    /// Crée un authentificateur local, cache borné et concurrence de hachage réglable.
     pub fn nouveau(
+        base: Arc<RwLock<BaseUtilisateurs>>,
+        regles: Vec<RegleNomCertificat>,
+        duree_cache: Duration,
+        calculs_simultanes: usize,
+    ) -> AuthentificateurLocal {
+        match Self::try_nouveau(
+            base.clone(),
+            regles.clone(),
+            duree_cache,
+            calculs_simultanes,
+        ) {
+            Ok(auth) => auth,
+            Err(e) => {
+                tracing::error!(
+                    erreur = %e,
+                    "authentificateur local non initialisé : tous les mots de passe seront refusés"
+                );
+                Self::non_initialise(base, regles, duree_cache, calculs_simultanes)
+            }
+        }
+    }
+
+    /// Construit l'authentificateur ou renvoie l'erreur de génération d'aléa / d'empreinte.
+    pub fn try_nouveau(
+        base: Arc<RwLock<BaseUtilisateurs>>,
+        regles: Vec<RegleNomCertificat>,
+        duree_cache: Duration,
+        calculs_simultanes: usize,
+    ) -> Result<AuthentificateurLocal, ErreurNord> {
+        let mut cle_cache = [0u8; 32];
+        remplir_aleatoire(Path::new("/dev/urandom"), &mut cle_cache)?;
+        let empreinte_fictive = hacher("valeur-factice-pour-cout-constant")?;
+        let _ = EMPREINTE_FICTIVE.set(Some(empreinte_fictive.clone()));
+        Ok(AuthentificateurLocal {
+            base,
+            regles,
+            duree_cache,
+            calculs_simultanes: calculs_simultanes.max(1),
+            cle_cache,
+            empreinte_fictive,
+            initialisation_ok: true,
+            cache: Mutex::new((HashMap::new(), VecDeque::new())),
+            actifs: Mutex::new(0),
+            attenteurs: Mutex::new(0),
+            signal: Condvar::new(),
+            derniere_relecture: Mutex::new(instant_relecture_initial(Instant::now())),
+        })
+    }
+    fn non_initialise(
         base: Arc<RwLock<BaseUtilisateurs>>,
         regles: Vec<RegleNomCertificat>,
         duree_cache: Duration,
@@ -457,13 +781,120 @@ impl AuthentificateurLocal {
             base,
             regles,
             duree_cache,
-            calculs_simultanes,
+            calculs_simultanes: calculs_simultanes.max(1),
+            cle_cache: [0; 32],
+            empreinte_fictive: String::new(),
+            initialisation_ok: false,
+            cache: Mutex::new((HashMap::new(), VecDeque::new())),
+            actifs: Mutex::new(0),
+            attenteurs: Mutex::new(0),
+            signal: Condvar::new(),
+            derniere_relecture: Mutex::new(Instant::now()),
         }
     }
+    fn vider_cache(&self) {
+        let mut c = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        c.0.clear();
+        c.1.clear();
+    }
+    fn empreinte_cache(&self, nom: &str, mdp: &str) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(self.cle_cache);
+        h.update((nom.len() as u64).to_be_bytes());
+        h.update(nom.as_bytes());
+        h.update(mdp.as_bytes());
+        h.finalize().into()
+    }
+    fn recharger(&self) -> Result<(), ErreurNord> {
+        let mut dernier = self
+            .derniere_relecture
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if dernier.elapsed() >= Duration::from_secs(1) {
+            *dernier = Instant::now();
+            let mut base = self
+                .base
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if base.recharger_si_modifie()? {
+                self.vider_cache();
+            }
+        }
+        Ok(())
+    }
+    fn identite(nom: &str, methode: Methode, adresse: IpAddr, porte: Porte) -> Identite {
+        Identite::nouvelle(nom, methode, adresse, porte)
+    }
+    fn autorisation(&self) -> Option<GardeCalcul<'_>> {
+        let mut actifs = self
+            .actifs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *actifs >= self.calculs_simultanes {
+            let mut attenteurs = self
+                .attenteurs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *attenteurs >= 64 {
+                return None;
+            }
+            *attenteurs += 1;
+            drop(attenteurs);
+            let limite = Instant::now()
+                .checked_add(Duration::from_secs(2))
+                .unwrap_or_else(Instant::now);
+            while *actifs >= self.calculs_simultanes {
+                let restant = limite.saturating_duration_since(Instant::now());
+                if restant.is_zero() {
+                    let mut attenteurs = self
+                        .attenteurs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *attenteurs = attenteurs.saturating_sub(1);
+                    return None;
+                }
+                let resultat = self.signal.wait_timeout(actifs, restant);
+                let (nouveaux_actifs, timeout) =
+                    resultat.unwrap_or_else(std::sync::PoisonError::into_inner);
+                actifs = nouveaux_actifs;
+                if timeout.timed_out() && *actifs >= self.calculs_simultanes {
+                    let mut attenteurs = self
+                        .attenteurs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *attenteurs = attenteurs.saturating_sub(1);
+                    return None;
+                }
+            }
+            let mut attenteurs = self
+                .attenteurs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *attenteurs = attenteurs.saturating_sub(1);
+        }
+        *actifs += 1;
+        Some(GardeCalcul { auth: self })
+    }
 }
-
+struct GardeCalcul<'a> {
+    auth: &'a AuthentificateurLocal,
+}
+impl Drop for GardeCalcul<'_> {
+    fn drop(&mut self) {
+        let mut n = self
+            .auth
+            .actifs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *n = n.saturating_sub(1);
+        self.auth.signal.notify_one();
+    }
+}
 impl std::fmt::Debug for AuthentificateurLocal {
-    /// Sans la base.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthentificateurLocal")
             .field("duree_cache", &self.duree_cache)
@@ -471,38 +902,260 @@ impl std::fmt::Debug for AuthentificateurLocal {
             .finish_non_exhaustive()
     }
 }
-
 impl Authentificateur for AuthentificateurLocal {
-    /// Voir le trait. Corps : WP425.
     fn verifier_mot_de_passe(
         &self,
-        _nom: &str,
-        _mot_de_passe: &str,
-        _adresse: IpAddr,
-        _porte: Porte,
+        nom: &str,
+        mot_de_passe: &str,
+        adresse: IpAddr,
+        porte: Porte,
     ) -> Result<Identite, ErreurNord> {
-        let _ = (&self.base, &self.regles);
-        unimplemented!("WP425")
+        if !self.initialisation_ok {
+            return Err(refus_auth());
+        }
+        if valider_mot_de_passe(mot_de_passe).is_err() {
+            return Err(refus_auth());
+        }
+        self.recharger().map_err(|_| refus_auth())?;
+        let cle = self.empreinte_cache(nom, mot_de_passe);
+        let empreinte = {
+            let b = self
+                .base
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            b.empreinte(nom)
+        };
+        let id_empreinte = empreinte.as_deref().map(|e| sha256(e.as_bytes()));
+        if !self.duree_cache.is_zero() {
+            let mut c = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if id_empreinte.is_some_and(|h| {
+                c.0.get(&cle)
+                    .is_some_and(|(t, attendu)| t.elapsed() < self.duree_cache && *attendu == h)
+            }) {
+                return Ok(Self::identite(nom, Methode::MotDePasse, adresse, porte));
+            }
+            retirer_cle_cache(&mut c, &cle);
+        }
+        let Some(_g) = self.autorisation() else {
+            return Err(refus_auth());
+        };
+        if BaseUtilisateurs::verifier_empreinte_avec_factice(
+            empreinte.as_deref(),
+            mot_de_passe,
+            &self.empreinte_fictive,
+        ) {
+            if !self.duree_cache.is_zero() {
+                let mut c = self
+                    .cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                inserer_cle_cache(&mut c, cle, id_empreinte.unwrap_or([0; 32]));
+            }
+            Ok(Self::identite(nom, Methode::MotDePasse, adresse, porte))
+        } else {
+            Err(refus_auth())
+        }
     }
-
-    /// Voir le trait. Corps : WP425.
     fn verifier_cle_publique(
         &self,
-        _nom: &str,
-        _cle_openssh: &str,
-        _adresse: IpAddr,
-        _porte: Porte,
+        nom: &str,
+        cle_openssh: &str,
+        adresse: IpAddr,
+        porte: Porte,
     ) -> Result<Identite, ErreurNord> {
-        unimplemented!("WP425")
+        self.recharger().map_err(|_| refus_auth())?;
+        let ok = {
+            let b = self
+                .base
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            b.cle_publique_connue(nom, cle_openssh)
+        };
+        if ok {
+            Ok(Self::identite(nom, Methode::ClePublique, adresse, porte))
+        } else {
+            Err(refus_auth())
+        }
     }
-
-    /// Voir le trait. Corps : WP425.
     fn identite_depuis_certificat(
         &self,
-        _der: &[u8],
-        _adresse: IpAddr,
-        _porte: Porte,
+        der: &[u8],
+        adresse: IpAddr,
+        porte: Porte,
     ) -> Result<Identite, ErreurNord> {
-        unimplemented!("WP425")
+        self.recharger().map_err(|_| refus_auth())?;
+        let nom = crate::tls::nom_depuis_certificat(der, &self.regles)
+            .filter(|n| valider_nom(n).is_ok())
+            .ok_or_else(refus_auth)?;
+        let existe = {
+            let b = self
+                .base
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            b.utilisateurs.contains_key(&nom)
+        };
+        if existe {
+            Ok(Self::identite(&nom, Methode::Certificat, adresse, porte))
+        } else {
+            Err(refus_auth())
+        }
+    }
+}
+fn refus_auth() -> ErreurNord {
+    ErreurNord::Authentification {
+        raison: "identifiants refusés".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Un fichier d'utilisateurs modifiable par d'autres comptes est refusé au chargement.
+    // exigence: BRIEF-SEC-1
+    #[cfg(unix)]
+    #[test]
+    fn base_modifiable_par_les_autres_refusee() {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = std::env::temp_dir().join(format!(
+            "nos-wp425-droits-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = fs::remove_dir_all(&dossier);
+        assert!(fs::create_dir_all(&dossier).is_ok());
+        let chemin = dossier.join("utilisateurs.json");
+        assert!(fs::write(&chemin, b"{}").is_ok());
+        assert!(fs::set_permissions(&chemin, fs::Permissions::from_mode(0o666)).is_ok());
+        let resultat = BaseUtilisateurs::ouvrir(&chemin);
+        let _ = fs::remove_dir_all(&dossier);
+        assert!(resultat.is_err(), "base en 0666 acceptée");
+    }
+
+    use super::*;
+
+    // Le nom combine une séquence atomique et huit octets du générateur système.
+    // exigence: NSO-OPS-AAA-02
+    #[test]
+    fn ecriture_nettoie_les_temporaires_et_genere_des_noms_uniques() {
+        let dossier = std::env::temp_dir().join(format!(
+            "wp425-{}-{}",
+            std::process::id(),
+            COMPTEUR_TEMPORAIRES.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dossier).unwrap();
+        let base_path = dossier.join("utilisateurs.json");
+        let perime = dossier.join(".utilisateurs-perime.tmp");
+        fs::write(&perime, b"ancien").unwrap();
+        let nom_a = nom_temporaire().unwrap();
+        let nom_b = nom_temporaire().unwrap();
+        assert_ne!(nom_a, nom_b);
+        let mut base = BaseUtilisateurs::vide();
+        base.chemin = Some(base_path.clone());
+        assert!(base.ecrire().is_ok());
+        assert!(!perime.exists());
+        assert!(base_path.is_file());
+        fs::remove_dir_all(dossier).unwrap();
+    }
+
+    // Chaque expiration retire aussi son entrée FIFO; le cache reste borné après une longue série.
+    // exigence: NSO-OPS-AAA-03
+    #[test]
+    fn dix_mille_expirations_gardent_table_et_file_coherentes() {
+        let mut cache = (HashMap::new(), VecDeque::new());
+        for i in 0..10_000u64 {
+            let cle = sha256(&i.to_be_bytes());
+            inserer_cle_cache(&mut cache, cle, [i as u8; 32]);
+            retirer_cle_cache(&mut cache, &cle);
+            assert_eq!(cache.0.len(), cache.1.len());
+            assert!(cache.0.len() <= CACHE_MAX_ENTREES);
+        }
+        assert!(cache.0.is_empty());
+        assert!(cache.1.is_empty());
+    }
+
+    // Le constructeur prépare l'empreinte factice avant toute vérification.
+    // exigence: BRIEF-TECH-13
+    #[test]
+    fn constructeur_precalcule_empreinte_factice_argon2id() {
+        let auth = AuthentificateurLocal::try_nouveau(
+            Arc::new(RwLock::new(BaseUtilisateurs::vide())),
+            Vec::new(),
+            Duration::ZERO,
+            1,
+        );
+        assert!(auth.is_ok());
+        let auth = auth.unwrap();
+        assert!(!auth.empreinte_fictive.is_empty());
+        assert!(verifier_phc_charge(&auth.empreinte_fictive).is_ok());
+    }
+
+    // Une source d'entropie absente remonte une erreur au lieu d'une clé nulle.
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn echec_aleatoire_est_propage() {
+        let mut cle = [0u8; 32];
+        let chemin =
+            std::env::temp_dir().join(format!("wp425-aleatoire-absent-{}", std::process::id()));
+        assert!(remplir_aleatoire(&chemin, &mut cle).is_err());
+    }
+
+    // L'instant de relecture reste valide même si le recul ne peut être représenté.
+    // exigence: NSO-OPS-AAA-01
+    #[test]
+    fn instant_initial_de_relecture_est_borne() {
+        let maintenant = Instant::now();
+        assert!(instant_relecture_initial(maintenant) <= maintenant);
+    }
+
+    // Le chargement refuse un algorithme différent ou des paramètres trop coûteux.
+    // exigence: BRIEF-TECH-13
+    #[test]
+    fn chargement_refuse_algorithme_et_parametres_phc_hors_bornes() {
+        let valide = hacher("test-parametres-phc").unwrap();
+        let autre_algo = valide.replacen("argon2id", "argon2i", 1);
+        let memoire_geante = valide.replacen("m=19456", "m=999999999", 1);
+        assert!(verifier_phc_charge(&valide).is_ok());
+        assert!(verifier_phc_charge(&autre_algo).is_err());
+        assert!(verifier_phc_charge(&memoire_geante).is_err());
+    }
+
+    // La longueur explicite sépare les frontières nom / mot de passe.
+    // exigence: NSO-OPS-AAA-03
+    #[test]
+    fn empreinte_cache_prefixe_la_longueur_du_nom() {
+        let auth = AuthentificateurLocal::try_nouveau(
+            Arc::new(RwLock::new(BaseUtilisateurs::vide())),
+            Vec::new(),
+            Duration::ZERO,
+            1,
+        )
+        .unwrap();
+        assert_ne!(
+            auth.empreinte_cache("a", "bc"),
+            auth.empreinte_cache("ab", "c")
+        );
+    }
+
+    #[test]
+    fn valide_nom_borne() {
+        assert!(valider_nom("admin").is_ok());
+        assert!(valider_nom("-admin").is_err());
+    }
+    #[test]
+    fn comparaison_constant_reconnait_egalite() {
+        assert!(egalite_temps_constant(b"abc", b"abc"));
+        assert!(!egalite_temps_constant(b"abc", b"abd"));
+    }
+
+    #[test]
+    fn mesure_hachage_mot_de_passe_a_la_limite() {
+        let mot_de_passe = "x".repeat(MOT_DE_PASSE_MAX);
+        let debut = Instant::now();
+        let empreinte = hacher(&mot_de_passe);
+        let duree = debut.elapsed();
+        assert!(empreinte.is_ok());
+        eprintln!("WP425 hachage Argon2id pour {MOT_DE_PASSE_MAX} octets en release : {duree:?}");
     }
 }
