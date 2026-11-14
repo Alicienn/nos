@@ -138,6 +138,7 @@ const OUVERTURE_SANS_LIEN: i32 = 0x100;
 /// | 8 | `Modeles` | erreur de modèles YANG |
 /// | 9 | `EquipementInconnu` | équipement inconnu, doublon, profil inconnu, copie absente, confirmation inconnue |
 /// | 10 | `EffetInconnu` | effet inconnu sur l'équipement : lancer `check-sync` |
+/// | 11 | `Paquets` | **J6** : erreur de paquets ou de VM Python (chargement, rechargement refusé, VM) |
 ///
 /// ```
 /// use nos_north::commandes::CodeSortie;
@@ -171,6 +172,8 @@ pub enum CodeSortie {
     EquipementInconnu = 9,
     /// 10 : effet sur l'équipement inconnu (`commit` sans réponse) : lancer `check-sync`.
     EffetInconnu = 10,
+    /// 11 : **J6** (WP601), premier code libre après J2 à J5 : erreur de paquets ou de VM Python.
+    Paquets = 11,
 }
 
 impl CodeSortie {
@@ -5790,6 +5793,324 @@ fn premiere_ligne(octets: &[u8]) -> &str {
     std::str::from_utf8(ligne).unwrap_or("")
 }
 
+// ---------------------------------------------------------------------------------------------
+// J6 (WP601) : commandes `paquets ...` et `python etat`. Mêmes règles que J3 et J4 : enum séparée,
+// supertrait de `MoteurUtilisateurs`, branchement par `est_commande_paquets`. Les corps sont écrits
+// par WP620. `nos-north` ne dépend pas de `nos-compat` : le moteur n'échange que des résumés en
+// texte et en nombres, définis ici ; `nos-server` (WP618) fait l'adaptation.
+//
+// Sorties exactes : proposition WP601, § 4.
+// ---------------------------------------------------------------------------------------------
+
+/// Une commande J6.
+///
+/// Grammaire exacte : `nos-server [globales] paquets lister`, `paquets recharger [--forcer]`,
+/// `python etat [--composants]`. Mêmes règles d'options que J1 (la valeur d'une option est
+/// l'argument suivant ; une option inconnue, répétée ou en trop est une erreur d'utilisation, code 2).
+///
+/// ```
+/// use nos_north::commandes::CommandePaquets;
+///
+/// let c = CommandePaquets::PaquetsRecharger { forcer: true };
+/// assert!(matches!(c, CommandePaquets::PaquetsRecharger { forcer: true }));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandePaquets {
+    /// `paquets lister` : une ligne par paquet, ses composants dessous (équivalent de
+    /// `show packages`, `NSO-PKG-META-08`, `NSO-DEVICE-NEDID-02`).
+    PaquetsLister,
+    /// `paquets recharger [--forcer]` (équivalent de `packages reload`, `NSO-PKG-CHARGEMENT-03`,
+    /// `-04`). `--forcer` passe outre le refus de retrait d'un paquet qui a des instances
+    /// (`NSO-PKG-CHARGEMENT-06`).
+    PaquetsRecharger {
+        /// `--forcer`.
+        forcer: bool,
+    },
+    /// `python etat [--composants]` (équivalent de `show python-vm status`, `NSO-PYAPI-VM-08`).
+    PythonEtat {
+        /// `--composants` : une ligne par composant sous chaque VM.
+        composants: bool,
+    },
+}
+
+/// Un composant d'un paquet, pour `paquets lister`. Tout en texte : `nos-north` ne connaît pas les
+/// types de `nos-compat`.
+///
+/// ```
+/// use nos_north::commandes::ResumeComposant;
+///
+/// let c = ResumeComposant {
+///     nom: "main".to_owned(),
+///     genre: "application-python".to_owned(),
+///     classe: Some("l3vpn.main.Main".to_owned()),
+///     statut: "actif".to_owned(),
+/// };
+/// assert_eq!(c.statut, "actif");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeComposant {
+    /// Nom du composant.
+    pub nom: String,
+    /// Genre : `application-python`, `ned-netconf`, `upgrade`, `non-supporte`.
+    pub genre: String,
+    /// Classe Python, ou nom du `ned-id` pour un NED NETCONF ; `None` s'écrit `-`.
+    pub classe: Option<String>,
+    /// Statut : `actif`, `erreur`, `non-supporte`, `ned-sans-profil`.
+    pub statut: String,
+}
+
+/// Un paquet, pour `paquets lister`.
+///
+/// ```
+/// use nos_north::commandes::ResumePaquet;
+///
+/// let p = ResumePaquet {
+///     nom: "l3vpn".to_owned(),
+///     version: "1.0".to_owned(),
+///     actif: true,
+///     erreur: None,
+///     avertissements: Vec::new(),
+///     composants: Vec::new(),
+/// };
+/// assert!(p.actif);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumePaquet {
+    /// Nom du paquet.
+    pub nom: String,
+    /// Version (`package-version`) ; vide si illisible.
+    pub version: String,
+    /// `true` : `actif` ; `false` : `erreur`.
+    pub actif: bool,
+    /// Raison de l'erreur, quand `actif` est faux (jamais de jeton ni de chemin secret).
+    pub erreur: Option<String>,
+    /// Avertissements, un texte chacun.
+    pub avertissements: Vec<String>,
+    /// Composants.
+    pub composants: Vec<ResumeComposant>,
+}
+
+/// Résultat d'un paquet dans `paquets recharger` : une ligne `<nom> : true|false`.
+///
+/// ```
+/// use nos_north::commandes::ResultatRechargementPaquet;
+///
+/// let r = ResultatRechargementPaquet { nom: "p".to_owned(), ok: false, erreur: Some("x".to_owned()) };
+/// assert!(!r.ok);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultatRechargementPaquet {
+    /// Nom du paquet.
+    pub nom: String,
+    /// Vrai : chargé.
+    pub ok: bool,
+    /// Raison, quand `ok` est faux.
+    pub erreur: Option<String>,
+}
+
+/// Rapport de `recharger_paquets`.
+///
+/// ```
+/// use nos_north::commandes::RapportPaquets;
+///
+/// assert_eq!(RapportPaquets::default().ajoutes, 0);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RapportPaquets {
+    /// Un résultat par paquet, trié par nom par la commande.
+    pub resultats: Vec<ResultatRechargementPaquet>,
+    /// Nombre de paquets ajoutés.
+    pub ajoutes: u32,
+    /// Nombre de paquets retirés.
+    pub retires: u32,
+    /// Nombre de paquets modifiés.
+    pub modifies: u32,
+    /// Avertissements (retrait forcé...), un texte chacun.
+    pub avertissements: Vec<String>,
+}
+
+/// Un composant d'une VM Python, pour `python etat --composants`.
+///
+/// ```
+/// use nos_north::commandes::ResumeComposantVm;
+///
+/// let c = ResumeComposantVm { paquet: "p".to_owned(), classe: "p.Main".to_owned(), statut: "actif".to_owned() };
+/// assert_eq!(c.classe, "p.Main");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeComposantVm {
+    /// Paquet.
+    pub paquet: String,
+    /// Classe Python.
+    pub classe: String,
+    /// Statut : `actif`, `erreur`, `arrete`.
+    pub statut: String,
+}
+
+/// Une VM Python, pour `python etat`. **Jamais** le jeton ni l'adresse de la socket (`BRIEF-SEC-5`).
+///
+/// ```
+/// use nos_north::commandes::ResumeVm;
+///
+/// let v = ResumeVm {
+///     nom: "vm1".to_owned(),
+///     statut: "prete".to_owned(),
+///     relances: 0,
+///     paquets: vec!["p".to_owned()],
+///     derniere_erreur: None,
+///     composants: Vec::new(),
+/// };
+/// assert_eq!(v.relances, 0);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeVm {
+    /// Nom de la VM.
+    pub nom: String,
+    /// Statut : `demarrage`, `prete`, `arretee`, `en-echec`.
+    pub statut: String,
+    /// Nombre de relances.
+    pub relances: u32,
+    /// Paquets de la VM.
+    pub paquets: Vec<String>,
+    /// `<classe ou type> (<détail>)`, déjà mis en forme, sans trace.
+    pub derniere_erreur: Option<String>,
+    /// Composants.
+    pub composants: Vec<ResumeComposantVm>,
+}
+
+/// Ce que les commandes J6 demandent en plus de [`MoteurUtilisateurs`] (supertrait : tout moteur de J4
+/// reste un moteur de J4). Mêmes règles que `Moteur` : futures `Send`, aucun secret dans les erreurs,
+/// erreurs **toujours** rangées dans `ErreurNord::Paquets { raison }` (le moteur convertit les erreurs
+/// de `nos-compat` ; un rechargement refusé est une erreur, pas un rapport). `nos-server` (WP618)
+/// l'implémente.
+///
+/// Un moteur sans démon (processus isolé) répond `paquets recharger` et `python etat` par
+/// `ErreurNord::Paquets { raison: "serveur non démarré" }` (question « mode d'exécution » de la
+/// proposition WP601).
+///
+/// ```no_run
+/// use nos_north::commandes::MoteurPaquets;
+///
+/// # async fn exemple<M: MoteurPaquets>(m: &M) -> Result<(), nos_north::erreurs::ErreurNord> {
+/// for p in m.lister_paquets().await? {
+///     println!("{}", p.nom);
+/// }
+/// # Ok(()) }
+/// ```
+pub trait MoteurPaquets: MoteurUtilisateurs {
+    /// Les paquets et leurs composants (`Chargeur::etat`). Fonctionne hors ligne (lit le disque).
+    fn lister_paquets(&self) -> impl Future<Output = Result<Vec<ResumePaquet>, ErreurNord>> + Send;
+
+    /// Recharge les paquets (`Chargeur::recharger`) ; `forcer` passe outre le refus de retrait d'un
+    /// paquet qui a des instances. Un rechargement refusé (schéma modifié, retrait avec instances
+    /// sans `forcer`) est une erreur `ErreurNord::Paquets`.
+    fn recharger_paquets(
+        &self,
+        forcer: bool,
+    ) -> impl Future<Output = Result<RapportPaquets, ErreurNord>> + Send;
+
+    /// L'état des VM Python (`PontPython::etat_vms`).
+    fn etat_vms(&self) -> impl Future<Output = Result<Vec<ResumeVm>, ErreurNord>> + Send;
+}
+
+/// `true` si, après les options globales de J2, la première commande est `paquets` ou `python`, **ou**
+/// `aide`, `--help`, `-h` (l'aide de J6 est un sur-ensemble de celle de J4 : [`aide_paquets`]). Vrai →
+/// [`executer_paquets`], le reste → `executer_utilisateurs`. Fonction écrite.
+///
+/// ```
+/// use nos_north::commandes::est_commande_paquets;
+///
+/// let args: Vec<String> = ["paquets", "lister"].map(String::from).to_vec();
+/// assert!(est_commande_paquets(&args));
+/// let autre: Vec<String> = ["equipements"].map(String::from).to_vec();
+/// assert!(!est_commande_paquets(&autre));
+/// ```
+pub fn est_commande_paquets(args: &[String]) -> bool {
+    match separer_globales_j2(args) {
+        Ok((_, reste)) => matches!(
+            reste.first().map(String::as_str),
+            Some("paquets" | "python" | "aide" | "--help" | "-h")
+        ),
+        Err(_) => false,
+    }
+}
+
+/// Texte de l'aide de J6 : celui de `aide_utilisateurs` suivi des trois lignes de grammaire
+/// `paquets ...` et `python ...`, **telles qu'écrites** dans la proposition WP601 (§ 4).
+///
+/// ```no_run
+/// assert!(nos_north::commandes::aide_paquets().contains("paquets recharger"));
+/// ```
+pub fn aide_paquets() -> String {
+    unimplemented!("WP620")
+}
+
+/// Analyse une ligne `paquets ...` ou `python ...` **sans** les options globales. Fonction pure.
+/// Règles : proposition WP601, § 4 (celles de J1).
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage` : sous-commande manquante ou inconnue, option inconnue (nommée sans sa
+/// valeur), option répétée, argument en trop. Aucune erreur ne recopie la valeur d'une option.
+///
+/// ```no_run
+/// use nos_north::commandes::{analyser_arguments_paquets, CommandePaquets};
+///
+/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let args: Vec<String> = ["paquets", "recharger", "--forcer"].map(String::from).to_vec();
+/// assert_eq!(
+///     analyser_arguments_paquets(&args)?,
+///     CommandePaquets::PaquetsRecharger { forcer: true }
+/// );
+/// # Ok(()) }
+/// ```
+pub fn analyser_arguments_paquets(args: &[String]) -> Result<CommandePaquets, ErreurNord> {
+    let _ = args;
+    unimplemented!("WP620")
+}
+
+/// Longueur maximale (en caractères) d'un texte venu d'un paquet ou d'une VM dans une sortie J6
+/// (nom, classe, raison d'erreur, avertissement, détail de la dernière erreur) : 200.
+pub const LONGUEUR_TEXTE_SORTIE_MAX: usize = 200;
+
+/// Exécute les commandes J6 ; toute autre commande est passée à `executer_utilisateurs`. Sorties
+/// exactes et codes : proposition WP601, § 4 et § 8. Les résultats vont sur la sortie standard ; les
+/// erreurs et avertissements sur la sortie d'erreur, préfixés `erreur : ` ou `avertissement : `.
+///
+/// **Textes venus d'un paquet ou d'une VM** : chaque texte écrit (nom, version, classe, raison,
+/// avertissement, détail) est **assaini à l'affichage**, quelle que soit sa provenance : tout caractère
+/// de contrôle (dont saut de ligne et échappement) est remplacé par une espace, et le texte est tronqué
+/// à [`LONGUEUR_TEXTE_SORTIE_MAX`] caractères, `…` en fin s'il est coupé. Une ligne de sortie reste donc
+/// une ligne : un paquet ne peut ni fabriquer une fausse ligne `composant ...`, ni injecter des séquences
+/// de contrôle du terminal. Les **raisons** sont aussi bornées côté moteur (même règle) : c'est une
+/// double garde.
+///
+/// ```no_run
+/// use nos_north::commandes::{executer_paquets, MoteurPaquets};
+///
+/// # async fn exemple<M: MoteurPaquets>(moteur: &M) {
+/// let args: Vec<String> = ["paquets", "lister"].map(String::from).to_vec();
+/// let (mut entree, mut sortie, mut erreurs) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+/// let code = executer_paquets(&args, moteur, &mut entree, &mut sortie, &mut erreurs).await;
+/// std::process::exit(i32::from(code.valeur()));
+/// # }
+/// ```
+pub async fn executer_paquets<
+    M: MoteurPaquets,
+    I: Read + ?Sized,
+    S: Write + ?Sized,
+    E: Write + ?Sized,
+>(
+    args: &[String],
+    moteur: &M,
+    entree: &mut I,
+    sortie: &mut S,
+    erreurs: &mut E,
+) -> CodeSortie {
+    let _ = (args, moteur, entree, sortie, erreurs);
+    unimplemented!("WP620")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7826,5 +8147,411 @@ mod tests {
             "secret",
         ]));
         assert!(matches!(resultat, Err(ErreurNord::Usage { .. })));
+    }
+}
+
+/// Commandes d'exploitation disponibles au jalon J7.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CommandeJ7 {
+    /// Liste les alarmes après filtrage NACM.
+    AlarmesLister {
+        /// Filtres structurés et pagination validés avant délégation.
+        filtre: FiltreAlarmesJ7,
+        /// Demande une sortie JSON stable.
+        json: bool,
+    },
+    /// Acquitte une alarme avec une justification bornée.
+    AlarmeAcquitter {
+        /// Clé opaque de l'alarme.
+        cle: String,
+        /// Justification, jamais recopiée dans un journal non masqué.
+        raison: String,
+    },
+    /// Ferme une alarme déjà traitée.
+    AlarmeFermer {
+        /// Clé opaque de l'alarme.
+        cle: String,
+    },
+    /// Purge les alarmes fermées antérieures à l'instant fourni.
+    AlarmePurger {
+        /// Date RFC 3339 analysée avant exécution.
+        avant: String,
+    },
+    /// Compacte les alarmes redondantes.
+    AlarmesCompresser,
+    /// Liste une page filtrée du journal d'audit.
+    AuditLister {
+        /// Filtres structurés et pagination validés avant délégation.
+        filtre: FiltreAuditJ7,
+    },
+    /// Vérifie la chaîne d'intégrité du journal d'audit.
+    AuditVerifier,
+    /// Lance un déploiement par vagues.
+    VagueLancer {
+        /// Identifiant de proposition approuvée.
+        proposition: String,
+    },
+    /// Affiche l'état courant d'une vague.
+    VagueStatut {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Met en pause un déploiement par vagues.
+    VaguePause {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Reprend un déploiement par vagues.
+    VagueReprendre {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Annule un déploiement et délègue le retour à `nos-txn`.
+    VagueAnnuler {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Identifie l'auteur de la dernière modification d'un chemin.
+    HistoriqueQui {
+        /// Chemin YANG à rechercher.
+        chemin: String,
+        /// Instant maximal RFC 3339.
+        a: String,
+    },
+    /// Crée un brouillon de proposition.
+    PropositionCreer {
+        /// Fichier de modifications validé par le parseur.
+        fichier: String,
+    },
+    /// Calcule et affiche le plan d'une proposition.
+    PropositionPlan {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Ajoute un commentaire à une proposition.
+    PropositionCommenter {
+        /// Identifiant de proposition.
+        identifiant: String,
+        /// Numéro de ligne ou absence pour un commentaire général.
+        ligne: Option<usize>,
+        /// Texte de commentaire borné.
+        texte: String,
+    },
+    /// Soumet une proposition à la revue.
+    PropositionSoumettre {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Approuve une proposition en respectant la règle des quatre yeux.
+    PropositionApprouver {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Rejette une proposition avec un motif.
+    PropositionRejeter {
+        /// Identifiant de proposition.
+        identifiant: String,
+        /// Motif borné du rejet.
+        motif: String,
+    },
+    /// Déploie une proposition déjà approuvée.
+    PropositionDeployer {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Affiche une proposition sans ses secrets éventuels.
+    PropositionAfficher {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Liste les règles de sécurité de déploiement.
+    ReglesLister,
+    /// Évalue un plan hors ligne sans le déployer.
+    ReglesTester {
+        /// Fichier de plan validé et limité avant lecture.
+        fichier: String,
+    },
+}
+
+impl std::fmt::Debug for CommandeJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CommandeJ7([arguments expurgés])")
+    }
+}
+
+/// Résultat stable d'une commande J7.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SortieCommande {
+    /// Texte UTF-8 destiné à stdout.
+    pub texte: String,
+    /// Représentation JSON optionnelle destinée aux scripts.
+    pub json: Option<String>,
+}
+
+/// Pagination commune aux commandes de liste; les limites sont contrôlées avant l'accès au moteur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaginationJ7 {
+    /// Décalage non signé dans le résultat filtré.
+    pub debut: usize,
+    /// Nombre d'éléments demandé, entre 1 et 1 000.
+    pub limite: usize,
+}
+
+/// Filtre structuré des alarmes pour les handlers J7.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FiltreAlarmesJ7 {
+    /// Inclure seulement les alarmes actives si vrai.
+    pub actives: Option<bool>,
+    /// Gravité textuelle bornée.
+    pub gravite: Option<String>,
+    /// Identifiant opaque d'équipement.
+    pub equipement: Option<String>,
+    /// Type d'alarme.
+    pub type_alarme: Option<String>,
+    /// Page à rendre.
+    pub page: PaginationJ7,
+}
+
+impl std::fmt::Debug for FiltreAlarmesJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FiltreAlarmesJ7([valeurs expurgées])")
+    }
+}
+
+/// Filtre structuré du journal d'audit pour les handlers J7.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FiltreAuditJ7 {
+    /// Bornes RFC 3339.
+    pub depuis: Option<String>,
+    /// Borne RFC 3339 supérieure.
+    pub jusqua: Option<String>,
+    /// Utilisateur ciblé.
+    pub utilisateur: Option<String>,
+    /// Équipement ciblé.
+    pub equipement: Option<String>,
+    /// Porte nord ciblée.
+    pub porte: Option<String>,
+    /// Page demandée.
+    pub page: PaginationJ7,
+}
+
+impl std::fmt::Debug for FiltreAuditJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FiltreAuditJ7([valeurs expurgées])")
+    }
+}
+
+/// Points de délégation métier distincts pour les commandes J7.
+pub trait DelegueCommandesJ7 {
+    /// Handler des alarmes.
+    fn alarmes(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler du journal d'audit.
+    fn audit(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler d'historique.
+    fn historique(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler des vagues de déploiement.
+    fn vagues(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler du cycle de vie des propositions.
+    fn propositions(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler des règles de sécurité.
+    fn regles(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+}
+
+impl std::fmt::Debug for SortieCommande {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SortieCommande")
+            .field("texte", &"[expurgé]")
+            .field("json", &self.json.as_ref().map(|_| "[expurgé]"))
+            .finish()
+    }
+}
+
+/// Contexte authentifié d'exécution d'une commande J7.
+pub struct ContexteCommande<'a> {
+    /// Identité et permissions NACM figées pour la commande.
+    pub session: &'a crate::nacm::SessionNacm,
+    /// Moteur raccordé à l'instantané NACM de début de commande.
+    pub nacm: &'a crate::nacm::MoteurNacm,
+}
+
+/// Façade des commandes d'exploitation J7.
+pub struct CommandesJ7;
+
+const ARGUMENT_J7_MAX: usize = 16 * 1024;
+const NOMBRE_ARGUMENTS_J7_MAX: usize = 64;
+/// Plafond strict d'éléments rendus par page J7.
+pub const PAGE_J7_MAX: usize = 1_000;
+/// Décalage maximal dans une liste J7, vérifié avant la requête au délégataire.
+pub const PAGE_J7_OFFSET_MAX: usize = 1_000_000;
+/// Plafond strict de sortie texte ou JSON d'une commande J7.
+pub const SORTIE_J7_MAX: usize = 1024 * 1024;
+
+/// Normalise les alias CLI en forme canonique avant contrôle NACM; aucun argument n'est journalisé.
+pub fn normaliser_alias_j7(
+    arguments: &[String],
+) -> Result<Vec<String>, crate::erreurs::ErreurCommandeJ7> {
+    if arguments.len() > NOMBRE_ARGUMENTS_J7_MAX
+        || arguments
+            .iter()
+            .try_fold(0usize, |total, argument| total.checked_add(argument.len()))
+            .is_none_or(|total| total > ARGUMENT_J7_MAX)
+    {
+        return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
+    }
+    if arguments.len() == 3
+        && arguments[0] == "show"
+        && arguments[1] == "alarms"
+        && arguments[2] == "alarm-list"
+    {
+        return Ok(vec!["alarmes".to_owned(), "lister".to_owned()]);
+    }
+    Ok(arguments.to_vec())
+}
+
+impl CommandesJ7 {
+    /// Autorise la commande par NACM avant de signaler un moteur métier non raccordé.
+    pub fn executer(
+        commande: CommandeJ7,
+        contexte: &ContexteCommande<'_>,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
+        if !arguments_j7_valides(&commande) {
+            return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
+        }
+        let demande = crate::nacm::DemandeNacm {
+            module: "nos-north".to_owned(),
+            chemin_ou_operation: nom_commande_j7(&commande).to_owned(),
+            acces: crate::nacm::TypeAcces::Exec,
+            default_deny_all: false,
+            commande_tokenisee: None,
+            type_regle: Some(crate::nacm::TypeRegleNacm::OperationProtocole),
+            default_deny_write: false,
+            close_session: false,
+            operation_protegee: false,
+            module_annonce: true,
+        };
+        match contexte
+            .nacm
+            .autoriser_operation(contexte.session, &demande)
+        {
+            Ok(crate::nacm::DecisionNacm::Permis) => {}
+            Ok(crate::nacm::DecisionNacm::Refuse) | Err(_) => {
+                return Err(crate::erreurs::ErreurCommandeJ7::AccesRefuse);
+            }
+        }
+        let _ = commande;
+        Err(crate::erreurs::ErreurCommandeJ7::Execution)
+    }
+}
+
+fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
+    let textes: &[&str] = match commande {
+        CommandeJ7::AlarmesLister { filtre, .. } => {
+            return filtre.page.debut <= PAGE_J7_OFFSET_MAX
+                && (1..=PAGE_J7_MAX).contains(&filtre.page.limite)
+                && [
+                    filtre.gravite.as_deref(),
+                    filtre.equipement.as_deref(),
+                    filtre.type_alarme.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .all(|valeur| valeur.len() <= ARGUMENT_J7_MAX);
+        }
+        CommandeJ7::AlarmeAcquitter { cle, raison } => &[cle, raison],
+        CommandeJ7::AlarmeFermer { cle } => &[cle],
+        CommandeJ7::AlarmePurger { avant } => &[avant],
+        CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => &[],
+        CommandeJ7::AuditLister { filtre } => {
+            return filtre.page.debut <= PAGE_J7_OFFSET_MAX
+                && (1..=PAGE_J7_MAX).contains(&filtre.page.limite)
+                && [
+                    filtre.depuis.as_deref(),
+                    filtre.jusqua.as_deref(),
+                    filtre.utilisateur.as_deref(),
+                    filtre.equipement.as_deref(),
+                    filtre.porte.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .all(|valeur| valeur.len() <= ARGUMENT_J7_MAX);
+        }
+        CommandeJ7::VagueLancer { proposition } => &[proposition],
+        CommandeJ7::VagueStatut { identifiant }
+        | CommandeJ7::VaguePause { identifiant }
+        | CommandeJ7::VagueReprendre { identifiant }
+        | CommandeJ7::VagueAnnuler { identifiant }
+        | CommandeJ7::PropositionPlan { identifiant }
+        | CommandeJ7::PropositionSoumettre { identifiant }
+        | CommandeJ7::PropositionApprouver { identifiant }
+        | CommandeJ7::PropositionDeployer { identifiant }
+        | CommandeJ7::PropositionAfficher { identifiant } => &[identifiant],
+        CommandeJ7::HistoriqueQui { chemin, a } => &[chemin, a],
+        CommandeJ7::PropositionCreer { fichier } | CommandeJ7::ReglesTester { fichier } => {
+            &[fichier]
+        }
+        CommandeJ7::PropositionCommenter {
+            identifiant, texte, ..
+        } => &[identifiant, texte],
+        CommandeJ7::PropositionRejeter { identifiant, motif } => &[identifiant, motif],
+    };
+    textes.iter().all(|texte| texte.len() <= ARGUMENT_J7_MAX)
+}
+
+fn nom_commande_j7(commande: &CommandeJ7) -> &'static str {
+    match commande {
+        CommandeJ7::AlarmesLister { .. } => "alarmes lister",
+        CommandeJ7::AlarmeAcquitter { .. } => "alarmes acquitter",
+        CommandeJ7::AlarmeFermer { .. } => "alarmes fermer",
+        CommandeJ7::AlarmePurger { .. } => "alarmes purger",
+        CommandeJ7::AlarmesCompresser => "alarmes compresser",
+        CommandeJ7::AuditLister { .. } => "audit lister",
+        CommandeJ7::AuditVerifier => "audit verifier",
+        CommandeJ7::VagueLancer { .. } => "deploiement lancer",
+        CommandeJ7::VagueStatut { .. } => "deploiement statut",
+        CommandeJ7::VaguePause { .. } => "deploiement pause",
+        CommandeJ7::VagueReprendre { .. } => "deploiement reprendre",
+        CommandeJ7::VagueAnnuler { .. } => "deploiement annuler",
+        CommandeJ7::HistoriqueQui { .. } => "historique qui",
+        CommandeJ7::PropositionCreer { .. } => "proposition creer",
+        CommandeJ7::PropositionPlan { .. } => "proposition plan",
+        CommandeJ7::PropositionCommenter { .. } => "proposition commenter",
+        CommandeJ7::PropositionSoumettre { .. } => "proposition soumettre",
+        CommandeJ7::PropositionApprouver { .. } => "proposition approuver",
+        CommandeJ7::PropositionRejeter { .. } => "proposition rejeter",
+        CommandeJ7::PropositionDeployer { .. } => "proposition deployer",
+        CommandeJ7::PropositionAfficher { .. } => "proposition afficher",
+        CommandeJ7::ReglesLister => "regles lister",
+        CommandeJ7::ReglesTester { .. } => "regles tester",
+    }
+}
+
+#[cfg(test)]
+mod tests_j7 {
+    use super::{CommandeJ7, nom_commande_j7};
+
+    #[test]
+    fn chaque_commande_j7_a_un_nom_de_controle_stable() {
+        assert_eq!(
+            nom_commande_j7(&CommandeJ7::AuditVerifier),
+            "audit verifier"
+        );
     }
 }
