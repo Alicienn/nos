@@ -7,11 +7,13 @@ use nos_connect::erreurs::ErreurConnexion;
 use nos_connect::notifications::DateHeure;
 use nos_data::chemin::CheminDonnees;
 use nos_devices::alarmes::{
-    CleAlarme, CriteresPurge, EvenementAlarme, FiltreAlarmes, GenreEvenementAlarme, GraviteAlarme,
-    ObjetGere, ReglagesAlarmes, ResultatLevee, SignalAlarme, TableAlarmes, TypeAlarme,
-    cle_equipement, signal_abonnement_perdu, signal_connexion_perdue, signal_hors_synchro,
+    Alarme, AutorisationTraitementAlarme, CleAlarme, CriteresPurge, EvenementAlarme, FiltreAlarmes,
+    GenreEvenementAlarme, GraviteAlarme, ObjetGere, ReglagesAlarmes, ResultatLevee, SignalAlarme,
+    TableAlarmes, TypeAlarme, cle_equipement, signal_abonnement_perdu, signal_connexion_perdue,
+    signal_hors_synchro,
 };
 use nos_devices::ecarts_direct::{EcartDirectDetecte, SourceChangements};
+use nos_devices::erreurs::ErreurAlarme;
 use nos_store::moteur::{IdEquipement, Magasin};
 
 macro_rules! assert_result_eq {
@@ -51,6 +53,18 @@ fn signal(cle: CleAlarme, gravite: GraviteAlarme, texte: &str, heure: i64) -> Si
 // exigence: BRIEF-PROD-10
 fn table() -> TableAlarmes {
     TableAlarmes::en_memoire(ReglagesAlarmes::par_defaut())
+}
+
+// La signature compile uniquement avec une preuve NACM ; sa construction reste opaque pour
+// cette crate d'intégration et est vérifiée par les tests du contrôle d'accès.
+// exigence: BRIEF-SEC-1
+fn _verifier_signature_traitement_nacm() {
+    let _: fn(
+        &TableAlarmes,
+        CleAlarme,
+        String,
+        AutorisationTraitementAlarme,
+    ) -> Result<Alarme, ErreurAlarme> = TableAlarmes::acquitter;
 }
 
 // exigence: BRIEF-PROD-10
@@ -181,6 +195,7 @@ fn test_alarme_reapparition_apres_effacement() {
 
 // exigence: BRIEF-PROD-10
 // exigence: NSO-OPS-ALARME-06
+// exigence: BRIEF-SEC-1
 #[test]
 fn test_alarme_traitement_operateur() {
     let t = table();
@@ -202,8 +217,9 @@ fn test_alarme_traitement_operateur() {
     assert!(alarme.est_effacee);
     assert_eq!(alarme.derniere_gravite, GraviteAlarme::Majeure);
     assert!(alarme.traitement.is_none());
-    // Le constructeur de la preuve NACM est volontairement privé à cette crate : le test
-    // d'acceptation vérifie ici que l'état ressource n'invente aucun traitement opérateur.
+    // Une opération de ressource ne doit ni acquitter ni modifier l'état opérateur. Le chemin
+    // autorisé et le refus NACM sont exercés par la crate de contrôle, seule capable d'émettre
+    // la preuve opaque.
 }
 
 // exigence: BRIEF-PROD-10
@@ -453,6 +469,42 @@ fn test_alarme_persistance_redemarrage() {
     assert!(relue.est_effacee);
     assert_eq!(relue.derniere_gravite, GraviteAlarme::Majeure);
     assert_eq!(relue.historique.len(), 2);
+}
+
+// exigence: BRIEF-TEST-6
+#[tokio::test]
+async fn test_alarme_persistance_reprise_delai() {
+    let magasin = Arc::new(Magasin::en_memoire().expect("magasin mémoire créé"));
+    let table = Arc::new(
+        TableAlarmes::ouvrir(Arc::clone(&magasin), ReglagesAlarmes::par_defaut())
+            .expect("table ouverte"),
+    );
+    let k = cle("routeur-r", "reprise-delai");
+    assert_result_eq!(
+        table.lever(signal(
+            k.clone(),
+            GraviteAlarme::Majeure,
+            "changement à persister",
+            41,
+        )),
+        Ok(ResultatLevee::Nouvelle)
+    );
+
+    let table_pour_persistance = Arc::clone(&table);
+    let persistance = tokio::task::spawn_blocking(move || table_pour_persistance.persister());
+    let resultat = tokio::time::timeout(Duration::from_secs(1), persistance)
+        .await
+        .expect("la persistance répond dans la seconde")
+        .expect("tâche de persistance terminée");
+    assert_result_eq!(resultat, Ok(1));
+
+    let reprise = TableAlarmes::ouvrir(magasin, ReglagesAlarmes::par_defaut())
+        .expect("table relue après persistance");
+    assert!(
+        reprise
+            .obtenir(&k)
+            .is_some_and(|alarme| !alarme.est_effacee)
+    );
 }
 
 // exigence: BRIEF-PROD-10
