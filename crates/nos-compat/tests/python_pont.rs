@@ -133,7 +133,11 @@ noter("adresse", CHEMIN_SOCKET)
 
 canal = grpc.insecure_channel(
     CIBLE,
-    options=[("grpc.max_send_message_length", 64 << 20), ("grpc.max_receive_message_length", 64 << 20)],
+    options=[
+        ("grpc.default_authority", "localhost"),
+        ("grpc.max_send_message_length", 64 << 20),
+        ("grpc.max_receive_message_length", 64 << 20),
+    ],
 )
 stub = pbg.ServeurStub(canal)
 
@@ -461,7 +465,9 @@ adresse = sys.argv[1]
 vm = sys.argv[2]
 jetons = sys.argv[3:]
 cible = adresse if adresse.startswith("unix:") else "unix:" + adresse
-stub = pbg.ServeurStub(grpc.insecure_channel(cible))
+stub = pbg.ServeurStub(
+    grpc.insecure_channel(cible, options=[("grpc.default_authority", "localhost")])
+)
 
 
 def essai(nom, f):
@@ -1137,7 +1143,7 @@ async fn vm_prete_apres_bonjour_et_rappels() {
     assert_eq!(bonjour[2], "21000", "delai_requete_ms transmis");
     assert_eq!(bonjour[3], "1500", "delai_arret_ms transmis");
     assert_eq!(bonjour[4], "8", "rappels_simultanes_max transmis");
-    assert_eq!(bonjour[11], "6.1.21", "version de NSO émulée");
+    assert_eq!(bonjour[10], "6.1.21", "version de NSO émulée");
     let composants = banc.notes_de("prete", "composant");
     assert_eq!(
         composants,
