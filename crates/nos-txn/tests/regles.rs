@@ -168,7 +168,11 @@ fn definition_toucher(nom: &str, motif: &str, gravite: Gravite) -> DefinitionReg
         gravite,
         genre: "toucher".to_owned(),
         motif: Some(motif.to_owned()),
-        operations: vec!["modification".to_owned(), "suppression".to_owned()],
+        operations: vec![
+            "creation".to_owned(),
+            "modification".to_owned(),
+            "suppression".to_owned(),
+        ],
         valeurs: Vec::new(),
         seuil: None,
         droit_exemption: None,
