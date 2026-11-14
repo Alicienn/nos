@@ -497,14 +497,40 @@ fn test_git_limites_preparation_avant_allocation() {
     .expect_err("la limite de chemins doit être refusée");
     assert!(matches!(erreur, ErreurGit::LimiteDepassee { .. }));
 
-    let charge_trop_grande = "x".repeat(16 * 1024 * 1024 + 1);
+    let schema_charge = r#"
+module t-git-charge {
+  yang-version 1.1; namespace "urn:nos:test:git-charge"; prefix tgc;
+  container charge { list feuille { key id; leaf id { type uint16; } leaf valeur { type string; } } }
+}
+"#;
+    let contexte_charge = Arc::new(
+        ConstructeurContexte::nouveau()
+            .ajouter_module_texte(schema_charge, FormatSource::Yang)
+            .expect("module YANG de charge valide")
+            .compiler()
+            .expect("compilation du module YANG de charge"),
+    );
+    let construire_arbre_charge = |nombre_feuilles: usize, taille_feuille: usize| {
+        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&contexte_charge));
+        let valeur = "x".repeat(taille_feuille);
+        for n in 0..nombre_feuilles {
+            let chemin =
+                CheminDonnees::analyser(&format!("/t-git-charge:charge/feuille[id='{n}']/valeur"))
+                    .expect("chemin de feuille de charge valide");
+            arbre
+                .definir_texte(&chemin, &valeur)
+                .expect("valeur de feuille sous la limite de nos-data");
+        }
+        arbre
+    };
+
     let mut arbre_config = ArbreConfig::default();
     arbre_config.equipements.insert(
         reussi(
             IdEquipement::nouveau("fichier-trop-grand"),
             "identifiant valide",
         ),
-        Some(arbre(&charge_trop_grande, None, None)),
+        Some(construire_arbre_charge(17, 1024 * 1024)),
     );
     let erreur = nos_store::git_export::DisposeFichiers::preparer(
         &arbre_config,
@@ -513,13 +539,12 @@ fn test_git_limites_preparation_avant_allocation() {
     .expect_err("la limite par fichier doit être refusée");
     assert!(matches!(erreur, ErreurGit::LimiteDepassee { .. }));
 
-    let charge_totale = "y".repeat(16 * 1024 * 1024);
     let mut arbre_config = ArbreConfig::default();
     for n in 0..17 {
         let nom = format!("fichier-total-{n:02}");
         arbre_config.equipements.insert(
             reussi(IdEquipement::nouveau(&nom), "identifiant valide"),
-            Some(arbre(&charge_totale, None, None)),
+            Some(construire_arbre_charge(16, 990_000)),
         );
     }
     let erreur = nos_store::git_export::DisposeFichiers::preparer(
