@@ -2598,6 +2598,37 @@ impl OperationsNetconf {
 
     fn reponse_monitoring(&self, filtre: &str) -> String {
         let ns = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
+        let racine_sans_selection = filtre.trim().is_empty()
+            || (filtre.contains("<netconf-state")
+                && !filtre.contains("<sessions")
+                && !filtre.contains("<capabilities")
+                && !filtre.contains("<schemas")
+                && !filtre.contains("<get-schema"));
+        if racine_sans_selection {
+            let caps = capacites_annoncees("0")
+                .into_iter()
+                .map(|c| format!("<capability>{}</capability>", echapper(&c)))
+                .collect::<String>();
+            let mut schemas = String::new();
+            for m in self.contexte.coeur.schema_serveur().modules() {
+                if m.implemente {
+                    let rev = m.revision.unwrap_or_default();
+                    schemas.push_str(&format!("<schema><identifier>{}</identifier><version>{}</version><format>yang</format><namespace>{}</namespace><location>NETCONF</location></schema>", echapper(&m.nom), echapper(&rev), echapper(&m.espace_de_noms)));
+                }
+            }
+            for (name, rev) in [
+                ("ietf-netconf-monitoring", "2010-10-04"),
+                ("ietf-netconf-with-defaults", "2011-06-01"),
+            ] {
+                if !schemas.contains(name) {
+                    schemas.push_str(&format!("<schema><identifier>{name}</identifier><version>{rev}</version><format>yang</format><namespace>urn:ietf:params:xml:ns:yang:{name}</namespace><location>NETCONF</location></schema>"));
+                }
+            }
+            let sessions=self.contexte.sessions.lister().into_iter().map(|s|format!("<session><session-id>{}</session-id><username>{}</username><source-host>{}</source-host><in-rpcs>{}</in-rpcs><in-bad-rpcs>{}</in-bad-rpcs></session>",s.id,echapper(&s.identite.nom),s.identite.adresse,s.rpc_recus,s.rpc_en_erreur)).collect::<String>();
+            return format!(
+                "<data><netconf-state xmlns=\"{ns}\"><capabilities>{caps}</capabilities><schemas>{schemas}</schemas><sessions>{sessions}</sessions></netconf-state></data>"
+            );
+        }
         if filtre.contains("<sessions") {
             let sessions=self.contexte.sessions.lister().into_iter().map(|s|format!("<session><session-id>{}</session-id><username>{}</username><source-host>{}</source-host><in-rpcs>{}</in-rpcs><in-bad-rpcs>{}</in-bad-rpcs></session>",s.id,echapper(&s.identite.nom),s.identite.adresse,s.rpc_recus,s.rpc_en_erreur)).collect::<String>();
             return format!(

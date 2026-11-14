@@ -13,6 +13,10 @@
 //! toujours `false`). Les archives `.tar` / `.tar.gz` sont hors J3. Le chargeur n'écrit rien sur le
 //! disque, n'ouvre aucune connexion et ne lance aucun processus.
 //!
+//! **J6 (WP601)** : la seconde moitié du fichier (après `resoudre_noms_templates` et
+//! `contenu_template`) ajoute le chargeur complet : [`Chargeur`], [`ConfigChargeur`],
+//! [`EnsemblePaquets`], [`EtatPaquet`], [`RapportRechargement`]... Les fonctions de J3 ne changent pas.
+//!
 //! ```no_run
 //! use std::path::Path;
 //! use nos_compat::chargeur::{charger_dossier, resoudre_noms_templates};
@@ -1125,6 +1129,564 @@ fn trouver_cycle(restants: &BTreeSet<String>, paquets: &BTreeMap<String, Paquet>
         }
     }
     Vec::new()
+}
+
+// =================================================================================================
+// J6 (contrat de WP601, corps de WP611) : chargement complet, composants, archives, rechargement.
+//
+// Tout ce qui précède dans ce fichier est le chargeur minimal de J3 et **ne change pas** : les
+// tests de `tests/chargeur_j3.rs` compilent toujours. Les types ci-dessous sont nouveaux ; deux noms
+// existent aussi dans `meta_paquet` : `GenreComposant` (J3, ici : deux valeurs ; J6, dans
+// `meta_paquet` : les quatre types d'un composant). Aucun ne remplace l'autre.
+// =================================================================================================
+
+/// Taille maximale d'un fichier de paquet lu par le chargeur (YANG, template, métadonnées) : 8 Mio. Le
+/// chargeur lit toujours par `take(TAILLE_MAX_FICHIER_PAQUET + 1)` : s'il obtient un octet de plus que
+/// la borne, il rend `LimiteDepassee` (jamais une lecture sans borne, même si le fichier grandit entre
+/// le contrôle et la lecture).
+pub const TAILLE_MAX_FICHIER_PAQUET: u64 = 8 * 1024 * 1024;
+
+/// Limites appliquées à l'ouverture d'une archive (`.tar`, `.tar.gz`, `.tgz`). Une archive est une
+/// donnée externe : aucun chemin, taille ou nombre annoncé n'est utilisé avant d'avoir été borné
+/// (`BRIEF-TEST-7`). Au-delà d'une limite : `ArchiveInvalide` ou `LimiteDepassee`.
+///
+/// ```
+/// use nos_compat::chargeur::LimitesArchive;
+///
+/// let l = LimitesArchive::default();
+/// assert_eq!(l.fichiers_max, 10_000);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitesArchive {
+    /// Taille totale décompressée au plus, en octets (défaut 512 Mio).
+    pub taille_totale_max: u64,
+    /// Taille d'un fichier au plus, en octets (défaut 128 Mio).
+    pub taille_fichier_max: u64,
+    /// Nombre d'entrées au plus (défaut 10 000).
+    pub fichiers_max: u32,
+    /// Rapport taille décompressée / taille compressée au plus (défaut 100) : garde contre la bombe de
+    /// décompression.
+    pub rapport_compression_max: u32,
+    /// Profondeur d'un chemin au plus (défaut 32 composants).
+    pub profondeur_max: u32,
+}
+
+impl Default for LimitesArchive {
+    /// Valeurs du contrat (voir la documentation du type). Fonction écrite.
+    fn default() -> LimitesArchive {
+        LimitesArchive {
+            taille_totale_max: 512 * 1024 * 1024,
+            taille_fichier_max: 128 * 1024 * 1024,
+            fichiers_max: 10_000,
+            rapport_compression_max: 100,
+            profondeur_max: 32,
+        }
+    }
+}
+
+/// Réglages du [`Chargeur`] (`Default` : version NSO émulée 6.1.21).
+///
+/// ```
+/// use nos_compat::chargeur::ConfigChargeur;
+///
+/// let c = ConfigChargeur::default();
+/// assert_eq!(c.version_ncs_emulee, "6.1.21");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigChargeur {
+    /// Version de NSO émulée (`BRIEF-PROD-8`), comparée à `ncs-min-version` / `ncs-max-version` et
+    /// exposée à Python (`__nos_compat__`). Défaut `6.1.21`, réglable.
+    pub version_ncs_emulee: String,
+    /// Répertoire d'état : les archives y sont extraites (jamais à côté de l'archive), sous
+    /// `<état>/paquets/<nom-d-archive>/`. Défaut `nos-etat`.
+    pub repertoire_etat: PathBuf,
+    /// Limites d'ouverture des archives.
+    pub limites_archive: LimitesArchive,
+    /// Dossier des modèles `ncs` compatibles (`SourceModelesNcs::depuis_dossier`) ; `None` :
+    /// `SourceModelesNcs::depuis_environnement`.
+    pub modeles_ncs: Option<PathBuf>,
+}
+
+impl Default for ConfigChargeur {
+    /// 6.1.21, `nos-etat`, limites par défaut, modèles `ncs` pris dans l'environnement. Fonction
+    /// écrite.
+    fn default() -> ConfigChargeur {
+        ConfigChargeur {
+            version_ncs_emulee: "6.1.21".to_owned(),
+            repertoire_etat: PathBuf::from("nos-etat"),
+            limites_archive: LimitesArchive::default(),
+            modeles_ncs: None,
+        }
+    }
+}
+
+/// Statut d'un paquet (`oper-status` de NSO, `NSO-PKG-META-08`).
+///
+/// ```
+/// assert_eq!(nos_compat::chargeur::StatutPaquet::Actif.texte(), "actif");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatutPaquet {
+    /// Chargé : modèles, templates et composants pris en charge sont en service.
+    Actif,
+    /// En erreur : l'erreur est dans `EtatPaquet::erreur` ; les autres paquets ne sont pas touchés.
+    Erreur,
+}
+
+impl StatutPaquet {
+    /// Texte stable de `paquets lister` : `actif`, `erreur`. Fonction écrite.
+    pub fn texte(self) -> &'static str {
+        match self {
+            StatutPaquet::Actif => "actif",
+            StatutPaquet::Erreur => "erreur",
+        }
+    }
+}
+
+/// Statut d'un composant dans un paquet.
+///
+/// ```
+/// assert_eq!(nos_compat::chargeur::StatutComposant::NedSansProfil.texte(), "ned-sans-profil");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatutComposant {
+    /// Pris en charge : classe Python à démarrer, NED NETCONF associé à un profil, `upgrade` reconnu.
+    Actif,
+    /// Erreur propre au composant.
+    Erreur,
+    /// Genre non pris en charge (Java, `ned` CLI, générique, SNMP) : `ComposantNonSupporte`.
+    NonSupporte,
+    /// `ned` NETCONF sans profil associé : `NedSansProfil`.
+    NedSansProfil,
+}
+
+impl StatutComposant {
+    /// Texte stable de `paquets lister` : `actif`, `erreur`, `non-supporte`, `ned-sans-profil`.
+    /// Fonction écrite.
+    pub fn texte(self) -> &'static str {
+        match self {
+            StatutComposant::Actif => "actif",
+            StatutComposant::Erreur => "erreur",
+            StatutComposant::NonSupporte => "non-supporte",
+            StatutComposant::NedSansProfil => "ned-sans-profil",
+        }
+    }
+}
+
+/// État d'un composant d'un paquet chargé (`show packages`, `NSO-PKG-META-08`).
+///
+/// ```
+/// use nos_compat::chargeur::{EtatComposant, StatutComposant};
+///
+/// # fn exemple(e: &EtatComposant) {
+/// if e.statut == StatutComposant::Actif {
+///     println!("{} {}", e.nom, e.genre.etiquette());
+/// }
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EtatComposant {
+    /// Nom du composant.
+    pub nom: String,
+    /// Type du composant et ses données (genre, langage, classe).
+    pub genre: crate::meta_paquet::GenreComposant,
+    /// Classe Python pour une application Python ; texte `espace-de-noms:nom` du `ned-id` pour un NED
+    /// NETCONF ; `None` sinon. C'est la colonne « classe » de `paquets lister`.
+    pub classe: Option<String>,
+    /// Statut.
+    pub statut: StatutComposant,
+    /// Profil `nos-connect` associé (NED NETCONF), si `associer_ned_id` en a donné un.
+    pub profil: Option<String>,
+    /// Erreur du composant (`ComposantNonSupporte`, `NedSansProfil`...), si le statut n'est pas `Actif`.
+    pub erreur: Option<ErreurCompat>,
+}
+
+/// État d'un paquet : tout ce que `paquets lister` affiche. Équivalent de `show packages` (nom,
+/// version, `oper-status`, composants : `NSO-PKG-META-08`, `NSO-DEVICE-NEDID-02`).
+///
+/// ```
+/// use std::path::PathBuf;
+/// use nos_compat::chargeur::{EtatPaquet, StatutPaquet};
+///
+/// let e = EtatPaquet {
+///     nom: "l3vpn".to_owned(),
+///     version: "1.0".to_owned(),
+///     origine: PathBuf::from("/var/ncs/packages/l3vpn"),
+///     statut: StatutPaquet::Actif,
+///     erreur: None,
+///     avertissements: Vec::new(),
+///     composants: Vec::new(),
+///     vm: None,
+/// };
+/// assert!(e.erreur.is_none());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EtatPaquet {
+    /// Nom du paquet (celui des métadonnées ; en cas d'échec de lecture : le nom du dossier).
+    pub nom: String,
+    /// `package-version`, en texte ; vide si les métadonnées sont illisibles.
+    pub version: String,
+    /// Dossier ou archive d'où vient le paquet, tel que donné au chargement.
+    pub origine: PathBuf,
+    /// Statut.
+    pub statut: StatutPaquet,
+    /// Erreur du paquet (jamais plusieurs : la première rencontrée dans l'ordre du contrat).
+    pub erreur: Option<ErreurCompat>,
+    /// Avertissements (`multiprocessing` ramené à `threading`, nom d'archive incohérent, retrait
+    /// forcé...), un texte par avertissement, dans l'ordre où ils ont été produits.
+    pub avertissements: Vec<String>,
+    /// Composants, dans l'ordre du fichier.
+    pub composants: Vec<EtatComposant>,
+    /// Nom de la VM Python qui sert ce paquet, s'il en a une.
+    pub vm: Option<String>,
+}
+
+/// Un paquet chargé : son état, ses métadonnées et son contenu J3 (dossier, modèles, templates).
+/// Un paquet en erreur n'a ni `meta` ni `paquet` si la lecture a échoué plus tôt.
+///
+/// ```
+/// # fn exemple(p: &nos_compat::chargeur::PaquetCharge) {
+/// println!("{}", p.etat.nom);
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaquetCharge {
+    /// État affichable.
+    pub etat: EtatPaquet,
+    /// Métadonnées lues par `meta_paquet::lire_repertoire_paquet`.
+    pub meta: Option<crate::meta_paquet::MetaPaquet>,
+    /// Contenu du paquet : dossier (extrait si archive), `src/yang/`, `templates/`.
+    pub paquet: Option<Paquet>,
+}
+
+/// L'ensemble des paquets chargés : **un instantané immuable**, publié d'un coup par `charger` et
+/// `recharger` ; une transaction qui l'a pris le garde jusqu'à sa fin (`recharger_template_modifie`).
+///
+/// ```no_run
+/// # fn exemple(e: &nos_compat::chargeur::EnsemblePaquets) {
+/// for p in &e.paquets {
+///     println!("{} {}", p.etat.nom, p.etat.statut.texte());
+/// }
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct EnsemblePaquets {
+    /// Les paquets **dans l'ordre de chargement** : un paquet vient après ceux qu'il requiert, à égalité
+    /// le plus petit nom d'abord (règle de J3, `ordonner`) ; stable d'un lancement à l'autre. Les paquets
+    /// en erreur sont en fin, triés par nom.
+    pub paquets: Vec<PaquetCharge>,
+    /// Contexte YANG compilé : modèles `ncs` compatibles puis `src/yang/` de chaque paquet actif.
+    /// `None` : aucun paquet actif.
+    pub contexte_yang: Option<std::sync::Arc<nos_yang::contexte::ContexteYang>>,
+    /// Version de NSO émulée avec laquelle l'ensemble a été validé.
+    pub version_ncs_emulee: String,
+}
+
+impl std::fmt::Debug for EnsemblePaquets {
+    /// Les noms et statuts des paquets seulement.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let noms: Vec<(&str, StatutPaquet)> = self
+            .paquets
+            .iter()
+            .map(|p| (p.etat.nom.as_str(), p.etat.statut))
+            .collect();
+        f.debug_struct("EnsemblePaquets")
+            .field("paquets", &noms)
+            .field("version_ncs_emulee", &self.version_ncs_emulee)
+            .finish()
+    }
+}
+
+/// Ce que le serveur sait des instances de service, que le chargeur ignore (M7) : par paquet, les
+/// identifiants des instances. Sert à refuser le retrait d'un paquet qui a des instances
+/// (`NSO-PKG-CHARGEMENT-06`).
+///
+/// ```
+/// use nos_compat::chargeur::OptionsRechargement;
+///
+/// let o = OptionsRechargement::default();
+/// assert!(!o.forcer && o.instances_par_paquet.is_empty());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OptionsRechargement {
+    /// `--forcer` : passe outre le refus de retrait d'un paquet qui a des instances (un avertissement
+    /// est écrit). Ne passe **jamais** outre `SchemaModifie`.
+    pub forcer: bool,
+    /// Instances de service par nom de paquet (identifiants texte), renseigné par le serveur à partir
+    /// de la mémoire de service.
+    pub instances_par_paquet: BTreeMap<String, Vec<String>>,
+}
+
+/// Résultat d'un paquet dans un rechargement : `<nom> : true|false` de `packages reload`
+/// (`NSO-PKG-CHARGEMENT-04`).
+///
+/// ```
+/// use nos_compat::chargeur::ResultatPaquet;
+///
+/// let r = ResultatPaquet { nom: "p".to_owned(), ok: true, erreur: None };
+/// assert!(r.ok);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultatPaquet {
+    /// Nom du paquet.
+    pub nom: String,
+    /// Vrai : le paquet est chargé (nouveau, inchangé ou modifié). Faux : en erreur.
+    pub ok: bool,
+    /// Erreur, quand `ok` est faux.
+    pub erreur: Option<ErreurCompat>,
+}
+
+/// Rapport d'un rechargement **publié** (un rechargement refusé rend une erreur, pas un rapport). Les
+/// listes de noms sont triées.
+///
+/// Un paquet devenu invalide pendant que d'autres changent n'est pas un refus : le rechargement est
+/// **tout ou rien**, donc l'ancien ensemble reste en service, rien n'est publié, et le rapport est
+/// rendu avec `publie = false`, `ok = false` pour ce paquet et l'erreur (`NSO-PKG-CHARGEMENT-03`).
+///
+/// ```
+/// use nos_compat::chargeur::RapportRechargement;
+///
+/// assert!(!RapportRechargement::default().publie);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RapportRechargement {
+    /// `true` : le nouvel ensemble a remplacé l'ancien. `false` : l'ancien reste (paquet invalide).
+    pub publie: bool,
+    /// Un résultat par paquet connu (ancien ou nouveau), trié par nom.
+    pub resultats: Vec<ResultatPaquet>,
+    /// Paquets ajoutés.
+    pub ajoutes: Vec<String>,
+    /// Paquets retirés.
+    pub retires: Vec<String>,
+    /// Paquets dont le contenu a changé (comparaison d'octets ou `DefaultHasher`, sans nouvelle
+    /// dépendance).
+    pub modifies: Vec<String>,
+    /// Paquets identiques : **non relancés**.
+    pub inchanges: Vec<String>,
+    /// Paquets en erreur avec leur erreur.
+    pub en_erreur: Vec<(String, ErreurCompat)>,
+    /// Avertissements (retrait forcé d'un paquet qui avait des instances, ...).
+    pub avertissements: Vec<String>,
+    /// VM à lancer (nouvelle VM).
+    pub vm_a_lancer: Vec<String>,
+    /// VM à arrêter (plus aucun paquet).
+    pub vm_a_arreter: Vec<String>,
+    /// VM à relancer : celles des paquets ajoutés à une VM existante, modifiés (code Python changé) ou
+    /// retirés d'une VM qui continue, et seulement celles-là (`NSO-PYAPI-VM-03`).
+    pub vm_a_relancer: Vec<String>,
+}
+
+/// Le chargeur complet de J6 : charge un ou plusieurs répertoires ou archives de paquets, résout
+/// dépendances et versions, décrit les VM Python et recharge en **tout ou rien**.
+///
+/// Ne lance aucun processus (les VM sont décrites, pas lancées : WP612), n'écrit **jamais** dans les
+/// répertoires de paquets (seulement dans le répertoire d'état), n'ouvre jamais un fichier compilé
+/// (`load-dir/*.fxs`, `*.ccl`, `ncsc-out/`, `private-jar/`, `shared-jar/` : `BRIEF-JUR-1`) et
+/// n'exécute aucun composant Java.
+///
+/// `Chargeur` est `Send + Sync` : le serveur le partage ; `charger` et `recharger` s'excluent entre
+/// eux ; `etat`, `definitions_vm` et `ensemble` ne bloquent pas.
+///
+/// ```no_run
+/// use std::path::PathBuf;
+/// use nos_compat::chargeur::{Chargeur, ConfigChargeur, OptionsRechargement};
+///
+/// # async fn exemple() -> Result<(), nos_compat::erreurs::ErreurCompat> {
+/// let chargeur = Chargeur::nouveau(ConfigChargeur::default());
+/// let ensemble = chargeur.charger(&[PathBuf::from("/var/ncs/packages")]).await?;
+/// println!("{} paquets", ensemble.paquets.len());
+/// let rapport = chargeur.recharger(&OptionsRechargement::default()).await?;
+/// println!("{} ajouté(s)", rapport.ajoutes.len());
+/// # Ok(()) }
+/// ```
+pub struct Chargeur {
+    config: ConfigChargeur,
+    ned_vers_profil: std::sync::RwLock<BTreeMap<crate::meta_paquet::IdentiteNed, String>>,
+    chemins: std::sync::RwLock<Vec<PathBuf>>,
+    courant: std::sync::RwLock<Option<std::sync::Arc<EnsemblePaquets>>>,
+}
+
+impl Chargeur {
+    /// Chargeur vide : aucun chemin, aucune association de NED. Fonction écrite.
+    ///
+    /// ```no_run
+    /// use nos_compat::chargeur::{Chargeur, ConfigChargeur};
+    ///
+    /// let c = Chargeur::nouveau(ConfigChargeur::default());
+    /// assert!(c.etat().is_empty());
+    /// ```
+    pub fn nouveau(config: ConfigChargeur) -> Chargeur {
+        Chargeur {
+            config,
+            ned_vers_profil: std::sync::RwLock::new(BTreeMap::new()),
+            chemins: std::sync::RwLock::new(Vec::new()),
+            courant: std::sync::RwLock::new(None),
+        }
+    }
+
+    /// Les réglages. Fonction écrite.
+    ///
+    /// ```
+    /// # use nos_compat::chargeur::{Chargeur, ConfigChargeur};
+    /// let c = Chargeur::nouveau(ConfigChargeur::default());
+    /// assert_eq!(c.config().version_ncs_emulee, "6.1.21");
+    /// ```
+    pub fn config(&self) -> &ConfigChargeur {
+        &self.config
+    }
+
+    /// Associe un `ned-id` NSO à un profil `nos-connect` (option B du contrat : une table de la
+    /// configuration du serveur, appliquée par WP618 **avant** `charger` ; réversible,
+    /// `NSO-PKG-NEDID-01`, `BRIEF-PROD-3`). Sans association, un composant `ned` NETCONF est
+    /// `NedSansProfil`. Une seconde association du même `ned-id` remplace la première.
+    ///
+    /// ```no_run
+    /// use nos_compat::chargeur::{Chargeur, ConfigChargeur};
+    /// use nos_compat::meta_paquet::IdentiteNed;
+    ///
+    /// let c = Chargeur::nouveau(ConfigChargeur::default());
+    /// c.associer_ned_id(IdentiteNed::nouveau("urn:exemple:ned", "ned-reseau"), "netconf-standard");
+    /// ```
+    pub fn associer_ned_id(&self, ned_id: crate::meta_paquet::IdentiteNed, profil: &str) {
+        let _ = (&self.ned_vers_profil, ned_id, profil);
+        unimplemented!("WP611")
+    }
+
+    /// Charge les chemins donnés (chaque chemin est un **répertoire de paquets** dont les
+    /// sous-dossiers sont des paquets, ou un **paquet** lui-même, ou une **archive** `.tar`, `.tar.gz`,
+    /// `.tgz`) et publie l'ensemble d'un coup. Retient les chemins pour `recharger`.
+    ///
+    /// **Fichiers de paquet** (YANG, templates, métadonnées, `python/`) : seuls les fichiers
+    /// **ordinaires** sont lus (`symlink_metadata`, puis contrôle du type sur le fichier ouvert) ; un
+    /// lien, un tube nommé ou un périphérique est refusé (`FichierNonOrdinaire`) ; chaque lecture est
+    /// bornée par `take(TAILLE_MAX_FICHIER_PAQUET + 1)`. Dans un paquet **en dossier**, un lien
+    /// symbolique de `src/yang`, de `templates` ou de `python/` est résolu : s'il sort du dossier du
+    /// paquet, `LienHorsPaquet` ; s'il reste dedans il est suivi, au plus `fichiers_max` entrées et sans
+    /// visiter deux fois la même cible (une boucle de liens est une `LimiteDepassee`).
+    ///
+    /// **Archives** : refus de chemins absolus, de `..`, de **tous** les liens (symboliques **et
+    /// physiques**), des fichiers spéciaux, des droits `setuid`, `setgid` et `sticky`, et des **entrées en
+    /// double** (même chemin deux fois). Extraction dans un dossier **temporaire** du répertoire d'état
+    /// (`<état>/paquets/.<nom>.tmp-<n>`, créé à neuf), fichiers créés en `create_new` (aucun lien suivi),
+    /// droits normalisés (`0644`, `0755` pour les dossiers) ; une fois l'archive entièrement acceptée, le
+    /// dossier temporaire est **renommé** en `<état>/paquets/<nom>` (l'ancien est déplacé d'abord puis
+    /// supprimé) ; en cas d'erreur, le temporaire est supprimé et rien n'est publié.
+    ///
+    /// Étapes : lister chaque entrée → extraire les archives sous le répertoire d'état (chemins
+    /// absolus, `..`, liens, fichiers spéciaux refusés ; limites de `LimitesArchive`) → lire les
+    /// métadonnées (`meta_paquet`) → repérer les doublons (`PaquetDuplique`, aucun des deux chargé) →
+    /// trier selon `required-package` → pour chaque paquet : versions et dépendances, `src/yang/`
+    /// compilé dans un nouveau contexte M1, templates (J3), classement des composants → regrouper les
+    /// VM → publier.
+    ///
+    /// Une erreur **d'un paquet** (métadonnées, version, dépendance, composant, YANG) n'arrête pas les
+    /// autres : le paquet est en `StatutPaquet::Erreur` dans l'ensemble. Seules les erreurs qui
+    /// concernent le chemin lui-même sont rendues ici.
+    ///
+    /// # Erreurs
+    ///
+    /// `PaquetIntrouvable` (chemin absent), `Io`, `ArchiveInvalide`, `LimiteDepassee` (archive
+    /// hostile : l'archive seule est écartée si les autres chemins sont valides, sinon l'erreur est
+    /// rendue), `Yang` (contexte `ncs` illisible).
+    ///
+    /// ```no_run
+    /// # use std::path::PathBuf;
+    /// # async fn exemple(c: &nos_compat::chargeur::Chargeur) -> Result<(), nos_compat::erreurs::ErreurCompat> {
+    /// let _ensemble = c.charger(&[PathBuf::from("/var/ncs/packages")]).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn charger(
+        &self,
+        chemins: &[PathBuf],
+    ) -> Result<std::sync::Arc<EnsemblePaquets>, ErreurCompat> {
+        let _ = (&self.chemins, &self.courant, chemins);
+        unimplemented!("WP611")
+    }
+
+    /// Recharge les chemins retenus (`packages reload`) : **tout ou rien**. Prépare un nouvel
+    /// ensemble à côté de l'ancien, le compare (ajouts, retraits, modifications par contenu), refuse
+    /// ce qui doit l'être, puis l'échange d'un coup. L'ancien ensemble reste utilisable pendant toute
+    /// l'opération et après un échec.
+    ///
+    /// Refus (`RechargementRefuse`) : un module YANG **déjà chargé** dont le texte change
+    /// (`SchemaModifie` : la mise à jour de schéma est le travail de J8) ; le retrait d'un paquet dont
+    /// `instances_par_paquet` liste des instances, sauf `forcer` (`RetraitAvecInstances`, avertissement
+    /// avec `forcer`). L'ajout d'un paquet et le changement de templates ou de code Python sont acceptés.
+    /// Un paquet devenu invalide donne `publie = false` (voir [`RapportRechargement`]). Dans
+    /// `RetraitAvecInstances`, la liste d'instances est bornée (10 premières, 128 octets chacune,
+    /// `total` donné).
+    ///
+    /// **Publication au registre** : après un `recharger` réussi, WP618 remplace le rappel externe de
+    /// chaque point concerné par `RegistreServicePoint::remplacer_rappel_externe` (échange **atomique**,
+    /// sans trou) ; il ne fait jamais « retirer puis enregistrer ».
+    ///
+    /// # Erreurs
+    ///
+    /// `RechargementRefuse`, `PaquetIntrouvable` (le répertoire a disparu : ancien ensemble intact),
+    /// `Io`, et celles de `charger`. `PaquetIntrouvable` aussi si `charger` n'a jamais été appelé.
+    ///
+    /// ```no_run
+    /// # use nos_compat::chargeur::{Chargeur, OptionsRechargement};
+    /// # async fn exemple(c: &Chargeur) -> Result<(), nos_compat::erreurs::ErreurCompat> {
+    /// let rapport = c.recharger(&OptionsRechargement::default()).await?;
+    /// for r in &rapport.resultats {
+    ///     println!("{} : {}", r.nom, r.ok);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn recharger(
+        &self,
+        options: &OptionsRechargement,
+    ) -> Result<RapportRechargement, ErreurCompat> {
+        let _ = options;
+        unimplemented!("WP611")
+    }
+
+    /// L'ensemble courant, s'il y en a un (instantané : un `Arc`). Fonction rapide.
+    ///
+    /// ```
+    /// # use nos_compat::chargeur::{Chargeur, ConfigChargeur};
+    /// let c = Chargeur::nouveau(ConfigChargeur::default());
+    /// assert!(c.ensemble().is_none());
+    /// ```
+    pub fn ensemble(&self) -> Option<std::sync::Arc<EnsemblePaquets>> {
+        self.courant
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// L'état de chaque paquet, trié par nom (`paquets lister`). Vide avant le premier `charger`.
+    ///
+    /// ```no_run
+    /// # fn exemple(c: &nos_compat::chargeur::Chargeur) {
+    /// for p in c.etat() {
+    ///     println!("{} {}", p.nom, p.statut.texte());
+    /// }
+    /// # }
+    /// ```
+    pub fn etat(&self) -> Vec<EtatPaquet> {
+        unimplemented!("WP611")
+    }
+
+    /// Les VM Python à lancer pour l'ensemble courant, triées par nom : une par `vm-name` (ou par
+    /// paquet sans `vm-name`) pour les paquets **actifs** qui ont un dossier `python/` et un composant
+    /// `application` Python (`NSO-PYAPI-VM-01`, `-03`). `PYTHONPATH` = dossier `python/` de chaque
+    /// paquet de la VM, puis ceux des paquets requis qui en ont un (`NSO-PYAPI-VM-02`) ; `multiprocessing`
+    /// est ramené à `Threading` avec un avertissement dans `EtatPaquet::avertissements`. Un paquet
+    /// sans `python/` (template seul) n'a aucune VM. Le chargeur ne dépend pas du pont : il ne fait que
+    /// décrire.
+    ///
+    /// ```no_run
+    /// # fn exemple(c: &nos_compat::chargeur::Chargeur) {
+    /// for vm in c.definitions_vm() {
+    ///     println!("{} : {:?}", vm.nom, vm.paquets);
+    /// }
+    /// # }
+    /// ```
+    pub fn definitions_vm(&self) -> Vec<crate::python_pont::DefinitionVm> {
+        unimplemented!("WP611")
+    }
 }
 
 #[cfg(test)]

@@ -1341,13 +1341,23 @@ async fn k02_controle_proprete_secret_present() -> Res {
         (
             "clé privée PEM",
             "cles/cle.pem",
-            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".to_string(),
+            // En-tête coupé en deux : le vérificateur juridique refuse l'en-tête entier dans le dépôt.
+            concat!(
+                "-----BEGIN ",
+                "PRIVATE KEY-----\nAAAA\n-----END ",
+                "PRIVATE KEY-----\n"
+            )
+            .to_string(),
         ),
         (
             "clé privée OpenSSH",
             "cles/id",
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n"
-                .to_string(),
+            concat!(
+                "-----BEGIN OPENSSH ",
+                "PRIVATE KEY-----\nAAAA\n-----END OPENSSH ",
+                "PRIVATE KEY-----\n"
+            )
+            .to_string(),
         ),
         (
             "champ mot_de_passe",
