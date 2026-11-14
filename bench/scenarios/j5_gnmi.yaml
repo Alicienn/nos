@@ -1,14 +1,7 @@
-# Profil gNMI de J5 : charge appariée au scénario NETCONF de même nom.
-# Le banc J5 associe ce fichier au transport gNMI ; nos-bench mesure ici
-# le traitement synthétique local et ne contacte aucun équipement.
+# Mesure chaque Set gNMI suivi d'un Get qui relit les mêmes feuilles, simulateur TLS local compris.
 mesures:
-  - id: j5_lecture_config_200
-    type: traitement_get_config
+  - id: j5_aller_retour_gnmi_200
+    type: aller_retour_gnmi
     parametres:
       lignes: 200
-    repetitions: 20
-  - id: j5_transaction_edit_config_200
-    type: traitement_edit_config
-    parametres:
-      lignes: 200
-    repetitions: 20
+    repetitions: 5

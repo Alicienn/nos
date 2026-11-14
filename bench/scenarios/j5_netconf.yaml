@@ -1,14 +1,7 @@
-# Profil NETCONF de J5 : charge appariée au scénario gNMI de même nom.
-# Le banc J5 associe ce fichier au transport NETCONF ; nos-bench mesure ici
-# le traitement synthétique local et ne contacte aucun équipement.
+# Mesure edit-config + commit + get-config sur les mêmes 200 feuilles que le scénario gNMI.
 mesures:
-  - id: j5_lecture_config_200
-    type: traitement_get_config
+  - id: j5_aller_retour_netconf_200
+    type: aller_retour_netconf
     parametres:
       lignes: 200
-    repetitions: 20
-  - id: j5_transaction_edit_config_200
-    type: traitement_edit_config
-    parametres:
-      lignes: 200
-    repetitions: 20
+    repetitions: 5
