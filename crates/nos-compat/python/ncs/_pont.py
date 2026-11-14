@@ -141,7 +141,9 @@ class ClientPont(object):
         import grpc
         from ncs._proto import pont_python_pb2_grpc
         self._grpc = grpc
-        self._canal = grpc.insecure_channel(adresse)
+        self._canal = grpc.insecure_channel(
+            adresse, options=(("grpc.default_authority", "localhost"),)
+        )
         self._stub = pont_python_pb2_grpc.ServeurStub(self._canal)
         self._jeton = jeton
         self._vm = vm
