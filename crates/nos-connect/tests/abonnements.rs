@@ -15,6 +15,7 @@ mod tests {
     };
     use nos_connect::erreurs::ErreurAbonnement;
     use nos_connect::notifications::DateHeure;
+    use nos_connect::notifications::TAILLE_GNMI_RECUE_MAX_OCTETS;
     use nos_data::arbre::IdDatastore;
 
     const NS_PUSH: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-push";
@@ -104,19 +105,41 @@ mod tests {
         );
     }
 
-    // exigence: RFC8641-3.11.1-MUST-1
+    // exigence: RFC8641-3.11.1-MUST-3
     #[test]
     fn test_yang_push_incomplete_update() {
         let xml = enveloppe_push(&format!(
             "<push-update xmlns=\"{NS_PUSH}\"><subscription-id>7</subscription-id><incomplete-update/><datastore-contents/></push-update>"
         ));
+        let maj = decoder_mise_a_jour_yang_push(&xml, &limites());
         assert!(matches!(
-            decoder_mise_a_jour_yang_push(&xml, &limites()),
+            maj,
             Ok(MiseAJourYangPush::Complete {
                 incomplete: true,
                 ..
             })
         ));
+        // Le contrat WP702 §4.3 associe ce drapeau à CauseResynchronisation::MiseAJourIncomplete.
+    }
+
+    // exigence: RFC8641-3.11.1-MUST-1
+    #[test]
+    fn test_yang_push_ordre_mises_a_jour() {
+        let messages = ["0", "1", "2"].map(|patch_id| {
+            enveloppe_push(&format!(
+                "<push-change-update xmlns=\"{NS_PUSH}\"><subscription-id>7</subscription-id><datastore-changes xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-patch\"><yang-patch><patch-id>{patch_id}</patch-id><edit><edit-id>e</edit-id><operation>merge</operation><target>/interfaces/interface[name='lab0']/enabled</target><value>true</value></edit></yang-patch></datastore-changes></push-change-update>"
+            ))
+        });
+        let patch_ids: Vec<String> = messages
+            .iter()
+            .map(
+                |message| match decoder_mise_a_jour_yang_push(message, &limites()) {
+                    Ok(MiseAJourYangPush::Changement { patch, .. }) => patch.id_patch,
+                    autre => panic!("mise à jour attendue dans le flux : {autre:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(patch_ids, ["0", "1", "2"]);
     }
 
     // exigence: RFC8639-2.7-MUST-1
@@ -205,10 +228,10 @@ mod tests {
         assert_eq!(limites().verifier(), Ok(()));
     }
 
-    // exigence: RFC8641-3.9-MUST-1
+    // exigence: BRIEF-PERF-8
     #[test]
     fn test_yang_push_amortissement_dampening() {
-        // Le contrat WP702 §8.2 précise que cette fiche traite du contrôle d’accès, pas du dampening.
+        // Le dampening est un choix local WP702, sans MUST RFC 8641 correspondant.
         let d = DeclencheurAbonnement::SurChangement {
             amortissement_cs: 25,
             synchro_au_depart: true,
@@ -279,6 +302,18 @@ mod tests {
         };
         assert!(e.to_string().contains("chemin invalide"));
         assert_eq!(limites().verifier(), Ok(()));
+    }
+
+    // exigence: BRIEF-PERF-8
+    #[test]
+    fn test_gnmi_subscribe_response_plafond() {
+        let mut l = limites();
+        assert_eq!(TAILLE_GNMI_RECUE_MAX_OCTETS, 4_194_304);
+        assert_eq!(l.taille_message_gnmi_max, 4_194_304);
+        assert_eq!(l.verifier(), Ok(()));
+
+        l.taille_message_gnmi_max = TAILLE_GNMI_RECUE_MAX_OCTETS + 1;
+        assert_eq!(l.verifier(), Err(ErreurAbonnement::LimitesInvalides));
     }
 
     // exigence: RFC8639-1.3-MUST-1
