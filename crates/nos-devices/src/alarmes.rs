@@ -563,7 +563,10 @@ impl TableAlarmes {
     /// # Erreurs
     ///
     /// [`ErreurAlarme::Stockage`].
-    pub fn ouvrir(_magasin: Arc<Magasin>, _reglages: ReglagesAlarmes) -> Result<TableAlarmes, ErreurAlarme> {
+    pub fn ouvrir(
+        _magasin: Arc<Magasin>,
+        _reglages: ReglagesAlarmes,
+    ) -> Result<TableAlarmes, ErreurAlarme> {
         unimplemented!("WP715")
     }
 

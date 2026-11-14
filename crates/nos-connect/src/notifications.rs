@@ -811,7 +811,10 @@ impl FluxNotifications {
     }
 
     /// Installe un contrôle d'accès (appelé avant toute publication).
-    pub fn avec_controle(self, _controle: std::sync::Arc<dyn ControleAccesFlux>) -> FluxNotifications {
+    pub fn avec_controle(
+        self,
+        _controle: std::sync::Arc<dyn ControleAccesFlux>,
+    ) -> FluxNotifications {
         unimplemented!("WP712")
     }
 

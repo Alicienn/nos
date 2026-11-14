@@ -100,7 +100,10 @@ pub enum SourceChangements {
 /// let s = choisir_source(&OffreTelemetrie::default(), &ReglagesDetecteur::par_defaut());
 /// assert!(matches!(s, SourceChangements::Sondage { .. }));
 /// ```
-pub fn choisir_source(_offre: &OffreTelemetrie, _reglages: &ReglagesDetecteur) -> SourceChangements {
+pub fn choisir_source(
+    _offre: &OffreTelemetrie,
+    _reglages: &ReglagesDetecteur,
+) -> SourceChangements {
     unimplemented!("WP714")
 }
 

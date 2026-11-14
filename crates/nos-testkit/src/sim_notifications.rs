@@ -291,7 +291,9 @@ impl SimNotifications {
     /// # Erreurs
     ///
     /// [`ErreurSimulation::ParametreInvalide`] (capacité nulle, nom de flux vide ou en double).
-    pub fn nouveau(_config: ConfigNotificationsSimulees) -> Result<SimNotifications, ErreurSimulation> {
+    pub fn nouveau(
+        _config: ConfigNotificationsSimulees,
+    ) -> Result<SimNotifications, ErreurSimulation> {
         unimplemented!("WP724")
     }
 
