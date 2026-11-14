@@ -4,7 +4,10 @@ use nos_north::commandes::{
     CommandeJ7, CommandesJ7, ContexteCommande, FiltreAlarmesJ7, FiltreAuditJ7, PaginationJ7,
 };
 use nos_north::erreurs::ErreurCommandeJ7;
-use nos_north::nacm::{DecisionNacm, MoteurNacm, ReglesEnVigueur, SessionNacm};
+use nos_north::nacm::{
+    DecisionNacm, ListeReglesNacm, MoteurNacm, RegleNacm, ReglesEnVigueur, SessionNacm, TypeAcces,
+    TypeRegleNacm,
+};
 
 fn contexte(exec_defaut: DecisionNacm) -> Option<(SessionNacm, MoteurNacm)> {
     let session = SessionNacm::authentifiee("operateur-j7".to_owned(), Vec::new());
@@ -248,12 +251,38 @@ fn commande_proposal_approve() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn commande_nacm_denied() {
-    let fixture = contexte(DecisionNacm::Refuse);
-    assert!(
-        fixture.is_some(),
-        "les règles NACM de test doivent être valides"
+    let session = SessionNacm::authentifiee("operateur-j7".to_owned(), Vec::new());
+    let moteur = MoteurNacm::charger(
+        ReglesEnVigueur {
+            generation: 1,
+            actif: true,
+            configuration_operationnelle: true,
+            groupes_externes_actifs: false,
+            exec_defaut: DecisionNacm::Permis,
+            lecture_defaut: DecisionNacm::Refuse,
+            ecriture_defaut: DecisionNacm::Refuse,
+            listes: vec![ListeReglesNacm {
+                groupes: Vec::new(),
+                regles: vec![RegleNacm {
+                    nom: "refus-audit-verifier".to_owned(),
+                    module: "nos-north".to_owned(),
+                    chemin: None,
+                    rpc: Some("audit verifier".to_owned()),
+                    acces: vec![TypeAcces::Exec],
+                    tous_acces: false,
+                    groupes: Vec::new(),
+                    commande: None,
+                    decision: DecisionNacm::Refuse,
+                    type_regle: Some(TypeRegleNacm::OperationProtocole),
+                }],
+                utilisateurs: vec!["operateur-j7".to_owned()],
+                groupes_externes: Vec::new(),
+            }],
+        },
+        None,
     );
-    let Some((session, moteur)) = fixture else {
+    assert!(moteur.is_ok(), "la règle ciblée doit être valide");
+    let Ok(moteur) = moteur else {
         return;
     };
     let contexte = contexte_commande(&session, &moteur);
