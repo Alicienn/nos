@@ -994,15 +994,27 @@ impl RappelService for AdaptateurRappelExterne {
                 if capacites.pre_modification {
                     self.rappel.pre_modification(ctx_mod()).await?;
                 }
+                let effets_pre = bac
+                    .lock()
+                    .map(|mut b| std::mem::take(&mut b.effets))
+                    .unwrap_or_default();
                 let resultat = self.rappel.creer(ctx).await?;
+                let effets_create = bac
+                    .lock()
+                    .map(|mut b| std::mem::take(&mut b.effets))
+                    .unwrap_or_default();
                 if capacites.post_modification {
                     self.rappel.post_modification(ctx_mod()).await?;
                 }
-                Ok::<_, ErreurRappelExterne>(resultat)
+                let effets_post = bac
+                    .lock()
+                    .map(|mut b| std::mem::take(&mut b.effets))
+                    .unwrap_or_default();
+                Ok::<_, ErreurRappelExterne>((resultat, effets_pre, effets_create, effets_post))
             })
         });
         match resultat {
-            Ok(resultat) => {
+            Ok((resultat, effets_pre, effets_create, effets_post)) => {
                 if resultat.proprietes.len() > PROPRIETES_MAX {
                     return Err(ErreurService::RappelEchoue {
                         point: self.point.clone(),
@@ -1015,8 +1027,10 @@ impl RappelService for AdaptateurRappelExterne {
                         *existantes = resultat.proprietes;
                     }
                 }
-                let effets = bac.lock().map(|b| b.effets.clone()).unwrap_or_default();
-                Ok(Effets::nouveau(effets))
+                Ok(
+                    Effets::nouveau(effets_create)
+                        .avec_effets_hors_memoire(effets_pre, effets_post),
+                )
             }
             Err(erreur) => Err(ErreurService::RappelEchoue {
                 point: self.point.clone(),

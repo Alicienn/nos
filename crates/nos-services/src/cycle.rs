@@ -32,7 +32,10 @@ use crate::memoire::{
     AnnexesService, EtatEquipements, FraicheurService, IdInstance, MemoireService, StockageMemoire,
 };
 use crate::servicepoint::{Implementation, RegistreServicePoint};
-use crate::template::evaluation::{ContexteTemplate, FournisseurSchemas, LimitesTemplate};
+use crate::template::OperationTemplate;
+use crate::template::evaluation::{
+    ContexteTemplate, EffetEquipement, FournisseurSchemas, LimitesTemplate,
+};
 
 /// Limite maximale d'opérations acceptées par un calcul de cycle de service.
 pub const LIMITE_OPERATIONS: usize = 1_000_000;
@@ -621,7 +624,7 @@ impl CycleServices {
                             })?,
                         Implementation::Rappel(rappel) => rappel.creer(&contexte)?,
                     };
-                    for effet in effets.effets() {
+                    for effet in effets.effets_du_plan() {
                         feuilles_ecrites.insert((
                             instance.clone(),
                             effet.equipement.clone(),
@@ -635,7 +638,13 @@ impl CycleServices {
                             &self._schemas,
                         )?;
                     }
+                    for effet in effets.effets_avant_memoire() {
+                        appliquer_effet_hors_memoire(effet, &mut configs)?;
+                    }
                     memoire.enregistrer(instance, &mut configs, &effets)?;
+                    for effet in effets.effets_apres_memoire() {
+                        appliquer_effet_hors_memoire(effet, &mut configs)?;
+                    }
                     let donnees = entree.donnees.extraire(&[chemin]);
                     donnees_instances.insert(
                         instance.clone(),
@@ -826,6 +835,39 @@ impl CycleServices {
             memoire: plan.memoire_apres().clone(),
         })
     }
+}
+
+fn appliquer_effet_hors_memoire(
+    effet: &EffetEquipement,
+    configs: &mut EtatEquipements,
+) -> Result<(), ErreurService> {
+    let Some(config) = configs.get_mut(&effet.equipement) else {
+        return Err(ErreurService::SchemaEquipementAbsent {
+            equipement: effet.equipement.clone(),
+        });
+    };
+    match effet.operation {
+        OperationTemplate::Suppression => {
+            config
+                .supprimer(&effet.chemin)
+                .map_err(|e| ErreurService::Donnees(Box::new(e)))?;
+        }
+        OperationTemplate::Creation
+        | OperationTemplate::SansCreation
+        | OperationTemplate::Fusion
+        | OperationTemplate::Remplacement => {
+            if let Some(valeur) = &effet.valeur {
+                config
+                    .definir_feuille(&effet.chemin, valeur.clone())
+                    .map_err(|e| ErreurService::Donnees(Box::new(e)))?;
+            } else {
+                config
+                    .creer(&effet.chemin)
+                    .map_err(|e| ErreurService::Donnees(Box::new(e)))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ajouter_annexes(transaction: &mut Transaction, annexes: &AnnexesService) {
