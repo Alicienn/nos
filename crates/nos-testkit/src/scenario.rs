@@ -43,6 +43,9 @@ use serde::Serialize;
 use thiserror::Error;
 use yaml_serde::{Mapping, Value};
 
+mod gnmi;
+mod kit;
+
 use crate::client_netconf::{
     ClientNetconf, ErreurClient, OptionsEdition, ParametresConnexion, PolitiqueCleHote, ReponseRpc,
     Secret, SessionNetconf,
@@ -146,10 +149,49 @@ pub enum Cible {
     Netconf(CibleNetconf),
     /// Simulateur lancé par le moteur.
     Simulateur(CibleSimulateur),
+    /// Simulateur gNMI local, lancé avec TLS temporaire.
+    SimulateurGnmi(CibleSimulateurGnmi),
     /// Client HTTPS.
     Http(CibleHttp),
     /// Client SSH interactif.
     Ssh(CibleSsh),
+}
+
+/// Réglages du simulateur gNMI de scénario.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct CibleSimulateurGnmi {
+    /// Données JSON RFC 7951 par origine.
+    pub donnees_initiales: BTreeMap<String, serde_json::Value>,
+    /// Mode du datastore (`standard`, `etat-reflete` ou `lecture-seule`).
+    pub mode_datastore: String,
+}
+
+impl fmt::Debug for CibleSimulateurGnmi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SimulateurGnmi")
+            .field(
+                "origines",
+                &self.donnees_initiales.keys().collect::<Vec<_>>(),
+            )
+            .field("mode_datastore", &self.mode_datastore)
+            .finish()
+    }
+}
+
+/// Commande gNMI d'une étape. Le contenu n'apparaît jamais dans `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CommandeGnmi(serde_json::Value);
+
+impl CommandeGnmi {
+    pub(crate) fn valeur(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
+
+impl fmt::Debug for CommandeGnmi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CommandeGnmi(***)")
+    }
 }
 
 impl fmt::Debug for Cible {
@@ -165,6 +207,7 @@ impl fmt::Debug for Cible {
                 .field("delai_s", &c.delai_s)
                 .finish(),
             Cible::Simulateur(c) => f.debug_tuple("Simulateur").field(c).finish(),
+            Cible::SimulateurGnmi(c) => f.debug_tuple("SimulateurGnmi").field(c).finish(),
             Cible::Http(c) => f
                 .debug_struct("Http")
                 .field("hote", &c.hote)
@@ -229,6 +272,18 @@ pub enum CaptureDemandee {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Action {
+    /// Exécute une commande gNMI.
+    Gnmi {
+        /// Commande gNMI sérialisée, validée par le vérificateur.
+        commande: CommandeGnmi,
+    },
+    /// Audite un profil avec le kit de conformité.
+    Kit {
+        /// Dossier du profil, relatif au scénario.
+        profil: String,
+        /// Codes des contrôles à exécuter.
+        controles: Vec<String>,
+    },
     /// Ouvre la session.
     Connecter,
     /// Envoie un RPC (contenu placé dans `<rpc>`).
@@ -417,6 +472,8 @@ pub struct ErreurAttendue {
 pub struct Attendu {
     /// La réponse est `<ok/>` ou des données sans `<rpc-error>` de sévérité `error`.
     pub ok: bool,
+    /// Indique si le scénario a explicitement fourni `ok` (distinct de la valeur par défaut).
+    pub ok_explicite: bool,
     /// La réponse contient cette `<rpc-error>`.
     pub erreur: Option<ErreurAttendue>,
     /// Le XML observé contient ce XML (inclusion de sous-arbre).
@@ -433,6 +490,20 @@ pub struct Attendu {
     pub code_sortie: Option<i32>,
     /// La sortie d'une étape `programme` contient chacun de ces textes.
     pub sortie_contient: Vec<String>,
+    /// Valeurs JSON attendues pour une lecture gNMI.
+    pub valeurs: Option<Vec<serde_json::Value>>,
+    /// Code gRPC attendu, par exemple `NOT_FOUND`.
+    pub code_grpc: Option<String>,
+    /// Fragments attendus dans le message gRPC.
+    pub message_grpc_contient: Vec<String>,
+    /// Version gNMI attendue par `Capabilities`.
+    pub version_gnmi: Option<String>,
+    /// Encodages attendus parmi ceux de `Capabilities`.
+    pub encodages_contiennent: Vec<String>,
+    /// Verdicts de contrôles attendus dans l'audit du profil.
+    pub verdicts_kit: BTreeMap<String, String>,
+    /// Niveau de support attendu par l'audit.
+    pub niveau_atteint: Option<String>,
     /// Codes HTTP permis.
     pub statut: Option<u16>,
     /// Ensemble de codes HTTP permis.
@@ -847,7 +918,7 @@ const CLES_ETAPE: [&str; 7] = [
     "retenir",
 ];
 /// Clés d'action connues.
-const CLES_ACTION: [&str; 21] = [
+const CLES_ACTION: [&str; 23] = [
     "connecter",
     "rpc",
     "get-config",
@@ -869,6 +940,8 @@ const CLES_ACTION: [&str; 21] = [
     "cli_ssh",
     "parallele",
     "programme",
+    "gnmi",
+    "kit",
 ];
 
 /// `true` si `nom` est un identifiant de variable (`[A-Za-z_][A-Za-z0-9_]*`).
@@ -1357,6 +1430,50 @@ fn lire_cible(definition: &Mapping, contexte: &str, lecture: &mut Lecture) -> Op
                 comportements: lecture.texte(definition, "comportements", contexte, false),
             }))
         }
+        "simulateur-gnmi" => {
+            lecture.cles_inconnues(
+                definition,
+                &["type", "donnees_initiales", "mode_datastore"],
+                contexte,
+            );
+            let mode_datastore = lecture
+                .texte(definition, "mode_datastore", contexte, false)
+                .unwrap_or_else(|| "standard".to_string());
+            if !matches!(
+                mode_datastore.as_str(),
+                "standard" | "etat-reflete" | "lecture-seule"
+            ) {
+                lecture.pb(format!(
+                    "{contexte} : mode_datastore inconnu « {mode_datastore} »"
+                ));
+            }
+            let mut donnees_initiales = BTreeMap::new();
+            if let Some(valeur) = definition.get("donnees_initiales") {
+                match valeur.as_mapping() {
+                    Some(table) => {
+                        for (origine, arbre) in table {
+                            if let Some(origine) = origine.as_str() {
+                                match serde_json::to_value(arbre) {
+                                Ok(arbre) if arbre.is_object() => { donnees_initiales.insert(origine.to_string(), arbre); }
+                                _ => lecture.pb(format!("{contexte} : donnees_initiales[{origine}] doit être un objet JSON")),
+                            }
+                            } else {
+                                lecture.pb(format!(
+                                    "{contexte} : origine de donnees_initiales non textuelle"
+                                ));
+                            }
+                        }
+                    }
+                    None => lecture.pb(format!(
+                        "{contexte} : donnees_initiales doit être un dictionnaire"
+                    )),
+                }
+            }
+            Some(Cible::SimulateurGnmi(CibleSimulateurGnmi {
+                donnees_initiales,
+                mode_datastore,
+            }))
+        }
         "http" | "ssh" => {
             let mut cles = vec![
                 "type",
@@ -1568,6 +1685,16 @@ fn lire_attendu(
             "capacites_contiennent",
             "duree_max_ms",
         ]),
+        Some("gnmi") => cles.extend([
+            "ok",
+            "valeurs",
+            "code_grpc",
+            "message_grpc_contient",
+            "version_gnmi",
+            "encodages_contiennent",
+            "duree_max_ms",
+        ]),
+        Some("kit") => cles.extend(["verdicts_kit", "niveau_atteint", "duree_max_ms"]),
         Some("rpc") | Some("get-config") | Some("get") => {
             cles.extend(["ok", "erreur", "contient_xml", "egal_xml", "duree_max_ms"])
         }
@@ -1586,6 +1713,7 @@ fn lire_attendu(
     lecture.cles_inconnues(table, &cles, &contexte);
     let mut attendu = Attendu {
         ok: lecture.booleen(table, "ok", &contexte).unwrap_or(false),
+        ok_explicite: action == Some("gnmi") && table.contains_key("ok"),
         echec_connexion: lecture
             .booleen(table, "echec_connexion", &contexte)
             .unwrap_or(false),
@@ -1608,6 +1736,60 @@ fn lire_attendu(
     }
     if let Some(valeur) = table.get("erreur") {
         attendu.erreur = lire_erreur_attendue(valeur, &contexte, lecture);
+    }
+    if let Some(v) = table.get("valeurs") {
+        match serde_json::to_value(v) {
+            Ok(serde_json::Value::Array(values)) => attendu.valeurs = Some(values),
+            _ => lecture.pb(format!("{contexte} : « valeurs » doit être une liste JSON")),
+        }
+    }
+    attendu.code_grpc = lecture.texte(table, "code_grpc", &contexte, false);
+    if let Some(code) = &attendu.code_grpc
+        && !matches!(
+            code.as_str(),
+            "OK" | "CANCELLED"
+                | "UNKNOWN"
+                | "INVALID_ARGUMENT"
+                | "DEADLINE_EXCEEDED"
+                | "NOT_FOUND"
+                | "ALREADY_EXISTS"
+                | "PERMISSION_DENIED"
+                | "RESOURCE_EXHAUSTED"
+                | "FAILED_PRECONDITION"
+                | "ABORTED"
+                | "OUT_OF_RANGE"
+                | "UNIMPLEMENTED"
+                | "INTERNAL"
+                | "UNAVAILABLE"
+                | "DATA_LOSS"
+                | "UNAUTHENTICATED"
+        )
+    {
+        lecture.pb(format!("{contexte} : code gRPC inconnu « {code} »"));
+    }
+    if let Some(v) = table.get("message_grpc_contient") {
+        attendu.message_grpc_contient = lecture.liste_textes(v, &contexte);
+    }
+    attendu.version_gnmi = lecture.texte(table, "version_gnmi", &contexte, false);
+    if let Some(v) = table.get("encodages_contiennent") {
+        attendu.encodages_contiennent = lecture.liste_textes(v, &contexte);
+    }
+    attendu.niveau_atteint = lecture.texte(table, "niveau_atteint", &contexte, false);
+    if let Some(v) = table.get("verdicts_kit") {
+        if let Some(m) = v.as_mapping() {
+            for (k, v) in m {
+                match (k.as_str(), v.as_str()) {
+                    (Some(k), Some(v)) if matches!(v, "reussi" | "echoue" | "non-applicable") => {
+                        attendu.verdicts_kit.insert(k.into(), v.into());
+                    }
+                    _ => lecture.pb(format!("{contexte} : verdict de kit invalide")),
+                }
+            }
+        } else {
+            lecture.pb(format!(
+                "{contexte} : « verdicts_kit » doit être un dictionnaire"
+            ));
+        }
     }
     attendu.statut = table
         .get("statut")
@@ -1777,6 +1959,53 @@ fn lire_action(cle: &str, valeur: &Value, contexte: &str, lecture: &mut Lecture)
             Some(Action::Get {
                 filtre: lecture.source_xml_facultative(table, "filtre", &contexte),
             })
+        }
+        "gnmi" => {
+            let commande = serde_json::to_value(table).unwrap_or(serde_json::Value::Null);
+            Some(Action::Gnmi {
+                commande: CommandeGnmi(commande),
+            })
+        }
+        "kit" => {
+            lecture.cles_inconnues(table, &["profil", "controles"], &contexte);
+            let profil = lecture.texte(table, "profil", &contexte, true)?;
+            if !chemin_relatif_sur(&profil) {
+                lecture.pb(format!(
+                    "{contexte} : profil « {profil} » hors du dossier du scénario"
+                ));
+            }
+            let controles = match table.get("controles") {
+                Some(v) => lecture.liste_textes(v, &contexte),
+                None => {
+                    lecture.pb(format!("{contexte} : « controles » est obligatoire"));
+                    Vec::new()
+                }
+            };
+            if controles.is_empty() {
+                lecture.pb(format!("{contexte} : au moins un contrôle est requis"));
+            }
+            for code in &controles {
+                if !matches!(
+                    code.as_str(),
+                    "KIT-01"
+                        | "KIT-02"
+                        | "KIT-03"
+                        | "KIT-04"
+                        | "KIT-05"
+                        | "KIT-06"
+                        | "KIT-07"
+                        | "KIT-08"
+                        | "KIT-09"
+                        | "KIT-10"
+                        | "KIT-11"
+                        | "KIT-12"
+                        | "KIT-13"
+                        | "KIT-14"
+                ) {
+                    lecture.pb(format!("{contexte} : contrôle inconnu « {code} »"));
+                }
+            }
+            Some(Action::Kit { profil, controles })
         }
         "restconf" => lire_restconf(table, &contexte, lecture),
         "jsonrpc" => lire_jsonrpc(table, &contexte, lecture),
@@ -2213,6 +2442,7 @@ impl Scenario {
                         }
                     }
                 }
+                Cible::SimulateurGnmi(_) => {}
                 Cible::Http(c) => {
                     if !est_reference(&c.mot_de_passe) {
                         pb(
@@ -2389,11 +2619,25 @@ impl Scenario {
             return;
         }
         let reseau = match &etape.action {
+            Action::Gnmi { .. } | Action::Kit { .. } => false,
             Action::Capturer { contenu, .. } => !matches!(contenu, CaptureDemandee::Reponse { .. }),
             Action::Comparer { .. } | Action::Attendre { .. } | Action::Programme { .. } => false,
             _ => true,
         };
         if !reseau {
+            if matches!(etape.action, Action::Gnmi { .. } | Action::Kit { .. }) {
+                match etape.cible.as_deref().and_then(|c| self.cibles.get(c)) {
+                    None => pb(
+                        nom,
+                        "la cible de l'étape est obligatoire et doit exister".to_string(),
+                    ),
+                    Some(Cible::SimulateurGnmi(_)) => {}
+                    Some(_) => pb(
+                        nom,
+                        "les étapes gnmi et kit exigent une cible simulateur-gnmi".to_string(),
+                    ),
+                }
+            }
             return;
         }
         let Some(cible) = &etape.cible else {
@@ -2514,6 +2758,51 @@ impl Scenario {
     ) {
         let nom = Some(etape.nom.as_str());
         match &etape.action {
+            Action::Gnmi { commande } => {
+                if let Some(attendu) = &etape.attendu {
+                    for code in attendu.verdicts_kit.keys() {
+                        if !matches!(
+                            code.as_str(),
+                            "KIT-01"
+                                | "KIT-02"
+                                | "KIT-03"
+                                | "KIT-04"
+                                | "KIT-05"
+                                | "KIT-06"
+                                | "KIT-07"
+                                | "KIT-08"
+                                | "KIT-09"
+                                | "KIT-10"
+                                | "KIT-11"
+                                | "KIT-12"
+                                | "KIT-13"
+                                | "KIT-14"
+                        ) {
+                            pb(nom, format!("verdict_kit : contrôle inconnu « {code} »"));
+                        }
+                    }
+                }
+                for erreur in gnmi::verifier(commande.valeur(), etape.attendu.as_ref()) {
+                    pb(nom, erreur);
+                }
+            }
+            Action::Kit { profil, controles } => {
+                if !self.dossier.join(profil).is_dir() {
+                    pb(nom, format!("profil « {profil} » introuvable"));
+                }
+                if let Some(attendu) = &etape.attendu {
+                    for code in attendu.verdicts_kit.keys() {
+                        if !controles.contains(code) {
+                            pb(
+                                nom,
+                                format!(
+                                    "attendu.verdicts_kit : contrôle {code} absent de controles"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
             Action::Restconf {
                 corps: Some(CorpsHttp::Fichier(chemin)),
                 ..
@@ -2912,6 +3201,10 @@ struct SimulateurLance {
     mot_de_passe: String,
 }
 
+struct SimulateurGnmiLance {
+    poignee: Arc<crate::sim_gnmi::PoigneeSimulateurGnmi>,
+}
+
 /// État d'une exécution.
 struct Moteur<'a> {
     scenario: &'a Scenario,
@@ -2920,6 +3213,7 @@ struct Moteur<'a> {
     variables: BTreeMap<String, String>,
     secrets: Vec<String>,
     simulateurs: BTreeMap<String, SimulateurLance>,
+    simulateurs_gnmi: BTreeMap<String, SimulateurGnmiLance>,
     sessions: BTreeMap<(String, String), SessionNetconf>,
     journaux_clos: BTreeMap<(String, String), Vec<MessageJournal>>,
     reponses: BTreeMap<String, ReponseRpc>,
@@ -2971,6 +3265,7 @@ impl<'a> Moteur<'a> {
             variables,
             secrets,
             simulateurs: BTreeMap::new(),
+            simulateurs_gnmi: BTreeMap::new(),
             sessions: BTreeMap::new(),
             journaux_clos: BTreeMap::new(),
             reponses: BTreeMap::new(),
@@ -3092,6 +3387,11 @@ impl<'a> Moteur<'a> {
         }
         for (_, simulateur) in std::mem::take(&mut self.simulateurs) {
             simulateur.poignee.arreter().await;
+        }
+        for (_, simulateur) in std::mem::take(&mut self.simulateurs_gnmi) {
+            if let Ok(poignee) = Arc::try_unwrap(simulateur.poignee) {
+                poignee.arreter().await;
+            }
         }
     }
 
@@ -3215,6 +3515,8 @@ impl<'a> Moteur<'a> {
                 Ok(())
             }
             Action::Programme { nom, arguments } => self.programme(etape, nom, arguments).await,
+            Action::Gnmi { commande } => self.executer_gnmi(etape, commande.valeur()).await,
+            Action::Kit { profil, controles } => self.executer_kit(etape, profil, controles).await,
             Action::Restconf { .. } => restconf::executer(self, etape).await,
             Action::Jsonrpc { .. } => jsonrpc::executer(self, etape).await,
             Action::CliSsh { .. } => cli_ssh::executer(self, etape).await,
@@ -3223,6 +3525,120 @@ impl<'a> Moteur<'a> {
                 branches,
             } => restconf::executer_parallele(self, etape, *repetitions, branches).await,
         }
+    }
+
+    async fn assurer_simulateur_gnmi(&mut self, cible: &str, etape: &Etape) -> Result<(), Echec> {
+        if self.simulateurs_gnmi.contains_key(cible) {
+            return Ok(());
+        }
+        let definition = match self.scenario.cibles.get(cible) {
+            Some(Cible::SimulateurGnmi(c)) => c.clone(),
+            _ => return Err(execution(etape, "la cible n'est pas un simulateur gNMI")),
+        };
+        let tls =
+            crate::sim_gnmi::FixtureTls::generer(&crate::sim_gnmi::OptionsFixtureTls::par_defaut())
+                .map_err(|e| {
+                    execution(
+                        etape,
+                        format!("génération TLS du simulateur gNMI impossible : {e}"),
+                    )
+                })?;
+        let config = gnmi::config(
+            cible,
+            &definition.donnees_initiales,
+            &definition.mode_datastore,
+            &tls,
+        )
+        .map_err(|e| execution(etape, e))?;
+        let poignee = crate::sim_gnmi::SimulateurGnmi::demarrer(config)
+            .await
+            .map_err(|e| {
+                execution(
+                    etape,
+                    format!("démarrage du simulateur gNMI impossible : {e}"),
+                )
+            })?;
+        self.simulateurs_gnmi.insert(
+            cible.to_string(),
+            SimulateurGnmiLance {
+                poignee: Arc::new(poignee),
+            },
+        );
+        Ok(())
+    }
+
+    async fn executer_gnmi(
+        &mut self,
+        etape: &Etape,
+        commande: &serde_json::Value,
+    ) -> Result<(), Echec> {
+        let cible = self.nom_cible(etape)?.to_string();
+        self.assurer_simulateur_gnmi(&cible, etape).await?;
+        let lance = self
+            .simulateurs_gnmi
+            .get(&cible)
+            .ok_or_else(|| execution(etape, "simulateur gNMI non lancé"))?;
+        gnmi::executer(commande, etape.attendu.as_ref(), &lance.poignee)
+            .await
+            .map_err(attente)
+    }
+
+    async fn executer_kit(
+        &mut self,
+        etape: &Etape,
+        profil: &str,
+        controles: &[String],
+    ) -> Result<(), Echec> {
+        let cible = self.nom_cible(etape)?.to_string();
+        self.assurer_simulateur_gnmi(&cible, etape).await?;
+        if !chemin_relatif_sur(profil) {
+            return Err(execution(
+                etape,
+                "chemin de profil hors du dossier du scénario",
+            ));
+        }
+        let lance = self
+            .simulateurs_gnmi
+            .get(&cible)
+            .ok_or_else(|| execution(etape, "simulateur gNMI non lancé"))?;
+        let chemin = self.scenario.dossier.join(profil);
+        let (verdicts, niveau) = kit::executer(&chemin, controles, lance.poignee.clone())
+            .await
+            .map_err(attente)?;
+        if let Some(attendu) = &etape.attendu {
+            for (code, verdict) in &attendu.verdicts_kit {
+                if verdicts.iter().find(|(c, _)| c == code).map(|(_, v)| v) != Some(verdict) {
+                    return Err(attente(format!(
+                        "{code} : verdict attendu {verdict}, obtenu {}",
+                        verdicts
+                            .iter()
+                            .find(|(c, _)| c == code)
+                            .map_or("absent", |(_, v)| v)
+                    )));
+                }
+            }
+            if attendu
+                .niveau_atteint
+                .as_deref()
+                .is_some_and(|v| v != niveau)
+            {
+                return Err(attente(format!(
+                    "niveau atteint attendu {}, obtenu {niveau}",
+                    attendu.niveau_atteint.as_deref().unwrap_or_default()
+                )));
+            }
+        }
+        for (code, verdict) in &verdicts {
+            let echec_attendu = etape
+                .attendu
+                .as_ref()
+                .and_then(|attendu| attendu.verdicts_kit.get(code))
+                .is_some_and(|attendu| attendu == "echoue");
+            if verdict == "echoue" && !echec_attendu {
+                return Err(attente(format!("contrôle {code} en échec")));
+            }
+        }
+        Ok(())
     }
 
     // --- entrées XML --------------------------------------------------------------------
@@ -3342,6 +3758,12 @@ impl<'a> Moteur<'a> {
             Cible::Simulateur(c) => {
                 self.assurer_simulateur(&nom_cible, c, etape).await?;
                 self.parametres_simulateur(&nom_cible, etape)?
+            }
+            Cible::SimulateurGnmi(_) => {
+                return Err(execution(
+                    etape,
+                    "une cible gNMI ne peut pas ouvrir de session NETCONF",
+                ));
             }
             Cible::Http(_) | Cible::Ssh(_) => {
                 return Err(execution(
@@ -5318,5 +5740,78 @@ echo ok
     async fn fermeture_ssh_est_bornee_a_deux_secondes() {
         let fermeture = tokio::spawn(fermer_ssh_borne(std::future::pending::<()>()));
         assert!(matches!(fermeture.await, Ok(Err(_))));
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[tokio::test]
+    async fn kit_echoue_meme_avec_attendu_limite_a_la_duree() {
+        let dossier = std::env::temp_dir().join(aleatoire_hex("wp521-kit-attendu-", 1));
+        let profil = dossier.join("profils/avec_yang");
+        std::fs::create_dir_all(&profil).unwrap();
+        let profil_nominal = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/scenario_multi/valides/profils/nominal/profil.yaml");
+        let contenu = std::fs::read_to_string(profil_nominal).unwrap();
+        std::fs::write(
+            profil.join("profil.yaml"),
+            contenu.replace("\nnom: nominal\n", "\nnom: avec_yang\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            profil.join("modele.yang"),
+            "module demo { namespace 'urn:demo'; prefix d; }",
+        )
+        .unwrap();
+        let texte = "version: 1\nnom: test_kit_echoue\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {type: simulateur-gnmi}\netapes:\n  - nom: audit\n    cible: eq\n    kit: {profil: profils/avec_yang, controles: [KIT-01, KIT-02]}\n    attendu: {duree_max_ms: 60000}\n";
+        let scenario = Scenario::analyser(texte, &dossier).unwrap();
+        assert!(scenario.verifier().is_empty());
+        let options = OptionsExecution {
+            dossier_captures: dossier.join("captures"),
+            environnement: BTreeMap::new(),
+            dossier_binaires: None,
+        };
+        let rapport = scenario.executer(&options).await.unwrap();
+        assert!(!rapport.reussi, "{:?}", rapport.etapes);
+        assert!(matches!(rapport.etapes[0].statut, StatutEtape::Echouee(_)));
+        std::fs::remove_dir_all(dossier).unwrap();
+    }
+
+    #[test]
+    fn gnmi_supprimer_objet_est_refuse_par_le_verificateur() {
+        let texte = "version: 1\nnom: test_gnmi_supprimer\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {type: simulateur-gnmi}\netapes:\n  - nom: suppression\n    cible: eq\n    gnmi:\n      set:\n        supprimer: [{chemin: /a}]\n";
+        let scenario = Scenario::analyser(texte, Path::new(".")).unwrap();
+        assert!(
+            scenario
+                .verifier()
+                .iter()
+                .any(|p| p.message.contains("supprimer")),
+            "le vérificateur doit refuser un objet dans supprimer"
+        );
+    }
+
+    #[test]
+    fn gnmi_set_vide_arguments_inconnus_et_ok_false_sont_refuses() {
+        let cas = [
+            ("set: {}", "opération"),
+            ("get: {chemins: [/a], surprise: true}", "inconnu"),
+            ("capabilities: {}", "ok: false"),
+        ];
+        for (commande, attendu) in cas {
+            let extra = if attendu == "ok: false" {
+                "    attendu: {ok: false}\n"
+            } else {
+                ""
+            };
+            let texte = format!(
+                "version: 1\nnom: test_gnmi_validation\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {{type: simulateur-gnmi}}\netapes:\n  - nom: action\n    cible: eq\n    gnmi: {{{commande}}}\n{extra}"
+            );
+            let scenario = Scenario::analyser(&texte, Path::new(".")).unwrap();
+            assert!(
+                scenario
+                    .verifier()
+                    .iter()
+                    .any(|p| p.message.contains(attendu)),
+                "validation attendue pour {commande}: {attendu}"
+            );
+        }
     }
 }
