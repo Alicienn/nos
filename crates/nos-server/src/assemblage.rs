@@ -6712,4 +6712,743 @@ mod tests {
         assert_eq!(schemas.profil("r-a").as_deref(), Some("même-profil"));
         assert_eq!(schemas.profil("r-b").as_deref(), Some("même-profil"));
     }
+
+    /// Régression WP423 (4e et 5e passes) : concurrence sur la candidate partagée, `persist`,
+    /// arrêt du serveur. Les tests passent par le trait `Coeur`, comme les portes.
+    mod regression_j4 {
+        use super::*;
+        use nos_data::chemin::CheminDonnees;
+        use nos_north::tls::{
+            Coeur, ConfirmeNord, Datastore, Identite, Methode, ModificationNord, OptionsCommitNord,
+            Porte, VersionLue,
+        };
+
+        const MODULE_DEUX_FEUILLES: &str = r#"module nokia-conf {
+            yang-version 1.1;
+            namespace "urn:nokia.com:sros:ns:yang:sr:conf";
+            prefix conf;
+            revision 2025-10-01;
+            container configure {
+                container system {
+                    leaf name { type string; }
+                    leaf contact { type string; }
+                }
+            }
+        }"#;
+
+        struct PosteJ4 {
+            dossier: PathBuf,
+            configuration: Configuration,
+            serveur: Arc<Serveur>,
+            coeur: Arc<CoeurServeur>,
+            simulateurs: Vec<nos_testkit::sim_netconf::PoigneeSimulateur>,
+            ids: Vec<IdEquipement>,
+        }
+
+        /// Monte un serveur sur un dossier temporaire avec `nombre` équipements simulés locaux
+        /// (`r1`, `r2`…) déjà synchronisés ; chacun a `name = equip-<n>-initial` et
+        /// `contact = contact-initial`.
+        async fn monter_poste_j4(nom: &str, nombre: usize) -> PosteJ4 {
+            let var_u = "CARGO_PKG_NAME";
+            let var_p = "CARGO_MANIFEST_DIR";
+            let utilisateur = std::env::var(var_u).expect("variable de test définie");
+            let secret = std::env::var(var_p).expect("secret de test défini");
+            let dossier = dossier_test(nom);
+            let configuration = Configuration {
+                donnees: dossier.join("donnees"),
+                cache_schemas: dossier.join("cache-schemas"),
+                profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                ..Configuration::default()
+            };
+            let serveur =
+                Arc::new(Serveur::ouvrir(&configuration).expect("serveur de test ouvert"));
+            let mut simulateurs = Vec::new();
+            let mut ids = Vec::new();
+            for rang in 1..=nombre {
+                let mut config_sim = ConfigSimulateur::nouvelle_j2(
+                    &format!("sim-wp423-{rang}"),
+                    Authentification::MotDePasse {
+                        utilisateur: utilisateur.clone(),
+                        mot_de_passe: secret.clone(),
+                    },
+                );
+                config_sim.capacites_supplementaires = vec![
+                    "urn:nokia.com:sros:ns:yang:sr:conf?module=nokia-conf&revision=2025-10-01"
+                        .to_owned(),
+                ];
+                config_sim.modules = vec![ModuleYang {
+                    nom: "nokia-conf".to_owned(),
+                    revision: "2025-10-01".to_owned(),
+                    espace_noms: "urn:nokia.com:sros:ns:yang:sr:conf".to_owned(),
+                    texte: MODULE_DEUX_FEUILLES.to_owned(),
+                }];
+                let xml_init = format!(
+                    r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>equip-{rang}-initial</name><contact>contact-initial</contact></system></configure></data>"#
+                );
+                config_sim.config_initiale = Some(Arc::new(
+                    NoeudXml::analyser(&xml_init).expect("xml initial valide"),
+                ));
+                let simulateur = Simulateur::demarrer(config_sim)
+                    .await
+                    .expect("simulateur démarré");
+                let identifiant = format!("r{rang}");
+                let port = simulateur.adresse().port().to_string();
+                let empreinte = simulateur.empreinte_cle_hote();
+                let (code, _, erreur) = executer_sans_secret(
+                    &[
+                        "equipement",
+                        &identifiant,
+                        "ajouter",
+                        "--hote",
+                        "127.0.0.1",
+                        "--port",
+                        &port,
+                        "--profil",
+                        "nokia-sros",
+                        "--empreinte-hote",
+                        &empreinte,
+                        "--var-utilisateur",
+                        var_u,
+                        "--var-mot-de-passe",
+                        var_p,
+                    ],
+                    &serveur,
+                    &secret,
+                )
+                .await;
+                assert_eq!(code, CodeSortie::Succes, "{erreur}");
+                let (code, _, erreur) = executer_sans_secret(
+                    &["equipement", &identifiant, "sync-from"],
+                    &serveur,
+                    &secret,
+                )
+                .await;
+                assert_eq!(code, CodeSortie::Succes, "{erreur}");
+                ids.push(IdEquipement::nouveau(&identifiant).expect("identifiant valide"));
+                simulateurs.push(simulateur);
+            }
+            let schema_serveur = Arc::new(
+                ConstructeurContexte::nouveau()
+                    .ajouter_module_texte(
+                        MODULE_DEUX_FEUILLES,
+                        nos_yang::contexte::FormatSource::Yang,
+                    )
+                    .expect("module ajouté")
+                    .compiler()
+                    .expect("schéma serveur compilé"),
+            );
+            let coeur = Arc::new(CoeurServeur::nouveau(Arc::clone(&serveur), schema_serveur));
+            PosteJ4 {
+                dossier,
+                configuration,
+                serveur,
+                coeur,
+                simulateurs,
+                ids,
+            }
+        }
+
+        fn identite_test(session: u32) -> Identite {
+            Identite::nouvelle(
+                "porte-test",
+                Methode::MotDePasse,
+                "127.0.0.1".parse().expect("IP valide"),
+                Porte::Netconf,
+            )
+            .avec_session(session)
+        }
+
+        fn chemin_feuille(feuille: &str) -> CheminDonnees {
+            CheminDonnees::analyser(&format!("/nokia-conf:configure/system/{feuille}"))
+                .expect("chemin de feuille valide")
+        }
+
+        fn valeur_de(arbre: &ArbreDonnees, feuille: &str) -> Option<String> {
+            arbre
+                .obtenir(&chemin_feuille(feuille))
+                .and_then(|noeud| noeud.valeur())
+                .map(nos_data::valeur::Valeur::canonique)
+        }
+
+        async fn running(serveur: &Serveur, id: &IdEquipement, feuille: &str) -> Option<String> {
+            let arbre = serveur
+                .lire_config(id, None)
+                .await
+                .expect("running lu")
+                .expect("running présent");
+            valeur_de(&arbre, feuille)
+        }
+
+        async fn candidate(
+            coeur: &CoeurServeur,
+            id: &IdEquipement,
+            feuille: &str,
+        ) -> Option<String> {
+            let arbre = Coeur::lire_config(
+                coeur,
+                &identite_test(900),
+                Datastore::Candidate,
+                &nos_north::tls::CibleNord::Equipement {
+                    id: id.clone(),
+                    chemin: CheminDonnees::racine(),
+                },
+                VersionLue::Courante,
+            )
+            .await
+            .expect("candidate lue")
+            .expect("candidate présente");
+            valeur_de(&arbre, feuille)
+        }
+
+        fn candidate_vide(coeur: &CoeurServeur) -> bool {
+            coeur
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        }
+
+        /// Édition de `candidate` (fusion) d'une seule feuille.
+        async fn edition(
+            serveur: &Serveur,
+            id: &IdEquipement,
+            feuille: &str,
+            valeur: &str,
+        ) -> ModificationNord {
+            let schema = serveur.modeles(id).await.expect("schéma de l'équipement");
+            let xml = format!(
+                r#"<configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><{feuille}>{valeur}</{feuille}></system></configure>"#
+            );
+            let edition = nos_data::codec_xml::decoder_edition_xml(
+                &schema,
+                xml.as_bytes(),
+                &nos_data::codec_xml::OptionsDecodage::default(),
+            )
+            .expect("édition décodée");
+            ModificationNord {
+                equipement: Some(id.clone()),
+                cible: CibleModification::Edition(edition),
+            }
+        }
+
+        /// Écriture directe sur `running` : l'arbre voulu est la copie courante modifiée.
+        async fn voulue(
+            serveur: &Serveur,
+            id: &IdEquipement,
+            feuille: &str,
+            valeur: &str,
+        ) -> ModificationNord {
+            let mut arbre = serveur
+                .lire_config(id, None)
+                .await
+                .expect("running lu")
+                .expect("running présent");
+            arbre
+                .definir_texte(&chemin_feuille(feuille), valeur)
+                .expect("valeur valide");
+            ModificationNord {
+                equipement: Some(id.clone()),
+                cible: CibleModification::Voulue(arbre),
+            }
+        }
+
+        fn est_candidate_perime(erreur: &ErreurNord) -> bool {
+            matches!(
+                erreur,
+                ErreurNord::Protocole { app_tag: Some(tag), etiquette, .. }
+                    if tag == "candidate-perime"
+                        && *etiquette == nos_north::erreurs::EtiquetteErreur::OperationFailed
+            )
+        }
+
+        fn fin(poste: PosteJ4) {
+            let PosteJ4 {
+                dossier,
+                serveur,
+                coeur,
+                simulateurs,
+                ..
+            } = poste;
+            drop(coeur);
+            drop(serveur);
+            drop(simulateurs);
+            let _ = std::fs::remove_dir_all(dossier);
+        }
+
+        // exigence: RFC6241-8.3-MUST-1, NSO-NB-NCCAPA-02
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn deux_modifier_candidate_concurrents_gardent_les_deux_modifications() {
+            let poste = monter_poste_j4("wp423-modif-concurrentes", 1).await;
+            let id = poste.ids[0].clone();
+            for tour in 0..40 {
+                Coeur::annuler_candidate(&*poste.coeur, &identite_test(1))
+                    .await
+                    .expect("candidate remise à zéro");
+                let nom = edition(&poste.serveur, &id, "name", &format!("nom-{tour}")).await;
+                let contact =
+                    edition(&poste.serveur, &id, "contact", &format!("contact-{tour}")).await;
+                let (c1, c2) = (Arc::clone(&poste.coeur), Arc::clone(&poste.coeur));
+                let (a, b) = tokio::join!(
+                    tokio::spawn(async move {
+                        Coeur::modifier_candidate(&*c1, &identite_test(1), vec![nom]).await
+                    }),
+                    tokio::spawn(async move {
+                        Coeur::modifier_candidate(&*c2, &identite_test(2), vec![contact]).await
+                    }),
+                );
+                a.expect("tâche 1 terminée").expect("modification nom");
+                b.expect("tâche 2 terminée").expect("modification contact");
+                assert_eq!(
+                    candidate(&poste.coeur, &id, "name").await,
+                    Some(format!("nom-{tour}")),
+                    "tour {tour} : la modification de `name` est perdue"
+                );
+                assert_eq!(
+                    candidate(&poste.coeur, &id, "contact").await,
+                    Some(format!("contact-{tour}")),
+                    "tour {tour} : la modification de `contact` est perdue"
+                );
+            }
+            fin(poste);
+        }
+
+        // exigence: RFC6241-8.3-MUST-1
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn commit_candidate_et_annuler_candidate_ne_ressuscitent_aucune_entree() {
+            let poste = monter_poste_j4("wp423-commit-annuler", 1).await;
+            let id = poste.ids[0].clone();
+            let session = identite_test(1);
+            let mut attendu = "equip-1-initial".to_owned();
+
+            // Annulation puis commit d'un plan déjà préparé : refusé, running intact.
+            let modif = edition(&poste.serveur, &id, "name", "abandonne").await;
+            Coeur::modifier_candidate(&*poste.coeur, &session, vec![modif])
+                .await
+                .expect("candidate modifiée");
+            let plan = Coeur::preparer_plan_candidate(&*poste.coeur, &session)
+                .await
+                .expect("plan de candidate");
+            Coeur::annuler_candidate(&*poste.coeur, &session)
+                .await
+                .expect("candidate annulée");
+            let erreur = Coeur::appliquer_plan(
+                &*poste.coeur,
+                &session,
+                &plan,
+                &OptionsCommitNord::nouvelles("netconf commit"),
+            )
+            .await
+            .expect_err("un plan de candidate annulée ne se publie pas");
+            assert!(est_candidate_perime(&erreur), "{erreur:?}");
+            assert_eq!(
+                running(&poste.serveur, &id, "name").await,
+                Some(attendu.clone())
+            );
+            assert!(candidate_vide(&poste.coeur), "aucune entrée ressuscitée");
+
+            // Commit et annulation simultanés : l'un puis l'autre, jamais un mélange.
+            for tour in 0..15 {
+                let valeur = format!("tour-{tour}");
+                let modif = edition(&poste.serveur, &id, "name", &valeur).await;
+                Coeur::modifier_candidate(&*poste.coeur, &session, vec![modif])
+                    .await
+                    .expect("candidate modifiée");
+                let plan = Coeur::preparer_plan_candidate(&*poste.coeur, &session)
+                    .await
+                    .expect("plan de candidate");
+                let (c1, c2) = (Arc::clone(&poste.coeur), Arc::clone(&poste.coeur));
+                let (commit, annulation) = tokio::join!(
+                    tokio::spawn(async move {
+                        Coeur::appliquer_plan(
+                            &*c1,
+                            &identite_test(1),
+                            &plan,
+                            &OptionsCommitNord::nouvelles("netconf commit"),
+                        )
+                        .await
+                    }),
+                    tokio::spawn(
+                        async move { Coeur::annuler_candidate(&*c2, &identite_test(2)).await }
+                    ),
+                );
+                annulation
+                    .expect("tâche d'annulation terminée")
+                    .expect("annulation");
+                match commit.expect("tâche de commit terminée") {
+                    Ok(_) => attendu = valeur,
+                    Err(erreur) => assert!(
+                        est_candidate_perime(&erreur),
+                        "tour {tour} : refus inattendu {erreur:?}"
+                    ),
+                }
+                assert!(
+                    candidate_vide(&poste.coeur),
+                    "tour {tour} : une entrée de candidate est ressuscitée"
+                );
+                assert_eq!(
+                    running(&poste.serveur, &id, "name").await,
+                    Some(attendu.clone()),
+                    "tour {tour} : running doit refléter l'issue du commit"
+                );
+                assert_eq!(
+                    candidate(&poste.coeur, &id, "name").await,
+                    Some(attendu.clone()),
+                    "tour {tour} : la candidate relue doit égaler running"
+                );
+                Coeur::annuler_candidate(&*poste.coeur, &session)
+                    .await
+                    .expect("candidate relue remise à zéro");
+            }
+            fin(poste);
+        }
+
+        // exigence: RFC6241-8.3-MUST-1
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn deux_commits_de_candidate_sur_la_meme_base_un_seul_reussit() {
+            let poste = monter_poste_j4("wp423-commits-simultanes", 1).await;
+            let id = poste.ids[0].clone();
+            let session = identite_test(1);
+            for (variante, deux_plans) in [("meme-plan", false), ("deux-plans", true)] {
+                let valeur = format!("valeur-{variante}");
+                let modif = edition(&poste.serveur, &id, "name", &valeur).await;
+                Coeur::modifier_candidate(&*poste.coeur, &session, vec![modif])
+                    .await
+                    .expect("candidate modifiée");
+                let plan_a = Coeur::preparer_plan_candidate(&*poste.coeur, &session)
+                    .await
+                    .expect("premier plan");
+                let plan_b = if deux_plans {
+                    Coeur::preparer_plan_candidate(&*poste.coeur, &session)
+                        .await
+                        .expect("second plan")
+                } else {
+                    plan_a.clone()
+                };
+                let avant = poste
+                    .serveur
+                    .journal(Some(&id))
+                    .await
+                    .expect("journal lu")
+                    .iter()
+                    .filter(|commit| commit.message.starts_with("netconf commit"))
+                    .count();
+                let (c1, c2) = (Arc::clone(&poste.coeur), Arc::clone(&poste.coeur));
+                let (a, b) = tokio::join!(
+                    tokio::spawn(async move {
+                        Coeur::appliquer_plan(
+                            &*c1,
+                            &identite_test(1),
+                            &plan_a,
+                            &OptionsCommitNord::nouvelles("netconf commit"),
+                        )
+                        .await
+                    }),
+                    tokio::spawn(async move {
+                        Coeur::appliquer_plan(
+                            &*c2,
+                            &identite_test(2),
+                            &plan_b,
+                            &OptionsCommitNord::nouvelles("netconf commit"),
+                        )
+                        .await
+                    }),
+                );
+                let resultats = [a.expect("tâche A terminée"), b.expect("tâche B terminée")];
+                let reussis = resultats.iter().filter(|r| r.is_ok()).count();
+                let perimes = resultats
+                    .iter()
+                    .filter(|r| r.as_ref().err().is_some_and(est_candidate_perime))
+                    .count();
+                assert_eq!(
+                    (reussis, perimes),
+                    (1, 1),
+                    "{variante} : un commit réussit, l'autre est candidate-perime : {resultats:?}"
+                );
+                let apres = poste
+                    .serveur
+                    .journal(Some(&id))
+                    .await
+                    .expect("journal lu")
+                    .iter()
+                    .filter(|commit| commit.message.starts_with("netconf commit"))
+                    .count();
+                assert_eq!(apres, avant + 1, "{variante} : un seul commit écrit");
+                assert_eq!(running(&poste.serveur, &id, "name").await, Some(valeur));
+                Coeur::annuler_candidate(&*poste.coeur, &session)
+                    .await
+                    .expect("candidate remise à zéro");
+            }
+            fin(poste);
+        }
+
+        // exigence: RFC6241-8.3-MUST-1, NSO-NB-NCCAPA-02
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn candidate_sur_deux_equipements_plan_et_commit_couvrent_les_deux() {
+            let poste = monter_poste_j4("wp423-deux-equipements", 2).await;
+            let (r1, r2) = (poste.ids[0].clone(), poste.ids[1].clone());
+            let session = identite_test(1);
+
+            // r1 est dans la candidate mais inchangé ; seul r2 diffère : le plan n'est pas vide.
+            let inchange = edition(&poste.serveur, &r1, "name", "equip-1-initial").await;
+            let change = edition(&poste.serveur, &r2, "contact", "contact-r2").await;
+            Coeur::modifier_candidate(&*poste.coeur, &session, vec![inchange, change])
+                .await
+                .expect("candidate modifiée");
+            let plan = Coeur::preparer_plan_candidate(&*poste.coeur, &session)
+                .await
+                .expect("plan de candidate");
+            assert_eq!(plan.equipements, vec![r1.clone(), r2.clone()]);
+            assert!(
+                !plan.vide,
+                "la différence de r2 ne doit pas être masquée par r1"
+            );
+            let mut a_blanc = OptionsCommitNord::nouvelles("netconf commit");
+            a_blanc.sans_effet = true;
+            let resultat = Coeur::appliquer_plan(&*poste.coeur, &session, &plan, &a_blanc)
+                .await
+                .expect("commit à blanc");
+            let texte = resultat.plan_texte.expect("texte du plan");
+            assert!(
+                texte.contains("contact-r2"),
+                "le plan à blanc doit décrire r2 : {texte}"
+            );
+            assert_eq!(
+                running(&poste.serveur, &r2, "contact").await.as_deref(),
+                Some("contact-initial")
+            );
+
+            // Les deux équipements modifiés : le commit change les deux.
+            let modif_r1 = edition(&poste.serveur, &r1, "contact", "contact-r1").await;
+            Coeur::modifier_candidate(&*poste.coeur, &session, vec![modif_r1])
+                .await
+                .expect("r1 modifié");
+            let plan = Coeur::preparer_plan_candidate(&*poste.coeur, &session)
+                .await
+                .expect("plan de candidate");
+            assert_eq!(plan.equipements, vec![r1.clone(), r2.clone()]);
+            assert!(!plan.vide);
+            Coeur::appliquer_plan(
+                &*poste.coeur,
+                &session,
+                &plan,
+                &OptionsCommitNord::nouvelles("netconf commit"),
+            )
+            .await
+            .expect("commit de la candidate");
+            assert_eq!(
+                running(&poste.serveur, &r1, "contact").await.as_deref(),
+                Some("contact-r1")
+            );
+            assert_eq!(
+                running(&poste.serveur, &r2, "contact").await.as_deref(),
+                Some("contact-r2")
+            );
+            assert!(candidate_vide(&poste.coeur));
+            fin(poste);
+        }
+
+        // exigence: RFC6241-8.4.1-MUST-5
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn fin_de_session_garde_le_commit_confirme_avec_persist_et_annule_sans() {
+            let poste = monter_poste_j4("wp423-persist", 1).await;
+            let id = poste.ids[0].clone();
+            let coeur = &*poste.coeur;
+
+            // Avec `persist` : la fin de session ne l'annule pas.
+            let session = identite_test(31);
+            let plan = Coeur::preparer_plan(
+                coeur,
+                &session,
+                vec![voulue(&poste.serveur, &id, "name", "avec-persist").await],
+            )
+            .await
+            .expect("plan préparé");
+            let mut options = OptionsCommitNord::nouvelles("netconf commit");
+            options.confirme = Some(ConfirmeNord {
+                delai: std::time::Duration::from_secs(300),
+                persist: Some("jeton-wp423".to_owned()),
+            });
+            Coeur::appliquer_plan(coeur, &session, &plan, &options)
+                .await
+                .expect("commit confirmé avec persist");
+            Coeur::session_terminee(coeur, 31)
+                .await
+                .expect("fin de session");
+            let etat = Coeur::etat_confirmation(coeur)
+                .await
+                .expect("état lu")
+                .expect("le commit confirmé avec persist survit à sa session");
+            assert_eq!(etat.persist.as_deref(), Some("jeton-wp423"));
+            // La copie locale n'avance qu'à la confirmation.
+            assert_eq!(
+                running(&poste.serveur, &id, "name").await.as_deref(),
+                Some("equip-1-initial")
+            );
+            Coeur::confirmer(coeur, &identite_test(32), etat.persist.as_deref())
+                .await
+                .expect("confirmation depuis une autre session");
+            assert_eq!(
+                running(&poste.serveur, &id, "name").await.as_deref(),
+                Some("avec-persist")
+            );
+            assert!(
+                Coeur::etat_confirmation(coeur)
+                    .await
+                    .expect("état lu")
+                    .is_none()
+            );
+
+            // Sans `persist` : la fin de session l'annule et running revient en arrière.
+            let session = identite_test(33);
+            let plan = Coeur::preparer_plan(
+                coeur,
+                &session,
+                vec![voulue(&poste.serveur, &id, "name", "sans-persist").await],
+            )
+            .await
+            .expect("plan préparé");
+            let mut options = OptionsCommitNord::nouvelles("netconf commit");
+            options.confirme = Some(ConfirmeNord {
+                delai: std::time::Duration::from_secs(300),
+                persist: None,
+            });
+            Coeur::appliquer_plan(coeur, &session, &plan, &options)
+                .await
+                .expect("commit confirmé sans persist");
+            assert!(
+                Coeur::etat_confirmation(coeur)
+                    .await
+                    .expect("état lu")
+                    .is_some()
+            );
+            Coeur::session_terminee(coeur, 33)
+                .await
+                .expect("fin de session");
+            assert!(
+                Coeur::etat_confirmation(coeur)
+                    .await
+                    .expect("état lu")
+                    .is_none(),
+                "sans persist, la fin de session annule le commit confirmé"
+            );
+            assert_eq!(
+                running(&poste.serveur, &id, "name").await.as_deref(),
+                Some("avec-persist")
+            );
+            fin(poste);
+        }
+
+        // exigence: RFC6241-8.4.1-MUST-5
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn arret_du_serveur_ne_confirme_ni_n_annule_puis_la_reprise_le_traite() {
+            let poste = monter_poste_j4("wp423-arret", 1).await;
+            let id = poste.ids[0].clone();
+            let session = identite_test(41);
+            let plan = Coeur::preparer_plan(
+                &*poste.coeur,
+                &session,
+                vec![voulue(&poste.serveur, &id, "name", "en-attente-arret").await],
+            )
+            .await
+            .expect("plan préparé");
+            let mut options = OptionsCommitNord::nouvelles("netconf commit");
+            options.confirme = Some(ConfirmeNord {
+                delai: std::time::Duration::from_secs(300),
+                persist: None,
+            });
+            let resultat = Coeur::appliquer_plan(&*poste.coeur, &session, &plan, &options)
+                .await
+                .expect("commit confirmé sans persist");
+
+            // Chemin d'arrêt de `servir_j4` : `marquer_arret`, puis fermeture des sessions.
+            poste.coeur.marquer_arret();
+            Coeur::session_terminee(&*poste.coeur, 41)
+                .await
+                .expect("fermeture de session à l'arrêt");
+            let etat = Coeur::etat_confirmation(&*poste.coeur)
+                .await
+                .expect("état lu")
+                .expect("l'arrêt ne doit pas annuler le commit confirmé");
+            let jeton = etat.persist.clone().expect("jeton présent");
+            let en_cours = poste
+                .serveur
+                .etat_transactions()
+                .await
+                .expect("transactions lues");
+            assert!(
+                en_cours.iter().any(|t| t.marque.id == resultat.transaction
+                    && t.etat == nos_txn::confirme::EtatConfirmation::EnAttente),
+                "toujours en attente dans le magasin : {en_cours:?}"
+            );
+
+            // Redémarrage : la reprise voit l'attente non échue et la laisse ; une fois
+            // l'échéance passée, elle la résout par un retour à la copie.
+            let PosteJ4 {
+                dossier,
+                configuration,
+                serveur,
+                coeur,
+                simulateurs,
+                ..
+            } = poste;
+            drop(coeur);
+            drop(serveur);
+            let repris = Arc::new(Serveur::ouvrir(&configuration).expect("serveur redémarré"));
+            let rapport = repris
+                .reprendre_au_demarrage()
+                .await
+                .expect("reprise au démarrage");
+            assert!(
+                rapport.en_attente.contains(&resultat.transaction),
+                "la reprise doit reconnaître l'attente non échue : {rapport:?}"
+            );
+            assert!(
+                rapport.transactions.is_empty(),
+                "rien n'est encore à résoudre"
+            );
+            let echeance_passee = nos_txn::confirme::MarqueAttente {
+                id: resultat.transaction,
+                jusqu_a: Horodatage(1),
+                jeton,
+                equipements: vec![id.clone()],
+                message: "arrêt du serveur".to_owned(),
+            };
+            repris
+                .magasin
+                .valider_commit(NouveauCommit {
+                    auteur: "porte-test".to_owned(),
+                    message: nos_txn::confirme::message_attente(&echeance_passee),
+                    horodatage: maintenant(),
+                    changements: Vec::new(),
+                })
+                .expect("échéance passée persistée");
+            let rapport = repris
+                .reprendre_au_demarrage()
+                .await
+                .expect("reprise après échéance");
+            assert!(
+                rapport
+                    .transactions
+                    .iter()
+                    .any(|t| t.id == resultat.transaction
+                        && t.equipements.iter().any(|(equipement, issue)| {
+                            equipement == &id
+                                && matches!(
+                                    issue,
+                                    nos_txn::transaction::IssueReprise::Annulee
+                                        | nos_txn::transaction::IssueReprise::Restauree
+                                        | nos_txn::transaction::IssueReprise::DejaALaCopie
+                                )
+                        })),
+                "la reprise du démarrage suivant doit traiter le commit : {rapport:?}"
+            );
+            assert_eq!(
+                running(&repris, &id, "name").await.as_deref(),
+                Some("equip-1-initial")
+            );
+            drop(repris);
+            drop(simulateurs);
+            let _ = std::fs::remove_dir_all(dossier);
+        }
+    }
 }
