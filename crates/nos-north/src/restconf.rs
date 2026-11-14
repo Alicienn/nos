@@ -253,6 +253,26 @@ async fn traiter_http(
         })
         .collect();
     let chemin = parties.uri.path();
+    if evenements::est_chemin_flux(chemin) {
+        if methode == requete::MethodeHttp::Get
+            && parties
+                .headers
+                .get(axum::http::header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    v.split(',')
+                        .any(|part| part.trim().starts_with("text/event-stream"))
+                })
+        {
+            return evenements::reponse_flux_indisponible();
+        }
+        let mut reponse = StatusCode::NOT_ACCEPTABLE.into_response();
+        reponse.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_static("application/yang-data+json"),
+        );
+        return reponse;
+    }
     let uri = if chemin == "/restconf/data/ietf-restconf-monitoring:restconf-state" {
         "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities".to_owned()
     } else {
@@ -295,6 +315,7 @@ fn est_chemin_decouverte(chemin: &str) -> bool {
             | "/restconf/data/ietf-yang-library:modules-state"
             | "/restconf/data/ietf-restconf-monitoring:restconf-state"
             | "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities"
+            | "/restconf/data/ietf-restconf-monitoring:restconf-state/streams"
     ) || chemin.starts_with("/restconf/yang/")
 }
 

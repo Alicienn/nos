@@ -762,3 +762,92 @@ mod tests {
         );
     }
 }
+
+/// Erreurs normalisées du moteur NACM de WP710.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ErreurNacm {
+    /// Le client n'est pas autorisé à lire ou modifier la cible.
+    #[error("accès refusé")]
+    AccesRefuse,
+    /// Le modèle `ietf-netconf-acm` demandé est absent ou incompatible.
+    #[error("modèle NACM invalide : {0}")]
+    ModeleInvalide(String),
+    /// La configuration contient une règle contradictoire ou mal formée.
+    #[error("configuration NACM invalide : {0}")]
+    ConfigurationInvalide(String),
+    /// L'utilisateur est absent de l'instantané d'identités.
+    #[error("utilisateur NACM inconnu")]
+    UtilisateurInconnu,
+    /// Une règle ne peut pas être évaluée sans ambiguïté.
+    #[error("règle NACM invalide : {0}")]
+    RegleInvalide(String),
+    /// La lecture a été refusée sans révéler la cible.
+    #[error("accès refusé")]
+    LectureRefusee,
+    /// La configuration NACM n'a pas pu être chargée.
+    #[error("configuration NACM invalide : {0}")]
+    Configuration(String),
+}
+
+/// Erreurs normalisées du gestionnaire de notifications de WP716.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ErreurFluxNord {
+    /// Nom de flux absent du catalogue publié.
+    #[error("flux d'événements inconnu")]
+    FluxInconnu,
+    /// Le rejeu demandé a déjà été purgé.
+    #[error("rejeu non disponible")]
+    RejeuNonDisponible,
+    /// L'abonnement ciblé n'existe plus.
+    #[error("abonnement inconnu")]
+    AbonnementInconnu,
+    /// La file de l'abonné a atteint sa capacité maximale.
+    #[error("tampon d'événements plein")]
+    TamponPlein,
+    /// Échec de sérialisation de l'événement.
+    #[error("encodage d'événement impossible")]
+    Encodage,
+    /// Permission d'accès au flux refusée.
+    #[error("accès au flux refusé")]
+    AccesRefuse,
+    /// Capacité absente ou supérieure à la limite configurée.
+    #[error("capacité d'abonnement invalide")]
+    CapaciteAbsente,
+}
+
+/// Erreurs de l'endpoint d'événements RESTCONF.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ErreurEvenementRestconf {
+    /// Service d'événements indisponible.
+    #[error("flux d'événements indisponible")]
+    Indisponible,
+    /// Permission NACM absente.
+    #[error("accès au flux refusé")]
+    Nacm,
+    /// Charge utile non encodable.
+    #[error("encodage d'événement impossible")]
+    Encodage,
+    /// Taille maximale de la charge utile atteinte.
+    #[error("taille d'événement dépassée (maximum {maximum} octets)")]
+    TailleDepassee {
+        /// Taille maximale acceptée.
+        maximum: usize,
+    },
+}
+
+/// Erreurs normalisées des commandes d'exploitation J7.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ErreurCommandeJ7 {
+    /// Nom de commande non reconnu par le parseur J7.
+    #[error("commande J7 inconnue")]
+    CommandeInconnue,
+    /// Refus NACM avant tout appel métier.
+    #[error("accès refusé")]
+    AccesRefuse,
+    /// Argument manquant, mal formé ou hors limites.
+    #[error("argument J7 invalide : {0}")]
+    ArgumentInvalide(String),
+    /// Exécution métier impossible; détail borné et expurgé des données sensibles.
+    #[error("exécution de commande J7 impossible : {0}")]
+    Execution(String),
+}

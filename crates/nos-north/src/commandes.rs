@@ -7828,3 +7828,218 @@ mod tests {
         assert!(matches!(resultat, Err(ErreurNord::Usage { .. })));
     }
 }
+
+/// Commandes d'exploitation disponibles au jalon J7.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandeJ7 {
+    /// Liste les alarmes après filtrage NACM.
+    AlarmesLister {
+        /// Critères textuels validés et bornés par le parseur.
+        filtre: Option<String>,
+        /// Demande une sortie JSON stable.
+        json: bool,
+    },
+    /// Acquitte une alarme avec une justification bornée.
+    AlarmeAcquitter {
+        /// Clé opaque de l'alarme.
+        cle: String,
+        /// Justification, jamais recopiée dans un journal non masqué.
+        raison: String,
+    },
+    /// Ferme une alarme déjà traitée.
+    AlarmeFermer {
+        /// Clé opaque de l'alarme.
+        cle: String,
+    },
+    /// Purge les alarmes fermées antérieures à l'instant fourni.
+    AlarmePurger {
+        /// Date RFC 3339 analysée avant exécution.
+        avant: String,
+    },
+    /// Compacte les alarmes redondantes.
+    AlarmesCompresser,
+    /// Liste une page filtrée du journal d'audit.
+    AuditLister {
+        /// Borne temporelle basse RFC 3339.
+        depuis: Option<String>,
+        /// Taille de page, entre 1 et 1 000.
+        limite: usize,
+    },
+    /// Vérifie la chaîne d'intégrité du journal d'audit.
+    AuditVerifier,
+    /// Lance un déploiement par vagues.
+    VagueLancer {
+        /// Identifiant de proposition approuvée.
+        proposition: String,
+    },
+    /// Affiche l'état courant d'une vague.
+    VagueStatut {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Met en pause un déploiement par vagues.
+    VaguePause {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Reprend un déploiement par vagues.
+    VagueReprendre {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Annule un déploiement et délègue le retour à `nos-txn`.
+    VagueAnnuler {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Identifie l'auteur de la dernière modification d'un chemin.
+    HistoriqueQui {
+        /// Chemin YANG à rechercher.
+        chemin: String,
+        /// Instant maximal RFC 3339.
+        a: String,
+    },
+    /// Crée un brouillon de proposition.
+    PropositionCreer {
+        /// Fichier de modifications validé par le parseur.
+        fichier: String,
+    },
+    /// Calcule et affiche le plan d'une proposition.
+    PropositionPlan {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Ajoute un commentaire à une proposition.
+    PropositionCommenter {
+        /// Identifiant de proposition.
+        identifiant: String,
+        /// Numéro de ligne ou absence pour un commentaire général.
+        ligne: Option<usize>,
+        /// Texte de commentaire borné.
+        texte: String,
+    },
+    /// Soumet une proposition à la revue.
+    PropositionSoumettre {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Approuve une proposition en respectant la règle des quatre yeux.
+    PropositionApprouver {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Rejette une proposition avec un motif.
+    PropositionRejeter {
+        /// Identifiant de proposition.
+        identifiant: String,
+        /// Motif borné du rejet.
+        motif: String,
+    },
+    /// Déploie une proposition déjà approuvée.
+    PropositionDeployer {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Affiche une proposition sans ses secrets éventuels.
+    PropositionAfficher {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Liste les règles de sécurité de déploiement.
+    ReglesLister,
+    /// Évalue un plan hors ligne sans le déployer.
+    ReglesTester {
+        /// Fichier de plan validé et limité avant lecture.
+        fichier: String,
+    },
+}
+
+/// Résultat stable d'une commande J7.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortieCommande {
+    /// Texte UTF-8 destiné à stdout.
+    pub texte: String,
+    /// Représentation JSON optionnelle destinée aux scripts.
+    pub json: Option<String>,
+}
+
+/// Contexte authentifié d'exécution d'une commande J7.
+pub struct ContexteCommande<'a> {
+    /// Identité et permissions NACM figées pour la commande.
+    pub session: &'a crate::nacm::SessionNacm,
+    /// Moteur raccordé à l'instantané NACM de début de commande.
+    pub nacm: &'a crate::nacm::MoteurNacm,
+}
+
+/// Façade des commandes d'exploitation J7.
+pub struct CommandesJ7;
+
+impl CommandesJ7 {
+    /// Autorise la commande par NACM avant de signaler un moteur métier non raccordé.
+    pub fn executer(
+        commande: CommandeJ7,
+        contexte: &ContexteCommande<'_>,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
+        let demande = crate::nacm::DemandeNacm {
+            module: "nos-north".to_owned(),
+            chemin_ou_operation: nom_commande_j7(&commande).to_owned(),
+            acces: crate::nacm::TypeAcces::Exec,
+            default_deny_all: false,
+            commande_tokenisee: None,
+        };
+        match contexte
+            .nacm
+            .autoriser_operation(contexte.session, &demande)
+        {
+            Ok(crate::nacm::DecisionNacm::Permis) => {}
+            Ok(crate::nacm::DecisionNacm::Refuse) | Err(_) => {
+                return Err(crate::erreurs::ErreurCommandeJ7::AccesRefuse);
+            }
+        }
+        let _ = commande;
+        Err(crate::erreurs::ErreurCommandeJ7::Execution(
+            "le moteur de commandes J7 n'est pas raccordé".to_owned(),
+        ))
+    }
+}
+
+fn nom_commande_j7(commande: &CommandeJ7) -> &'static str {
+    match commande {
+        CommandeJ7::AlarmesLister { .. } => "alarmes lister",
+        CommandeJ7::AlarmeAcquitter { .. } => "alarmes acquitter",
+        CommandeJ7::AlarmeFermer { .. } => "alarmes fermer",
+        CommandeJ7::AlarmePurger { .. } => "alarmes purger",
+        CommandeJ7::AlarmesCompresser => "alarmes compresser",
+        CommandeJ7::AuditLister { .. } => "audit lister",
+        CommandeJ7::AuditVerifier => "audit verifier",
+        CommandeJ7::VagueLancer { .. } => "deploiement lancer",
+        CommandeJ7::VagueStatut { .. } => "deploiement statut",
+        CommandeJ7::VaguePause { .. } => "deploiement pause",
+        CommandeJ7::VagueReprendre { .. } => "deploiement reprendre",
+        CommandeJ7::VagueAnnuler { .. } => "deploiement annuler",
+        CommandeJ7::HistoriqueQui { .. } => "historique qui",
+        CommandeJ7::PropositionCreer { .. } => "proposition creer",
+        CommandeJ7::PropositionPlan { .. } => "proposition plan",
+        CommandeJ7::PropositionCommenter { .. } => "proposition commenter",
+        CommandeJ7::PropositionSoumettre { .. } => "proposition soumettre",
+        CommandeJ7::PropositionApprouver { .. } => "proposition approuver",
+        CommandeJ7::PropositionRejeter { .. } => "proposition rejeter",
+        CommandeJ7::PropositionDeployer { .. } => "proposition deployer",
+        CommandeJ7::PropositionAfficher { .. } => "proposition afficher",
+        CommandeJ7::ReglesLister => "regles lister",
+        CommandeJ7::ReglesTester { .. } => "regles tester",
+    }
+}
+
+#[cfg(test)]
+mod tests_j7 {
+    use super::{CommandeJ7, nom_commande_j7};
+
+    #[test]
+    fn chaque_commande_j7_a_un_nom_de_controle_stable() {
+        assert_eq!(
+            nom_commande_j7(&CommandeJ7::AuditVerifier),
+            "audit verifier"
+        );
+    }
+}
