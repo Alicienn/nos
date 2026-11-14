@@ -2653,78 +2653,6 @@ impl Chargeur {
             .filter(|(_, v)| v.len() == 1)
             .map(|(n, _)| n.clone())
             .collect();
-        struct ParcoursDependances<'a> {
-            metas: &'a BTreeMap<String, crate::meta_paquet::MetaPaquet>,
-            noms: &'a BTreeSet<String>,
-            temporaire: BTreeSet<String>,
-            permanent: BTreeSet<String>,
-            ordre: Vec<String>,
-            cycles: BTreeSet<String>,
-        }
-        struct CadreDependance {
-            nom: String,
-            dependances: Vec<String>,
-            suivante: usize,
-        }
-        impl ParcoursDependances<'_> {
-            fn visiter(&mut self, nom: &str) {
-                if self.permanent.contains(nom) {
-                    return;
-                }
-                let mut pile = Vec::<CadreDependance>::new();
-                let mut positions = HashMap::<String, usize>::new();
-                self.commencer(nom, &mut pile, &mut positions);
-                while !pile.is_empty() {
-                    let prochaine = pile.last_mut().and_then(|cadre| {
-                        let nom = cadre.dependances.get(cadre.suivante).cloned();
-                        cadre.suivante = cadre.suivante.saturating_add(1);
-                        nom
-                    });
-                    if let Some(dependance) = prochaine {
-                        if self.permanent.contains(&dependance) {
-                            continue;
-                        }
-                        if self.temporaire.contains(&dependance) {
-                            if let Some(position) = positions.get(&dependance).copied() {
-                                self.cycles
-                                    .extend(pile[position..].iter().map(|cadre| cadre.nom.clone()));
-                            }
-                            continue;
-                        }
-                        self.commencer(&dependance, &mut pile, &mut positions);
-                    } else if let Some(cadre) = pile.pop() {
-                        positions.remove(&cadre.nom);
-                        self.temporaire.remove(&cadre.nom);
-                        self.permanent.insert(cadre.nom.clone());
-                        self.ordre.push(cadre.nom);
-                    }
-                }
-            }
-
-            fn commencer(
-                &mut self,
-                nom: &str,
-                pile: &mut Vec<CadreDependance>,
-                positions: &mut HashMap<String, usize>,
-            ) {
-                self.temporaire.insert(nom.to_owned());
-                positions.insert(nom.to_owned(), pile.len());
-                let mut dependances = self
-                    .metas
-                    .get(nom)
-                    .into_iter()
-                    .flat_map(|meta| meta.paquets_requis.iter())
-                    .map(|d| d.nom.clone())
-                    .filter(|d| self.noms.contains(d))
-                    .collect::<Vec<_>>();
-                dependances.sort();
-                pile.push(CadreDependance {
-                    nom: nom.to_owned(),
-                    dependances,
-                    suivante: 0,
-                });
-            }
-        }
         let mut dependants = BTreeMap::<String, BTreeSet<String>>::new();
         let mut indegres = BTreeMap::<String, usize>::new();
         for nom in &noms {
@@ -2766,19 +2694,80 @@ impl Chargeur {
             .filter(|(_, degre)| **degre > 0)
             .map(|(nom, _)| nom.clone())
             .collect();
-        let mut parcours = ParcoursDependances {
-            metas: &metas,
-            noms: &restants,
-            temporaire: BTreeSet::new(),
-            permanent: BTreeSet::new(),
-            ordre: Vec::new(),
-            cycles: BTreeSet::new(),
-        };
+        // Kosaraju itératif : le tri Kahn a déjà retiré les composantes acycliques. Les SCC
+        // restantes distinguent les vrais membres de cycle des dépendants et trouvent aussi les
+        // cycles qui se recoupent dans un graphe de dépendances dense.
+        let mut dependances_restantes = BTreeMap::<String, Vec<String>>::new();
+        let mut dependants_restants = BTreeMap::<String, Vec<String>>::new();
         for nom in &restants {
-            parcours.visiter(nom);
+            let mut ds: Vec<_> = metas[nom]
+                .paquets_requis
+                .iter()
+                .map(|d| d.nom.clone())
+                .filter(|d| restants.contains(d))
+                .collect();
+            ds.sort();
+            ds.dedup();
+            for dependance in &ds {
+                dependants_restants
+                    .entry(dependance.clone())
+                    .or_default()
+                    .push(nom.clone());
+            }
+            dependances_restantes.insert(nom.clone(), ds);
         }
-        ordre.extend(parcours.ordre);
-        let cycles = parcours.cycles;
+        for dependants in dependants_restants.values_mut() {
+            dependants.sort();
+            dependants.dedup();
+        }
+
+        let mut visites = HashSet::new();
+        let mut ordre_fin = Vec::with_capacity(restants.len());
+        for racine in &restants {
+            if !visites.insert(racine.clone()) {
+                continue;
+            }
+            let mut pile = vec![(racine.clone(), 0usize)];
+            while let Some((nom, index)) = pile.last_mut() {
+                let voisin = dependances_restantes[nom].get(*index).cloned();
+                if let Some(dependance) = voisin {
+                    *index = index.saturating_add(1);
+                    if visites.insert(dependance.clone()) {
+                        pile.push((dependance, 0));
+                    }
+                } else if let Some((termine, _)) = pile.pop() {
+                    ordre_fin.push(termine);
+                }
+            }
+        }
+
+        visites.clear();
+        let mut cycles = BTreeSet::new();
+        for racine in ordre_fin.iter().rev() {
+            if !visites.insert(racine.clone()) {
+                continue;
+            }
+            let mut composante = Vec::new();
+            let mut pile = vec![racine.clone()];
+            while let Some(nom) = pile.pop() {
+                composante.push(nom.clone());
+                if let Some(voisins) = dependants_restants.get(&nom) {
+                    for voisin in voisins {
+                        if visites.insert(voisin.clone()) {
+                            pile.push(voisin.clone());
+                        }
+                    }
+                }
+            }
+            let boucle_simple = composante.len() == 1
+                && dependances_restantes
+                    .get(&composante[0])
+                    .is_some_and(|ds| ds.contains(&composante[0]));
+            if composante.len() > 1 || boucle_simple {
+                cycles.extend(composante);
+            }
+        }
+        ordre.extend(ordre_fin);
         let mut actifs = Vec::new();
         for n in ordre {
             let Some(meta_lue) = metas.get(&n) else {
