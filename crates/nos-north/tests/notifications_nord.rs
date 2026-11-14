@@ -402,9 +402,21 @@ fn event_stream_sse_format() {
             .abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639))
             .is_ok()
     );
-    assert_eq!(
-        encoder_sse(&evenement(1, 1)).unwrap_or_else(|_| std::process::abort()),
-        "data: <event>donnee-inventee</event>\n\n"
+    let event = EvenementNord {
+        notification: notification(
+            1,
+            b"<ietf-restconf:notification><eventTime>2026-01-01T00:00:00Z</eventTime><event>donnee-inventee</event></ietf-restconf:notification>",
+            EncodageNotificationNord::Xml,
+        ),
+        ..evenement(1, 1)
+    };
+    let encoded = encoder_sse(&event).unwrap_or_else(|_| std::process::abort());
+    assert!(encoded.starts_with("data: <ietf-restconf:notification><eventTime>"));
+    assert!(encoded.ends_with("</ietf-restconf:notification>\n\n"));
+    assert!(
+        !encoded
+            .lines()
+            .any(|line| line.starts_with("id:") || line.starts_with("event:"))
     );
 }
 
@@ -429,27 +441,31 @@ fn event_stream_authorized_access() {
 // exigence: RFC8040-4.8.8-MUST-1
 #[test]
 fn event_stream_subscription_lifecycle() {
-    let mut lifecycle = GestionnaireSouscriptionsNord::default();
-    assert!(
-        lifecycle
-            .abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639))
-            .is_ok()
-    );
-    assert!(matches!(
-        EvenementLivraisonNord::RejeuTermine,
-        EvenementLivraisonNord::RejeuTermine
-    ));
+    let mut gestionnaire = GestionnaireSouscriptionsNord::default();
+    let mut request = demande(ProtocoleSouscriptionNord::RestconfSse);
+    request.depuis = Some(DateHeureNord(10));
+    request.jusqua = Some(DateHeureNord(20));
+    let resultat = gestionnaire.abonner(session(), request);
+    assert!(resultat.is_ok());
+    if let Ok((abonnement, recepteur)) = resultat {
+        assert_eq!(
+            abonnement.filtre.protocole,
+            ProtocoleSouscriptionNord::RestconfSse
+        );
+        assert_eq!(
+            recepteur.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+    }
 }
 
 // exigence: RFC8040-4.8.8-MUST-2
 #[test]
 fn event_stream_replay() {
     let mut lifecycle = GestionnaireSouscriptionsNord::default();
-    assert!(
-        lifecycle
-            .abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639))
-            .is_ok()
-    );
+    let mut request = demande(ProtocoleSouscriptionNord::RestconfSse);
+    request.depuis = Some(DateHeureNord(7));
+    assert!(lifecycle.abonner(session(), request).is_ok());
     let mut tampon = tampon(2);
     tampon
         .ajouter(evenement(1, 7))
@@ -478,14 +494,15 @@ fn event_stream_error_response() {
 // exigence: RFC8040-4.8.8-MUST-4
 #[test]
 fn event_stream_content_filter() {
-    let mut lifecycle = GestionnaireSouscriptionsNord::default();
-    assert!(
-        lifecycle
-            .abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639))
-            .is_ok()
-    );
+    let mut request = demande(ProtocoleSouscriptionNord::RestconfSse);
     let filtre = FiltreNotificationNord::XPath("/inventaire/etat".to_owned());
-    assert!(matches!(filtre, FiltreNotificationNord::XPath(_)));
+    request.filtre = filtre.clone();
+    let mut gestionnaire = GestionnaireSouscriptionsNord::default();
+    let resultat = gestionnaire.abonner(session(), request);
+    assert!(resultat.is_ok());
+    if let Ok((abonnement, _)) = resultat {
+        assert_eq!(abonnement.filtre.filtre, filtre);
+    }
 }
 
 // exigence: RFC8040-9.3-MUST-1
@@ -511,14 +528,17 @@ fn event_stream_monitoring() {
 // exigence: RFC8641-3.6-MUST-1
 #[test]
 fn rfc8641_3_6_must_1() {
-    let mut lifecycle = GestionnaireSouscriptionsNord::default();
-    assert!(
-        lifecycle
-            .abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639))
-            .is_ok()
-    );
-    let demande = demande(ProtocoleSouscriptionNord::Netconf8639);
-    assert!(matches!(demande.filtre, FiltreNotificationNord::Aucun));
+    let mut request = demande(ProtocoleSouscriptionNord::Netconf8639);
+    request.filtre = FiltreNotificationNord::XPath("/interfaces/interface".to_owned());
+    let mut gestionnaire = GestionnaireSouscriptionsNord::default();
+    let resultat = gestionnaire.abonner(session(), request);
+    assert!(resultat.is_ok());
+    if let Ok((abonnement, _)) = resultat {
+        assert_eq!(
+            abonnement.filtre.filtre,
+            FiltreNotificationNord::XPath("/interfaces/interface".to_owned())
+        );
+    }
 }
 
 // exigence: RFC8641-3.7-MUST-1
@@ -1394,12 +1414,16 @@ fn sse_separe_chaque_ligne_de_donnees() {
             .is_ok()
     );
     let event = EvenementNord {
-        notification: notification(1, b"premiere\nseconde", EncodageNotificationNord::Xml),
+        notification: notification(
+            1,
+            b"<ietf-restconf:notification>\n<eventTime>2026-01-01T00:00:00Z</eventTime>\n<event>donnee</event>\n</ietf-restconf:notification>",
+            EncodageNotificationNord::Xml,
+        ),
         ..evenement(1, 1)
     };
     assert_eq!(
         encoder_sse(&event).unwrap_or_else(|_| std::process::abort()),
-        "data: premiere\ndata: seconde\n\n"
+        "data: <ietf-restconf:notification>\ndata: <eventTime>2026-01-01T00:00:00Z</eventTime>\ndata: <event>donnee</event>\ndata: </ietf-restconf:notification>\n\n"
     );
 }
 
@@ -1421,19 +1445,21 @@ fn decouverte_refuse_les_sessions_sans_autorisation() {
     );
 }
 
-// exigence: RFC8040-4.8.8-MUST-1
+// exigence: RFC8639-2.7-MUST-1
 #[test]
 fn marqueur_de_fin_de_notification_est_observable() {
-    let mut lifecycle = GestionnaireSouscriptionsNord::default();
-    assert!(
-        lifecycle
-            .abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639))
-            .is_ok()
-    );
-    assert!(matches!(
-        EvenementLivraisonNord::NotificationTerminee,
-        EvenementLivraisonNord::NotificationTerminee
-    ));
+    let mut gestionnaire = GestionnaireSouscriptionsNord::default();
+    let resultat = gestionnaire.abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639));
+    assert!(resultat.is_ok());
+    if let Ok((abonnement, recepteur)) = resultat {
+        assert_eq!(gestionnaire.tuer(abonnement.identifiant), Ok(()));
+        assert_eq!(
+            recepteur.try_recv(),
+            Ok(EvenementLivraisonNord::EtatChangement(
+                nos_north::notifications::EtatSouscriptionNord::Terminee
+            ))
+        );
+    }
 }
 
 // exigence: RFC8040-4.8.8-MUST-2
@@ -1445,14 +1471,24 @@ fn sse_rejeu_start_time_inclusif() {
             .abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639))
             .is_ok()
     );
-    let mut buffer = tampon(2);
+    let mut buffer = tampon(3);
+    buffer
+        .ajouter(evenement(3, 30))
+        .unwrap_or_else(|_| std::process::abort());
     buffer
         .ajouter(evenement(4, 40))
         .unwrap_or_else(|_| std::process::abort());
+    buffer
+        .ajouter(evenement(5, 50))
+        .unwrap_or_else(|_| std::process::abort());
     assert!(
         buffer
-            .depuis(DateHeureNord(40))
-            .is_ok_and(|items| items.len() == 1)
+            .fenetre(
+                ProtocoleSouscriptionNord::RestconfSse,
+                Some(DateHeureNord(40)),
+                Some(DateHeureNord(50)),
+            )
+            .is_ok_and(|items| items.iter().map(|item| item.id).collect::<Vec<_>>() == vec![4])
     );
 }
 
@@ -1475,15 +1511,17 @@ fn sse_charge_invalide_produit_une_erreur() {
 // exigence: RFC8040-4.8.8-MUST-4
 #[test]
 fn demande_sse_peut_porter_un_filtre_xpath() {
-    let mut lifecycle = GestionnaireSouscriptionsNord::default();
-    assert!(
-        lifecycle
-            .abonner(session(), demande(ProtocoleSouscriptionNord::Netconf8639))
-            .is_ok()
-    );
     let mut request = demande(ProtocoleSouscriptionNord::RestconfSse);
     request.filtre = FiltreNotificationNord::XPath("/evenements/evenement".to_owned());
-    assert!(matches!(request.filtre, FiltreNotificationNord::XPath(_)));
+    let mut gestionnaire = GestionnaireSouscriptionsNord::default();
+    let resultat = gestionnaire.abonner(session(), request);
+    assert!(resultat.is_ok());
+    if let Ok((abonnement, _)) = resultat {
+        assert_eq!(
+            abonnement.filtre.filtre,
+            FiltreNotificationNord::XPath("/evenements/evenement".to_owned())
+        );
+    }
 }
 
 // exigence: RFC8040-9.3-MUST-1
