@@ -1,0 +1,7 @@
+# Mesure edit-config + commit + get-config sur les mêmes 200 feuilles que le scénario gNMI.
+mesures:
+  - id: j5_aller_retour_netconf_200
+    type: aller_retour_netconf
+    parametres:
+      lignes: 200
+    repetitions: 5
