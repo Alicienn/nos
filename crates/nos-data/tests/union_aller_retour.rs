@@ -1,7 +1,5 @@
 //! Exigences : RFC7951-6.10-MUST-1 et RFC7950-9.12-MUST-1.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use nos_data::arbre::ArbreDonnees;
@@ -10,6 +8,7 @@ use nos_data::codec_json::{
     ContexteDecodageJson, OptionsDecodageJson, OptionsEncodageJson, decoder_json, encoder_json,
 };
 use nos_data::codec_xml::{OptionsDecodage, OptionsEncodage, decoder_xml, encoder_xml};
+use nos_data::diff::diff;
 use nos_data::valeur::Valeur;
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
 
@@ -84,7 +83,7 @@ fn json_chaine_et_xml_numerique_sont_la_meme_valeur() {
     let xml = encoder_xml(&json, &OptionsEncodage::default());
     let relu = lire_xml(&ctx, &xml);
 
-    assert_eq!(json, relu);
+    assert!(diff(&json, &relu).expect("diff valide").est_vide());
     assert_eq!(
         json.obtenir(&chemin("/t-union:racine/nombre"))
             .and_then(|vue| vue.valeur().cloned()),
@@ -93,17 +92,12 @@ fn json_chaine_et_xml_numerique_sont_la_meme_valeur() {
 }
 
 #[test]
-fn hachage_canonique_est_identique_entre_les_branches() {
+fn egalite_generale_de_valeur_preserve_les_variantes_et_l_ordre_numerique() {
     let chaine = Valeur::Chaine("42".to_owned());
     let nombre = Valeur::Uint8(42);
-    let mut hash_chaine = DefaultHasher::new();
-    let mut hash_nombre = DefaultHasher::new();
-    chaine.hash(&mut hash_chaine);
-    nombre.hash(&mut hash_nombre);
 
-    assert_eq!(chaine, nombre);
-    assert_eq!(chaine.cmp(&nombre), std::cmp::Ordering::Equal);
-    assert_eq!(hash_chaine.finish(), hash_nombre.finish());
+    assert_ne!(chaine, nombre);
+    assert!(Valeur::Uint8(9) < Valeur::Uint8(10));
 }
 
 #[test]
@@ -116,7 +110,7 @@ fn cle_union_reconnait_la_meme_entree_apres_relecture_xml() {
     let xml = encoder_xml(&json, &OptionsEncodage::default());
     let relu = lire_xml(&ctx, &xml);
 
-    assert_eq!(json, relu);
+    assert!(diff(&json, &relu).expect("diff valide").est_vide());
     assert!(
         relu.obtenir(&chemin("/t-union:racine/entree[cle='42']"))
             .is_some()
@@ -135,8 +129,8 @@ fn branches_enum_identity_leafref_et_union_imbrique_font_un_aller_retour() {
     let json = encoder_json(&relu, &OptionsEncodageJson::default());
     let relu_json = lire_json(&ctx, &json);
 
-    assert_eq!(arbre, relu);
-    assert_eq!(relu, relu_json);
+    assert!(diff(&arbre, &relu).expect("diff valide").est_vide());
+    assert!(diff(&relu, &relu_json).expect("diff valide").est_vide());
 }
 
 #[test]

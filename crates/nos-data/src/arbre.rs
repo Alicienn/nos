@@ -54,7 +54,7 @@ use crate::chemin::{
     texte_predicat,
 };
 use crate::erreurs::ErreurDonnees;
-use crate::valeur::Valeur;
+use crate::valeur::{Valeur, egales_pour_noeud};
 
 /// Datastore conventionnel (RFC 8342 §5.1).
 ///
@@ -811,7 +811,16 @@ impl ArbreDonnees {
                 .last()
                 .zip(rang_de_cle(dernier.noeud))
                 .and_then(|(parent, rang)| parent.cles.get(rang));
-            if sous_arbre.arene.noeud(racine).valeur.as_ref() != attendue {
+            if !sous_arbre
+                .arene
+                .noeud(racine)
+                .valeur
+                .as_ref()
+                .zip(attendue)
+                .is_some_and(|(actuelle, attendue)| {
+                    egales_pour_noeud(dernier.noeud, actuelle, attendue)
+                })
+            {
                 return Err(ErreurDonnees::CleImmuable { chemin });
             }
         }
@@ -1494,8 +1503,27 @@ impl Arene {
     fn chercher(&self, parent: Id, noeud: NoeudSchema<'_>, cles: &[Valeur]) -> Option<Id> {
         match self.fratrie(parent).groupe(ordre_de(noeud))? {
             Groupe::Un(id) => Some(*id),
-            Groupe::Systeme(table) => table.get(cles).copied(),
-            Groupe::Utilisateur(liste) => liste.index.get(cles).copied(),
+            Groupe::Systeme(table) => table.get(cles).copied().or_else(|| {
+                is_union_key(noeud)
+                    .then(|| {
+                        table
+                            .values()
+                            .copied()
+                            .find(|id| cles_egales(self, *id, noeud, cles))
+                    })
+                    .flatten()
+            }),
+            Groupe::Utilisateur(liste) => liste.index.get(cles).copied().or_else(|| {
+                is_union_key(noeud)
+                    .then(|| {
+                        liste
+                            .index
+                            .values()
+                            .copied()
+                            .find(|id| cles_egales(self, *id, noeud, cles))
+                    })
+                    .flatten()
+            }),
         }
     }
 
@@ -1828,7 +1856,10 @@ impl Arene {
             });
         }
         if let Some(rang) = rang_de_cle(dernier.noeud)
-            && ancetres.last().and_then(|parent| parent.cles.get(rang)) != Some(&valeur)
+            && !ancetres
+                .last()
+                .and_then(|parent| parent.cles.get(rang))
+                .is_some_and(|existante| egales_pour_noeud(dernier.noeud, existante, &valeur))
         {
             return Err(ErreurDonnees::CleImmuable {
                 chemin: chemin_de(pas),
@@ -1839,7 +1870,7 @@ impl Arene {
             Some(id) => {
                 let existant = self.noeud_mut(id);
                 existant.defaut = false;
-                if dernier.noeud.genre() == GenreNoeud::Feuille {
+                if dernier.noeud.genre() == GenreNoeud::Feuille && !dernier.noeud.est_cle() {
                     existant.valeur = Some(valeur);
                 }
             }
@@ -2213,6 +2244,38 @@ struct InfoSchema<'a> {
     cles_schema: Box<[IdNoeudSchema]>,
     autres_cas: Box<[NoeudSchema<'a>]>,
     type_rapide: TypeRapide,
+}
+
+fn is_union_key(noeud: NoeudSchema<'_>) -> bool {
+    match noeud.genre() {
+        GenreNoeud::ListeFeuilles => noeud
+            .type_feuille()
+            .is_some_and(|type_| type_.genre() == GenreType::Union),
+        GenreNoeud::Liste => noeud.cles().iter().any(|cle| {
+            cle.type_feuille()
+                .is_some_and(|type_| type_.genre() == GenreType::Union)
+        }),
+        _ => false,
+    }
+}
+
+fn cles_egales(arene: &Arene, id: Id, noeud: NoeudSchema<'_>, cles: &[Valeur]) -> bool {
+    let existantes = arene.cles_de(id);
+    if existantes.len() != cles.len() {
+        return false;
+    }
+    match noeud.genre() {
+        GenreNoeud::ListeFeuilles => existantes
+            .first()
+            .zip(cles.first())
+            .is_some_and(|(a, b)| egales_pour_noeud(noeud, a, b)),
+        GenreNoeud::Liste => noeud
+            .cles()
+            .iter()
+            .zip(existantes.iter().zip(cles))
+            .all(|(schema_cle, (a, b))| egales_pour_noeud(*schema_cle, a, b)),
+        _ => existantes == cles,
+    }
 }
 
 fn determiner_type_rapide(noeud: NoeudSchema<'_>) -> TypeRapide {
@@ -2954,7 +3017,13 @@ impl<'a> ConstructeurArbre<'a> {
 }
 
 impl Arene {
-    fn chercher_par_ordre(&self, parent: Id, ordre: u64, cles: &[Valeur]) -> Option<Id> {
+    fn chercher_par_ordre(
+        &self,
+        parent: Id,
+        noeud: NoeudSchema<'_>,
+        cles: &[Valeur],
+    ) -> Option<Id> {
+        let ordre = ordre_de(noeud);
         let groupes = &self.fratrie(parent).groupes;
         let groupe = match groupes.last() {
             Some((dernier_ordre, _)) if ordre > *dernier_ordre => return None,
@@ -2972,9 +3041,28 @@ impl Arene {
                 {
                     return None;
                 }
-                table.get(cles).copied()
+                table.get(cles).copied().or_else(|| {
+                    is_union_key(noeud)
+                        .then(|| {
+                            table
+                                .values()
+                                .copied()
+                                .find(|id| cles_egales(self, *id, noeud, cles))
+                        })
+                        .flatten()
+                })
             }
-            Groupe::Utilisateur(liste) => liste.index.get(cles).copied(),
+            Groupe::Utilisateur(liste) => liste.index.get(cles).copied().or_else(|| {
+                is_union_key(noeud)
+                    .then(|| {
+                        liste
+                            .index
+                            .values()
+                            .copied()
+                            .find(|id| cles_egales(self, *id, noeud, cles))
+                    })
+                    .flatten()
+            }),
         }
     }
 
@@ -3021,7 +3109,7 @@ impl Arene {
     }
 
     fn assurer_pas_rapide(&mut self, parent: Id, info: &InfoSchema<'_>, cles: CleEntree) -> Id {
-        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+        if let Some(id) = self.chercher_par_ordre(parent, info.noeud, cles.as_slice()) {
             return id;
         }
         for &autre in &info.autres_cas {
@@ -3037,7 +3125,7 @@ impl Arene {
         cles: CleEntree,
         valeur: Option<Valeur>,
     ) -> Id {
-        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+        if let Some(id) = self.chercher_par_ordre(parent, info.noeud, cles.as_slice()) {
             self.noeud_mut(id).defaut = false;
             return id;
         }
@@ -3054,7 +3142,7 @@ impl Arene {
         cles: CleEntree,
         valeur: Valeur,
     ) {
-        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+        if let Some(id) = self.chercher_par_ordre(parent, info.noeud, cles.as_slice()) {
             let existant = self.noeud_mut(id);
             existant.defaut = false;
             if info.genre == GenreNoeud::Feuille {

@@ -99,7 +99,7 @@ use crate::fusion::{
     ArbreJournalise, Edition, GenreOperation, Insertion, NoeudEdition, Suppression, chaine_des_cas,
     enfants_de,
 };
-use crate::valeur::Valeur;
+use crate::valeur::{Valeur, egales_pour_noeud};
 
 /// Ce qui change à un chemin.
 ///
@@ -785,7 +785,10 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
                         chemin: c.chemin.clone(),
                     });
                 }
-                if vue.valeur() != Some(avant) {
+                if !vue
+                    .valeur()
+                    .is_some_and(|actuel| egales_pour_noeud(vue.schema(), actuel, avant))
+                {
                     return Err(ErreurDonnees::Conflit {
                         chemin: c.chemin.clone(),
                         raison: "la valeur actuelle diffère de la valeur attendue".to_owned(),
@@ -1036,6 +1039,24 @@ fn executer_changements(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct CleTri(Vec<Valeur>);
 
+fn comparer_cles(noeud: NoeudSchema<'_>, a: &CleTri, b: &CleTri) -> std::cmp::Ordering {
+    let schemas = match noeud.genre() {
+        GenreNoeud::Liste => noeud.cles(),
+        GenreNoeud::ListeFeuilles => vec![noeud],
+        _ => Vec::new(),
+    };
+    for ((va, vb), schema_cle) in a.0.iter().zip(&b.0).zip(schemas) {
+        if egales_pour_noeud(schema_cle, va, vb) {
+            continue;
+        }
+        let ordre = va.cmp(vb);
+        if ordre != std::cmp::Ordering::Equal {
+            return ordre;
+        }
+    }
+    a.0.len().cmp(&b.0.len())
+}
+
 fn extraire_cle_tri(vue: &VueNoeud<'_>, noeud_schema: NoeudSchema<'_>) -> CleTri {
     match noeud_schema.genre() {
         GenreNoeud::Liste => {
@@ -1253,8 +1274,12 @@ fn diff_groupe_schema(
     match schema.genre() {
         GenreNoeud::Feuille => {
             if let (Some(na), Some(nb)) = (nodes_a.first(), nodes_b.first())
-                && na.valeur() != nb.valeur()
                 && let (Some(v_a), Some(v_b)) = (na.valeur(), nb.valeur())
+                && (!egales_pour_noeud(schema, v_a, v_b)
+                    // Quand B vient d'un décodage JSON, une branche `string` explicitement
+                    // choisie doit rester réémissible comme chaîne. Le cas inverse (A string,
+                    // B XML numérique) conserve la branche connue de A et ne produit pas de diff.
+                    || (matches!(v_b, Valeur::Chaine(_)) && !matches!(v_a, Valeur::Chaine(_))))
             {
                 changements.push(Changement {
                     chemin: nb.chemin(),
@@ -1302,7 +1327,7 @@ fn diff_liste_systeme(
         let cle_a = extraire_cle_tri(na, schema);
         let cle_b = extraire_cle_tri(nb, schema);
 
-        match cle_a.cmp(&cle_b) {
+        match comparer_cles(schema, &cle_a, &cle_b) {
             std::cmp::Ordering::Less => {
                 if let Some(ancien) = a.sous_arbre(&na.chemin()) {
                     changements.push(Changement {
