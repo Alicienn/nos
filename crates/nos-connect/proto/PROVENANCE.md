@@ -1,0 +1,1 @@
+Source : API gNMI publiée par OpenConfig sous licence Apache 2.0. Les numéros de champs et types ont été vérifiés le 2026-11-13. Cette définition minimale n'inclut que les messages employés par le client.
