@@ -1,0 +1,17 @@
+version: 1
+nom: gnmi_chemin_mal_forme
+description: "Chemin gNMI dont le crochet n'est pas fermé"
+exigences: [BRIEF-TEST-4]
+cibles:
+  eq:
+    type: simulateur-gnmi
+etapes:
+  - nom: etape_saine
+    cible: eq
+    gnmi:
+      capabilities: {}
+  - nom: etape_fautive
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1"]
