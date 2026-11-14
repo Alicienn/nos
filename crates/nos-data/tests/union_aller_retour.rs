@@ -10,7 +10,7 @@ use nos_data::codec_json::{
     ContexteDecodageJson, OptionsDecodageJson, OptionsEncodageJson, decoder_json, encoder_json,
 };
 use nos_data::codec_xml::{OptionsDecodage, OptionsEncodage, decoder_xml, encoder_xml};
-use nos_data::diff::diff;
+use nos_data::diff::{GenreChangement, diff};
 use nos_data::valeur::Valeur;
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
 
@@ -169,15 +169,22 @@ fn valeur_qui_ne_correspond_a_aucune_branche_est_refusee() {
 }
 
 #[test]
-fn diff_union_est_symetrique_dans_les_deux_sens() {
+fn diff_union_est_asymetrique_selon_la_representation_cible() {
     let ctx = contexte();
     let json = lire_json(&ctx, r#"{"t-union:racine":{"nombre":"42"}}"#);
     let xml = encoder_xml(&json, &OptionsEncodage::default());
     let relu = lire_xml(&ctx, &xml);
 
     assert!(diff(&json, &relu).expect("diff valide").est_vide());
-    let inverse = diff(&relu, &json).expect("diff inverse valide");
-    assert!(inverse.est_vide(), "diff inverse inattendu : {inverse:?}");
+    let changement = diff(&relu, &json).expect("diff vers la chaîne valide");
+    assert_eq!(changement.changements().len(), 1);
+    assert!(matches!(
+        &changement.changements()[0].genre,
+        GenreChangement::ValeurModifiee {
+            avant: Valeur::Uint8(42),
+            apres: Valeur::Chaine(texte),
+        } if texte == "42"
+    ));
 }
 
 #[test]

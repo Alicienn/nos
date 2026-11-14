@@ -5,12 +5,17 @@
 //! sera envoyée à l'équipement. Propriétés (I7 à I11, pour des arbres **sans nœud marqué** « défaut »
 //! ; normaliser d'abord avec `forme_reduite`) :
 //!
-//! - **I7** `appliquer(&mut a, &diff(&a, &b)?)` donne un arbre égal à `b` ;
+//! - **I7** `appliquer(&mut a, &diff(&a, &b)?)` donne un arbre égal à `b`, sauf pour la relecture
+//!   chaîne vers branche non-chaîne d'une feuille `union` décrite en I9 ;
 //! - **I8** pour `s` valant `Suppression::Delete` ou `Suppression::Remove`,
 //!   `appliquer_edition(&mut a, &diff(&a, &b)?.en_edition(s), OperationParDefaut::Fusion)` donne un
-//!   arbre égal à `b` ;
-//! - **I9** `diff(a, b)` est vide si et seulement si `a == b` ; `diff(a, b).inverse() == diff(b, a)`
-//!   (l'égalité de [`Difference`] ne tient pas compte de l'ordre des changements) ;
+//!   arbre égal à `b`, avec la même exception de représentation `union` qu'en I9 ;
+//! - **I9** `diff(a, b)` est vide si et seulement si `a == b`, sauf pour les feuilles d'union :
+//!   quand A porte une branche non-chaîne et B la branche `string` de même forme canonique, le diff
+//!   contient `ValeurModifiee` afin de propager la représentation demandée par une écriture JSON ;
+//!   dans le sens chaîne vers non-chaîne, le diff reste vide, car il s'agit d'une relecture XML de
+//!   la même valeur. Pour ces transitions, `diff(a, b).inverse()` n'est donc pas toujours
+//!   `diff(b, a)` (l'égalité de [`Difference`] ne tient pas compte de l'ordre des changements) ;
 //! - **I10** pour une liste `ordered-by user`, le nombre de changements `Deplace` est égal au nombre
 //!   d'entrées communes à A et B moins la longueur de la plus longue sous-suite commune de leurs
 //!   ordres ;
@@ -62,7 +67,9 @@
 //! PLSC ont la même longueur, on garde celle dont l'**ensemble d'entrées**, trié dans l'ordre de
 //! `Valeur` (clé par clé pour une liste à plusieurs clés), est le plus petit lexicographiquement
 //! (on compare les deux suites triées terme à terme). Cette règle ne dépend pas du sens (A vers B ou
-//! B vers A), donc `diff(a, b).inverse() == diff(b, a)` tient (I9).
+//! B vers A), donc pour les déplacements de listes `diff(a, b).inverse() == diff(b, a)` tient. Les
+//! changements de représentation des feuilles `union` suivent l'exception asymétrique décrite en
+//! I9.
 //!
 //! Exemple : A = [1, 2, 3, 4], B = [4, 3, 2, 1]. La PLSC est de longueur 1 ; les ensembles possibles
 //! sont {1}, {2}, {3}, {4} ; le plus petit est {1}. L'entrée 1 reste en place ; **trois** `Deplace` :
@@ -181,7 +188,8 @@ pub struct ResumeDifference {
 
 /// Différence entre deux arbres : une liste de [`Changement`]s sans doublon de chemin.
 ///
-/// `==` compare les **ensembles** de changements (l'ordre ne compte pas), ce qui rend I9 vérifiable
+/// `==` compare les **ensembles** de changements (l'ordre ne compte pas), ce qui rend la propriété
+/// d'inversion vérifiable hors de l'exception asymétrique des feuilles `union` décrite en I9
 /// (`inverse()` ne reconstitue pas l'ordre exact de `diff(b, a)`). Les tests qui vérifient l'ordre
 /// lisent `changements()` sur le résultat de `diff`.
 ///
@@ -410,7 +418,8 @@ impl Difference {
     /// `Cree` devient `Supprime` (`position` devient `ancienne_position`) et réciproquement ;
     /// `ValeurModifiee` échange `avant` et `apres` ; `Deplace` échange `avant` et `apres`. Les
     /// changements sont rendus dans l'ordre **inverse** de la séquence d'origine (l'ordre exact de
-    /// `diff(b, a)` n'est pas reconstitué, voir `==`). Vérifie `d.inverse().inverse() == d` et I9.
+    /// `diff(b, a)` n'est pas reconstitué, voir `==`). Vérifie `d.inverse().inverse() == d` ; pour
+    /// les feuilles `union`, I9 documente pourquoi cette inversion n'est pas toujours `diff(b, a)`.
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { let _i = d.inverse(); }
@@ -1301,7 +1310,7 @@ fn diff_groupe_schema(
         GenreNoeud::Feuille => {
             if let (Some(na), Some(nb)) = (nodes_a.first(), nodes_b.first())
                 && let (Some(v_a), Some(v_b)) = (na.valeur(), nb.valeur())
-                && !egales_pour_noeud(schema, v_a, v_b)
+                && !egales_pour_diff(schema, v_a, v_b)
             {
                 changements.push(Changement {
                     chemin: nb.chemin(),
@@ -1328,6 +1337,37 @@ fn diff_groupe_schema(
         _ => {}
     }
     Ok(())
+}
+
+/// Compare une feuille dans le sens A → B du diff.
+///
+/// Une chaîne JSON cible la branche `string` d'une union même si une autre branche accepte le même
+/// texte. Cette demande de représentation doit donc être propagée comme `ValeurModifiee`. Dans le
+/// sens inverse, une valeur chaîne relue ensuite comme branche non-chaîne (par exemple XML) est la
+/// même donnée et ne produit aucun diff. Les clés de listes gardent la comparaison canonique
+/// symétrique `egales_pour_noeud`, car leur identité ne dépend pas de la branche lexicalement relue.
+fn egales_pour_diff(noeud: NoeudSchema<'_>, a: &Valeur, b: &Valeur) -> bool {
+    if a == b {
+        return true;
+    }
+    if !noeud
+        .type_feuille()
+        .is_some_and(|t| t.genre() == nos_yang::schema::GenreType::Union)
+    {
+        return false;
+    }
+
+    let Ok(canonique_a) = noeud.canoniser(&a.canonique()) else {
+        return false;
+    };
+    let Ok(canonique_b) = noeud.canoniser(&b.canonique()) else {
+        return false;
+    };
+    if canonique_a.texte != canonique_b.texte {
+        return false;
+    }
+
+    !(matches!(b, Valeur::Chaine(_)) && !matches!(a, Valeur::Chaine(_)))
 }
 
 /// Différence d'une liste ou liste de feuilles `ordered-by system`.
