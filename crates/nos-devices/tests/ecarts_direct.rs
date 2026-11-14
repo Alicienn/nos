@@ -369,7 +369,49 @@ fn test_ecart_with_defaults_semantique() {
 }
 
 // exigence: RFC8641-3.11.1-MUST-1
-// exigence: RFC8641-3.7-MUST-1
+#[test]
+fn test_ecart_ordre_arrivee_evenements() {
+    let (mut detecteur, attendue, _) = detecteur(Duration::ZERO);
+    let equipement = eq("routeur-ordre");
+    let chemin_z = chemin("z-mtu");
+    let chemin_a = chemin("a-description");
+    attendue.fixer(
+        &equipement,
+        &chemin_z,
+        ValeurAttendue::Explicite(Valeur::Uint16(1500)),
+    );
+    attendue.fixer(
+        &equipement,
+        &chemin_a,
+        ValeurAttendue::Explicite(Valeur::Chaine("attendue".to_owned())),
+    );
+    detecteur
+        .demarrer(equipement.clone(), SourceChangements::YangPushSurChangement)
+        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+
+    let evenements = detecteur
+        .traiter(notification(
+            &equipement,
+            instant(1_000),
+            vec![
+                changement(&chemin_z, Some(Valeur::Uint16(9000))),
+                changement(&chemin_a, Some(Valeur::Chaine("hors-bande".to_owned()))),
+            ],
+        ))
+        .unwrap_or_else(|e| panic!("mises à jour ordonnées traitées: {e:?}"));
+
+    assert_eq!(evenements.len(), 2);
+    let chemins_observes: Vec<_> = evenements
+        .iter()
+        .map(|evenement| match evenement {
+            EvenementEcart::Ecart(ecart) => ecart.chemin.clone(),
+            autre => panic!("un écart était attendu, reçu {autre:?}"),
+        })
+        .collect();
+    assert_eq!(chemins_observes, vec![chemin_z, chemin_a]);
+}
+
+// exigence: WP702-4.3
 #[test]
 fn test_ecart_demande_resync_source() {
     let (mut detecteur, _, resync) = detecteur(Duration::from_secs(1));
