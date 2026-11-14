@@ -1140,6 +1140,12 @@ fn trouver_cycle(restants: &BTreeSet<String>, paquets: &BTreeMap<String, Paquet>
 // `meta_paquet` : les quatre types d'un composant). Aucun ne remplace l'autre.
 // =================================================================================================
 
+/// Taille maximale d'un fichier de paquet lu par le chargeur (YANG, template, métadonnées) : 8 Mio. Le
+/// chargeur lit toujours par `take(TAILLE_MAX_FICHIER_PAQUET + 1)` : s'il obtient un octet de plus que
+/// la borne, il rend `LimiteDepassee` (jamais une lecture sans borne, même si le fichier grandit entre
+/// le contrôle et la lecture).
+pub const TAILLE_MAX_FICHIER_PAQUET: u64 = 8 * 1024 * 1024;
+
 /// Limites appliquées à l'ouverture d'une archive (`.tar`, `.tar.gz`, `.tgz`). Une archive est une
 /// donnée externe : aucun chemin, taille ou nombre annoncé n'est utilisé avant d'avoir été borné
 /// (`BRIEF-TEST-7`). Au-delà d'une limite : `ArchiveInvalide` ou `LimiteDepassee`.
@@ -1550,6 +1556,22 @@ impl Chargeur {
     /// sous-dossiers sont des paquets, ou un **paquet** lui-même, ou une **archive** `.tar`, `.tar.gz`,
     /// `.tgz`) et publie l'ensemble d'un coup. Retient les chemins pour `recharger`.
     ///
+    /// **Fichiers de paquet** (YANG, templates, métadonnées, `python/`) : seuls les fichiers
+    /// **ordinaires** sont lus (`symlink_metadata`, puis contrôle du type sur le fichier ouvert) ; un
+    /// lien, un tube nommé ou un périphérique est refusé (`FichierNonOrdinaire`) ; chaque lecture est
+    /// bornée par `take(TAILLE_MAX_FICHIER_PAQUET + 1)`. Dans un paquet **en dossier**, un lien
+    /// symbolique de `src/yang`, de `templates` ou de `python/` est résolu : s'il sort du dossier du
+    /// paquet, `LienHorsPaquet` ; s'il reste dedans il est suivi, au plus `fichiers_max` entrées et sans
+    /// visiter deux fois la même cible (une boucle de liens est une `LimiteDepassee`).
+    ///
+    /// **Archives** : refus de chemins absolus, de `..`, de **tous** les liens (symboliques **et
+    /// physiques**), des fichiers spéciaux, des droits `setuid`, `setgid` et `sticky`, et des **entrées en
+    /// double** (même chemin deux fois). Extraction dans un dossier **temporaire** du répertoire d'état
+    /// (`<état>/paquets/.<nom>.tmp-<n>`, créé à neuf), fichiers créés en `create_new` (aucun lien suivi),
+    /// droits normalisés (`0644`, `0755` pour les dossiers) ; une fois l'archive entièrement acceptée, le
+    /// dossier temporaire est **renommé** en `<état>/paquets/<nom>` (l'ancien est déplacé d'abord puis
+    /// supprimé) ; en cas d'erreur, le temporaire est supprimé et rien n'est publié.
+    ///
     /// Étapes : lister chaque entrée → extraire les archives sous le répertoire d'état (chemins
     /// absolus, `..`, liens, fichiers spéciaux refusés ; limites de `LimitesArchive`) → lire les
     /// métadonnées (`meta_paquet`) → repérer les doublons (`PaquetDuplique`, aucun des deux chargé) →
@@ -1590,7 +1612,13 @@ impl Chargeur {
     /// (`SchemaModifie` : la mise à jour de schéma est le travail de J8) ; le retrait d'un paquet dont
     /// `instances_par_paquet` liste des instances, sauf `forcer` (`RetraitAvecInstances`, avertissement
     /// avec `forcer`). L'ajout d'un paquet et le changement de templates ou de code Python sont acceptés.
-    /// Un paquet devenu invalide donne `publie = false` (voir [`RapportRechargement`]).
+    /// Un paquet devenu invalide donne `publie = false` (voir [`RapportRechargement`]). Dans
+    /// `RetraitAvecInstances`, la liste d'instances est bornée (10 premières, 128 octets chacune,
+    /// `total` donné).
+    ///
+    /// **Publication au registre** : après un `recharger` réussi, WP618 remplace le rappel externe de
+    /// chaque point concerné par `RegistreServicePoint::remplacer_rappel_externe` (échange **atomique**,
+    /// sans trou) ; il ne fait jamais « retirer puis enregistrer ».
     ///
     /// # Erreurs
     ///

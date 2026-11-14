@@ -14,9 +14,39 @@
 // octets, une valeur au plus 1 Mio, un lot de clés au plus 1 000 entrées, les propriétés au plus
 // 1 024 couples. Le serveur borne chaque champ AVANT d'allouer.
 //
+// Textes envoyés par la VM (donnée externe, jamais de confiance) : le serveur les assainit avant
+// tout usage (journal, état, erreur, sortie de commande) : les caractères de contrôle (catégories
+// Unicode Cc et Cf) sont remplacés par une espace, sauf le saut de ligne et la tabulation dans une trace, puis le texte est
+// tronqué à la longueur maximale ci-dessous, au caractère entier, avec « … » en fin quand il est
+// coupé. Longueurs maximales en octets UTF-8 :
+//   ErreurPont.classe 256 ; ErreurPont.message 1 024 ; ErreurPont.trace 8 192 ;
+//   Journal.composant 128 ; Journal.message : taille_max_ligne_journal (8 Kio) ;
+//   EnregistrerPointDemande.point 128 ; EnregistrerPointDemande.classe 256 ;
+//   EtatComposantDemande.paquet 128, .composant 128, .classe 256 ;
+//   BonjourDemande.vm 64, chaque nom de paquet 128 (au plus 256 paquets) ;
+//   Propriete.nom 256 ; DescriptionNoeud : chaque nom 256.
+// Un champ trop long en entrée (hors textes assainis ci-dessus) est une faute de protocole
+// (RESOURCE_EXHAUSTED) ; un texte assaini ne l'est jamais.
+//
+// Identités : le jeton lie l'appelant à UNE VM. Contexte.vm, OuvertureFlux.vm, BonjourDemande.vm
+// doivent valoir cette VM, sinon PERMISSION_DENIED. Un second Bonjour ou un second flux Rappels
+// pour la même VM et le même lancement : ALREADY_EXISTS. Une transaction citée doit être celle d'un
+// create en cours DE CETTE VM, sinon FAILED_PRECONDITION. EnregistrerPoint d'un point absent des
+// paquets de la VM, ou déjà pris par une autre VM : PERMISSION_DENIED ou ALREADY_EXISTS. Limite
+// assumée : les VM tournent sous le même utilisateur que le serveur ; le pont protège des pannes
+// et des erreurs, pas d'un paquet hostile.
+//
+// Écritures « partagées » : EcrireDemande et CreerDemande n'ont PAS de champ « shared ». Le serveur
+// le déduit : toute écriture faite dans la transaction rattachée à un create en cours est une
+// écriture de service partagée (comptage de références de J3).
+//
+// Délais : un tableau « RPC -> délai » est dans la proposition de contrat (§ 6.4) ; un délai dépassé
+// tue la VM, qui est relancée.
+//
 // Erreurs : une erreur métier est rendue DANS la réponse (champ "erreur") ; le statut gRPC ne sert
 // qu'aux fautes de protocole (jeton faux : UNAUTHENTICATED, message trop grand :
-// RESOURCE_EXHAUSTED, identifiant de transaction inconnu : FAILED_PRECONDITION).
+// RESOURCE_EXHAUSTED, identifiant de transaction inconnu : FAILED_PRECONDITION, mauvaise identité :
+// PERMISSION_DENIED, doublon : ALREADY_EXISTS).
 
 syntax = "proto3";
 
@@ -28,9 +58,11 @@ package nos.pont.v1;
 
 // Identifie l'appelant et, pour une demande qui concerne une transaction, laquelle.
 message Contexte {
-  // Nom de la VM (vm-name), tel que donné à Bonjour.
+  // Nom de la VM (vm-name), tel que donné à Bonjour. DOIT être la VM liée au jeton de l'appel :
+  // sinon PERMISSION_DENIED.
   string vm = 1;
-  // Identifiant de transaction ; 0 quand l'appel ne concerne aucune transaction.
+  // Identifiant de transaction ; 0 quand l'appel ne concerne aucune transaction. Une valeur non nulle
+  // doit être celle d'un create EN COURS de la VM de l'appel (sinon FAILED_PRECONDITION).
   uint64 transaction = 2;
   // Contexte de trace W3C ("00-<trace>-<span>-<drapeaux>") ; vide : le serveur en crée un.
   string traceparent = 3;
@@ -61,9 +93,14 @@ enum CodeErreur {
   CODE_ERREUR_INTERNE = 5;
   // Exception levée par le code Python (réponse à une demande du serveur).
   CODE_ERREUR_EXCEPTION = 6;
+  // Version du protocole refusée (réponse de Bonjour ; la VM est ensuite arrêtée).
+  CODE_ERREUR_VERSION_PROTOCOLE = 7;
+  // Identité refusée (VM différente de celle du jeton, point non permis).
+  CODE_ERREUR_IDENTITE = 8;
 }
 
-// Erreur métier. Pour une exception Python : classe, message et trace de Python.
+// Erreur métier. Pour une exception Python : classe, message et trace de Python (assainis et
+// bornés par le serveur : voir l'en-tête).
 message ErreurPont {
   CodeErreur code = 1;
   string classe = 2;
@@ -76,11 +113,30 @@ message ErreurPont {
 // ---------------------------------------------------------------------------------------------
 
 message BonjourDemande {
-  // Doit valoir 1. Une autre valeur est refusée (la VM est arrêtée).
+  // Doit valoir 1. Une autre valeur est refusée : BonjourReponse.erreur.code vaut
+  // CODE_ERREUR_VERSION_PROTOCOLE et la VM est arrêtée.
   uint32 version_protocole = 1;
+  // Doit être la VM liée au jeton.
   string vm = 2;
   // Paquets qui tournent dans cette VM.
   repeated string paquets = 3;
+}
+
+// Modèle de rappel (callpoint-model).
+enum ModeleRappel {
+  MODELE_RAPPEL_THREADING = 0;
+  MODELE_RAPPEL_MULTIPROCESSING = 1;
+}
+
+// Un composant Python que la VM doit démarrer (Application.setup()), dans l'ordre où il faut le faire.
+message ComposantADemarrer {
+  string paquet = 1;
+  string composant = 2;
+  // Classe Python, en notation pointée (module.Classe).
+  string classe = 3;
+  // Phase de démarrage (start-phase) ; vide : phase par défaut. Le serveur envoie les composants
+  // triés par phase puis par ordre de paquet puis de fichier ; la VM les démarre dans cet ordre.
+  string phase_demarrage = 4;
 }
 
 message BonjourReponse {
@@ -95,12 +151,23 @@ message BonjourReponse {
   uint32 rappels_simultanes_max = 7;
   uint32 taille_max_message = 8;
   uint32 taille_max_ligne_journal = 9;
+  // Composants à démarrer, dans l'ordre (WP615, livrable 1). Vide : rien à démarrer.
+  repeated ComposantADemarrer composants = 10;
+  // Modèle demandé par le paquet, et modèle fourni par l'opérateurlement appliqué (J6 : toujours THREADING).
+  ModeleRappel modele_rappel_demande = 11;
+  ModeleRappel modele_rappel_effectif = 12;
+  // Temps accordé à la VM pour ouvrir le flux Rappels après Bonjour (passage Bonjour -> prête).
+  uint32 delai_ouverture_flux_ms = 13;
+  // Période, en millisecondes, à laquelle la VM vérifie que son processus parent est toujours le
+  // serveur (os.getppid()) : changement de parent ou fermeture du flux Rappels : la VM sort.
+  uint32 periode_surveillance_parent_ms = 14;
   ErreurPont erreur = 15;
 }
 
 message EnregistrerPointDemande {
   Contexte contexte = 1;
-  // Point de service (servicepoint du YANG).
+  // Point de service (servicepoint du YANG). Doit appartenir aux paquets de la VM ; un point déjà
+  // pris par une autre VM est refusé.
   string point = 2;
   // Classe Python qui le sert.
   string classe = 3;
@@ -137,7 +204,9 @@ message EtatComposantReponse {
 // Flux Rappels : demandes du serveur, réponses de la VM
 // ---------------------------------------------------------------------------------------------
 
-// Premier message de la VM sur le flux : lie le flux à la VM annoncée par Bonjour.
+// Premier message de la VM sur le flux : lie le flux à la VM annoncée par Bonjour. vm doit être la
+// VM liée au jeton (sinon PERMISSION_DENIED) ; un second flux pour le même lancement :
+// ALREADY_EXISTS.
 message OuvertureFlux {
   string vm = 1;
 }
@@ -411,6 +480,13 @@ message ParametresCommit {
   string format_dry_run = 2;
   bool sans_validation = 3;
   string commentaire = 4;
+  // Étiquette du commit (ncs.maapi.CommitParams.label), reprise dans le message de commit comme
+  // l'étiquette des portes de J4. 128 octets au plus, assainie comme un texte de la VM.
+  string label = 5;
+  // Comme le --no-networking de NSO : la transaction est appliquée au magasin SANS être poussée vers
+  // les équipements. Si le serveur ne sait pas le faire (J1 à J3), il REFUSE avec CODE_ERREUR_NON_SUPPORTE
+  // et un message clair : il ne pousse jamais quand même.
+  bool no_networking = 6;
 }
 
 message AppliquerDemande {
@@ -447,7 +523,8 @@ enum Niveau {
 message JournalDemande {
   Contexte contexte = 1;
   Niveau niveau = 2;
-  // Nom du composant ou du paquet qui journalise ; la ligne est tronquée à la taille maximale.
+  // Nom du composant ou du paquet qui journalise (128 octets au plus, assaini) ; la ligne est
+  // assainie et tronquée à la taille maximale.
   string composant = 3;
   string message = 4;
 }

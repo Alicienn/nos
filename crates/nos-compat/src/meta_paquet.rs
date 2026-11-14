@@ -23,6 +23,19 @@
 //!   `espace-de-noms:nom` (voir [`MetaPaquet::supporte_ned_id`]). Une expression hors dialecte est
 //!   une `MetaInvalide` qui nomme `supported-ned-id-match`.
 //!
+//! - **Bornes du dialecte des expressions** : longueur [`LONGUEUR_EXPRESSION_MAX`] (256 octets),
+//!   profondeur de groupes [`PROFONDEUR_EXPRESSION_MAX`] (16), au plus [`EXPRESSIONS_MAX`] (64)
+//!   expressions par paquet, et un temps de correspondance **linéaire** (pas de retour arrière) : une
+//!   expression ou un nombre hors bornes est une `MetaInvalide` qui nomme `supported-ned-id-match`.
+//! - **Noms** : `vm-name` (1 à [`LONGUEUR_NOM_VM_MAX`] octets), nom de composant (1 à
+//!   [`LONGUEUR_NOM_COMPOSANT_MAX`]) : alphabet `A-Z a-z 0-9 _ - .` ; nom de classe : identifiants
+//!   Python séparés par des points, au plus [`LONGUEUR_CLASSE_MAX`] octets. Hors règle : `MetaInvalide`
+//!   avec l'élément fautif. Aucun nom ne contient `/`, `:`, d'espace ni de caractère de contrôle.
+//! - **Fichier ordinaire seulement** : `lire_repertoire_paquet` refuse un `package-meta-data.xml` qui est
+//!   un lien symbolique, un tube nommé, un périphérique ou un dossier (`FichierNonOrdinaire`) et le lit par
+//!   `take(TAILLE_MAX_META + 1)` : il ne lit jamais plus que la borne, même si le fichier grandit
+//!   pendant la lecture.
+//!
 //! Aucune fonction de ce module n'écrit sur le disque ni n'ouvre de connexion.
 //!
 //! ```no_run
@@ -57,6 +70,26 @@ pub const LONGUEUR_NOM_PAQUET_MAX: usize = 128;
 /// Espace de noms de l'élément racine `ncs-package`. C'est un fait d'interopérabilité (les paquets
 /// réels l'écrivent ainsi), soumis à la même validation juridique que les modèles `ncs`.
 pub const ESPACE_DE_NOMS_META: &str = "http://tail-f.com/ns/ncs-packages";
+
+/// Longueur maximale (octets) d'une expression de `supported-ned-id-match` : 256.
+pub const LONGUEUR_EXPRESSION_MAX: usize = 256;
+
+/// Profondeur maximale d'imbrication des groupes `( )` d'une expression : 16.
+pub const PROFONDEUR_EXPRESSION_MAX: usize = 16;
+
+/// Nombre maximal d'expressions `supported-ned-id-match` par paquet : 64 (et de `supported-ned-id` : 1 024).
+pub const EXPRESSIONS_MAX: usize = 64;
+
+/// Longueur maximale (octets) d'un `vm-name` : 64. Alphabet : `A-Z a-z 0-9 _ - .`, premier caractère
+/// lettre ou chiffre (le nom sert de fichier de socket : jamais de `/`).
+pub const LONGUEUR_NOM_VM_MAX: usize = 64;
+
+/// Longueur maximale (octets) du nom d'un composant : 128. Alphabet : `A-Z a-z 0-9 _ - .`.
+pub const LONGUEUR_NOM_COMPOSANT_MAX: usize = 128;
+
+/// Longueur maximale (octets) d'un nom de classe Python (`python-class-name`) : 256. Forme :
+/// identifiants Python (`[A-Za-z_][A-Za-z0-9_]*`) séparés par des points, au moins un.
+pub const LONGUEUR_CLASSE_MAX: usize = 256;
 
 /// Numéro de version : suite de nombres séparés par des points (`6.1.21`, `1.0`, `5.3.2.1`).
 ///
@@ -668,8 +701,9 @@ pub fn analyser_nom_archive(nom: &str) -> Result<NomArchive, ErreurCompat> {
 /// # Erreurs
 ///
 /// `LimiteDepassee` (taille, profondeur), `MetaInvalide` (XML mal formé, encodage, DOCTYPE, élément
-/// inconnu ou manquant, valeur refusée), `ElementHorsOrdre`, `NomPaquetInvalide`. Jamais de panique,
-/// quel que soit le contenu.
+/// inconnu ou manquant, valeur refusée, `vm-name`, nom de composant ou de classe hors de l'alphabet ou
+/// de la longueur, expression hors dialecte ou hors bornes), `ElementHorsOrdre`, `NomPaquetInvalide`.
+/// Jamais de panique, quel que soit le contenu.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -694,7 +728,8 @@ pub fn lire_meta(xml: &[u8], origine: &Path) -> Result<MetaPaquet, ErreurCompat>
 /// # Erreurs
 ///
 /// `PaquetIntrouvable` (pas un répertoire), `Io` (fichier absent ou illisible, qui nomme le
-/// répertoire), `NomRepertoireDifferent { repertoire, nom }`, et celles de [`lire_meta`].
+/// répertoire), `FichierNonOrdinaire` (lien, tube nommé, périphérique), `NomRepertoireDifferent {
+/// repertoire, nom }`, et celles de [`lire_meta`].
 ///
 /// ```no_run
 /// use std::path::Path;

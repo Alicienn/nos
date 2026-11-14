@@ -15,11 +15,37 @@
 //!   métadonnée gRPC `nos-jeton` de **chaque** appel, comparé en temps constant. Un jeton n'est valable
 //!   que pour le lancement qui l'a produit. Il n'apparaît jamais dans un journal, une erreur, une trace
 //!   ou un `Debug` (`BRIEF-SEC-1`, `BRIEF-SEC-5`).
-//! - **Commande de lancement** : `python3 -s -B -c "import ncs.application as a;
-//!   a._demarrer_vm()"` (pas de `-I` : le mode isolé ignorerait `PYTHONPATH`), avec un environnement
-//!   **vidé** puis rempli de `PYTHONPATH`, `NOS_PONT_ADRESSE`, `NOS_PONT_JETON`, `NOS_VM_NOM`,
-//!   `LANG` et `PATH` minimal ; dossier courant : un dossier vide du répertoire d'état ; propre groupe de
-//!   processus. [`DefinitionVm::commande`] remplace cette commande (tests de WP612T).
+//! - **Commande de lancement** : **aucun shell**. Le pont lance directement `python3 -s -B -c
+//!   "import ncs.application as a; a._demarrer_vm()"` avec `Command::env_clear()` puis **exactement six
+//!   variables** : `PYTHONPATH`, `NOS_PONT_ADRESSE`, `NOS_PONT_JETON`, `NOS_VM_NOM`, `LANG` et `PATH`
+//!   minimal (un `sh -c 'ulimit ...'` est exclu : `dash` exporte `PWD`). `PYTHONPATH` = les
+//!   [`ConfigPont::chemins_python_pont`] (le dossier de `ncs` de WP602, puis ceux de `grpcio` et
+//!   `protobuf`), **puis** les dossiers du paquet ([`DefinitionVm::python_path`]) : un paquet ne peut
+//!   donc pas masquer `ncs`. `python3 -s` est **gardé** (pas de dossier utilisateur) ; les
+//!   dépendances installées par `pip install --user` sont rendues par le **chemin explicite** dans
+//!   `chemins_python_pont` (WP602 et WP612T le trouvent par
+//!   `python3 -c "import site; print(site.getusersitepackages())"`). Pas de `-I` : le mode isolé
+//!   ignorerait `PYTHONPATH`. Une entrée de `PYTHONPATH` qui contient `:`, un caractère nul ou qui
+//!   n'est pas un chemin absolu est refusée (`VmDemarrage`). Dossier courant : un dossier vide du
+//!   répertoire du pont ; propre groupe de processus (`Command::process_group(0)`, sans `unsafe`).
+//!   Limite de mémoire (facultative) : `prlimit --data=<octets> --` devant la commande, jamais
+//!   `RLIMIT_AS` (grpcio réserve beaucoup d'adresses virtuelles et y échoue) ; la valeur minimale
+//!   acceptée est [`MEMOIRE_MIN_MIO`], en dessous : `VmDemarrage`. [`DefinitionVm::commande`] remplace
+//!   la commande (tests de WP612T).
+//! - **Sortie de la VM** : `stdout` et `stderr` sont **lus** par deux tâches du pont (jamais un tube
+//!   laissé sans lecteur : il bloquerait la VM), ligne par ligne, chaque ligne bornée à
+//!   `taille_max_ligne_journal` et assainie, au plus `debit_journal_max` lignes par seconde (le surplus
+//!   est compté et jeté), puis écrites dans le journal du serveur sous le composant
+//!   `vm:<nom>:stdout|stderr`. Le **jeton est masqué** (remplacé par `***`) dans tout ce que le serveur
+//!   journalise, y compris ces lignes. Côté Python, `_pont.py` (WP602) **retire** `NOS_PONT_JETON` de
+//!   `os.environ` après l'avoir lu.
+//! - **Pas de VM orpheline** : la VM sort d'elle-même quand son flux `Rappels` se ferme ou que son
+//!   processus parent change (`os.getppid()` surveillé toutes les
+//!   `periode_surveillance_parent` ; exigence de WP613 et WP615). Au démarrage, le serveur supprime
+//!   les sockets périmées du dossier du pont et vérifie ce dossier (WP612). Voir la proposition, § 6.1.
+//! - **Dossier du pont** : `<repertoire_etat>/`[`NOM_REPERTOIRE_PONT`], créé en `0700` ; refus
+//!   (`PontRepertoireInvalide`) s'il existe avec d'autres droits, un autre propriétaire (comparé au
+//!   propriétaire de `/proc/self`, sans `unsafe`) ou comme lien symbolique.
 //! - **Séquence** : `Bonjour` (version du protocole, nom de VM, paquets) → `EnregistrerPoint` →
 //!   `EtatComposant` → flux bidirectionnel `Rappels`. Par ce flux le serveur envoie `create`,
 //!   `pre_modification`, `post_modification`, `arreter` et reçoit les réponses ; les appels de la VM
@@ -76,6 +102,57 @@ pub const TAILLE_MAX_MESSAGE: usize = 16 * 1024 * 1024;
 /// Longueur maximale d'un chemin de socket Unix (limite des systèmes : 108 octets, terminateur compris).
 pub const LONGUEUR_SOCKET_MAX: usize = 107;
 
+/// Nom du sous-répertoire du pont, dans le répertoire d'état : `pont`. Il contient les sockets (`<n>.sock`)
+/// et le dossier courant vide des VM.
+pub const NOM_REPERTOIRE_PONT: &str = "pont";
+
+/// Mémoire minimale acceptée pour `memoire_max_mio` : 512 Mio. En dessous, `RLIMIT_DATA` fait échouer
+/// `grpcio` au démarrage : `lancer_vm` rend `VmDemarrage`.
+pub const MEMOIRE_MIN_MIO: u64 = 512;
+
+/// Longueur maximale (octets) du nom d'une VM (`vm-name`) : 64.
+pub const LONGUEUR_NOM_VM_MAX: usize = 64;
+/// Longueur maximale (octets) d'un nom de composant ou de paquet venant de la VM : 128.
+pub const LONGUEUR_NOM_COMPOSANT_MAX: usize = 128;
+/// Longueur maximale (octets) d'un nom de classe Python : 256.
+pub const LONGUEUR_CLASSE_MAX: usize = 256;
+/// Longueur maximale (octets) du message d'une erreur venue de la VM : 1 024.
+pub const LONGUEUR_MESSAGE_ERREUR_MAX: usize = 1024;
+/// Longueur maximale (octets) de la trace d'une erreur venue de la VM : 8 192.
+pub const LONGUEUR_TRACE_MAX: usize = 8192;
+/// Nombre maximal de composants et de paquets dans une VM : 256.
+pub const ELEMENTS_VM_MAX: usize = 256;
+
+/// Assainit un texte d'**une seule ligne** venu de la VM (`ErreurPont.classe`, `.message`,
+/// `Journal.composant`, `point`, `classe`, `EtatComposantDemande`...) : tout caractère de contrôle
+/// (catégories Unicode Cc et Cf : nul, saut de ligne, retour chariot, échappement, `DEL`, marques
+/// bidirectionnelles) est remplacé par une espace, puis le texte est tronqué à `max` octets au
+/// caractère entier, avec `…` en fin (compté dans `max`) quand il est coupé. Fonction pure, sans
+/// panique, quel que soit le texte ; `max` à 0 rend la chaîne vide.
+///
+/// ```no_run
+/// use nos_compat::python_pont::assainir_ligne;
+///
+/// assert_eq!(assainir_ligne("a\u{1b}[31mb\n", 64), "a [31mb ");
+/// ```
+pub fn assainir_ligne(texte: &str, max: usize) -> String {
+    let _ = (texte, max);
+    unimplemented!("WP612")
+}
+
+/// Assainit une **trace** venue de la VM : comme [`assainir_ligne`], mais le saut de ligne et la
+/// tabulation sont gardés.
+///
+/// ```no_run
+/// use nos_compat::python_pont::assainir_trace;
+///
+/// assert_eq!(assainir_trace("a\nb\u{0}", 64), "a\nb ");
+/// ```
+pub fn assainir_trace(texte: &str, max: usize) -> String {
+    let _ = (texte, max);
+    unimplemented!("WP612")
+}
+
 /// Identifiant d'une VM : son nom (`vm-name`, ou le nom du paquet). Unique dans un pont.
 ///
 /// ```
@@ -116,9 +193,11 @@ impl IdVm {
 pub struct ComposantPython {
     /// Paquet qui déclare le composant.
     pub paquet: String,
-    /// Nom du composant dans le paquet.
+    /// Nom du composant dans le paquet (alphabet `A-Z a-z 0-9 _ - .`, 1 à
+    /// [`LONGUEUR_NOM_COMPOSANT_MAX`] octets).
     pub composant: String,
-    /// Classe, en notation pointée (`module.Classe`).
+    /// Classe, en notation pointée (`module.Classe` : identifiants Python séparés par des points, 1 à
+    /// [`LONGUEUR_CLASSE_MAX`] octets).
     pub classe: String,
     /// Phase de démarrage (`start-phase`), si donnée.
     pub phase_demarrage: Option<String>,
@@ -143,17 +222,23 @@ pub struct ComposantPython {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionVm {
-    /// Nom de la VM (`vm-name`, ou le nom du paquet).
+    /// Nom de la VM (`vm-name`, ou le nom du paquet). Alphabet `A-Z a-z 0-9 _ - .`, 1 à
+    /// [`LONGUEUR_NOM_VM_MAX`] octets, premier caractère lettre ou chiffre ; vérifié par `lire_meta`
+    /// (`MetaInvalide`, élément `vm-name`) et par `lancer_vm` (`VmDemarrage`). Il sert de nom de fichier
+    /// de socket : jamais de `/`.
     pub nom: String,
-    /// Les paquets qui tournent dans cette VM, triés.
+    /// Les paquets qui tournent dans cette VM, triés (au plus [`ELEMENTS_VM_MAX`]).
     pub paquets: Vec<String>,
     /// Chemin de modules (`PYTHONPATH`) : dossier `python/` de chaque paquet de la VM, puis ceux des
-    /// paquets requis qui en ont un (`NSO-PYAPI-VM-02`).
+    /// paquets requis qui en ont un (`NSO-PYAPI-VM-02`). Chaque entrée est un chemin **absolu** sans `:`
+    /// ni nul : une entrée qui contient `:` est refusée (`VmDemarrage`), car elle serait coupée en deux
+    /// par `PYTHONPATH`.
     pub python_path: Vec<PathBuf>,
     /// Modèle de rappel demandé. `Multiprocessing` est accepté mais la VM tourne en `Threading`, avec
     /// un avertissement dans le journal (`NSO-PYAPI-VM-05`).
     pub modele_rappel: ModeleRappel,
-    /// Composants Python à démarrer.
+    /// Composants Python à démarrer, dans l'ordre où la VM doit les démarrer : le pont les range par
+    /// phase de démarrage puis par ordre de paquet et de fichier, et les rend dans `BonjourReponse`.
     pub composants: Vec<ComposantPython>,
     /// Remplace la commande de lancement par défaut (premier élément : le programme). Sert aux tests
     /// de WP612T ; `None` en production.
@@ -164,7 +249,10 @@ pub struct DefinitionVm {
 /// fixe ses propres délais.
 ///
 /// Défauts des quatre délais de NSO : connexion 10 s, nouvelle session 30 s, requête 120 s, action
-/// 240 s : valeurs **proposées**, à aligner sur compatibility target par l'observation (étiquette `interop`).
+/// 240 s : valeurs **proposées**, à aligner sur compatibility target par l'observation (étiquette `interop`,
+/// cas S15 « quatre délais » de WP619T). Le tableau **RPC -> délai** (tous les RPC), la règle « quel
+/// délai l'emporte », la file d'attente du 9e rappel, le passage `Bonjour` -> `Prete` et la
+/// conséquence d'un `DelaiDepasse` sont au § 6.4 de la proposition.
 ///
 /// ```
 /// use std::time::Duration;
@@ -185,7 +273,7 @@ pub struct ConfigPont {
     pub version_ncs_emulee: String,
     /// Attente maximale du `Bonjour` après le lancement (défaut 10 s ; `new-session`... voir plus bas).
     pub delai_connexion: Duration,
-    /// Délai de `OuvrirSession` (défaut 30 s) : `new-session-timeout` de NSO.
+    /// Délai de `OuvrirSession` (défaut 30 s) : `new-session-timeout` de NSO. Voir la table du § 6.4.
     pub delai_nouvelle_session: Duration,
     /// Délai d'un appel de lecture, d'écriture ou d'un `create` (défaut 120 s) : `query-timeout`.
     pub delai_requete: Duration,
@@ -194,6 +282,15 @@ pub struct ConfigPont {
     /// Attente de la fin d'une VM après `arreter`, avant de tuer son groupe (défaut 1 s,
     /// `NSO-PYAPI-DELAI-04`).
     pub delai_arret: Duration,
+    /// Temps accordé à une VM, après le lancement, pour dire `Bonjour` puis ouvrir le flux `Rappels`
+    /// (passage `Demarrage` -> `Prete`), au total (défaut 20 s). Au-delà : la VM est tuée et relancée,
+    /// et compte pour un échec de démarrage. `delai_connexion` ne mesure que la première moitié
+    /// (lancement -> `Bonjour`) ; le reste (`Bonjour` -> flux) dure au plus ce délai moins le temps
+    /// déjà écoulé.
+    pub delai_ouverture_flux: Duration,
+    /// Période de la surveillance du processus parent par la VM (`os.getppid()`), donnée à la VM par
+    /// `Bonjour` (défaut 1 s).
+    pub periode_surveillance_parent: Duration,
     /// Première attente avant une relance (défaut 1 s).
     pub attente_relance_initiale: Duration,
     /// Plafond de l'attente de relance, qui double à chaque échec (défaut 60 s).
@@ -202,6 +299,10 @@ pub struct ConfigPont {
     pub echecs_avant_en_echec: u32,
     /// Limite de mémoire par VM, en Mio (`None` : aucune). Défaut `None`.
     pub memoire_max_mio: Option<u64>,
+    /// Dossiers ajoutés **en tête** de `PYTHONPATH` : celui du paquet `ncs` de WP602, puis ceux de
+    /// `grpcio` et `protobuf` (y compris le dossier de `pip install --user`, que `python3 -s` ne
+    /// regarde pas). Chemins absolus, sans `:`. Défaut : vide (WP618 le remplit).
+    pub chemins_python_pont: Vec<PathBuf>,
     /// Rappels simultanés au plus par VM (défaut 8).
     pub rappels_simultanes_max: u32,
     /// Taille maximale d'un message gRPC (défaut [`TAILLE_MAX_MESSAGE`]).
@@ -212,6 +313,21 @@ pub struct ConfigPont {
     /// Lignes de journal acceptées par seconde et par VM (défaut 1 000) ; le surplus est compté et
     /// jeté.
     pub debit_journal_max: u32,
+}
+
+impl ConfigPont {
+    /// Dossier du pont : `<repertoire_etat>/pont` ([`NOM_REPERTOIRE_PONT`]). Les sockets (`<n>.sock`) y
+    /// sont, ainsi que le dossier courant vide des VM. Nom **fixé** : aucune autre configuration ne le
+    /// déplace. Fonction écrite.
+    ///
+    /// ```
+    /// use nos_compat::python_pont::ConfigPont;
+    ///
+    /// assert!(ConfigPont::default().repertoire_pont().ends_with("pont"));
+    /// ```
+    pub fn repertoire_pont(&self) -> PathBuf {
+        self.repertoire_etat.join(NOM_REPERTOIRE_PONT)
+    }
 }
 
 impl Default for ConfigPont {
@@ -226,10 +342,13 @@ impl Default for ConfigPont {
             delai_requete: Duration::from_secs(120),
             delai_action: Duration::from_secs(240),
             delai_arret: Duration::from_secs(1),
+            delai_ouverture_flux: Duration::from_secs(20),
+            periode_surveillance_parent: Duration::from_secs(1),
             attente_relance_initiale: Duration::from_secs(1),
             attente_relance_max: Duration::from_secs(60),
             echecs_avant_en_echec: 5,
             memoire_max_mio: None,
+            chemins_python_pont: Vec::new(),
             rappels_simultanes_max: 8,
             taille_max_message: TAILLE_MAX_MESSAGE,
             taille_max_ligne_journal: 8 * 1024,
@@ -491,7 +610,9 @@ impl Superviseur {
 /// Le pont : lance, surveille, relance et arrête les VM Python, et dialogue avec elles par gRPC.
 ///
 /// Abandonner le `PontPython` (`Drop`) arrête toutes les VM de son groupe de processus : aucun
-/// processus orphelin, aucune demande pendante (chacune reçoit `PontArrete`).
+/// processus orphelin, aucune demande pendante (chacune reçoit `PontArrete`). **Le `Drop` est écrit
+/// par WP612** (le squelette n'en a pas : un corps `unimplemented!` y paniquerait) ; il tue les
+/// groupes de processus **avant** d'attendre les fils, sans attendre `delai_arret`.
 ///
 /// ```no_run
 /// use nos_compat::python_pont::{ConfigPont, PontPython};
@@ -506,13 +627,20 @@ pub struct PontPython {
 }
 
 impl PontPython {
-    /// Démarre le pont : crée le sous-répertoire `0700` du répertoire d'état (`DirBuilder`,
-    /// `mode(0o700)`, sans `unsafe`) et vérifie qu'il appartient à l'utilisateur du serveur. Ne lance
-    /// aucune VM et n'ouvre aucune socket (une par VM, à `lancer_vm`).
+    /// Démarre le pont : crée le sous-répertoire [`NOM_REPERTOIRE_PONT`] du répertoire d'état en
+    /// `0700` (`DirBuilder`, `mode(0o700)`, sans `unsafe`), supprime les sockets `*.sock` périmées
+    /// qu'il contient (restes d'un serveur tué par `SIGKILL`), vérifie la configuration (délais non
+    /// nuls, `memoire_max_mio` au moins [`MEMOIRE_MIN_MIO`]) et ne lance aucune VM ni aucune socket
+    /// (une par VM, à `lancer_vm`).
+    ///
+    /// Si le dossier existe déjà, il est **refusé** quand ses droits ne sont pas exactement `0700`,
+    /// quand son propriétaire n'est pas celui du processus du serveur (comparé à `/proc/self`), ou
+    /// quand c'est un lien symbolique ou autre chose qu'un dossier : aucun correctif silencieux.
     ///
     /// # Erreurs
     ///
-    /// `Io` (répertoire d'état absent ou non inscriptible : le message le nomme), `PontArrete` jamais.
+    /// `Io` (répertoire d'état absent ou non inscriptible : le message le nomme),
+    /// `PontRepertoireInvalide` (droits, propriétaire, lien symbolique), `PontArrete` jamais.
     ///
     /// ```no_run
     /// use nos_compat::python_pont::{ConfigPont, PontPython};
@@ -539,14 +667,21 @@ impl PontPython {
 
     /// Lance une VM : jeton neuf, socket neuve, processus dans son propre groupe, puis **attend le
     /// `Bonjour`** au plus `delai_connexion`. Rend l'identifiant quand la VM a dit `Bonjour` (elle peut
-    /// encore être `Demarrage` : le flux `Rappels` s'ouvre ensuite ; `etat_vms` le dit). Les relances
-    /// suivantes sont faites par le pont seul.
+    /// encore être `Demarrage` : le flux `Rappels` s'ouvre ensuite, au plus `delai_ouverture_flux` après
+    /// le lancement, sinon la VM est tuée et relancée ; `etat_vms` le dit). Les relances suivantes sont
+    /// faites par le pont seul. Un `create` demandé pendant `Demarrage` **attend** (dans son propre
+    /// délai, § 6.4 de la proposition) ; si la VM passe `EnEchec` ou `Arretee` pendant l'attente, il rend
+    /// `VmMorte`.
+    ///
+    /// Le nom de la VM, les chemins de `PYTHONPATH` (pas de `:`) et `memoire_max_mio` (au moins
+    /// [`MEMOIRE_MIN_MIO`]) sont contrôlés avant tout lancement.
     ///
     /// # Erreurs
     ///
-    /// `VmDejaLancee`, `PontArrete`, `VmDemarrage` (commande introuvable, répertoire d'état inutilisable,
-    /// pas de `Bonjour` dans le délai : le processus est tué et rien ne reste), `VersionProtocole`
-    /// (version annoncée différente : VM arrêtée, aucune donnée servie).
+    /// `VmDejaLancee`, `PontArrete`, `VmDemarrage` (nom invalide, entrée de `PYTHONPATH` contenant `:`,
+    /// commande introuvable, répertoire d'état inutilisable, pas de `Bonjour` dans le délai : le
+    /// processus est tué et rien ne reste), `VersionProtocole` (version annoncée différente : la
+    /// réponse de `Bonjour` porte `CODE_ERREUR_VERSION_PROTOCOLE`, VM arrêtée, aucune donnée servie).
     ///
     /// ```no_run
     /// # use nos_compat::python_pont::{DefinitionVm, PontPython};
@@ -559,8 +694,11 @@ impl PontPython {
         unimplemented!("WP612")
     }
 
-    /// Arrête une VM : `arreter` sur le flux `Rappels`, attente de `delai_arret`, puis arrêt du groupe
-    /// de processus (enfants compris), socket supprimée. Les demandes en cours reçoivent `VmMorte`.
+    /// Arrête une VM : `arreter` sur le flux `Rappels`, attente de **la sortie volontaire** pendant au
+    /// plus `delai_arret`, puis arrêt du **groupe** de processus (enfants compris) **avant** d'attendre
+    /// le fils (`wait`) : on ne se met jamais à attendre un fils sans avoir déjà tué son groupe, sinon
+    /// un petit-fils qui garde les tubes ouverts bloquerait l'attente. Socket supprimée. Les demandes en
+    /// cours reçoivent `VmMorte`.
     ///
     /// # Erreurs
     ///
@@ -630,11 +768,21 @@ impl PontPython {
     /// qu'aucune VM n'a enregistré, l'objet est rendu quand même : son `creer` rend
     /// `ErreurRappelExterne::Absent` (`RappelAbsent`), sans rien envoyer à une VM.
     ///
+    /// **Déterminisme** : un point est servi par **une seule** VM (un second `EnregistrerPoint` du même
+    /// point par une autre VM est refusé) ; si l'état intermédiaire d'une relance en montrait deux, la
+    /// VM de nom le plus petit l'emporte. Le résultat de `rappel_pour` ne dépend donc jamais d'un ordre
+    /// d'arrivée.
+    ///
     /// Un `create` : le pont alloue un identifiant de demande et de transaction, envoie la demande sur
-    /// `Rappels` avec le délai de requête et le `traceparent`, relaie les appels de la VM vers
+    /// `Rappels` avec son délai et le `traceparent`, relaie les appels de la VM vers
     /// `ContexteRappel::acces`, puis rend les propriétés ou une erreur typée. Jamais plus de
     /// `rappels_simultanes_max` demandes en vol par VM ; la réponse est toujours rattachée à **sa**
-    /// demande.
+    /// demande. Un rappel de plus (le 9e quand 8 sont en cours) **attend son tour** dans une file d'attente
+    /// **bornée par son propre délai** (le délai court dès l'entrée dans `creer`) ; s'il expire avant de
+    /// partir, il rend `DelaiDepasse` avec l'appel `file-rappels`, et rien n'est envoyé à la VM. Quel
+    /// délai l'emporte (`ContexteRappel::delai` ou `delai_requete`), le sort d'un `DelaiDepasse` (la VM
+    /// est tuée, relancée, et les autres demandes en cours de cette VM échouent avec `VmMorte`) : § 6.4
+    /// de la proposition.
     ///
     /// ```no_run
     /// # use std::sync::Arc;

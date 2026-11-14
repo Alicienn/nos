@@ -285,6 +285,34 @@ impl RegistreServicePoint {
         unimplemented!("WP616")
     }
 
+    /// **J6.** Remplace **atomiquement** le rappel externe d'un point (rechargement d'un paquet) : sous
+    /// **un seul** verrou d'écriture, la table de J3 et la table des rappels externes passent de
+    /// l'ancien rappel au nouveau ; aucun lecteur ne voit un point sans rappel (pas de trou, pas de
+    /// « retirer puis enregistrer ») ni un état mélangé. Un appel en vol garde l'ancien `Arc` ; le
+    /// suivant voit le nouveau (cas R18). Si le point n'a pas encore de rappel externe et n'a aucune
+    /// autre implémentation, la méthode l'enregistre (comme `enregistrer_rappel_externe`).
+    ///
+    /// # Erreurs
+    ///
+    /// `PointServiceInconnu { point: "" }` (nom vide) ; `PointServiceDejaEnregistre` si le point est servi
+    /// par un template ou un rappel Rust (non externe) : rien ne change.
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use nos_services::servicepoint::*;
+    /// # fn exemple(r: &RegistreServicePoint, rappel: Arc<dyn RappelServiceExterne>) -> Result<(), nos_services::erreurs::ErreurService> {
+    /// r.remplacer_rappel_externe("vpn-p1", rappel)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn remplacer_rappel_externe(
+        &self,
+        point: &str,
+        rappel: Arc<dyn RappelServiceExterne>,
+    ) -> Result<(), ErreurService> {
+        let _ = (point, rappel);
+        unimplemented!("WP616")
+    }
+
     /// **J6.** Le rappel externe d'un point, s'il y en a un.
     ///
     /// ```no_run
@@ -546,7 +574,9 @@ pub struct ContexteRappel {
     /// Contexte de trace W3C (`BRIEF-SIG-4`) : rempli par `nos-server` à partir du span courant ;
     /// `None` : le pont en crée un.
     pub traceparent: Option<String>,
-    /// Délai maximal de l'appel ; `None` : le délai de requête du pont.
+    /// Délai maximal de l'appel ; `None` : le délai de requête du pont. Le délai **le plus court** des
+    /// deux l'emporte quand les deux existent (proposition WP601, § 6.4) : un appelant peut resserrer
+    /// le délai du pont, jamais l'allonger.
     pub delai: Option<Duration>,
 }
 
@@ -637,7 +667,10 @@ pub enum ErreurRappelExterne {
     /// Aucun rappel n'est enregistré pour le point.
     #[error("aucun rappel enregistré")]
     Absent,
-    /// Exception du code externe.
+    /// Exception du code externe. Textes **déjà assainis et bornés** par le pont (caractères de
+    /// contrôle remplacés par des espaces ; `classe` 256 octets au plus, `message` 1 024, `trace`
+    /// 8 192) : `nos-services` peut les copier dans un message sans autre précaution. Le `Display`
+    /// n'écrit jamais la trace.
     #[error("exception {classe} : {message}")]
     Exception {
         /// Classe de l'exception.
@@ -747,10 +780,30 @@ pub trait RappelServiceExterne: Send + Sync {
 /// Rappel synchrone de J3 qui appelle un [`RappelServiceExterne`] : c'est ce que le registre range
 /// dans `Implementation::Rappel` pour un point externe (voir l'en-tête du module).
 ///
-/// `creer` attend le futur externe sur le runtime tokio **courant** (`Handle::try_current` puis
-/// `block_in_place` : runtime multi-fils exigé ; sinon `RappelEchoue` avec une raison claire). Il
-/// construit le bac d'écritures de l'appel à partir du `ContexteTemplate`, appelle `pre_modification`,
-/// `creer` puis `post_modification` dans l'ordre, et jette le bac si l'un échoue.
+/// `creer` attend le futur externe sur le runtime tokio **courant**. Garde de J6 (durcie) :
+/// `Handle::try_current()` est vérifié, puis `runtime_flavor()` : si aucun runtime n'est en cours, ou
+/// s'il n'est pas **multi-fils** (`RuntimeFlavor::MultiThread`), `creer` rend tout de suite
+/// `ErreurService::RappelEchoue { point, raison }` avec une raison nette (`runtime tokio multi-fils
+/// requis` ou `aucun runtime tokio`) : jamais de panique, jamais de blocage. Sinon il attend par
+/// `tokio::task::block_in_place` + `Handle::block_on`. **Les tests qui passent par cet adaptateur
+/// doivent s'écrire `#[tokio::test(flavor = "multi_thread")]`** (à exiger de WP616T et WP612T).
+///
+/// **Coût** : `ContexteRappel::acces` est un `Arc<dyn AccesTransactionService>` `'static` ; l'adaptateur
+/// construit donc, pour **chaque** `create`, un bac d'écritures qui possède une **copie** de l'arbre de
+/// données lu par le template (clonage en O(taille de l'arbre) par appel). C'est acceptable pour J6
+/// (quelques instances) et à mesurer par WP616 ; si l'arbre est une structure persistante (partage
+/// structurel) le clonage est gratuit, sinon l'économie viendra du `calculer` asynchrone.
+///
+/// **Remède de fond** : rendre `CycleServices::calculer` **asynchrone** supprimerait `block_in_place`
+/// et le clonage forcé. Cela rouvre `cycle.rs` : c'est un WP à part, **après J6** (noté dans la
+/// proposition, § 12).
+///
+/// **Qui appelle `pre_modification` et `post_modification`** : l'adaptateur, dans `creer`, car le cycle
+/// de J3 ne connaît que `creer`. Ordre : `pre_modification` (si `capacites()` l'a enregistré), puis le
+/// `creer` externe, puis `post_modification` (si enregistré) **seulement après** un `creer` réussi ;
+/// l'opération est `Creation` si l'instance est absente de la mémoire de service, `Modification`
+/// sinon ; `Suppression` n'est jamais produite en J6 (le cycle de J3 n'a pas de point d'entrée pour
+/// elle : WP616 le note comme limite). Le bac d'écritures est jeté si l'un des trois échoue.
 ///
 /// ```no_run
 /// use std::sync::Arc;
