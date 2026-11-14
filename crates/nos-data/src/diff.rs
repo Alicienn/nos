@@ -42,7 +42,8 @@
 //!
 //! 1. nœuds de schéma différents : ordre du schéma (I5) ;
 //! 2. entrées d'une liste ou liste de feuilles `ordered-by system` : fusion triée des clés (ordre de
-//!    `Valeur`, clé par clé) de A et de B ;
+//!    `Valeur`, clé par clé) de A et de B ; une clé de type union est normalisée selon son type avant
+//!    la jointure ;
 //! 3. entrées d'une liste ou liste de feuilles `ordered-by user` : dans l'**ordre de B** ; chaque entrée
 //!    supprimée (présente dans A seulement) est placée juste après l'entrée de A qui la précède le
 //!    plus près et qui existe aussi dans B (et après les autres entrées supprimées déjà rattachées à
@@ -1057,6 +1058,31 @@ fn comparer_cles(noeud: NoeudSchema<'_>, a: &CleTri, b: &CleTri) -> std::cmp::Or
     a.0.len().cmp(&b.0.len())
 }
 
+fn cle_tri_normalisee(vue: &VueNoeud<'_>, noeud: NoeudSchema<'_>) -> CleTri {
+    let mut cle = extraire_cle_tri(vue, noeud);
+    let schemas = match noeud.genre() {
+        GenreNoeud::Liste => noeud.cles(),
+        GenreNoeud::ListeFeuilles => vec![noeud],
+        _ => Vec::new(),
+    };
+    for (valeur, schema_cle) in cle.0.iter_mut().zip(schemas) {
+        *valeur = normaliser_cle_union(schema_cle, valeur);
+    }
+    cle
+}
+
+fn normaliser_cle_union(schema: NoeudSchema<'_>, valeur: &Valeur) -> Valeur {
+    if schema
+        .type_feuille()
+        .is_some_and(|type_feuille| type_feuille.genre() == nos_yang::schema::GenreType::Union)
+        && let Ok(canonique) = schema.canoniser(&valeur.canonique())
+    {
+        Valeur::Chaine(canonique.texte)
+    } else {
+        valeur.clone()
+    }
+}
+
 fn extraire_cle_tri(vue: &VueNoeud<'_>, noeud_schema: NoeudSchema<'_>) -> CleTri {
     match noeud_schema.genre() {
         GenreNoeud::Liste => {
@@ -1275,11 +1301,7 @@ fn diff_groupe_schema(
         GenreNoeud::Feuille => {
             if let (Some(na), Some(nb)) = (nodes_a.first(), nodes_b.first())
                 && let (Some(v_a), Some(v_b)) = (na.valeur(), nb.valeur())
-                && (!egales_pour_noeud(schema, v_a, v_b)
-                    // Quand B vient d'un décodage JSON, une branche `string` explicitement
-                    // choisie doit rester réémissible comme chaîne. Le cas inverse (A string,
-                    // B XML numérique) conserve la branche connue de A et ne produit pas de diff.
-                    || (matches!(v_b, Valeur::Chaine(_)) && !matches!(v_a, Valeur::Chaine(_))))
+                && !egales_pour_noeud(schema, v_a, v_b)
             {
                 changements.push(Changement {
                     chemin: nb.chemin(),
@@ -1317,17 +1339,25 @@ fn diff_liste_systeme(
     nodes_b: &[VueNoeud<'_>],
     changements: &mut Vec<Changement>,
 ) -> Result<(), ErreurDonnees> {
+    let mut tries_a: Vec<_> = nodes_a
+        .iter()
+        .map(|vue| (cle_tri_normalisee(vue, schema), vue))
+        .collect();
+    let mut tries_b: Vec<_> = nodes_b
+        .iter()
+        .map(|vue| (cle_tri_normalisee(vue, schema), vue))
+        .collect();
+    tries_a.sort_by(|(cle_a, _), (cle_b, _)| comparer_cles(schema, cle_a, cle_b));
+    tries_b.sort_by(|(cle_a, _), (cle_b, _)| comparer_cles(schema, cle_a, cle_b));
+
     let mut ia = 0;
     let mut ib = 0;
 
-    while ia < nodes_a.len() && ib < nodes_b.len() {
-        let na = &nodes_a[ia];
-        let nb = &nodes_b[ib];
+    while ia < tries_a.len() && ib < tries_b.len() {
+        let (cle_a, na) = &tries_a[ia];
+        let (cle_b, nb) = &tries_b[ib];
 
-        let cle_a = extraire_cle_tri(na, schema);
-        let cle_b = extraire_cle_tri(nb, schema);
-
-        match comparer_cles(schema, &cle_a, &cle_b) {
+        match comparer_cles(schema, cle_a, cle_b) {
             std::cmp::Ordering::Less => {
                 if let Some(ancien) = a.sous_arbre(&na.chemin()) {
                     changements.push(Changement {
@@ -1362,8 +1392,8 @@ fn diff_liste_systeme(
         }
     }
 
-    while ia < nodes_a.len() {
-        let na = &nodes_a[ia];
+    while ia < tries_a.len() {
+        let na = tries_a[ia].1;
         if let Some(ancien) = a.sous_arbre(&na.chemin()) {
             changements.push(Changement {
                 chemin: na.chemin(),
@@ -1376,8 +1406,8 @@ fn diff_liste_systeme(
         ia += 1;
     }
 
-    while ib < nodes_b.len() {
-        let nb = &nodes_b[ib];
+    while ib < tries_b.len() {
+        let nb = tries_b[ib].1;
         if let Some(contenu) = b.sous_arbre(&nb.chemin()) {
             changements.push(Changement {
                 chemin: nb.chemin(),
@@ -2068,6 +2098,10 @@ module t-diff {
       leaf id { type uint32; }
       leaf action { type string; }
     }
+    list union-cle {
+      key id;
+      leaf id { type union { type uint8; type string; } }
+    }
   }
 }
 "#;
@@ -2079,6 +2113,35 @@ module t-diff {
             .compiler()
             .expect("compilation");
         Arc::new(ctx)
+    }
+
+    #[test]
+    fn normalisation_tri_union_aligne_les_ordres_lexical_et_numerique() {
+        let ctx = test_ctx();
+        let liste = ctx.noeud("/t-diff:racine/union-cle").expect("liste");
+        let cle = liste.cles().into_iter().next().expect("clé");
+        let mut cles = [Valeur::Uint8(2), Valeur::Uint8(11), Valeur::Uint8(7)]
+            .into_iter()
+            .map(|valeur| normaliser_cle_union(cle, &valeur))
+            .collect::<Vec<_>>();
+        cles.sort();
+
+        assert_eq!(
+            normaliser_cle_union(cle, &Valeur::Uint8(42)),
+            Valeur::Chaine("42".to_owned())
+        );
+        assert_eq!(
+            normaliser_cle_union(cle, &Valeur::Chaine("42".to_owned())),
+            Valeur::Chaine("42".to_owned())
+        );
+        assert_eq!(
+            cles,
+            vec![
+                Valeur::Chaine("11".to_owned()),
+                Valeur::Chaine("2".to_owned()),
+                Valeur::Chaine("7".to_owned())
+            ]
+        );
     }
 
     const T_DONNEES: &str = r#"

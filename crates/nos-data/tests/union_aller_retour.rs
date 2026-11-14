@@ -1,6 +1,8 @@
 //! Exigences : RFC7951-6.10-MUST-1 et RFC7950-9.12-MUST-1.
 
+use std::fmt::Write as FmtWrite;
 use std::sync::Arc;
+use std::time::Instant;
 
 use nos_data::arbre::ArbreDonnees;
 use nos_data::chemin::CheminDonnees;
@@ -27,11 +29,21 @@ module t-union {
       leaf cle { type union { type uint8; type string; } }
       leaf texte { type string; }
     }
+    list entree-utilisateur {
+      key cle;
+      ordered-by user;
+      leaf cle { type union { type uint8; type string; } }
+      leaf texte { type string; }
+    }
     leaf enumeration { type union { type enumeration { enum rouge; } type string; } }
     leaf identite { type union { type identityref { base support; } type string; } }
     leaf reference { type union { type leafref { path "../base"; } type string; } }
     leaf imbrique { type union {
-      type union { type enumeration { enum rouge; } type uint8; }
+      type union { type uint8; type enumeration { enum rouge; } }
+      type string;
+    } }
+    leaf imbrique-nombre { type union {
+      type union { type uint8; type string; }
       type string;
     } }
   }
@@ -76,13 +88,23 @@ fn chemin(texte: &str) -> CheminDonnees {
     }
 }
 
+fn nombre_entrees(arbre: &ArbreDonnees, chemin_parent: &str, nom_liste: &str) -> Option<usize> {
+    Some(
+        arbre
+            .obtenir(&chemin(chemin_parent))?
+            .enfants()
+            .into_iter()
+            .filter(|enfant| enfant.nom() == nom_liste)
+            .count(),
+    )
+}
+
 #[test]
 fn json_chaine_et_xml_numerique_sont_la_meme_valeur() {
     let ctx = contexte();
     let json = lire_json(&ctx, r#"{"t-union:racine":{"nombre":"42"}}"#);
     let xml = encoder_xml(&json, &OptionsEncodage::default());
     let relu = lire_xml(&ctx, &xml);
-
     assert!(diff(&json, &relu).expect("diff valide").est_vide());
     assert_eq!(
         json.obtenir(&chemin("/t-union:racine/nombre"))
@@ -144,4 +166,171 @@ fn valeur_qui_ne_correspond_a_aucune_branche_est_refusee() {
     );
 
     assert!(resultat.is_err());
+}
+
+#[test]
+fn diff_union_est_symetrique_dans_les_deux_sens() {
+    let ctx = contexte();
+    let json = lire_json(&ctx, r#"{"t-union:racine":{"nombre":"42"}}"#);
+    let xml = encoder_xml(&json, &OptionsEncodage::default());
+    let relu = lire_xml(&ctx, &xml);
+
+    assert!(diff(&json, &relu).expect("diff valide").est_vide());
+    let inverse = diff(&relu, &json).expect("diff inverse valide");
+    assert!(inverse.est_vide(), "diff inverse inattendu : {inverse:?}");
+}
+
+#[test]
+fn jointure_systeme_union_normalise_les_cles_et_detecte_une_creation() {
+    let ctx = contexte();
+    let json = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"entree":[{"cle":"2","texte":"a"},{"cle":"11","texte":"b"},{"cle":"7","texte":"c"}]}}"#,
+    );
+    let xml = encoder_xml(&json, &OptionsEncodage::default());
+    let relu = lire_xml(&ctx, &xml);
+
+    assert!(diff(&json, &relu).expect("diff valide").est_vide());
+    assert!(diff(&relu, &json).expect("diff inverse valide").est_vide());
+
+    let avec_creation = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"entree":[{"cle":"2","texte":"a"},{"cle":"11","texte":"b"},{"cle":"7","texte":"c"},{"cle":"3","texte":"d"}]}}"#,
+    );
+    assert_eq!(
+        diff(&json, &avec_creation)
+            .expect("diff de création")
+            .changements()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn suppression_et_remplacement_par_alias_retirent_la_cle_stockee() {
+    let ctx = contexte();
+    let json = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"entree":[{"cle":"42","texte":"ancien"}]}}"#,
+    );
+    let mut arbre = json;
+    let entree = chemin("/t-union:racine/entree[cle='42']");
+
+    assert!(arbre.supprimer(&entree).expect("suppression par alias"));
+    assert!(arbre.obtenir(&entree).is_none());
+    assert!(arbre.creer(&entree).expect("réinsertion par alias"));
+    assert_eq!(nombre_entrees(&arbre, "/t-union:racine", "entree"), Some(1));
+
+    let mut remplacement = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"entree":[{"cle":"42","texte":"ancien"}]}}"#,
+    );
+    let source = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"entree":[{"cle":42,"texte":"remplacé"}]}}"#,
+    );
+    let sous_arbre = source.sous_arbre(&entree).expect("sous-arbre source");
+    remplacement
+        .greffer(&entree, sous_arbre)
+        .expect("remplacement par alias");
+    assert_eq!(
+        nombre_entrees(&remplacement, "/t-union:racine", "entree"),
+        Some(1)
+    );
+    assert_eq!(remplacement.obtenir(&entree).unwrap().enfants().len(), 2);
+}
+
+#[test]
+fn deplacement_utilisateur_par_alias_conserve_un_seul_id_et_autorise_reinsertion() {
+    let ctx = contexte();
+    let json = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"entree-utilisateur":[{"cle":"7","texte":"b"},{"cle":"42","texte":"a"}]}}"#,
+    );
+    let mut arbre = json;
+    let conteneur = chemin("/t-union:racine");
+    let entree = chemin("/t-union:racine/entree-utilisateur[cle='42']");
+
+    arbre
+        .placer(&entree, nos_data::arbre::Position::Premier)
+        .expect("déplacement par alias");
+    assert_eq!(
+        nombre_entrees(&arbre, "/t-union:racine", "entree-utilisateur"),
+        Some(2)
+    );
+    assert_eq!(
+        arbre
+            .obtenir(&conteneur)
+            .map(|vue| vue.enfants().first().map(|enfant| enfant.chemin())),
+        Some(Some(entree.clone()))
+    );
+
+    assert!(arbre.supprimer(&entree).expect("suppression par alias"));
+    assert_eq!(
+        nombre_entrees(&arbre, "/t-union:racine", "entree-utilisateur"),
+        Some(1)
+    );
+    assert!(arbre.creer(&entree).expect("réinsertion par alias"));
+    assert_eq!(
+        nombre_entrees(&arbre, "/t-union:racine", "entree-utilisateur"),
+        Some(2)
+    );
+}
+
+#[test]
+fn union_imbriquee_uint8_contre_string_et_import_par_alias() {
+    let ctx = contexte();
+    let json = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"imbrique-nombre":"42","entree":[{"cle":"42","texte":"json"}]}}"#,
+    );
+    let xml = encoder_xml(&json, &OptionsEncodage::default());
+    let relu = lire_xml(&ctx, &xml);
+    assert!(diff(&json, &relu).expect("diff union imbriquée").est_vide());
+
+    let mut fusion = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"imbrique-nombre":"42","entree":[{"cle":"42","texte":"json"}]}}"#,
+    );
+    let source = lire_json(
+        &ctx,
+        r#"{"t-union:racine":{"entree":[{"cle":42,"texte":"importé"}]}}"#,
+    );
+    let source_entry = source
+        .sous_arbre(&chemin("/t-union:racine/entree[cle='42']"))
+        .expect("sous-arbre à importer");
+    fusion
+        .greffer(&chemin("/t-union:racine/entree[cle='42']"), source_entry)
+        .expect("import par alias");
+    assert_eq!(
+        nombre_entrees(&fusion, "/t-union:racine", "entree"),
+        Some(1)
+    );
+}
+
+#[test]
+fn decode_liste_union_de_cinquante_mille_entrees_garde_toutes_les_cles() {
+    let ctx = contexte();
+    let nombre = 50_000;
+    let debut_generation = Instant::now();
+    let mut json = String::with_capacity(2_000_000);
+    json.push_str(r#"{"t-union:racine":{"entree-utilisateur":["#);
+    for index in 0..nombre {
+        if index > 0 {
+            json.push(',');
+        }
+        write!(json, r#"{{"cle":"client-{index:05}"}}"#).expect("écriture dans String");
+    }
+    json.push_str("]}}");
+    let duree_generation = debut_generation.elapsed();
+    eprintln!("JSON construit: {duree_generation:?}");
+
+    let debut_decodage = Instant::now();
+    let arbre = lire_json(&ctx, &json);
+    let duree_decodage = debut_decodage.elapsed();
+    eprintln!("JSON {nombre} clés: génération {duree_generation:?}, décodage {duree_decodage:?}");
+    assert_eq!(
+        nombre_entrees(&arbre, "/t-union:racine", "entree-utilisateur"),
+        Some(nombre)
+    );
 }

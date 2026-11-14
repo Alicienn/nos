@@ -112,6 +112,9 @@ pub enum Valeur {
 }
 
 pub(crate) fn egales_pour_noeud(noeud: NoeudSchema<'_>, a: &Valeur, b: &Valeur) -> bool {
+    if a == b {
+        return true;
+    }
     if noeud
         .type_feuille()
         .is_some_and(|t| t.genre() == GenreType::Union)
@@ -121,7 +124,7 @@ pub(crate) fn egales_pour_noeud(noeud: NoeudSchema<'_>, a: &Valeur, b: &Valeur) 
             noeud.canoniser(&b.canonique()),
         ) {
             (Ok(a), Ok(b)) => a.texte == b.texte,
-            _ => false,
+            _ => a == b,
         }
     } else {
         a == b
@@ -268,7 +271,7 @@ impl Valeur {
             ));
         }
         let relue = Valeur::depuis_canonique(noeud, &canonique)?;
-        if !meme_representation(&relue, self) {
+        if relue != *self {
             return Err(invalide(
                 noeud,
                 &texte,
@@ -326,40 +329,6 @@ impl Valeur {
             GenreType::InstanceIdentifier => lire_instance(noeud, t),
             GenreType::Vide | GenreType::Leafref | GenreType::Union => Err(inattendue()),
         }
-    }
-}
-
-/// Compare la variante et ses données exactes, pour les contrôles de validation qui ne doivent pas
-/// confondre deux branches d'une union ayant le même texte canonique.
-fn meme_representation(gauche: &Valeur, droite: &Valeur) -> bool {
-    use Valeur::*;
-    match (gauche, droite) {
-        (Int8(a), Int8(b)) => a == b,
-        (Int16(a), Int16(b)) => a == b,
-        (Int32(a), Int32(b)) => a == b,
-        (Int64(a), Int64(b)) => a == b,
-        (Uint8(a), Uint8(b)) => a == b,
-        (Uint16(a), Uint16(b)) => a == b,
-        (Uint32(a), Uint32(b)) => a == b,
-        (Uint64(a), Uint64(b)) => a == b,
-        (
-            Decimal64 {
-                mantisse: am,
-                chiffres: ac,
-            },
-            Decimal64 {
-                mantisse: bm,
-                chiffres: bc,
-            },
-        ) => am == bm && ac == bc,
-        (Chaine(a), Chaine(b)) | (Enumeration(a), Enumeration(b)) => a == b,
-        (Booleen(a), Booleen(b)) => a == b,
-        (Bits(a), Bits(b)) => a == b,
-        (Binaire(a), Binaire(b)) => a == b,
-        (Identityref(a), Identityref(b)) => a == b,
-        (Vide, Vide) => true,
-        (InstanceIdentifier(a), InstanceIdentifier(b)) => a == b,
-        _ => false,
     }
 }
 
@@ -648,6 +617,8 @@ module t-unite {
     leaf cible { type instance-identifier; }
     leaf-list chaines { type string; ordered-by user; }
     list ordonnee { key id; ordered-by user; leaf id { type uint32; } leaf v { type string; } }
+    list union_systeme { key cle; leaf cle { type union { type uint8; type string; } } }
+    list union_utilisateur { key cle; ordered-by user; leaf cle { type union { type uint8; type string; } } }
     leaf vide { type empty; }
     list paire { key "a b"; leaf a { type uint8; } leaf b { type uint8; } }
     leaf texte { type string; }
