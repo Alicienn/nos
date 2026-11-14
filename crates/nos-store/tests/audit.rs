@@ -351,11 +351,14 @@ fn test_audit_panne_disque_plein() {
         matches!(resultat, Err(ErreurAudit::DisquePlein { .. })),
         "le quota doit refuser l'écriture"
     );
-    assert!(
-        j.lister(&FiltreAudit::page(10))
-            .unwrap_or_default()
-            .is_empty(),
-        "le journal quota doit refuser une nouvelle entrée"
+    let lignes = j
+        .lister(&FiltreAudit::page(10))
+        .unwrap_or_else(|e| panic!("lecture après refus par quota : {e:?}"));
+    assert_eq!(lignes.len(), 1, "l'entrée initiale doit rester seule");
+    assert_eq!(
+        lignes[0].evenement,
+        evenement("alice", 0, GenreEvenement::Action),
+        "l'entrée initiale d'alice numéro 0 doit rester intacte"
     );
     assert!(
         j.verifier_chaine(None).is_ok(),
