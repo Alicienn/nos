@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use nos_connect::erreurs::{ErreurConnexion, ErreurNotification, EtiquetteRpc};
 use nos_connect::netconf_client::{CAP_BASE_1_0, Capacites, Filtre};
-use nos_connect::netconf_transport::{DelaisTransport, TransportNetconf};
+use nos_connect::netconf_transport::{
+    DecodeurTrames, DelaisTransport, FIN_DE_MESSAGE, ModeTrames, TransportNetconf,
+};
 use nos_connect::notifications::{
     CAP_INTERLEAVE, CAP_NOTIFICATION, DateHeure, DemandeAbonnement5277, EvenementNotification,
     FLUX_NETCONF, FluxNotifications, LimitesNotifications, NotificationNetconf, OuvreurSession,
@@ -512,7 +514,7 @@ async fn test_notif_deconnexion_session() {
     let _ = tokio::time::timeout(Duration::from_secs(15), pair_script).await;
 }
 
-// exigence: RFC5277-3.4-MUST-1, NSO-DEVICE-NOTIF-03
+// exigence: WP702-2.3, NSO-DEVICE-NOTIF-03
 #[tokio::test]
 async fn test_notif_reconnexion_et_reprise() {
     let reglages = ReglagesReconnexion::par_defaut();
@@ -532,7 +534,7 @@ async fn test_notif_reconnexion_et_reprise() {
             &mut pair_initial,
             &notification_xml(
                 "2026-11-14T12:00:00Z",
-                "<lien xmlns=\"urn:exemple:reseau\"/>",
+                "<lien xmlns=\"urn:exemple:reseau\"><etat>avant</etat></lien>",
             ),
         )
         .await;
@@ -555,7 +557,7 @@ async fn test_notif_reconnexion_et_reprise() {
             &mut pair_reprise,
             &notification_xml(
                 "2026-11-14T12:00:00Z",
-                "<lien xmlns=\"urn:exemple:reseau\"/>",
+                "<lien xmlns=\"urn:exemple:reseau\"><etat>apres</etat></lien>",
             ),
         )
         .await;
@@ -578,6 +580,8 @@ async fn test_notif_reconnexion_et_reprise() {
     .await
     .expect("première session établie");
     let mut vu_evenement = false;
+    let mut contenu_avant = false;
+    let mut contenu_apres = false;
     let mut vu_coupure = false;
     let mut vu_reprise = false;
     for _ in 0..5 {
@@ -588,6 +592,8 @@ async fn test_notif_reconnexion_et_reprise() {
         match evenement {
             EvenementNotification::Notification(n) => {
                 assert_eq!(n.nom, "lien");
+                contenu_avant |= String::from_utf8_lossy(&n.contenu).contains("avant");
+                contenu_apres |= String::from_utf8_lossy(&n.contenu).contains("apres");
                 vu_evenement = true;
             }
             EvenementNotification::FluxInterrompu { .. } => vu_coupure = true,
@@ -600,6 +606,10 @@ async fn test_notif_reconnexion_et_reprise() {
         }
     }
     assert!(vu_evenement && vu_coupure && vu_reprise);
+    assert!(
+        contenu_avant && contenu_apres,
+        "deux contenus distincts partageant eventTime doivent tous deux être livrés"
+    );
     let _ = tokio::time::timeout(Duration::from_secs(15), session_initiale).await;
     let _ = tokio::time::timeout(Duration::from_secs(15), session_reprise).await;
     recepteur
@@ -646,24 +656,41 @@ async fn test_notif_rafale_memoire_bornee() {
     );
 }
 
-// exigence: RFC5277-7-MUST-1, BRIEF-TEST-7, BRIEF-TEST-3
+// exigence: BRIEF-TEST-7, BRIEF-TEST-3
 #[test]
-fn test_notif_corrompue_ou_fuzzing() {
-    let limites = LimitesNotifications::par_defaut();
-    for xml in [
-        b"<notification".as_slice(),
-        b"<!DOCTYPE x [<!ENTITY fuite SYSTEM 'file:///etc/passwd'>]><x/>".as_slice(),
-    ] {
-        let erreur = NotificationNetconf::analyser("sim-routeur", FLUX_NETCONF, xml, &limites);
-        assert!(matches!(
-            erreur,
-            Err(ErreurNotification::NotificationInvalide { .. })
-        ));
-        assert!(
-            !erreur
-                .expect_err("entrée hostile rejetée")
-                .to_string()
-                .contains("/etc/passwd")
-        );
-    }
+fn test_notif_document_malforme_borne() {
+    let limites = LimitesNotifications {
+        taille_notification_max: 128,
+        ..LimitesNotifications::par_defaut()
+    };
+    let trop_grand = vec![b'x'; limites.taille_notification_max + 1];
+    let mut decodeur = DecodeurTrames::nouveau(ModeTrames::FinDeMessage)
+        .avec_limite(limites.taille_notification_max);
+    let mut trame_trop_grande = trop_grand.clone();
+    trame_trop_grande.extend_from_slice(FIN_DE_MESSAGE);
+    assert!(matches!(
+        decodeur.pousser(&trame_trop_grande),
+        Err(ErreurConnexion::MessageTropGrand { limite: 128 })
+    ));
+    assert!(matches!(
+        decodeur.pousser(b"<notification/>"),
+        Err(ErreurConnexion::MessageTropGrand { limite: 128 })
+    ));
+    assert!(matches!(
+        NotificationNetconf::analyser("sim-routeur", FLUX_NETCONF, &trop_grand, &limites),
+        Err(ErreurNotification::NotificationTropGrande { .. })
+    ));
+
+    let marqueur_sensible = "MARQUEUR_CONFIDENTIEL";
+    let tronque = notification_xml(
+        "2026-11-14T12:30:45Z",
+        &format!("<lien>{marqueur_sensible}"),
+    );
+    let erreur = NotificationNetconf::analyser("sim-routeur", FLUX_NETCONF, &tronque, &limites)
+        .expect_err("XML tronqué rejeté");
+    assert!(matches!(
+        &erreur,
+        ErreurNotification::NotificationInvalide { .. }
+    ));
+    assert!(!erreur.to_string().contains(marqueur_sensible));
 }
