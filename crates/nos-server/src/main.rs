@@ -98,6 +98,13 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
     use nos_north::tls::{Authentificateur, ContextePortes, LimitesPortes};
     use std::sync::{Arc, RwLock};
 
+    #[cfg(unix)]
+    let mut signal_interrupt =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    #[cfg(unix)]
+    let mut signal_terminate =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+
     if arguments
         .iter()
         .any(|argument| argument == "--help" || argument == "-h")
@@ -163,6 +170,15 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         .cli
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("portes.cli absente"))?;
+    let metriques = match j4.metriques_j4.as_ref() {
+        Some(m) if m.adresse.ip().is_loopback() => {
+            Some(observabilite::servir_metriques(m.adresse).await?)
+        }
+        Some(_) => anyhow::bail!(
+            "l'exporteur métriques distant avec TLS n'est pas disponible dans ce binaire"
+        ),
+        None => None,
+    };
     let base = std::sync::Arc::new(Serveur::ouvrir(&j4.base)?);
     base.reprendre_au_demarrage().await?;
     let base_utilisateurs = nos_north::utilisateurs::BaseUtilisateurs::ouvrir(
@@ -196,7 +212,7 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     let schema = constructeur_schema
         .ajouter_module_texte(
-            "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; container system-state { config false; leaf status { type enumeration { enum running; } } } }",
+            "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; container system-state { config false; leaf status { type enumeration { enum running; } } leaf pending-confirmed-commits { type uint32; } } }",
             nos_yang::contexte::FormatSource::Yang,
         )?
         .compiler()?;
@@ -209,7 +225,13 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
     limites.taille_message_max = j4.limites.taille_max_mio.saturating_mul(1024 * 1024);
     limites.sessions_max = j4.limites.sessions_max;
     limites.requetes_par_session_max = j4.limites.requetes_par_session_jsonrpc;
-    let contexte = Arc::new(ContextePortes::nouveau(coeur, authentificateur, limites));
+    limites.inactivite_jsonrpc = std::time::Duration::from_secs(restconf.delai_session_jsonrpc_s);
+    let coeur_trait: Arc<dyn nos_north::tls::Coeur> = coeur.clone();
+    let contexte = Arc::new(ContextePortes::nouveau(
+        coeur_trait,
+        authentificateur,
+        limites,
+    ));
     let cles_ssh = |c: &config::SshJ4| {
         vec![CleHote {
             algorithme: "ssh-ed25519".to_owned(),
@@ -230,19 +252,18 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         cli: ConfigSsh::nouvelle(cli.adresse, cles_ssh(cli)),
     };
     let portes = nos_north::restconf::demarrer_portes(&configuration_portes, contexte).await?;
-    let metriques = match j4.metriques_j4 {
-        Some(m) if m.adresse.ip().is_loopback() => {
-            Some(observabilite::servir_metriques(m.adresse).await?)
-        }
-        Some(_) => anyhow::bail!(
-            "l'exporteur métriques distant avec TLS n'est pas disponible dans ce binaire"
-        ),
-        None => None,
-    };
     tracing::info!(https = %portes.adresse_https(), netconf = %portes.adresse_netconf(), cli = %portes.adresse_cli(), "portes J4 prêtes");
+    #[cfg(unix)]
+    tokio::select! {
+        _ = signal_interrupt.recv() => {},
+        _ = signal_terminate.recv() => {},
+    }
+    #[cfg(not(unix))]
     attendre_termination().await?;
+    coeur.marquer_arret();
     if let Some(tache) = metriques {
-        tache.abort();
+        observabilite::arreter_metriques();
+        let _ = tache.await;
     }
     portes.arreter().await;
     Ok(())
@@ -250,6 +271,15 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
 
 fn verifier_configuration_j4(chemin: &std::path::Path) -> anyhow::Result<()> {
     let configuration = config::charger_j4(chemin)?;
+    if configuration
+        .metriques_j4
+        .as_ref()
+        .is_some_and(|m| !m.adresse.ip().is_loopback())
+    {
+        anyhow::bail!(
+            "l'exporteur métriques distant avec TLS n'est pas disponible dans ce binaire"
+        );
+    }
     let restconf = configuration.restconf.as_ref().ok_or_else(|| {
         anyhow::anyhow!("portes.restconf est obligatoire pour valider le serveur J4")
     })?;

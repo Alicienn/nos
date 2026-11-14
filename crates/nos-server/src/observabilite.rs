@@ -13,6 +13,15 @@ use std::sync::{Mutex, OnceLock};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
+static ARRET_METRIQUES: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
+
+/// Demande à l'exporteur local de cesser d'accepter des connexions et de vider sa tâche.
+pub fn arreter_metriques() {
+    if let Some(arret) = ARRET_METRIQUES.get() {
+        arret.send_replace(true);
+    }
+}
+
 #[derive(Default)]
 struct MesuresJ2 {
     transactions_succes: u64,
@@ -111,8 +120,11 @@ pub fn observer_requete_j4(
             .or_default();
         *compte = compte.saturating_add(1);
     }
-    let echantillons = mesures.durees.entry(porte).or_default();
-    ajouter_echantillon(echantillons, duree.as_secs_f64());
+    mesures
+        .durees
+        .entry(porte)
+        .or_default()
+        .push_back(duree.as_secs_f64());
 }
 
 /// Modifie le nombre de sessions ouvertes pour l'une des quatre portes.
@@ -403,16 +415,41 @@ pub async fn servir_metriques(adresse: SocketAddr) -> Result<tokio::task::JoinHa
     let listener = tokio::net::TcpListener::bind(adresse)
         .await
         .with_context(|| format!("écoute des métriques sur {adresse}"))?;
+    let connexions = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
+    let (arret, mut rx_arret) = tokio::sync::watch::channel(false);
+    if let Some(precedent) = ARRET_METRIQUES.get() {
+        precedent.send_replace(false);
+    } else {
+        let _ = ARRET_METRIQUES.set(arret);
+    }
     Ok(tokio::spawn(async move {
         loop {
-            let Ok((mut flux, _)) = listener.accept().await else {
+            let accepted = tokio::select! {
+                _ = rx_arret.changed() => break,
+                accepted = listener.accept() => accepted,
+            };
+            let accepted = match accepted {
+                Ok(accepted) => accepted,
+                Err(erreur) => {
+                    tracing::warn!(%erreur, "erreur accept exporteur métriques");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let Ok(permit) = connexions.clone().try_acquire_owned() else {
                 continue;
             };
+            let (mut flux, _) = accepted;
             let registre = registre_metriques(&std::collections::BTreeMap::new());
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
                 let mut requete = [0_u8; 1024];
-                let _ = flux.read(&mut requete).await;
+                let _permit = permit;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    flux.read(&mut requete),
+                )
+                .await;
                 let corps = registre
                     .ok()
                     .and_then(|r| {
@@ -567,6 +604,7 @@ mod tests {
 
     #[test]
     fn transactions_et_etapes_enregistrees_produisent_des_echantillons() {
+        *mesures_j2().lock().expect("mesures J2 accessibles") = MesuresJ2::default();
         observer_transaction_j2(true, std::time::Duration::from_millis(7));
         observer_etape_j2(std::time::Duration::from_millis(3));
         observer_attente_verrou(std::time::Duration::from_millis(1));
@@ -590,8 +628,8 @@ mod tests {
                         .strip_prefix(nom)
                         .and_then(|suite| suite.trim().parse::<u64>().ok())
                 })
-                .unwrap_or_default();
-            assert!(valeur >= 1, "{nom} doit exposer au moins un échantillon");
+                .expect("la métrique déclarée doit être présente");
+            assert_eq!(valeur, 1, "{nom} doit exposer exactement un échantillon");
         }
     }
 
@@ -678,6 +716,7 @@ mod tests {
 
     #[test]
     fn suivi_j4_borne_les_labels_et_expose_les_durees() {
+        *mesures_j4().lock().expect("mesures J4 accessibles") = MesuresJ4::default();
         observer_requete_j4(
             "porte-inconnue",
             false,

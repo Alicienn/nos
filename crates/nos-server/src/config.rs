@@ -45,6 +45,8 @@ pub struct RestconfJ4 {
     pub certificat_client: String,
     /// Règles ordonnées qui associent un certificat client à un utilisateur.
     pub regles_certificat: Vec<nos_north::tls::RegleNomCertificat>,
+    /// Durée d'inactivité des sessions JSON-RPC.
+    pub delai_session_jsonrpc_s: u64,
 }
 
 /// Réglages d'une porte SSH J4.
@@ -132,6 +134,8 @@ struct RestconfYaml {
     certificat_client: String,
     #[serde(default)]
     regles_certificat: Vec<RegleCertificatYaml>,
+    #[serde(default = "inactivite_jsonrpc_defaut")]
+    delai_session_jsonrpc_s: u64,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,6 +228,9 @@ fn requetes_defaut() -> u64 {
 fn cache_defaut() -> u64 {
     300
 }
+fn inactivite_jsonrpc_defaut() -> u64 {
+    1800
+}
 fn certificat_client_defaut() -> String {
     "non".to_owned()
 }
@@ -313,6 +320,7 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
             autorite_clients: c.autorite_clients.map(Into::into),
             certificat_client: c.certificat_client,
             regles_certificat,
+            delai_session_jsonrpc_s: c.delai_session_jsonrpc_s,
         })
     }).transpose()?;
     let netconf = brut
@@ -419,6 +427,9 @@ fn developper_variables(texte: &str) -> Result<String> {
         }
         let valeur = env::var(nom)
             .with_context(|| format!("variable d'environnement {nom} absente ou non UTF-8"))?;
+        if valeur.contains(['\n', '\r']) {
+            bail!("la variable d'environnement {nom} contient un retour à la ligne");
+        }
         if resultat.len().saturating_add(valeur.len()) > 4_194_304 {
             bail!("configuration développée supérieure à 4 Mio");
         }
@@ -1103,6 +1114,13 @@ mod tests {
         assert_eq!(configuration.restconf.as_ref().map(|p| p.port), Some(8888));
         assert_eq!(configuration.netconf.as_ref().map(|p| p.port), Some(830));
         assert_eq!(configuration.cli.as_ref().map(|p| p.port), Some(2024));
+        assert_eq!(
+            configuration
+                .restconf
+                .as_ref()
+                .map(|p| p.delai_session_jsonrpc_s),
+            Some(1800)
+        );
         assert_eq!(
             configuration.restconf.unwrap().certificat,
             PathBuf::from(env::var("HOME").expect("HOME présent")).join("serveur.pem")
