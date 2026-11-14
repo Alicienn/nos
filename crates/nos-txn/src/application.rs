@@ -670,9 +670,40 @@ pub async fn appliquer_plan<C: Connecteur>(
         empreinte_plan = %plan.empreinte,
         resultat = tracing::field::Empty
     );
-    appliquer_plan_interne(plan, connecteur, eq, magasin, options, span_racine.clone())
-        .instrument(span_racine)
-        .await
+    appliquer_plan_interne(
+        plan,
+        connecteur,
+        eq,
+        magasin,
+        options,
+        None,
+        span_racine.clone(),
+    )
+    .instrument(span_racine)
+    .await
+}
+
+/// Applique et vérifie un plan en liant atomiquement le commit de copie à son entrée d'audit.
+pub async fn appliquer_plan_audite<C: Connecteur>(
+    plan: &Plan,
+    connecteur: &C,
+    eq: &Equipement,
+    magasin: &Magasin,
+    options: &OptionsApplication,
+    audit: &nos_store::audit::JournalAudit,
+) -> Result<RapportApplication, ErreurTxn> {
+    let span = tracing::info_span!("transaction",transaction_id=%plan.id,equipement=%plan.equipement,empreinte_plan=%plan.empreinte,resultat=tracing::field::Empty);
+    appliquer_plan_interne(
+        plan,
+        connecteur,
+        eq,
+        magasin,
+        options,
+        Some(audit),
+        span.clone(),
+    )
+    .instrument(span)
+    .await
 }
 
 async fn appliquer_plan_interne<C: Connecteur>(
@@ -681,6 +712,7 @@ async fn appliquer_plan_interne<C: Connecteur>(
     eq: &Equipement,
     magasin: &Magasin,
     options: &OptionsApplication,
+    audit: Option<&nos_store::audit::JournalAudit>,
     span_racine: tracing::Span,
 ) -> Result<RapportApplication, ErreurTxn> {
     let t_debut = Instant::now();
@@ -1406,7 +1438,46 @@ async fn appliquer_plan_interne<C: Connecteur>(
         }],
     };
 
-    let res_commit = magasin.valider_commit(nouveau_commit);
+    let res_commit = if let Some(audit) = audit {
+        use nos_store::audit::{
+            CheminTouche, EvenementAudit, GenreEvenement, IdentiteActeur, OperationChemin,
+            PorteEntree,
+        };
+        let acteur = IdentiteActeur::nouvelle(&options.auteur, PorteEntree::Interne)
+            .map_err(|e| ErreurTxn::Audit(Box::new(e)))?;
+        let mut evenement =
+            EvenementAudit::nouveau(options.horodatage, acteur, GenreEvenement::Commit);
+        evenement.transaction = Some(plan.id.to_string());
+        for changement in plan.difference.changements() {
+            if evenement.chemins.len() >= 10_000 {
+                return Err(ErreurTxn::Audit(Box::new(
+                    nos_store::erreurs::ErreurAudit::LimiteDepassee {
+                        champ: "chemins".to_owned(),
+                        maximum: 10_000,
+                    },
+                )));
+            }
+            let operation = match changement.genre {
+                nos_data::diff::GenreChangement::Cree { .. } => OperationChemin::Creer,
+                nos_data::diff::GenreChangement::Supprime { .. } => OperationChemin::Supprimer,
+                _ => OperationChemin::Modifier,
+            };
+            evenement.chemins.push(CheminTouche {
+                equipement: Some(plan.equipement.clone()),
+                chemin: changement.chemin.to_string(),
+                operation,
+                valeur: None,
+            });
+        }
+        audit
+            .valider_commit_audite(nouveau_commit, &[evenement])
+            .map(|(numero, _)| numero)
+            .map_err(|e| ErreurTxn::Audit(Box::new(e)))
+    } else {
+        magasin
+            .valider_commit(nouveau_commit)
+            .map_err(ErreurTxn::Stockage)
+    };
     let duree_enr = t0_enr.elapsed();
 
     match res_commit {
@@ -1426,7 +1497,7 @@ async fn appliquer_plan_interne<C: Connecteur>(
                 avertissements,
             })
         }
-        Err(e) => {
+        Err(ErreurTxn::Stockage(e)) => {
             let err_txn = ErreurTxn::CopieNonEnregistree {
                 equipement: plan.equipement.clone(),
                 base: plan.version_base,
@@ -1449,6 +1520,26 @@ async fn appliquer_plan_interne<C: Connecteur>(
             ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
             span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
             Err(err_txn)
+        }
+        Err(e) => {
+            let duree_enr = t0_enr.elapsed();
+            span_enr.in_scope(|| {
+                emettre_erreur_suivi(
+                    &plan.equipement,
+                    ETENDUE_ENREGISTREMENT,
+                    EffetSurEquipement::Modifie,
+                    e.etiquette_rpc(),
+                )
+            });
+            chronologie.push(EvenementSuivi {
+                etape: ETENDUE_ENREGISTREMENT,
+                debut: debut_enr,
+                duree: duree_enr,
+                resultat: Err(e.to_string()),
+            });
+            ecrire_cloture_echec(magasin, plan.id, EffetSurEquipement::Modifie, options);
+            span_racine.record(CHAMP_RESULTAT, RESULTAT_ECHEC);
+            Err(e)
         }
     }
 }
