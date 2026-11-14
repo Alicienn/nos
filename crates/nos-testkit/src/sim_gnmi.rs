@@ -37,7 +37,7 @@
 //! # }
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -2111,6 +2111,10 @@ struct FluxTcp {
     temporisateur: Pin<Box<tokio::time::Sleep>>,
 }
 
+fn activer_nodelay(socket: &tokio::net::TcpStream) -> std::io::Result<()> {
+    socket.set_nodelay(true)
+}
+
 impl FluxTcp {
     fn nouveau(
         socket: tokio::net::TcpStream,
@@ -2421,6 +2425,64 @@ fn json_update(
     value: Option<Value>,
     replace: bool,
 ) -> bool {
+    json_update_indexe(root, path, value, replace, &mut HashMap::new())
+}
+
+type SignatureCleListe = Vec<(String, String)>;
+type IndexListesJson = HashMap<String, HashMap<SignatureCleListe, usize>>;
+
+fn signature_cle_liste(
+    value: &Value,
+    cles: &BTreeMap<String, String>,
+) -> Option<SignatureCleListe> {
+    cles.keys()
+        .map(|key| {
+            value
+                .get(key)
+                .and_then(texte_cle)
+                .map(|value| (key.clone(), value))
+        })
+        .collect()
+}
+
+fn signature_requete_liste(cles: &BTreeMap<String, String>) -> SignatureCleListe {
+    cles.iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn index_chemin_liste(prefixe: &[ElementControle], element: &ElementControle) -> String {
+    let mut chemin = prefixe.to_vec();
+    let mut liste = element.clone();
+    for valeur in liste.cles.values_mut() {
+        valeur.clear();
+    }
+    chemin.push(liste);
+    CheminControle {
+        origine: None,
+        elements: chemin,
+    }
+    .to_string()
+}
+
+fn json_update_indexe(
+    root: &mut Value,
+    path: &[ElementControle],
+    value: Option<Value>,
+    replace: bool,
+    index_listes: &mut IndexListesJson,
+) -> bool {
+    json_update_indexe_interne(root, path, value, replace, index_listes, &mut Vec::new())
+}
+
+fn json_update_indexe_interne(
+    root: &mut Value,
+    path: &[ElementControle],
+    value: Option<Value>,
+    replace: bool,
+    index_listes: &mut IndexListesJson,
+    prefixe: &mut Vec<ElementControle>,
+) -> bool {
     if path.is_empty() {
         if let Some(v) = value {
             *root = v;
@@ -2455,29 +2517,88 @@ fn json_update(
                     let child = map
                         .entry(first.nom.clone())
                         .or_insert(Value::Object(Default::default()));
-                    return json_update(child, tail, value, replace);
+                    prefixe.push(first.clone());
+                    let resultat = json_update_indexe_interne(
+                        child,
+                        tail,
+                        value,
+                        replace,
+                        index_listes,
+                        prefixe,
+                    );
+                    prefixe.pop();
+                    return resultat;
                 }
                 true
             } else if let Some(Value::Array(a)) = map.get_mut(&first.nom) {
-                let idx = a.iter().position(|v| {
-                    first
-                        .cles
-                        .iter()
-                        .all(|(k, x)| v.get(k).and_then(texte_cle).is_some_and(|s| s == *x))
-                });
                 if tail.is_empty() && value.is_none() {
+                    let idx = a.iter().position(|v| {
+                        first
+                            .cles
+                            .iter()
+                            .all(|(k, x)| v.get(k).and_then(texte_cle).is_some_and(|s| s == *x))
+                    });
                     if let Some(i) = idx {
                         a.remove(i);
                     }
                     return true;
                 }
+                let index_path =
+                    (!first.cles.is_empty()).then(|| index_chemin_liste(prefixe, first));
+                let cle_requete =
+                    (!first.cles.is_empty()).then(|| signature_requete_liste(&first.cles));
+                let idx = match (index_path.as_ref(), cle_requete.as_ref()) {
+                    (Some(index_path), Some(cle_requete)) => {
+                        let index = index_listes.entry(index_path.clone()).or_insert_with(|| {
+                            let mut index = HashMap::new();
+                            for (position, item) in a.iter().enumerate() {
+                                if let Some(signature) = signature_cle_liste(item, &first.cles) {
+                                    index.entry(signature).or_insert(position);
+                                }
+                            }
+                            index
+                        });
+                        index
+                            .get(cle_requete)
+                            .copied()
+                            .filter(|position| {
+                                a.get(*position)
+                                    .and_then(|item| signature_cle_liste(item, &first.cles))
+                                    .as_ref()
+                                    == Some(cle_requete)
+                            })
+                            .or_else(|| {
+                                a.iter().position(|v| {
+                                    first.cles.iter().all(|(k, x)| {
+                                        v.get(k).and_then(texte_cle).is_some_and(|s| s == *x)
+                                    })
+                                })
+                            })
+                    }
+                    _ => a.iter().position(|v| {
+                        first
+                            .cles
+                            .iter()
+                            .all(|(k, x)| v.get(k).and_then(texte_cle).is_some_and(|s| s == *x))
+                    }),
+                };
                 let i = idx.unwrap_or_else(|| {
                     let mut o = serde_json::Map::new();
                     for (k, v) in &first.cles {
                         o.insert(k.clone(), Value::String(v.clone()));
                     }
                     a.push(Value::Object(o));
-                    a.len() - 1
+                    let position = a.len() - 1;
+                    if let Some(index_path) = index_path.as_ref()
+                        && let Some(signature) = signature_cle_liste(&a[position], &first.cles)
+                    {
+                        index_listes
+                            .entry(index_path.clone())
+                            .or_default()
+                            .entry(signature)
+                            .or_insert(position);
+                    }
+                    position
                 });
                 if tail.is_empty() {
                     if let Some(v) = value {
@@ -2487,9 +2608,35 @@ fn json_update(
                             fusionner_json(&mut a[i], v);
                         }
                     }
+                    if let (Some(index_path), Some(cle_requete)) = (index_path, cle_requete)
+                        && let Some(index) = index_listes.get_mut(&index_path)
+                    {
+                        index.remove(&cle_requete);
+                        if let Some(signature) = signature_cle_liste(&a[i], &first.cles) {
+                            index.insert(signature, i);
+                        }
+                    }
                     true
                 } else {
-                    json_update(&mut a[i], tail, value, replace)
+                    prefixe.push(first.clone());
+                    let resultat = json_update_indexe_interne(
+                        &mut a[i],
+                        tail,
+                        value,
+                        replace,
+                        index_listes,
+                        prefixe,
+                    );
+                    prefixe.pop();
+                    if let (Some(index_path), Some(cle_requete)) = (index_path, cle_requete)
+                        && let Some(index) = index_listes.get_mut(&index_path)
+                    {
+                        index.remove(&cle_requete);
+                        if let Some(signature) = signature_cle_liste(&a[i], &first.cles) {
+                            index.insert(signature, i);
+                        }
+                    }
+                    resultat
                 }
             } else if !map.contains_key(&first.nom) {
                 // Liste encore absente : une écriture la crée avec son premier élément.
@@ -2511,7 +2658,17 @@ fn json_update(
                     }
                     true
                 } else {
-                    json_update(&mut element, tail, value, replace)
+                    prefixe.push(first.clone());
+                    let resultat = json_update_indexe_interne(
+                        &mut element,
+                        tail,
+                        value,
+                        replace,
+                        index_listes,
+                        prefixe,
+                    );
+                    prefixe.pop();
+                    resultat
                 };
                 if ok {
                     map.insert(first.nom.clone(), Value::Array(vec![element]));
@@ -3278,6 +3435,7 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
             .chain(r.union_replace.into_iter().map(|u| (3_i32, u.path, u.val)))
             .collect();
         let mut failure = None;
+        let mut index_listes = IndexListesJson::new();
         for (rang, (op, p, raw_value)) in ops.iter().cloned().enumerate() {
             let chemin_brut = p.clone();
             let result = async {
@@ -3423,7 +3581,13 @@ impl proto::g_nmi_server::GNmi for EtatGnmi {
                     }
                     effective_value = Some(Value::Object(keys));
                 }
-                if !json_update(root, &full.elements, effective_value, op == 1) {
+                if !json_update_indexe(
+                    root,
+                    &full.elements,
+                    effective_value,
+                    op == 1,
+                    &mut index_listes,
+                ) {
                     return Err(Status::invalid_argument(format!(
                         "chemin invalide : {full}"
                     )));
@@ -4043,6 +4207,9 @@ impl SimulateurGnmi {
                     let state_accept = state_accept.clone();
                     async move {
                         let Ok(socket) = socket else { return None };
+                        if activer_nodelay(&socket).is_err() {
+                            return None;
+                        }
                         if state_accept.refuser_connexion() {
                             return None;
                         }
@@ -4461,6 +4628,9 @@ impl ClientControleGnmi {
                 .map_err(|e| ErreurTestkit::Transport {
                     raison: e.to_string(),
                 })?;
+                activer_nodelay(&socket).map_err(|e| ErreurTestkit::Transport {
+                    raison: e.to_string(),
+                })?;
                 let flux = tokio::time::timeout(
                     parametres.delai,
                     tokio_rustls::TlsConnector::from(configuration.clone())
@@ -4486,6 +4656,7 @@ impl ClientControleGnmi {
                             flux
                         } else {
                             let socket = tokio::net::TcpStream::connect(adresse).await?;
+                            activer_nodelay(&socket)?;
                             tokio_rustls::TlsConnector::from(configuration)
                                 .connect(nom, socket)
                                 .await
@@ -4537,6 +4708,9 @@ impl ClientControleGnmi {
                 .map_err(|e| ErreurTestkit::Transport {
                     raison: e.to_string(),
                 })?;
+                activer_nodelay(&preflight_socket).map_err(|e| ErreurTestkit::Transport {
+                    raison: e.to_string(),
+                })?;
                 let preflight_name = rustls::pki_types::ServerName::try_from(
                     parametres.nom_tls.clone(),
                 )
@@ -4567,6 +4741,7 @@ impl ClientControleGnmi {
                     let nom = nom.clone();
                     async move {
                         let socket = tokio::net::TcpStream::connect(adresse).await?;
+                        activer_nodelay(&socket)?;
                         let nom = rustls::pki_types::ServerName::try_from(nom).map_err(|e| {
                             std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
                         })?;
@@ -5187,6 +5362,18 @@ impl Drop for FluxSouscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn flux_acceptes_activent_tcp_nodelay() {
+        let ecouteur = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("écouteur local");
+        let client = tokio::net::TcpStream::connect(ecouteur.local_addr().expect("adresse"));
+        let (_, serveur) = tokio::join!(client, ecouteur.accept());
+        let (socket, _) = serveur.expect("connexion acceptée");
+        activer_nodelay(&socket).expect("TCP_NODELAY doit être activable");
+        assert!(socket.nodelay().expect("lecture de TCP_NODELAY"));
+    }
 
     fn champ_bytes(champ: u8, valeur: &[u8]) -> Vec<u8> {
         let mut resultat = vec![(champ << 3) | 2, valeur.len() as u8];
