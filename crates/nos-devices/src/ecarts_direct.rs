@@ -312,7 +312,11 @@ pub enum EvenementEcart {
 }
 
 /// Réglages du détecteur (`BRIEF-PERF-8` : tout est borné par équipement, rien ne dépend du
-/// nombre total d'équipements sauf `equipements_max`).
+/// nombre total d'équipements sauf `equipements_max`). Les sous-budgets locaux sont également
+/// soumis à l'arbitre mémoire global J7 : 570 425 344 octets partagés entre toutes les connexions
+/// et tous les répartiteurs, abonnements, détecteurs et tables d'alarmes. Toute charge est
+/// réservée avant allocation ; au plafond global, le changement est abandonné, compté comme perte
+/// et déclenche une resynchronisation sans allocation supplémentaire.
 ///
 /// ```
 /// let r = nos_devices::ecarts_direct::ReglagesDetecteur::par_defaut();

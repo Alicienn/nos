@@ -30,6 +30,7 @@ use crate::erreurs::{ErreurAbonnement, IndicesRejet};
 use crate::gnmi::{CheminGnmi, ClientGnmi, EncodageGnmi, PrefixeGnmi};
 use crate::notifications::{
     DateHeure, EtatAbonnement, IdentifiantAbonnement, SessionId, SessionNotifications,
+    TAILLE_GNMI_RECUE_MAX_OCTETS,
 };
 
 /// Espace de noms de `ietf-subscribed-notifications` (RFC 8639).
@@ -617,9 +618,11 @@ impl SuiviPatch {
     }
 }
 
-/// Bornes des abonnements (`BRIEF-PERF-8`). Le plafond de message est appliqué par le lecteur du
-/// transport, avant accumulation par morceaux ; nombres d'éléments et budgets d'octets sont
-/// vérifiés avant les allocations correspondantes.
+/// Bornes des abonnements (`BRIEF-PERF-8`). Le plafond YANG-Push est appliqué par le lecteur
+/// NETCONF avant accumulation par morceaux ; gNMI conserve le plafond effectif J5 de
+/// [`TAILLE_GNMI_RECUE_MAX_OCTETS`] (4 Mio), sans valeur concurrente. Le budget du gestionnaire
+/// est subordonné à l'arbitre mémoire global J7 (570 425 344 octets pour toutes les connexions et
+/// tous les modules J7). Les octets sont réservés avant chaque allocation/copie.
 ///
 /// ```
 /// let l = nos_connect::abonnements::LimitesAbonnements::par_defaut();
@@ -627,9 +630,13 @@ impl SuiviPatch {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitesAbonnements {
-    /// Taille maximale d'une mise à jour (notification ou `SubscribeResponse`), en octets
-    /// (défaut 16 Mio : un `push-update` complet peut être gros).
+    /// Taille maximale d'une mise à jour YANG-Push, en octets (défaut 16 Mio). Pour gNMI, le
+    /// plafond de réception est toujours [`TAILLE_GNMI_RECUE_MAX_OCTETS`] (4 Mio), identique au
+    /// réglage effectif du décodeur Tonic de J5.
     pub taille_message_max: usize,
+    /// Plafond gNMI effectif, identique à J5 : 4 194 304 octets. Toute valeur supérieure est
+    /// invalide et le décodeur Tonic n'est jamais réglé au-dessus de cette valeur.
+    pub taille_message_gnmi_max: usize,
     /// Éditions par patch (défaut 10 000).
     pub editions_max: usize,
     /// Profondeur XML (défaut 64).
@@ -641,13 +648,15 @@ pub struct LimitesAbonnements {
     /// Abonnements simultanés par gestionnaire (défaut 16).
     pub abonnements_max: usize,
     /// Budget total d'octets détenus par ce gestionnaire, files comprises (défaut 128 Mio).
-    /// Les messages immuables partagés sont comptés une seule fois par stockage physique.
+    /// Les messages immuables partagés sont comptés une seule fois par stockage physique. Chaque
+    /// réservation passe également par l'arbitre mémoire global J7 partagé entre connexions ; un
+    /// budget global épuisé refuse typiquement un nouvel abonnement et compte les pertes entrantes.
     pub octets_gestionnaire_max: usize,
 }
 
 impl LimitesAbonnements {
-    /// Messages 16 Mio, 10 000 éditions, profondeur 64, file 4 096 / 16 Mio, 16 abonnements,
-    /// budget du gestionnaire 128 Mio.
+    /// YANG-Push 16 Mio, gNMI 4 Mio, 10 000 éditions, profondeur 64, file 4 096 / 16 Mio,
+    /// 16 abonnements, budget du gestionnaire 128 Mio.
     ///
     /// ```
     /// let l = nos_connect::abonnements::LimitesAbonnements::par_defaut();
@@ -656,6 +665,7 @@ impl LimitesAbonnements {
     pub fn par_defaut() -> LimitesAbonnements {
         LimitesAbonnements {
             taille_message_max: 16 * 1024 * 1024,
+            taille_message_gnmi_max: TAILLE_GNMI_RECUE_MAX_OCTETS,
             editions_max: 10_000,
             profondeur_xml_max: 64,
             capacite_file: 4096,
