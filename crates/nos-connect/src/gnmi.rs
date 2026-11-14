@@ -1989,7 +1989,9 @@ pub fn notifications_vers_arbre(
             ValeurGnmi::JsonIetf(raw) => {
                 match parser_json_complet(&raw, LimitesGnmi::par_defaut())? {
                     ValeurJsonGnmi::Objet | ValeurJsonGnmi::Tableau(_) => {
-                        unreachable!("traité avant le décodage scalaire")
+                        return Err(invalide(
+                            "valeur objet ou tableau inattendue dans un scalaire",
+                        ));
                     }
                     ValeurJsonGnmi::Texte(s) => s,
                     ValeurJsonGnmi::Nombre(s) => s,
@@ -2431,7 +2433,7 @@ fn controler_limites_json(bytes: &[u8], limites: LimitesGnmi) -> Result<(), Erre
 // Messages : seule porte d'accès au décodage protobuf
 // ---------------------------------------------------------------------------------------------
 
-mod protocole {
+pub(crate) mod protocole {
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Any {
         #[prost(string, tag = "1")]
@@ -3591,7 +3593,7 @@ pub struct ClientGnmi {
     utilisable: bool,
     schema: Option<Arc<ContexteYang>>,
     observateur: Option<Arc<dyn ObservateurGnmi>>,
-    canal: tonic::transport::Channel,
+    pub(crate) canal: tonic::transport::Channel,
     params: ParametresGnmi,
 }
 

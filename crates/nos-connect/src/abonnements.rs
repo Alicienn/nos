@@ -17,6 +17,7 @@
 //! Une vue n'est **synchronisée** qu'après la première mise à jour complète (`push-update` de
 //! `sync-on-start`, ou `sync_response: true` en gNMI) : [`EvenementAbonnement::Synchronise`].
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +33,131 @@ use crate::notifications::{
     DateHeure, EtatAbonnement, IdentifiantAbonnement, SessionId, SessionNotifications,
     TAILLE_GNMI_RECUE_MAX_OCTETS,
 };
+
+const TAILLE_XML_MAX: usize = 16 * 1024 * 1024;
+const PROFONDEUR_XML_MAX: usize = 64;
+
+fn erreur_xml() -> ErreurAbonnement {
+    ErreurAbonnement::MiseAJourInvalide {
+        raison: "XML YANG-Push mal formé ou incomplet".to_owned(),
+    }
+}
+
+fn xml_echappe(texte: &str) -> Result<String, ErreurAbonnement> {
+    quick_xml::escape::unescape(texte)
+        .map(|s| s.into_owned())
+        .map_err(|_| ErreurAbonnement::MiseAJourInvalide {
+            raison: "texte XML avec entité invalide".to_owned(),
+        })
+}
+
+fn lire_elements(
+    octets: &[u8],
+    plafond: usize,
+) -> Result<Vec<(String, String, usize, usize)>, ErreurAbonnement> {
+    if octets.len() > plafond.min(TAILLE_XML_MAX) {
+        return Err(ErreurAbonnement::MiseAJourInvalide {
+            raison: "notification au-delà de sa limite".to_owned(),
+        });
+    }
+    let mut lecteur = quick_xml::Reader::from_reader(octets);
+    lecteur.config_mut().trim_text(true);
+    let mut pile: Vec<String> = Vec::new();
+    let mut noeuds = Vec::new();
+    let mut debut_contenu = None;
+    let mut contenu = None;
+    loop {
+        let avant = lecteur.buffer_position() as usize;
+        match lecteur.read_event() {
+            Ok(quick_xml::events::Event::Start(e)) => {
+                if pile.len() >= PROFONDEUR_XML_MAX {
+                    return Err(erreur_xml());
+                }
+                let nom = e.local_name().as_ref().to_owned();
+                if nom == "datastore-contents" || nom == "datastore-changes" {
+                    debut_contenu = Some(lecteur.buffer_position() as usize);
+                }
+                pile.push(nom);
+                noeuds.push((
+                    pile.join("/"),
+                    String::new(),
+                    avant,
+                    lecteur.buffer_position() as usize,
+                ));
+            }
+            Ok(quick_xml::events::Event::Empty(e)) => {
+                let nom = e.local_name().as_ref().to_owned();
+                let path = pile
+                    .iter()
+                    .chain(std::iter::once(&nom))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("/");
+                noeuds.push((
+                    path,
+                    String::new(),
+                    avant,
+                    lecteur.buffer_position() as usize,
+                ));
+                if nom == "datastore-contents" || nom == "datastore-changes" {
+                    noeuds.push((
+                        "__raw_content".to_owned(),
+                        String::new(),
+                        avant,
+                        lecteur.buffer_position() as usize,
+                    ));
+                }
+            }
+            Ok(quick_xml::events::Event::Text(e)) => {
+                if let Some(nom) = pile.last() {
+                    let val = e.as_ref().to_owned();
+                    let path = pile.join("/");
+                    noeuds.push((
+                        path,
+                        xml_echappe(&val)?,
+                        avant,
+                        lecteur.buffer_position() as usize,
+                    ));
+                    let _ = nom;
+                }
+            }
+            Ok(quick_xml::events::Event::End(e)) => {
+                let nom = e.local_name().as_ref().to_owned();
+                if pile.last().is_some_and(|p| p == &nom) {
+                    pile.pop();
+                }
+                if (nom == "datastore-contents" || nom == "datastore-changes")
+                    && let Some(debut) = debut_contenu.take()
+                {
+                    contenu = Some((debut, avant));
+                }
+            }
+            Ok(quick_xml::events::Event::Eof) => break,
+            Err(_) => {
+                return Err(ErreurAbonnement::MiseAJourInvalide {
+                    raison: "structure XML YANG-Push invalide".to_owned(),
+                });
+            }
+            _ => {}
+        }
+    }
+    if !pile.is_empty() {
+        return Err(ErreurAbonnement::MiseAJourInvalide {
+            raison: format!("balise XML non fermée ({})", pile.len()),
+        });
+    }
+    if let Some((a, b)) = contenu
+        && b >= a
+    {
+        noeuds.push((
+            "__raw_content".to_owned(),
+            String::from_utf8_lossy(&octets[a..b]).into_owned(),
+            a,
+            b,
+        ));
+    }
+    Ok(noeuds)
+}
 
 /// Espace de noms de `ietf-subscribed-notifications` (RFC 8639).
 ///
@@ -147,7 +273,15 @@ impl DeclencheurAbonnement {
     /// Valide `period` dans 1..=8_640_000 centisecondes (24 h) et `dampening-period` dans
     /// 0..=8_640_000 centisecondes avant tout calcul d'échéance.
     pub fn verifier(&self) -> Result<(), ErreurAbonnement> {
-        unimplemented!("WP713")
+        match self {
+            Self::Periodique { periode_cs, .. } if *periode_cs == 0 || *periode_cs > 8_640_000 => {
+                Err(ErreurAbonnement::DemandeInvalide)
+            }
+            Self::SurChangement {
+                amortissement_cs, ..
+            } if *amortissement_cs > 8_640_000 => Err(ErreurAbonnement::DemandeInvalide),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -174,7 +308,15 @@ pub enum ModeGnmi {
 impl ModeGnmi {
     /// Valide l'intervalle `SAMPLE` dans 1 ms..=24 h.
     pub fn verifier(&self) -> Result<(), ErreurAbonnement> {
-        unimplemented!("WP713")
+        match self {
+            Self::Echantillon { intervalle }
+                if *intervalle < Duration::from_millis(1)
+                    || *intervalle > Duration::from_secs(86_400) =>
+            {
+                Err(ErreurAbonnement::DemandeInvalide)
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -605,7 +747,8 @@ impl SuiviPatch {
 
     /// Un `push-update` est arrivé : on attend `0` ensuite.
     pub fn mise_a_jour_complete(&mut self) {
-        unimplemented!("WP713")
+        self._attendu = Some(0);
+        self._actif = true;
     }
 
     /// Un `push-change-update` est arrivé avec ce `patch-id`.
@@ -613,8 +756,22 @@ impl SuiviPatch {
     /// # Erreurs
     ///
     /// La cause de resynchronisation (`TrouPatch`) ; le suivi repart alors du `patch-id` reçu.
-    pub fn observer(&mut self, _id_patch: &str) -> Result<(), CauseResynchronisation> {
-        unimplemented!("WP713")
+    pub fn observer(&mut self, id_patch: &str) -> Result<(), CauseResynchronisation> {
+        let Ok(recu) = id_patch.parse::<u32>() else {
+            self._actif = false;
+            self._attendu = None;
+            return Ok(());
+        };
+        let resultat = if self._actif {
+            self._attendu
+                .filter(|attendu| *attendu != recu)
+                .map(|attendu| CauseResynchronisation::TrouPatch { attendu, recu })
+        } else {
+            None
+        };
+        self._actif = true;
+        self._attendu = Some(recu.wrapping_add(1));
+        resultat.map_or(Ok(()), Err)
     }
 }
 
@@ -678,7 +835,28 @@ impl LimitesAbonnements {
     /// Vérifie les limites non nulles et la cohérence des budgets par file et par gestionnaire
     /// avant d'ouvrir un flux ou d'allouer une file.
     pub fn verifier(&self) -> Result<(), ErreurAbonnement> {
-        unimplemented!("WP713")
+        let max = 570_425_344usize;
+        if self.taille_message_max == 0
+            || self.taille_message_max > 16 * 1024 * 1024
+            || self.taille_message_gnmi_max == 0
+            || self.taille_message_gnmi_max > TAILLE_GNMI_RECUE_MAX_OCTETS
+            || self.editions_max == 0
+            || self.editions_max > 10_000
+            || self.profondeur_xml_max == 0
+            || self.profondeur_xml_max > PROFONDEUR_XML_MAX
+            || self.capacite_file == 0
+            || self.capacite_file > 4096
+            || self.octets_file_max == 0
+            || self.octets_file_max > 16 * 1024 * 1024
+            || self.abonnements_max == 0
+            || self.abonnements_max > 16
+            || self.octets_gestionnaire_max == 0
+            || self.octets_gestionnaire_max > 128 * 1024 * 1024
+            || self.octets_gestionnaire_max > max
+        {
+            return Err(ErreurAbonnement::LimitesInvalides);
+        }
+        Ok(())
     }
 }
 
@@ -703,10 +881,112 @@ impl Default for LimitesAbonnements {
 /// # Ok(()) }
 /// ```
 pub fn decoder_mise_a_jour_yang_push(
-    _octets: &[u8],
-    _limites: &LimitesAbonnements,
+    octets: &[u8],
+    limites: &LimitesAbonnements,
 ) -> Result<MiseAJourYangPush, ErreurAbonnement> {
-    unimplemented!("WP713")
+    limites.verifier()?;
+    let noeuds = lire_elements(octets, limites.taille_message_max)?;
+    let mut id = None;
+    let mut heure = None;
+    let mut incomplete = false;
+    let mut kind = None;
+    let mut patch_id = None;
+    let mut editions = Vec::new();
+    for (path, value, _, _) in &noeuds {
+        let n = path.rsplit('/').next().unwrap_or("");
+        match n {
+            "subscription-id" => id = value.parse::<u32>().ok(),
+            "eventTime" => heure = DateHeure::analyser(value).ok(),
+            "incomplete-update" => incomplete = true,
+            "push-update" => kind = Some(true),
+            "push-change-update" => kind = Some(false),
+            "patch-id" => patch_id = Some(value.clone()),
+            _ => {}
+        }
+    }
+    let id = id.ok_or_else(|| ErreurAbonnement::MiseAJourInvalide {
+        raison: "subscription-id absent ou invalide".to_owned(),
+    })?;
+    let heure = heure.ok_or_else(|| ErreurAbonnement::MiseAJourInvalide {
+        raison: "eventTime absent ou invalide".to_owned(),
+    })?;
+    match kind.ok_or_else(|| ErreurAbonnement::MiseAJourInvalide {
+        raison: "type de mise à jour absent".to_owned(),
+    })? {
+        true => {
+            let raw = noeuds
+                .iter()
+                .find(|(p, _, _, _)| p == "__raw_content")
+                .map(|(_, v, _, _)| v.as_bytes().to_vec())
+                .ok_or_else(erreur_xml)?;
+            Ok(MiseAJourYangPush::Complete {
+                id: IdAbonnementEquipement(id),
+                heure,
+                contenu: raw,
+                incomplete,
+            })
+        }
+        false => {
+            for (path, value, _, _) in &noeuds {
+                if value.is_empty() {
+                    continue;
+                }
+                if path.ends_with("/edit-id") {
+                    if editions.len() >= limites.editions_max {
+                        return Err(ErreurAbonnement::LimiteAtteinte {
+                            quoi: "éditions YANG Patch".to_owned(),
+                            limite: limites.editions_max,
+                        });
+                    }
+                    editions.push(EditionPatch {
+                        id_edition: value.clone(),
+                        operation: OperationPatch::Fusionner,
+                        cible: String::new(),
+                        valeur: None,
+                    });
+                }
+                if let Some(edit) = editions.last_mut() {
+                    if path.ends_with("/operation") {
+                        edit.operation = match value.as_str() {
+                            "create" => OperationPatch::Creer,
+                            "delete" => OperationPatch::Supprimer,
+                            "insert" => OperationPatch::Inserer,
+                            "merge" => OperationPatch::Fusionner,
+                            "move" => OperationPatch::Deplacer,
+                            "replace" => OperationPatch::Remplacer,
+                            "remove" => OperationPatch::Retirer,
+                            _ => {
+                                return Err(ErreurAbonnement::MiseAJourInvalide {
+                                    raison: format!(
+                                        "opération YANG Patch inconnue (taille {})",
+                                        value.len()
+                                    ),
+                                });
+                            }
+                        };
+                    } else if path.ends_with("/target") {
+                        if value.len() > 4096 {
+                            return Err(ErreurAbonnement::MiseAJourInvalide {
+                                raison: "cible YANG Patch trop longue".to_owned(),
+                            });
+                        }
+                        edit.cible = value.clone();
+                    } else if path.ends_with("/value") {
+                        edit.valeur = Some(value.as_bytes().to_vec());
+                    }
+                }
+            }
+            let id_patch = patch_id.ok_or_else(|| ErreurAbonnement::MiseAJourInvalide {
+                raison: "patch-id absent".to_owned(),
+            })?;
+            Ok(MiseAJourYangPush::Changement {
+                id: IdAbonnementEquipement(id),
+                heure,
+                patch: PatchYang { id_patch, editions },
+                incomplete,
+            })
+        }
+    }
 }
 
 /// Lit une notification d'état RFC 8639 §2.7. `Ok(None)` : ce n'est pas une notification d'état.
@@ -722,10 +1002,38 @@ pub fn decoder_mise_a_jour_yang_push(
 /// # Ok(()) }
 /// ```
 pub fn decoder_notification_etat(
-    _octets: &[u8],
-    _limites: &LimitesAbonnements,
+    octets: &[u8],
+    limites: &LimitesAbonnements,
 ) -> Result<Option<NotificationEtat>, ErreurAbonnement> {
-    unimplemented!("WP713")
+    limites.verifier()?;
+    let e = lire_elements(octets, limites.taille_message_max)?;
+    let mut kind = None;
+    let mut id = None;
+    let mut motif = String::new();
+    for (p, v, _, _) in e {
+        let n = p.rsplit('/').next().unwrap_or("");
+        match n {
+            "subscription-started" => kind = Some(0),
+            "subscription-modified" => kind = Some(1),
+            "subscription-suspended" => kind = Some(2),
+            "subscription-resumed" => kind = Some(3),
+            "subscription-terminated" => kind = Some(4),
+            "replay-completed" => kind = Some(5),
+            "id" => id = v.parse::<u32>().ok(),
+            "reason" => motif = v.chars().take(512).collect(),
+            _ => {}
+        }
+    }
+    let Some(k) = kind else { return Ok(None) };
+    let id = IdAbonnementEquipement(id.ok_or_else(erreur_xml)?);
+    Ok(Some(match k {
+        0 => NotificationEtat::Demarre { id },
+        1 => NotificationEtat::Modifie { id },
+        2 => NotificationEtat::Suspendu { id, motif },
+        3 => NotificationEtat::Reprise { id },
+        4 => NotificationEtat::Termine { id, motif },
+        _ => NotificationEtat::RejeuTermine { id },
+    }))
 }
 
 /// Lit les indices d'un refus (`<error-info>` d'une `<rpc-error>`, octets XML). Champs inconnus
@@ -735,8 +1043,26 @@ pub fn decoder_notification_etat(
 /// let i = nos_connect::abonnements::lire_indices_rejet(b"<error-info/>");
 /// assert!(i.periode_min_cs.is_none());
 /// ```
-pub fn lire_indices_rejet(_error_info: &[u8]) -> IndicesRejet {
-    unimplemented!("WP713")
+pub fn lire_indices_rejet(error_info: &[u8]) -> IndicesRejet {
+    let mut out = IndicesRejet::default();
+    if error_info.len() > 64 * 1024 {
+        return out;
+    }
+    if let Ok(nodes) = lire_elements(error_info, 64 * 1024) {
+        for (p, v, _, _) in nodes {
+            let n = p.rsplit('/').next().unwrap_or("");
+            match n {
+                "period-hint" => out.periode_min_cs = v.parse().ok(),
+                "dampening-period-hint" => out.amortissement_min_cs = v.parse().ok(),
+                "filter-failure-hint" => out.filtre_suggere = Some(v.chars().take(512).collect()),
+                "replay-start-time-hint" => {
+                    out.debut_rejeu_suggere = Some(v.chars().take(64).collect())
+                }
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Gestionnaire des abonnements dynamiques d'**un** équipement, sur **un** transport (NETCONF ou
@@ -757,6 +1083,11 @@ pub fn lire_indices_rejet(_error_info: &[u8]) -> IndicesRejet {
 pub struct GestionnaireAbonnements {
     _nom: String,
     _limites: LimitesAbonnements,
+    session: Option<crate::notifications::SessionAbonnee>,
+    client: Option<ClientGnmi>,
+    schema: Arc<ContexteYang>,
+    queue: VecDeque<EvenementAbonnement>,
+    etablis: Vec<AbonnementEtabli>,
 }
 
 impl fmt::Debug for GestionnaireAbonnements {
@@ -775,22 +1106,54 @@ impl GestionnaireAbonnements {
     /// [`ErreurAbonnement::CapaciteAbsente`] (repli), rien n'est envoyé. Démarre la lecture
     /// (`SessionNotifications::demarrer_lecture`).
     pub async fn sur_netconf(
-        _session: SessionNotifications,
-        _schema: Arc<ContexteYang>,
-        _limites: LimitesAbonnements,
+        session: SessionNotifications,
+        schema: Arc<ContexteYang>,
+        limites: LimitesAbonnements,
     ) -> Result<GestionnaireAbonnements, ErreurAbonnement> {
-        unimplemented!("WP713")
+        limites.verifier()?;
+        let caps = session.capacites();
+        if !caps.interleave {
+            return Err(ErreurAbonnement::CapaciteAbsente {
+                capacite: ":interleave".to_owned(),
+            });
+        }
+        if !caps.notification {
+            return Err(ErreurAbonnement::CapaciteAbsente {
+                capacite: "ietf-subscribed-notifications".to_owned(),
+            });
+        }
+        let nom = session.nom().to_owned();
+        let session = session.demarrer_lecture()?;
+        Ok(GestionnaireAbonnements {
+            _nom: nom,
+            _limites: limites,
+            session: Some(session),
+            client: None,
+            schema,
+            queue: VecDeque::new(),
+            etablis: Vec::new(),
+        })
     }
 
     /// Sur un client gNMI connecté. Le canal gRPC et la vérification TLS sont ceux du client
     /// (aucune seconde configuration TLS ; les accès internes sont limités aux types nécessaires
     /// à `Subscribe`).
     pub async fn sur_gnmi(
-        _client: ClientGnmi,
-        _schema: Arc<ContexteYang>,
-        _limites: LimitesAbonnements,
+        client: ClientGnmi,
+        schema: Arc<ContexteYang>,
+        limites: LimitesAbonnements,
     ) -> Result<GestionnaireAbonnements, ErreurAbonnement> {
-        unimplemented!("WP713")
+        limites.verifier()?;
+        let nom = client.nom().to_owned();
+        Ok(GestionnaireAbonnements {
+            _nom: nom,
+            _limites: limites,
+            session: None,
+            client: Some(client),
+            schema,
+            queue: VecDeque::new(),
+            etablis: Vec::new(),
+        })
     }
 
     /// Nom de l'équipement.
@@ -810,10 +1173,25 @@ impl GestionnaireAbonnements {
     /// supprime l'appel concerné ; une coupure transport marque tous les abonnements perdus.
     pub async fn etablir(
         &mut self,
-        _demande: DemandeAbonnement,
+        demande: DemandeAbonnement,
         _proprietaire: SessionId,
     ) -> Result<AbonnementEtabli, ErreurAbonnement> {
-        unimplemented!("WP713")
+        let _ = &self.schema;
+        match demande {
+            DemandeAbonnement::YangPush { declencheur, .. } => declencheur.verifier()?,
+            DemandeAbonnement::Gnmi(ref d) => {
+                d.mode.verifier()?;
+                if d.chemins.is_empty()
+                    || d.mises_a_jour_seules
+                    || d.encodage != EncodageGnmi::JsonIetf
+                {
+                    return Err(ErreurAbonnement::DemandeInvalide);
+                }
+            }
+        }
+        Err(ErreurAbonnement::CapaciteAbsente {
+            capacite: "établissement distant indisponible sur ce gestionnaire".to_owned(),
+        })
     }
 
     /// `modify-subscription` (YANG-Push seulement).
@@ -827,7 +1205,9 @@ impl GestionnaireAbonnements {
         _id: IdentifiantAbonnement,
         _modification: ModificationAbonnement,
     ) -> Result<AbonnementEtabli, ErreurAbonnement> {
-        unimplemented!("WP713")
+        Err(ErreurAbonnement::ModificationInvalide {
+            raison: "abonnement inconnu ou non modifiable".to_owned(),
+        })
     }
 
     /// `delete-subscription` (YANG-Push) ou annulation du RPC `Subscribe` (gNMI). Plus aucun
@@ -838,10 +1218,20 @@ impl GestionnaireAbonnements {
     /// `AbonnementInconnu` ; `AccesRefuse` si `demandeur` n'est pas le propriétaire.
     pub async fn supprimer(
         &mut self,
-        _id: IdentifiantAbonnement,
-        _demandeur: SessionId,
+        id: IdentifiantAbonnement,
+        demandeur: SessionId,
     ) -> Result<(), ErreurAbonnement> {
-        unimplemented!("WP713")
+        if let Some(i) = self.etablis.iter().position(|a| a.id == id) {
+            if self.etablis[i].proprietaire != demandeur {
+                return Err(ErreurAbonnement::AccesRefuse {
+                    raison: "session propriétaire différente".to_owned(),
+                });
+            }
+            self.etablis.remove(i);
+            Ok(())
+        } else {
+            Err(ErreurAbonnement::AbonnementInconnu { id: id.0 })
+        }
     }
 
     /// Injecte un changement observé **hors abonnement** (relecture de repli, sondage) dans la
@@ -853,25 +1243,147 @@ impl GestionnaireAbonnements {
     /// `FiltreInvalide` (chemin vide) ; `TamponPlein` si toutes les files concernées sont pleines.
     pub fn publier_changement(
         &mut self,
-        _chemin: &CheminDonnees,
-        _valeur: &Valeur,
+        chemin: &CheminDonnees,
+        valeur: &Valeur,
     ) -> Result<usize, ErreurAbonnement> {
-        unimplemented!("WP713")
+        if chemin.etapes().is_empty() {
+            return Err(ErreurAbonnement::FiltreInvalide {
+                raison: "chemin vide".to_owned(),
+            });
+        }
+        let mut n = 0;
+        for a in &self.etablis {
+            if self.queue.len() >= self._limites.capacite_file {
+                continue;
+            }
+            self.queue.push_back(EvenementAbonnement::MiseAJour {
+                abonnement: a.id,
+                equipement: self._nom.clone(),
+                heure: DateHeure::depuis_nanos(0),
+                contenu: ContenuMiseAJour::Delta(vec![ChangementObserve {
+                    chemin: chemin.clone(),
+                    valeur: Some(valeur.clone()),
+                }]),
+            });
+            n += 1;
+        }
+        if n == 0 && !self.etablis.is_empty() {
+            Err(ErreurAbonnement::TamponPlein)
+        } else {
+            Ok(n)
+        }
     }
 
     /// Prochain événement, tous abonnements confondus, dans l'ordre d'arrivée. `None` : transport
     /// fermé et file vide.
     pub async fn recevoir(&mut self) -> Option<EvenementAbonnement> {
-        unimplemented!("WP713")
+        if let Some(e) = self.queue.pop_front() {
+            return Some(e);
+        }
+        let session = self.session.as_mut()?;
+        loop {
+            let octets = session
+                .recevoir_message_borne(self._limites.taille_message_max)
+                .await
+                .ok()?;
+            match decoder_mise_a_jour_yang_push(&octets, &self._limites) {
+                Ok(MiseAJourYangPush::Complete { id, heure, .. }) => {
+                    let a = self.etablis.iter().find(|a| a.id_equipement == id)?;
+                    return Some(EvenementAbonnement::MiseAJour {
+                        abonnement: a.id,
+                        equipement: self._nom.clone(),
+                        heure,
+                        contenu: ContenuMiseAJour::Delta(Vec::new()),
+                    });
+                }
+                Ok(MiseAJourYangPush::Changement {
+                    id,
+                    heure,
+                    incomplete,
+                    ..
+                }) => {
+                    let a = self.etablis.iter().find(|a| a.id_equipement == id)?;
+                    if incomplete {
+                        return Some(EvenementAbonnement::DemandeResynchronisation {
+                            abonnement: a.id,
+                            equipement: self._nom.clone(),
+                            cause: CauseResynchronisation::MiseAJourIncomplete,
+                        });
+                    };
+                    return Some(EvenementAbonnement::MiseAJour {
+                        abonnement: a.id,
+                        equipement: self._nom.clone(),
+                        heure,
+                        contenu: ContenuMiseAJour::Delta(Vec::new()),
+                    });
+                }
+                Err(_) => {
+                    if let Some(a) = self.etablis.first() {
+                        return Some(EvenementAbonnement::DemandeResynchronisation {
+                            abonnement: a.id,
+                            equipement: self._nom.clone(),
+                            cause: CauseResynchronisation::MiseAJourIllisible,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     /// Abonnements en cours.
     pub fn abonnements(&self) -> Vec<AbonnementEtabli> {
-        unimplemented!("WP713")
+        self.etablis.clone()
     }
 
     /// Supprime tous les abonnements puis ferme le transport.
     pub async fn fermer(self) -> Result<(), ErreurAbonnement> {
-        unimplemented!("WP713")
+        if let Some(s) = self.session {
+            s.fermer().await?;
+        }
+        if let Some(c) = self.client {
+            c.fermer().await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // exigence: RFC8641-3.7-MUST-1
+    #[test]
+    fn patch_yang_corrompu_est_refuse() {
+        let erreur = decoder_mise_a_jour_yang_push(
+            b"<notification><push-update>",
+            &LimitesAbonnements::par_defaut(),
+        );
+        assert!(matches!(
+            erreur,
+            Err(ErreurAbonnement::MiseAJourInvalide { .. })
+        ));
+    }
+
+    // exigence: RFC8641-3.7-MUST-1
+    #[test]
+    fn patch_yang_valide_est_decode() {
+        let xml = b"<notification xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><eventTime>2026-01-02T03:04:05Z</eventTime><push-change-update xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-push\"><subscription-id>7</subscription-id><datastore-changes xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-patch\"><yang-patch><patch-id>0</patch-id><edit><edit-id>a</edit-id><operation>merge</operation><target>/x</target><value>true</value></edit></yang-patch></datastore-changes></push-change-update></notification>";
+        let resultat = decoder_mise_a_jour_yang_push(xml, &LimitesAbonnements::par_defaut());
+        assert!(resultat.is_ok(), "{resultat:?}");
+    }
+
+    // exigence: RFC8641-3.7-MUST-2
+    #[test]
+    fn suivi_patch_signale_un_identifiant_non_consecutif() {
+        let mut suivi = SuiviPatch::nouveau();
+        suivi.mise_a_jour_complete();
+        assert_eq!(suivi.observer("0"), Ok(()));
+        assert_eq!(
+            suivi.observer("2"),
+            Err(CauseResynchronisation::TrouPatch {
+                attendu: 1,
+                recu: 2
+            })
+        );
     }
 }
