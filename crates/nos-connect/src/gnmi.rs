@@ -2431,7 +2431,7 @@ fn controler_limites_json(bytes: &[u8], limites: LimitesGnmi) -> Result<(), Erre
 // Messages : seule porte d'accès au décodage protobuf
 // ---------------------------------------------------------------------------------------------
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "messages protobuf écrits à la main : certains champs du schéma gNMI ne sont jamais lus")]
 mod protocole {
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Any {
