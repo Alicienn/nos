@@ -49,6 +49,9 @@ use crate::netconf_transport::TransportNetconf;
 /// ```
 pub const CAP_NOTIFICATION: &str = "urn:ietf:params:netconf:capability:notification:1.0";
 
+/// Plafond effectif J5 des messages gNMI reçus, partagé par toutes les API gNMI de J7.
+pub const TAILLE_GNMI_RECUE_MAX_OCTETS: usize = 4 * 1024 * 1024;
+
 /// Capacité NETCONF d'entrelacement des RPC et des notifications (RFC 5277 §6).
 ///
 /// ```
@@ -303,7 +306,9 @@ pub struct LimitesNotifications {
     /// Flux déclarés par répartiteur (défaut 32).
     pub flux_max: usize,
     /// Budget total d'octets partagés par le répartiteur, files et historiques inclus (défaut
-    /// 256 Mio). Les notifications immuables comptent une fois par stockage physique.
+    /// 256 Mio). Les notifications immuables comptent une fois par stockage physique. En plus de
+    /// cette limite locale, toute réservation passe par l'arbitre mémoire global J7 du serveur :
+    /// 570 425 344 octets au total, partagé entre toutes les connexions et tous les modules J7.
     pub octets_repartiteur_max: usize,
 }
 
@@ -632,9 +637,10 @@ impl SessionAbonnee {
 
     /// Primitive de lecture imposée à WP712 : fixe `limite_octets` dans le décodeur de transport
     /// avant de commencer la trame. Une trame excédentaire rend `NotificationTropGrande` dès le
-    /// dépassement, sans accumuler le reste. Le plafond doit être au plus 1 Mio pour les
-    /// notifications RFC 5277 et 16 Mio pour les messages YANG-Push. L'implémentation doit
-    /// déléguer au lecteur par morceaux du transport, jamais lire une trame complète puis la
+    /// dépassement, sans accumuler le reste. Le plafond est au plus 1 Mio pour les notifications
+    /// RFC 5277 et 16 Mio pour les messages YANG-Push. Le gNMI passe par Tonic et a son propre
+    /// plafond effectif de [`TAILLE_GNMI_RECUE_MAX_OCTETS`] (4 Mio, identique à J5). L'implémentation
+    /// doit déléguer au lecteur par morceaux du transport, jamais lire une trame complète puis la
     /// contrôler.
     pub async fn recevoir_message_borne(
         &mut self,
@@ -723,7 +729,7 @@ impl ReglagesReconnexion {
         }
     }
 
-    /// Valide des délais non nuls, `attente_initiale <= attente_max <= 300 s`, un facteur de 2 à
+    /// Valide des délais non nuls, `attente_initiale <= attente_max <= 10 s`, un facteur de 2 à
     /// 10 et un calcul exponentiel par `checked_mul` plafonné à `attente_max`.
     pub fn verifier(&self) -> Result<(), ErreurNotification> {
         unimplemented!("WP712")
