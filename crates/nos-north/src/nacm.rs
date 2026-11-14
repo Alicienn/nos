@@ -695,4 +695,76 @@ module nacm-interne {
         assert!(filtre.obtenir(&visible).is_some());
         assert!(filtre.obtenir(&secret).is_none());
     }
+
+    #[test]
+    fn filtrage_grand_arbre_ne_revele_pas_la_cible_refusee() {
+        use std::time::Instant;
+
+        let schema = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                r#"
+module nacm-bench {
+  yang-version 1.1;
+  namespace "urn:nos:test:nacm-bench";
+  prefix nb;
+  container records {
+    list item {
+      key "id";
+      leaf id { type string; }
+      leaf visible { type string; }
+      leaf secret { type string; }
+    }
+  }
+}
+"#,
+                FormatSource::Yang,
+            )
+            .expect("module valide")
+            .compiler()
+            .expect("modèle compilé");
+        let mut arbre = ArbreDonnees::nouveau(Arc::new(schema));
+        for index in 0..2_000 {
+            let identifiant = format!("device-{index:05}");
+            for (nom, valeur) in [("visible", "état-public"), ("secret", "état-privé")] {
+                let chemin = format!("/nacm-bench:records/item[id='{identifiant}']/{nom}");
+                let chemin = CheminDonnees::analyser(&chemin).expect("chemin valide");
+                arbre.definir_texte(&chemin, valeur).expect("feuille créée");
+            }
+        }
+
+        let secret_refuse =
+            CheminDonnees::analyser("/nacm-bench:records/item[id='device-00000']/secret")
+                .expect("chemin valide");
+        let mut regles = configuration();
+        regles.lecture_defaut = DecisionNacm::Permis;
+        regles.listes.push(ListeReglesNacm {
+            groupes: vec!["lecture".to_owned()],
+            regles: vec![RegleNacm {
+                nom: "refuser-une-feuille".to_owned(),
+                module: "*".to_owned(),
+                chemin: Some(secret_refuse.to_string()),
+                rpc: None,
+                acces: vec![TypeAcces::Read],
+                tous_acces: false,
+                groupes: Vec::new(),
+                commande: None,
+                decision: DecisionNacm::Refuse,
+                type_regle: Some(TypeRegleNacm::NoeudDonnees),
+            }],
+            utilisateurs: Vec::new(),
+            groupes_externes: Vec::new(),
+        });
+        let moteur = MoteurNacm::charger(regles, None).expect("configuration valide");
+        let session = SessionNacm::authentifiee("lecteur".to_owned(), vec!["lecture".to_owned()]);
+
+        let debut = Instant::now();
+        let filtre = moteur
+            .filtrer_lecture(&session, &arbre)
+            .expect("filtrage réussi");
+        let duree = debut.elapsed();
+
+        assert!(filtre.obtenir(&secret_refuse).is_none());
+        assert!(filtre.taille() < arbre.taille());
+        eprintln!("filtrage de 2 000 entrées: {duree:?}");
+    }
 }
