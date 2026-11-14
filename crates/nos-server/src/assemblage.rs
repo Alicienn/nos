@@ -59,6 +59,7 @@ use nos_txn::verrous::{GardeVerrous, GestionnaireVerrous};
 use nos_yang::bibliotheque::{Conformite, EntreeModule, JeuDeModules};
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, EmpreinteSchema};
 use serde::Deserialize;
+use tracing::Instrument as _;
 
 use crate::config::Configuration;
 
@@ -1435,6 +1436,33 @@ impl Serveur {
     /// let Ok(_serveur) = Serveur::ouvrir(&config) else { return; };
     /// ```
     pub fn ouvrir(configuration: &Configuration) -> Result<Self> {
+        Self::ouvrir_avec_admission(configuration, true)
+    }
+
+    /// Ouvre le serveur en appliquant la politique d'admission des profils communautaires.
+    pub fn ouvrir_avec_admission(
+        configuration: &Configuration,
+        admettre_profils_communautaires: bool,
+    ) -> Result<Self> {
+        let chemin_registre = configuration.profils.join("registre.yaml");
+        let niveaux_support = if chemin_registre.is_file() {
+            crate::config::charger_niveaux_registre_profils(&chemin_registre)?
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        Self::ouvrir_avec_registre(
+            configuration,
+            admettre_profils_communautaires,
+            &niveaux_support,
+        )
+    }
+
+    /// Ouvre le serveur avec la politique d'admission et les niveaux lus depuis un registre J5.
+    pub fn ouvrir_avec_registre(
+        configuration: &Configuration,
+        admettre_profils_communautaires: bool,
+        niveaux_support: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(&configuration.donnees).with_context(|| {
             format!(
                 "création du répertoire de données {}",
@@ -1451,13 +1479,11 @@ impl Serveur {
                 configuration.donnees.display()
             )
         })?;
-        let profils =
-            RegistreProfils::depuis_repertoire(&configuration.profils).with_context(|| {
-                format!(
-                    "chargement des profils depuis {}",
-                    configuration.profils.display()
-                )
-            })?;
+        let profils = charger_profils_serveur_avec_niveaux(
+            &configuration.profils,
+            admettre_profils_communautaires,
+            niveaux_support,
+        )?;
         let cache = CacheSchemas::nouveau(configuration.cache_schemas.clone())
             .context("initialisation du cache des modèles")?;
         let registre_services = Arc::new(RegistreServicePoint::nouveau());
@@ -1981,9 +2007,37 @@ impl Serveur {
             schema,
             reglages,
         };
-        nos_txn::application::appliquer_plan(plan, &connecteur, &eq, &self.magasin, &options)
-            .await
-            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+        // Ce chemin appelle explicitement `ConnecteurNetconf`; les autres transports sont
+        // raccordés par les paquets ultérieurs, même si le profil en déclare plusieurs.
+        let transport = "netconf";
+        let transaction_id = plan.id.to_string();
+        let span =
+            crate::observabilite::span_transaction_j5(&transaction_id, &profil.nom, transport);
+        let debut = std::time::Instant::now();
+        let resultat =
+            nos_txn::application::appliquer_plan(plan, &connecteur, &eq, &self.magasin, &options)
+                .instrument(span)
+                .await
+                .map_err(|e| ErreurNord::Transaction(Box::new(e)));
+        let erreur_reseau = matches!(
+            &resultat,
+            Err(ErreurNord::Transaction(erreur))
+                if matches!(erreur.as_ref(), nos_txn::erreurs::ErreurTxn::EchecEquipement { source, .. }
+                    if matches!(source.cause(),
+                        nos_connect::erreurs::ErreurConnexion::Reseau { .. }
+                            | nos_connect::erreurs::ErreurConnexion::Ssh { .. }
+                            | nos_connect::erreurs::ErreurConnexion::DelaiDepasse { .. }
+                            | nos_connect::erreurs::ErreurConnexion::SessionFermee
+                            | nos_connect::erreurs::ErreurConnexion::TrameInvalide { .. }))
+        );
+        crate::observabilite::observer_transaction_j5(
+            &profil.nom,
+            transport,
+            resultat.is_ok(),
+            erreur_reseau,
+            debut.elapsed(),
+        );
+        resultat
     }
 
     fn schema_pour_commit(&self, empreinte: &EmpreinteSchema) -> Option<Arc<ContexteYang>> {
@@ -2543,6 +2597,67 @@ impl Serveur {
         nos_services::redeploiement::verifier_synchro(&cycle, &entree, &reelles, &instance)
             .map_err(|e| ErreurNord::Service(Box::new(e)))
     }
+}
+
+fn charger_profils_serveur_avec_niveaux(
+    repertoire: &std::path::Path,
+    admettre_profils_communautaires: bool,
+    niveaux_support: &std::collections::BTreeMap<String, String>,
+) -> Result<RegistreProfils> {
+    let entrees = std::fs::read_dir(repertoire)
+        .with_context(|| format!("lecture du répertoire des profils {}", repertoire.display()))?;
+    let mut chemins = Vec::new();
+    for entree in entrees {
+        let entree = entree.with_context(|| {
+            format!(
+                "lecture d'une entrée de profils dans {}",
+                repertoire.display()
+            )
+        })?;
+        let chemin = entree.path();
+        if chemin.is_dir() && chemin.join("profil.yaml").is_file() {
+            chemins.push(chemin);
+        }
+    }
+    chemins.sort();
+    let mut registre = RegistreProfils::nouveau();
+    for chemin in chemins {
+        let resultat = nos_connect::profil::ProfilEquipement::charger(&chemin).and_then(|profil| {
+            if chemin.file_name().and_then(|nom| nom.to_str()) != Some(profil.nom.as_str()) {
+                return Err(nos_connect::erreurs::ErreurConnexion::ProfilInvalide {
+                    chemin_ou_nom: chemin.display().to_string(),
+                    ligne: None,
+                    champ: Some("nom".to_owned()),
+                    raison: "le dossier doit porter le nom du profil".to_owned(),
+                });
+            }
+            let nom = profil.nom.clone();
+            let niveau_registre = niveaux_support.get(&nom).map(String::as_str);
+            let communautaire = niveau_registre
+                .map(|niveau| niveau == "communautaire")
+                .unwrap_or(
+                    profil.niveau_support
+                        == nos_connect::profil::NiveauSupport::Communautaire,
+                );
+            let niveau = match niveau_registre {
+                Some("certifie") => "validé sur matériel",
+                Some("simulateur") => "testé sur simulateur",
+                Some("communautaire") => "communautaire non vérifié",
+                _ => profil.niveau_support.etiquette(),
+            };
+            if !admettre_profils_communautaires && communautaire {
+                tracing::warn!(profil = %nom, niveau_support = niveau, "profil communautaire ignoré selon la politique configurée");
+                return Ok(());
+            }
+            registre.ajouter(profil)?;
+            tracing::info!(profil = %nom, niveau_support = niveau, "profil d'équipement chargé");
+            Ok(())
+        });
+        if let Err(erreur) = resultat {
+            tracing::error!(chemin = %chemin.display(), erreur = %erreur, "profil d'équipement ignoré");
+        }
+    }
+    Ok(registre)
 }
 
 fn charger_memoire_magasin(magasin: &Magasin) -> Result<MemoireService> {
@@ -4453,6 +4568,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&chemin);
         std::fs::create_dir_all(&chemin).expect("dossier de test créé");
         chemin
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn politique_refuse_un_profil_communautaire_sans_interrompre_le_chargement() {
+        let racine = dossier_test("profil-communautaire");
+        let dossier = racine.join("profil-test");
+        std::fs::create_dir_all(&dossier).expect("dossier de profil créé");
+        let yaml = include_str!("../../../profils/nokia-sros/profil.yaml")
+            .replace("nom: nokia-sros", "nom: profil-test");
+        std::fs::write(dossier.join("profil.yaml"), yaml).expect("profil écrit");
+
+        let niveaux = std::collections::BTreeMap::from([(
+            "profil-test".to_owned(),
+            "communautaire".to_owned(),
+        )]);
+        let admis = charger_profils_serveur_avec_niveaux(&racine, true, &niveaux)
+            .expect("profil chargé avec admission");
+        let refuse = charger_profils_serveur_avec_niveaux(&racine, false, &niveaux)
+            .expect("chargement poursuivi");
+
+        assert!(admis.obtenir("profil-test").is_some());
+        assert!(refuse.obtenir("profil-test").is_none());
+        let _ = std::fs::remove_dir_all(racine);
     }
 
     // exigence: NSO-PKG-STRUCTURE-02

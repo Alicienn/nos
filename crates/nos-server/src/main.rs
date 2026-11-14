@@ -40,7 +40,15 @@ async fn lancer_avec(arguments: Vec<String>) -> anyhow::Result<u8> {
             anyhow::bail!("--verifier-config accepte un seul fichier YAML");
         }
         verifier_configuration_j4(std::path::Path::new(chemin))?;
-        println!("configuration J4 valide : {chemin}");
+        let jalon = if std::path::Path::new(chemin)
+            .file_name()
+            .is_some_and(|nom| nom == "j5.yaml")
+        {
+            "J5"
+        } else {
+            "J4"
+        };
+        println!("configuration {jalon} valide : {chemin}");
         return Ok(0);
     }
     if arguments.iter().any(|a| a == "servir") {
@@ -179,7 +187,11 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         ),
         None => None,
     };
-    let base = std::sync::Arc::new(Serveur::ouvrir(&j4.base)?);
+    let base = std::sync::Arc::new(Serveur::ouvrir_avec_registre(
+        &j4.base,
+        j4.admettre_profils_communautaires,
+        &j4.niveaux_support_profils,
+    )?);
     base.reprendre_au_demarrage().await?;
     let base_utilisateurs = nos_north::utilisateurs::BaseUtilisateurs::ouvrir(
         &j4.base.donnees.join("utilisateurs.json"),
