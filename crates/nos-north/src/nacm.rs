@@ -35,8 +35,14 @@ pub enum DecisionNacm {
 /// Session locale de récupération, créée uniquement par l'option de démarrage locale.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRecuperation {
-    /// Identifiant non secret de la session locale.
-    pub identifiant: String,
+    _scelle: (),
+}
+
+impl SessionRecuperation {
+    /// Crée le sceau après lecture de l'option locale de démarrage, jamais depuis un paquet réseau.
+    pub fn depuis_demarrage_local() -> Self {
+        Self { _scelle: () }
+    }
 }
 
 /// Identité et groupes figés pour toute la durée d'une requête nord.
@@ -47,7 +53,25 @@ pub struct SessionNacm {
     /// Groupes connus au début de la requête.
     pub groupes: Vec<String>,
     /// Indique une session de récupération locale; une valeur réseau est toujours ignorée.
-    pub recuperation_locale: bool,
+    recuperation_locale: bool,
+}
+
+impl SessionNacm {
+    /// Construit une session authentifiée sans privilège de récupération.
+    pub fn authentifiee(utilisateur: String, groupes: Vec<String>) -> Self {
+        Self {
+            utilisateur,
+            groupes,
+            recuperation_locale: false,
+        }
+    }
+
+    /// Marque la session avec un sceau de récupération réservé au démarrage local.
+    pub fn en_recuperation(mut self, sceau: &SessionRecuperation) -> Self {
+        let _ = sceau;
+        self.recuperation_locale = true;
+        self
+    }
 }
 
 /// Règle ordonnée d'autorisation sur une opération et un chemin YANG.
@@ -237,7 +261,7 @@ impl MoteurNacm {
 
 #[cfg(test)]
 mod tests {
-    use super::{DecisionNacm, ErreurNacm, MoteurNacm, ReglesEnVigueur};
+    use super::{DecisionNacm, ErreurNacm, MoteurNacm, ReglesEnVigueur, SessionNacm};
 
     #[test]
     fn la_generation_zero_est_refusee() {
@@ -253,5 +277,11 @@ mod tests {
             MoteurNacm::charger(regles, None),
             Err(ErreurNacm::ConfigurationInvalide(_))
         ));
+    }
+
+    #[test]
+    fn une_session_authentifiee_ne_peut_pas_activer_la_recuperation() {
+        let session = SessionNacm::authentifiee("operateur".to_owned(), Vec::new());
+        assert!(!session.recuperation_locale);
     }
 }

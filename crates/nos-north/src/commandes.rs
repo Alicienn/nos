@@ -7974,12 +7974,19 @@ pub struct ContexteCommande<'a> {
 /// Façade des commandes d'exploitation J7.
 pub struct CommandesJ7;
 
+const ARGUMENT_J7_MAX: usize = 16 * 1024;
+
 impl CommandesJ7 {
     /// Autorise la commande par NACM avant de signaler un moteur métier non raccordé.
     pub fn executer(
         commande: CommandeJ7,
         contexte: &ContexteCommande<'_>,
     ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
+        if !arguments_j7_valides(&commande) {
+            return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide(
+                "argument absent ou au-dessus de la limite de 16 Kio".to_owned(),
+            ));
+        }
         let demande = crate::nacm::DemandeNacm {
             module: "nos-north".to_owned(),
             chemin_ou_operation: nom_commande_j7(&commande).to_owned(),
@@ -8001,6 +8008,43 @@ impl CommandesJ7 {
             "le moteur de commandes J7 n'est pas raccordé".to_owned(),
         ))
     }
+}
+
+fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
+    let textes: &[&str] = match commande {
+        CommandeJ7::AlarmesLister { filtre, .. } => {
+            return filtre.as_deref().is_none_or(|s| s.len() <= ARGUMENT_J7_MAX);
+        }
+        CommandeJ7::AlarmeAcquitter { cle, raison } => &[cle, raison],
+        CommandeJ7::AlarmeFermer { cle } => &[cle],
+        CommandeJ7::AlarmePurger { avant } => &[avant],
+        CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => &[],
+        CommandeJ7::AuditLister { depuis, limite } => {
+            if !(1..=1_000).contains(limite) {
+                return false;
+            }
+            return depuis.as_deref().is_none_or(|s| s.len() <= ARGUMENT_J7_MAX);
+        }
+        CommandeJ7::VagueLancer { proposition } => &[proposition],
+        CommandeJ7::VagueStatut { identifiant }
+        | CommandeJ7::VaguePause { identifiant }
+        | CommandeJ7::VagueReprendre { identifiant }
+        | CommandeJ7::VagueAnnuler { identifiant }
+        | CommandeJ7::PropositionPlan { identifiant }
+        | CommandeJ7::PropositionSoumettre { identifiant }
+        | CommandeJ7::PropositionApprouver { identifiant }
+        | CommandeJ7::PropositionDeployer { identifiant }
+        | CommandeJ7::PropositionAfficher { identifiant } => &[identifiant],
+        CommandeJ7::HistoriqueQui { chemin, a } => &[chemin, a],
+        CommandeJ7::PropositionCreer { fichier } | CommandeJ7::ReglesTester { fichier } => {
+            &[fichier]
+        }
+        CommandeJ7::PropositionCommenter {
+            identifiant, texte, ..
+        } => &[identifiant, texte],
+        CommandeJ7::PropositionRejeter { identifiant, motif } => &[identifiant, motif],
+    };
+    textes.iter().all(|texte| texte.len() <= ARGUMENT_J7_MAX)
 }
 
 fn nom_commande_j7(commande: &CommandeJ7) -> &'static str {

@@ -66,7 +66,23 @@ pub fn encoder_sse(evenement: &EvenementNord) -> Result<String, ErreurEvenementR
         FluxEvenementsNord::Alarmes => "alarmes",
         FluxEvenementsNord::Audit => "audit",
     };
-    let mut sortie = String::new();
+    let taille_entete = 16usize
+        .saturating_add(evenement.id.to_string().len())
+        .saturating_add(nom_flux.len());
+    let taille_donnees = payload.split('\n').fold(0usize, |total, ligne| {
+        total
+            .saturating_add(7)
+            .saturating_add(ligne.strip_suffix('\r').unwrap_or(ligne).len())
+    });
+    let taille_estimee = taille_entete
+        .saturating_add(taille_donnees)
+        .saturating_add(1);
+    if taille_estimee > TAILLE_SSE_MAX {
+        return Err(ErreurEvenementRestconf::TailleDepassee {
+            maximum: TAILLE_SSE_MAX,
+        });
+    }
+    let mut sortie = String::with_capacity(taille_estimee);
     sortie.push_str("id: ");
     sortie.push_str(&evenement.id.to_string());
     sortie.push_str("\nevent: ");

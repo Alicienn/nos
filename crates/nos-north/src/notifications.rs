@@ -8,6 +8,8 @@ pub use crate::erreurs::ErreurFluxNord;
 pub const EVENEMENTS_REJEU_MAX: usize = 10_000;
 /// Limite maximale par défaut de la charge utile d'un événement, en octets.
 pub const TAILLE_EVENEMENT_MAX: usize = 1024 * 1024;
+/// Borne totale du tampon de rejeu, indépendante du nombre d'abonnés.
+pub const TAILLE_TAMPON_REJEU_MAX: usize = 64 * 1024 * 1024;
 
 /// Instant UTC d'un événement nord, en nanosecondes depuis l'époque Unix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -123,7 +125,7 @@ impl TamponRejeuNord {
         if capacite == 0
             || capacite > EVENEMENTS_REJEU_MAX
             || octets_max == 0
-            || octets_max > TAILLE_EVENEMENT_MAX * EVENEMENTS_REJEU_MAX
+            || octets_max > TAILLE_TAMPON_REJEU_MAX
         {
             return Err(ErreurFluxNord::CapaciteAbsente);
         }
@@ -140,6 +142,13 @@ impl TamponRejeuNord {
         let taille = evenement.notification.contenu.len();
         if taille > TAILLE_EVENEMENT_MAX || taille > self.octets_max {
             return Err(ErreurFluxNord::TamponPlein);
+        }
+        if self
+            .evenements
+            .back()
+            .is_some_and(|dernier| evenement.id <= dernier.id)
+        {
+            return Err(ErreurFluxNord::Encodage);
         }
         while self.evenements.len() >= self.capacite
             || self.octets.saturating_add(taille) > self.octets_max
