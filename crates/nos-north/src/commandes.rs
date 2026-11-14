@@ -138,6 +138,7 @@ const OUVERTURE_SANS_LIEN: i32 = 0x100;
 /// | 8 | `Modeles` | erreur de modèles YANG |
 /// | 9 | `EquipementInconnu` | équipement inconnu, doublon, profil inconnu, copie absente, confirmation inconnue |
 /// | 10 | `EffetInconnu` | effet inconnu sur l'équipement : lancer `check-sync` |
+/// | 11 | `Paquets` | **J6** : erreur de paquets ou de VM Python (chargement, rechargement refusé, VM) |
 ///
 /// ```
 /// use nos_north::commandes::CodeSortie;
@@ -171,6 +172,8 @@ pub enum CodeSortie {
     EquipementInconnu = 9,
     /// 10 : effet sur l'équipement inconnu (`commit` sans réponse) : lancer `check-sync`.
     EffetInconnu = 10,
+    /// 11 : **J6** (WP601), premier code libre après J2 à J5 : erreur de paquets ou de VM Python.
+    Paquets = 11,
 }
 
 impl CodeSortie {
@@ -5788,6 +5791,312 @@ fn premiere_ligne(octets: &[u8]) -> &str {
     let ligne = octets.get(..fin).unwrap_or_default();
     let ligne = ligne.strip_suffix(b"\r").unwrap_or(ligne);
     std::str::from_utf8(ligne).unwrap_or("")
+}
+
+// ---------------------------------------------------------------------------------------------
+// J6 (WP601) : commandes `paquets ...` et `python etat`. Mêmes règles que J3 et J4 : enum séparée,
+// supertrait de `MoteurUtilisateurs`, branchement par `est_commande_paquets`. Les corps sont écrits
+// par WP620. `nos-north` ne dépend pas de `nos-compat` : le moteur n'échange que des résumés en
+// texte et en nombres, définis ici ; `nos-server` (WP618) fait l'adaptation.
+//
+// Sorties exactes : proposition WP601, § 4.
+// ---------------------------------------------------------------------------------------------
+
+/// Une commande J6.
+///
+/// Grammaire exacte : `nos-server [globales] paquets lister`, `paquets recharger [--forcer]`,
+/// `python etat [--composants]`. Mêmes règles d'options que J1 (la valeur d'une option est
+/// l'argument suivant ; une option inconnue, répétée ou en trop est une erreur d'utilisation, code 2).
+///
+/// ```
+/// use nos_north::commandes::CommandePaquets;
+///
+/// let c = CommandePaquets::PaquetsRecharger { forcer: true };
+/// assert!(matches!(c, CommandePaquets::PaquetsRecharger { forcer: true }));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandePaquets {
+    /// `paquets lister` : une ligne par paquet, ses composants dessous (équivalent de
+    /// `show packages`, `NSO-PKG-META-08`, `NSO-DEVICE-NEDID-02`).
+    PaquetsLister,
+    /// `paquets recharger [--forcer]` (équivalent de `packages reload`, `NSO-PKG-CHARGEMENT-03`,
+    /// `-04`). `--forcer` passe outre le refus de retrait d'un paquet qui a des instances
+    /// (`NSO-PKG-CHARGEMENT-06`).
+    PaquetsRecharger {
+        /// `--forcer`.
+        forcer: bool,
+    },
+    /// `python etat [--composants]` (équivalent de `show python-vm status`, `NSO-PYAPI-VM-08`).
+    PythonEtat {
+        /// `--composants` : une ligne par composant sous chaque VM.
+        composants: bool,
+    },
+}
+
+/// Un composant d'un paquet, pour `paquets lister`. Tout en texte : `nos-north` ne connaît pas les
+/// types de `nos-compat`.
+///
+/// ```
+/// use nos_north::commandes::ResumeComposant;
+///
+/// let c = ResumeComposant {
+///     nom: "main".to_owned(),
+///     genre: "application-python".to_owned(),
+///     classe: Some("l3vpn.main.Main".to_owned()),
+///     statut: "actif".to_owned(),
+/// };
+/// assert_eq!(c.statut, "actif");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeComposant {
+    /// Nom du composant.
+    pub nom: String,
+    /// Genre : `application-python`, `ned-netconf`, `upgrade`, `non-supporte`.
+    pub genre: String,
+    /// Classe Python, ou nom du `ned-id` pour un NED NETCONF ; `None` s'écrit `-`.
+    pub classe: Option<String>,
+    /// Statut : `actif`, `erreur`, `non-supporte`, `ned-sans-profil`.
+    pub statut: String,
+}
+
+/// Un paquet, pour `paquets lister`.
+///
+/// ```
+/// use nos_north::commandes::ResumePaquet;
+///
+/// let p = ResumePaquet {
+///     nom: "l3vpn".to_owned(),
+///     version: "1.0".to_owned(),
+///     actif: true,
+///     erreur: None,
+///     avertissements: Vec::new(),
+///     composants: Vec::new(),
+/// };
+/// assert!(p.actif);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumePaquet {
+    /// Nom du paquet.
+    pub nom: String,
+    /// Version (`package-version`) ; vide si illisible.
+    pub version: String,
+    /// `true` : `actif` ; `false` : `erreur`.
+    pub actif: bool,
+    /// Raison de l'erreur, quand `actif` est faux (jamais de jeton ni de chemin secret).
+    pub erreur: Option<String>,
+    /// Avertissements, un texte chacun.
+    pub avertissements: Vec<String>,
+    /// Composants.
+    pub composants: Vec<ResumeComposant>,
+}
+
+/// Résultat d'un paquet dans `paquets recharger` : une ligne `<nom> : true|false`.
+///
+/// ```
+/// use nos_north::commandes::ResultatRechargementPaquet;
+///
+/// let r = ResultatRechargementPaquet { nom: "p".to_owned(), ok: false, erreur: Some("x".to_owned()) };
+/// assert!(!r.ok);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultatRechargementPaquet {
+    /// Nom du paquet.
+    pub nom: String,
+    /// Vrai : chargé.
+    pub ok: bool,
+    /// Raison, quand `ok` est faux.
+    pub erreur: Option<String>,
+}
+
+/// Rapport de `recharger_paquets`.
+///
+/// ```
+/// use nos_north::commandes::RapportPaquets;
+///
+/// assert_eq!(RapportPaquets::default().ajoutes, 0);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RapportPaquets {
+    /// Un résultat par paquet, trié par nom par la commande.
+    pub resultats: Vec<ResultatRechargementPaquet>,
+    /// Nombre de paquets ajoutés.
+    pub ajoutes: u32,
+    /// Nombre de paquets retirés.
+    pub retires: u32,
+    /// Nombre de paquets modifiés.
+    pub modifies: u32,
+    /// Avertissements (retrait forcé...), un texte chacun.
+    pub avertissements: Vec<String>,
+}
+
+/// Un composant d'une VM Python, pour `python etat --composants`.
+///
+/// ```
+/// use nos_north::commandes::ResumeComposantVm;
+///
+/// let c = ResumeComposantVm { paquet: "p".to_owned(), classe: "p.Main".to_owned(), statut: "actif".to_owned() };
+/// assert_eq!(c.classe, "p.Main");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeComposantVm {
+    /// Paquet.
+    pub paquet: String,
+    /// Classe Python.
+    pub classe: String,
+    /// Statut : `actif`, `erreur`, `arrete`.
+    pub statut: String,
+}
+
+/// Une VM Python, pour `python etat`. **Jamais** le jeton ni l'adresse de la socket (`BRIEF-SEC-5`).
+///
+/// ```
+/// use nos_north::commandes::ResumeVm;
+///
+/// let v = ResumeVm {
+///     nom: "vm1".to_owned(),
+///     statut: "prete".to_owned(),
+///     relances: 0,
+///     paquets: vec!["p".to_owned()],
+///     derniere_erreur: None,
+///     composants: Vec::new(),
+/// };
+/// assert_eq!(v.relances, 0);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeVm {
+    /// Nom de la VM.
+    pub nom: String,
+    /// Statut : `demarrage`, `prete`, `arretee`, `en-echec`.
+    pub statut: String,
+    /// Nombre de relances.
+    pub relances: u32,
+    /// Paquets de la VM.
+    pub paquets: Vec<String>,
+    /// `<classe ou type> (<détail>)`, déjà mis en forme, sans trace.
+    pub derniere_erreur: Option<String>,
+    /// Composants.
+    pub composants: Vec<ResumeComposantVm>,
+}
+
+/// Ce que les commandes J6 demandent en plus de [`MoteurUtilisateurs`] (supertrait : tout moteur de J4
+/// reste un moteur de J4). Mêmes règles que `Moteur` : futures `Send`, aucun secret dans les erreurs,
+/// erreurs **toujours** rangées dans `ErreurNord::Paquets { raison }` (le moteur convertit les erreurs
+/// de `nos-compat` ; un rechargement refusé est une erreur, pas un rapport). `nos-server` (WP618)
+/// l'implémente.
+///
+/// Un moteur sans démon (processus isolé) répond `paquets recharger` et `python etat` par
+/// `ErreurNord::Paquets { raison: "serveur non démarré" }` (question « mode d'exécution » de la
+/// proposition WP601).
+///
+/// ```no_run
+/// use nos_north::commandes::MoteurPaquets;
+///
+/// # async fn exemple<M: MoteurPaquets>(m: &M) -> Result<(), nos_north::erreurs::ErreurNord> {
+/// for p in m.lister_paquets().await? {
+///     println!("{}", p.nom);
+/// }
+/// # Ok(()) }
+/// ```
+pub trait MoteurPaquets: MoteurUtilisateurs {
+    /// Les paquets et leurs composants (`Chargeur::etat`). Fonctionne hors ligne (lit le disque).
+    fn lister_paquets(&self) -> impl Future<Output = Result<Vec<ResumePaquet>, ErreurNord>> + Send;
+
+    /// Recharge les paquets (`Chargeur::recharger`) ; `forcer` passe outre le refus de retrait d'un
+    /// paquet qui a des instances. Un rechargement refusé (schéma modifié, retrait avec instances
+    /// sans `forcer`) est une erreur `ErreurNord::Paquets`.
+    fn recharger_paquets(
+        &self,
+        forcer: bool,
+    ) -> impl Future<Output = Result<RapportPaquets, ErreurNord>> + Send;
+
+    /// L'état des VM Python (`PontPython::etat_vms`).
+    fn etat_vms(&self) -> impl Future<Output = Result<Vec<ResumeVm>, ErreurNord>> + Send;
+}
+
+/// `true` si, après les options globales de J2, la première commande est `paquets` ou `python`, **ou**
+/// `aide`, `--help`, `-h` (l'aide de J6 est un sur-ensemble de celle de J4 : [`aide_paquets`]). Vrai →
+/// [`executer_paquets`], le reste → `executer_utilisateurs`. Fonction écrite.
+///
+/// ```
+/// use nos_north::commandes::est_commande_paquets;
+///
+/// let args: Vec<String> = ["paquets", "lister"].map(String::from).to_vec();
+/// assert!(est_commande_paquets(&args));
+/// let autre: Vec<String> = ["equipements"].map(String::from).to_vec();
+/// assert!(!est_commande_paquets(&autre));
+/// ```
+pub fn est_commande_paquets(args: &[String]) -> bool {
+    match separer_globales_j2(args) {
+        Ok((_, reste)) => matches!(
+            reste.first().map(String::as_str),
+            Some("paquets" | "python" | "aide" | "--help" | "-h")
+        ),
+        Err(_) => false,
+    }
+}
+
+/// Texte de l'aide de J6 : celui de `aide_utilisateurs` suivi des trois lignes de grammaire
+/// `paquets ...` et `python ...`, **telles qu'écrites** dans la proposition WP601 (§ 4).
+///
+/// ```no_run
+/// assert!(nos_north::commandes::aide_paquets().contains("paquets recharger"));
+/// ```
+pub fn aide_paquets() -> String {
+    unimplemented!("WP620")
+}
+
+/// Analyse une ligne `paquets ...` ou `python ...` **sans** les options globales. Fonction pure.
+/// Règles : proposition WP601, § 4 (celles de J1).
+///
+/// # Erreurs
+///
+/// `ErreurNord::Usage` : sous-commande manquante ou inconnue, option inconnue (nommée sans sa
+/// valeur), option répétée, argument en trop. Aucune erreur ne recopie la valeur d'une option.
+///
+/// ```no_run
+/// use nos_north::commandes::{analyser_arguments_paquets, CommandePaquets};
+///
+/// # fn exemple() -> Result<(), nos_north::erreurs::ErreurNord> {
+/// let args: Vec<String> = ["paquets", "recharger", "--forcer"].map(String::from).to_vec();
+/// assert_eq!(
+///     analyser_arguments_paquets(&args)?,
+///     CommandePaquets::PaquetsRecharger { forcer: true }
+/// );
+/// # Ok(()) }
+/// ```
+pub fn analyser_arguments_paquets(args: &[String]) -> Result<CommandePaquets, ErreurNord> {
+    let _ = args;
+    unimplemented!("WP620")
+}
+
+/// Exécute les commandes J6 ; toute autre commande est passée à `executer_utilisateurs`. Sorties
+/// exactes et codes : proposition WP601, § 4 et § 8. Les résultats vont sur la sortie standard ; les
+/// erreurs et avertissements sur la sortie d'erreur, préfixés `erreur : ` ou `avertissement : `.
+///
+/// ```no_run
+/// use nos_north::commandes::{executer_paquets, MoteurPaquets};
+///
+/// # async fn exemple<M: MoteurPaquets>(moteur: &M) {
+/// let args: Vec<String> = ["paquets", "lister"].map(String::from).to_vec();
+/// let (mut entree, mut sortie, mut erreurs) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+/// let code = executer_paquets(&args, moteur, &mut entree, &mut sortie, &mut erreurs).await;
+/// std::process::exit(i32::from(code.valeur()));
+/// # }
+/// ```
+pub async fn executer_paquets<
+    M: MoteurPaquets,
+    I: Read + ?Sized,
+    S: Write + ?Sized,
+    E: Write + ?Sized,
+>(
+    args: &[String],
+    moteur: &M,
+    entree: &mut I,
+    sortie: &mut S,
+    erreurs: &mut E,
+) -> CodeSortie {
+    let _ = (args, moteur, entree, sortie, erreurs);
+    unimplemented!("WP620")
 }
 
 #[cfg(test)]

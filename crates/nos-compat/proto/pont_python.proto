@@ -1,0 +1,488 @@
+// Pont entre le serveur NOS (Rust) et la machine virtuelle Python (contrat de WP601).
+//
+// Le processus Python est le CLIENT gRPC ; le serveur écoute sur une socket Unix locale (une par VM,
+// répertoire en 0700). Aucun port réseau.
+//
+// Sécurité : chaque appel (y compris Bonjour) porte la métadonnée gRPC "nos-jeton" : un jeton
+// aléatoire de 256 bits (64 caractères hexadécimaux), propre à CE lancement de VM. Le jeton n'est
+// jamais dans un message ci-dessous : il ne peut donc pas fuir par un journal de message.
+//
+// Trace : la métadonnée est doublée par le champ Contexte.traceparent (contexte W3C), qui traverse
+// le pont dans les deux sens.
+//
+// Tailles : un message fait au plus 16 Mio (réglable côté serveur). Les chemins font au plus 4 096
+// octets, une valeur au plus 1 Mio, un lot de clés au plus 1 000 entrées, les propriétés au plus
+// 1 024 couples. Le serveur borne chaque champ AVANT d'allouer.
+//
+// Erreurs : une erreur métier est rendue DANS la réponse (champ "erreur") ; le statut gRPC ne sert
+// qu'aux fautes de protocole (jeton faux : UNAUTHENTICATED, message trop grand :
+// RESOURCE_EXHAUSTED, identifiant de transaction inconnu : FAILED_PRECONDITION).
+
+syntax = "proto3";
+
+package nos.pont.v1;
+
+// ---------------------------------------------------------------------------------------------
+// Types communs
+// ---------------------------------------------------------------------------------------------
+
+// Identifie l'appelant et, pour une demande qui concerne une transaction, laquelle.
+message Contexte {
+  // Nom de la VM (vm-name), tel que donné à Bonjour.
+  string vm = 1;
+  // Identifiant de transaction ; 0 quand l'appel ne concerne aucune transaction.
+  uint64 transaction = 2;
+  // Contexte de trace W3C ("00-<trace>-<span>-<drapeaux>") ; vide : le serveur en crée un.
+  string traceparent = 3;
+}
+
+// Une propriété opaque (couple de chaînes d'une proplist).
+message Propriete {
+  string nom = 1;
+  string valeur = 2;
+}
+
+// Une clé de liste : une valeur par clé du schéma, dans l'ordre.
+message Cle {
+  repeated string valeurs = 1;
+}
+
+enum CodeErreur {
+  CODE_ERREUR_INCONNU = 0;
+  // Chemin ou valeur refusés (type, schéma).
+  CODE_ERREUR_DONNEES = 1;
+  // Conflit de transaction (NSO : exception de conflit ; nom à observer, étiquette interop).
+  CODE_ERREUR_CONFLIT = 2;
+  // Délai dépassé.
+  CODE_ERREUR_DELAI = 3;
+  // Opération non prise en charge en J6 (transaction hors rappel, Appliquer, Abandonner).
+  CODE_ERREUR_NON_SUPPORTE = 4;
+  // Erreur interne du serveur ; le message ne contient jamais de secret.
+  CODE_ERREUR_INTERNE = 5;
+  // Exception levée par le code Python (réponse à une demande du serveur).
+  CODE_ERREUR_EXCEPTION = 6;
+}
+
+// Erreur métier. Pour une exception Python : classe, message et trace de Python.
+message ErreurPont {
+  CodeErreur code = 1;
+  string classe = 2;
+  string message = 3;
+  string trace = 4;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bonjour, enregistrement, état
+// ---------------------------------------------------------------------------------------------
+
+message BonjourDemande {
+  // Doit valoir 1. Une autre valeur est refusée (la VM est arrêtée).
+  uint32 version_protocole = 1;
+  string vm = 2;
+  // Paquets qui tournent dans cette VM.
+  repeated string paquets = 3;
+}
+
+message BonjourReponse {
+  uint32 version_protocole = 1;
+  // Version de NSO émulée, exposée à Python (__nos_compat__).
+  string version_ncs_emulee = 2;
+  // Limites que la VM doit respecter (millisecondes pour les délais).
+  uint32 delai_nouvelle_session_ms = 3;
+  uint32 delai_requete_ms = 4;
+  uint32 delai_action_ms = 5;
+  uint32 delai_arret_ms = 6;
+  uint32 rappels_simultanes_max = 7;
+  uint32 taille_max_message = 8;
+  uint32 taille_max_ligne_journal = 9;
+  ErreurPont erreur = 15;
+}
+
+message EnregistrerPointDemande {
+  Contexte contexte = 1;
+  // Point de service (servicepoint du YANG).
+  string point = 2;
+  // Classe Python qui le sert.
+  string classe = 3;
+  bool pre_modification = 4;
+  bool post_modification = 5;
+}
+
+message EnregistrerPointReponse {
+  ErreurPont erreur = 15;
+}
+
+enum StatutComposant {
+  STATUT_COMPOSANT_INCONNU = 0;
+  STATUT_COMPOSANT_DEMARRE = 1;
+  STATUT_COMPOSANT_EN_ECHEC = 2;
+  STATUT_COMPOSANT_ARRETE = 3;
+}
+
+message EtatComposantDemande {
+  Contexte contexte = 1;
+  string paquet = 2;
+  string composant = 3;
+  string classe = 4;
+  StatutComposant statut = 5;
+  // Exception de setup(), quand le statut est EN_ECHEC.
+  ErreurPont derniere_erreur = 6;
+}
+
+message EtatComposantReponse {
+  ErreurPont erreur = 15;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Flux Rappels : demandes du serveur, réponses de la VM
+// ---------------------------------------------------------------------------------------------
+
+// Premier message de la VM sur le flux : lie le flux à la VM annoncée par Bonjour.
+message OuvertureFlux {
+  string vm = 1;
+}
+
+enum Operation {
+  OPERATION_INCONNUE = 0;
+  OPERATION_CREATION = 1;
+  OPERATION_MODIFICATION = 2;
+  OPERATION_SUPPRESSION = 3;
+}
+
+enum Phase {
+  PHASE_INCONNUE = 0;
+  PHASE_PRE_MODIFICATION = 1;
+  PHASE_POST_MODIFICATION = 2;
+}
+
+// cb_create(tctx, root, service, proplist).
+message DemandeCreate {
+  Contexte contexte = 1;
+  string point = 2;
+  // Chemin de clés de l'instance.
+  string chemin_service = 3;
+  repeated Propriete proprietes = 4;
+  // Délai accordé, en millisecondes.
+  uint32 delai_ms = 5;
+}
+
+// cb_pre_modification / cb_post_modification(tctx, op, kp, root, proplist).
+message DemandeModification {
+  Contexte contexte = 1;
+  Phase phase = 2;
+  Operation operation = 3;
+  string point = 4;
+  string chemin_service = 5;
+  repeated Propriete proprietes = 6;
+  uint32 delai_ms = 7;
+}
+
+// Demande d'arrêt : la VM appelle teardown() puis sort, dans le délai donné.
+message DemandeArret {
+  uint32 delai_ms = 1;
+}
+
+// Message du serveur vers la VM. id_demande est unique par VM et par lancement.
+message MessageServeur {
+  uint64 id_demande = 1;
+  oneof corps {
+    DemandeCreate create = 2;
+    DemandeModification modification = 3;
+    DemandeArret arret = 4;
+  }
+}
+
+message SuccesRappel {
+  // Propriétés à garder (create) ; vides pour pre/post modification.
+  repeated Propriete proprietes = 1;
+}
+
+// Réponse de la VM. id_demande doit être celui d'une demande en cours ; une réponse à une demande
+// inconnue ou déjà close est une faute de protocole.
+message ReponseRappel {
+  uint64 id_demande = 1;
+  oneof resultat {
+    SuccesRappel succes = 2;
+    ErreurPont erreur = 3;
+  }
+}
+
+// Message de la VM vers le serveur.
+message MessageVm {
+  oneof corps {
+    OuvertureFlux ouverture = 1;
+    ReponseRappel reponse = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sessions et transactions
+// ---------------------------------------------------------------------------------------------
+
+message OuvrirSessionDemande {
+  Contexte contexte = 1;
+  string utilisateur = 2;
+  // Nom du contexte d'utilisateur (ncs.maapi : context).
+  string nom_contexte = 3;
+  repeated string groupes = 4;
+}
+
+message OuvrirSessionReponse {
+  uint64 session = 1;
+  ErreurPont erreur = 15;
+}
+
+message FermerSessionDemande {
+  Contexte contexte = 1;
+  uint64 session = 2;
+}
+
+message FermerSessionReponse {
+  ErreurPont erreur = 15;
+}
+
+enum BaseDonnees {
+  BASE_INCONNUE = 0;
+  BASE_RUNNING = 1;
+  BASE_CANDIDATE = 2;
+  BASE_STARTUP = 3;
+}
+
+enum ModeTransaction {
+  MODE_INCONNU = 0;
+  MODE_LECTURE = 1;
+  MODE_ECRITURE = 2;
+}
+
+message OuvrirTransactionDemande {
+  Contexte contexte = 1;
+  uint64 session = 2;
+  oneof cible {
+    // Transaction ouverte sur une base. NON SUPPORTE en J6 hors rappel (réponse CODE_ERREUR_NON_SUPPORTE).
+    BaseDonnees base = 3;
+    // Rattachement à la transaction du service qui a déclenché le rappel (ncs.maapi.attach).
+    uint64 rattachee_a = 4;
+  }
+  ModeTransaction mode = 5;
+}
+
+message OuvrirTransactionReponse {
+  // Identifiant à citer dans Contexte.transaction des appels suivants.
+  uint64 transaction = 1;
+  ErreurPont erreur = 15;
+}
+
+message FermerTransactionDemande {
+  Contexte contexte = 1;
+}
+
+message FermerTransactionReponse {
+  ErreurPont erreur = 15;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Données
+// ---------------------------------------------------------------------------------------------
+
+message LireDemande {
+  Contexte contexte = 1;
+  string chemin = 2;
+}
+
+message LireReponse {
+  bool present = 1;
+  // Valeur canonique YANG, en texte.
+  string valeur = 2;
+  ErreurPont erreur = 15;
+}
+
+message EcrireDemande {
+  Contexte contexte = 1;
+  string chemin = 2;
+  string valeur = 3;
+}
+
+message EcrireReponse {
+  ErreurPont erreur = 15;
+}
+
+message CreerDemande {
+  Contexte contexte = 1;
+  string chemin = 2;
+}
+
+message CreerReponse {
+  ErreurPont erreur = 15;
+}
+
+message SupprimerDemande {
+  Contexte contexte = 1;
+  string chemin = 2;
+}
+
+message SupprimerReponse {
+  ErreurPont erreur = 15;
+}
+
+message ExisteDemande {
+  Contexte contexte = 1;
+  string chemin = 2;
+}
+
+message ExisteReponse {
+  bool existe = 1;
+  ErreurPont erreur = 15;
+}
+
+message ListerClesDemande {
+  Contexte contexte = 1;
+  string chemin = 2;
+  // Reprise : dernière clé du lot précédent (exclue) ; absente : début de la liste.
+  Cle depuis = 3;
+  // Taille du lot demandée (plafonnée à 1 000 par le serveur).
+  uint32 taille_lot = 4;
+}
+
+message ListerClesReponse {
+  repeated Cle cles = 1;
+  // true : il reste des clés ; la reprise est dans "reprise".
+  bool suite = 2;
+  Cle reprise = 3;
+  ErreurPont erreur = 15;
+}
+
+enum GenreNoeud {
+  GENRE_NOEUD_AUTRE = 0;
+  GENRE_NOEUD_CONTENEUR = 1;
+  GENRE_NOEUD_LISTE = 2;
+  GENRE_NOEUD_FEUILLE = 3;
+  GENRE_NOEUD_LISTE_DE_FEUILLES = 4;
+}
+
+message DescriptionNoeud {
+  string nom = 1;
+  string espace_de_noms = 2;
+  GenreNoeud genre = 3;
+  // Type YANG de la feuille ; vide pour les autres nœuds.
+  string type_yang = 4;
+  repeated string cles = 5;
+  repeated string enfants = 6;
+  bool presence = 7;
+  bool config = 8;
+}
+
+message SchemaDemande {
+  Contexte contexte = 1;
+  string chemin = 2;
+}
+
+message SchemaReponse {
+  DescriptionNoeud noeud = 1;
+  ErreurPont erreur = 15;
+}
+
+message AppliquerTemplateDemande {
+  Contexte contexte = 1;
+  string nom = 2;
+  // Variables : valeur déjà mise en forme en littéral XPath par le client.
+  repeated Propriete variables = 3;
+  // Chemin du nœud de contexte ; vide : le nœud du service.
+  string chemin_contexte = 4;
+  uint32 drapeaux = 5;
+}
+
+message AppliquerTemplateReponse {
+  ErreurPont erreur = 15;
+}
+
+message ValiderDemande {
+  Contexte contexte = 1;
+}
+
+message ValiderReponse {
+  repeated string avertissements = 1;
+  ErreurPont erreur = 15;
+}
+
+// Paramètres de commit (ncs.maapi.CommitParams), réduits à ce que J6 comprend.
+message ParametresCommit {
+  bool dry_run = 1;
+  // Format du dry-run : "", "native", "xml", "cli".
+  string format_dry_run = 2;
+  bool sans_validation = 3;
+  string commentaire = 4;
+}
+
+message AppliquerDemande {
+  Contexte contexte = 1;
+  ParametresCommit parametres = 2;
+}
+
+message AppliquerReponse {
+  // Résultat du dry-run, quand il est demandé.
+  string resultat = 1;
+  ErreurPont erreur = 15;
+}
+
+message AbandonnerDemande {
+  Contexte contexte = 1;
+}
+
+message AbandonnerReponse {
+  ErreurPont erreur = 15;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Journal
+// ---------------------------------------------------------------------------------------------
+
+enum Niveau {
+  NIVEAU_DEBUG = 0;
+  NIVEAU_INFO = 1;
+  NIVEAU_AVERTISSEMENT = 2;
+  NIVEAU_ERREUR = 3;
+  NIVEAU_CRITIQUE = 4;
+}
+
+message JournalDemande {
+  Contexte contexte = 1;
+  Niveau niveau = 2;
+  // Nom du composant ou du paquet qui journalise ; la ligne est tronquée à la taille maximale.
+  string composant = 3;
+  string message = 4;
+}
+
+message JournalReponse {}
+
+// ---------------------------------------------------------------------------------------------
+// Service : 20 RPC (le flux Rappels et 19 appels unaires)
+// ---------------------------------------------------------------------------------------------
+
+service Serveur {
+  // La VM s'annonce.
+  rpc Bonjour(BonjourDemande) returns (BonjourReponse);
+  // Flux bidirectionnel : demandes du serveur, réponses de la VM. Le premier message de la VM est
+  // OuvertureFlux.
+  rpc Rappels(stream MessageVm) returns (stream MessageServeur);
+  rpc EnregistrerPoint(EnregistrerPointDemande) returns (EnregistrerPointReponse);
+  rpc EtatComposant(EtatComposantDemande) returns (EtatComposantReponse);
+
+  rpc OuvrirSession(OuvrirSessionDemande) returns (OuvrirSessionReponse);
+  rpc FermerSession(FermerSessionDemande) returns (FermerSessionReponse);
+  rpc OuvrirTransaction(OuvrirTransactionDemande) returns (OuvrirTransactionReponse);
+  rpc FermerTransaction(FermerTransactionDemande) returns (FermerTransactionReponse);
+
+  rpc Lire(LireDemande) returns (LireReponse);
+  rpc Ecrire(EcrireDemande) returns (EcrireReponse);
+  rpc Creer(CreerDemande) returns (CreerReponse);
+  rpc Supprimer(SupprimerDemande) returns (SupprimerReponse);
+  rpc Existe(ExisteDemande) returns (ExisteReponse);
+  rpc ListerCles(ListerClesDemande) returns (ListerClesReponse);
+  rpc Schema(SchemaDemande) returns (SchemaReponse);
+  rpc AppliquerTemplate(AppliquerTemplateDemande) returns (AppliquerTemplateReponse);
+  rpc Valider(ValiderDemande) returns (ValiderReponse);
+  rpc Appliquer(AppliquerDemande) returns (AppliquerReponse);
+  rpc Abandonner(AbandonnerDemande) returns (AbandonnerReponse);
+
+  rpc Journal(JournalDemande) returns (JournalReponse);
+}
