@@ -2431,7 +2431,6 @@ fn controler_limites_json(bytes: &[u8], limites: LimitesGnmi) -> Result<(), Erre
 // Messages : seule porte d'accès au décodage protobuf
 // ---------------------------------------------------------------------------------------------
 
-#[allow(dead_code)]
 mod protocole {
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Any {
@@ -2574,6 +2573,9 @@ async fn connecter_empreinte(
         let nom = nom.clone();
         async move {
             let socket = tokio::net::TcpStream::connect((hote.as_str(), port)).await?;
+            // Sans TCP_NODELAY, l'algorithme de Nagle et l'ACK retardé ajoutent ~40 ms par échange
+            // HTTP/2 (mesuré par WP527/WP530 : 174 ms au lieu de 2 ms pour un Set + Get).
+            socket.set_nodelay(true)?;
             let server_name = rustls_pki_types::ServerName::try_from(nom).map_err(|e| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
             })?;
