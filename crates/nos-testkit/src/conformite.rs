@@ -384,6 +384,10 @@ pub struct AccesEquipement {
     pub verification_tls: Option<VerificationTlsControle>,
     /// NETCONF : empreinte de la clé d'hôte `SHA256:<base64>`. `None` : refus de se connecter.
     pub empreinte_cle_hote: Option<String>,
+    /// gNMI : nom TLS attendu (SNI et nom du certificat) quand `adresse` est celle d'un
+    /// [`RelaisTcp`] et non celle de l'équipement. `None` : le nom de l'hôte de `adresse`. Inutile
+    /// avec `VerificationTlsControle::Empreinte`, qui ne dépend ni du nom ni de l'adresse.
+    pub nom_tls: Option<String>,
 }
 
 impl AccesEquipement {
@@ -397,6 +401,7 @@ impl AccesEquipement {
             variable_mot_de_passe: None,
             verification_tls: None,
             empreinte_cle_hote: None,
+            nom_tls: None,
         }
     }
 }
@@ -965,7 +970,9 @@ pub trait SondeEquipement: Send + Sync {
 /// cible muette (`KIT-12`) sans toucher à l'équipement. Il copie les octets dans les deux sens sans
 /// les lire : TLS et SSH restent de bout en bout (rien n'est déchiffré). Écoute **sur loopback
 /// seulement** ; l'inventaire du serveur doit pointer sur son adresse pour que le contrôle ait un
-/// sens.
+/// sens, **mais garder le nom TLS de l'équipement** ([`AccesEquipement::nom_tls`]) pour le SNI et
+/// la vérification du certificat : sinon une vraie image échouerait à tort. Avec la vérification par
+/// empreinte, ni nom ni adresse n'entrent en jeu.
 pub struct RelaisTcp {
     adresse: std::net::SocketAddr,
 }
@@ -1058,6 +1065,16 @@ impl PiloteServeur for PiloteRestconf {
     }
 }
 
+/// Refuse `SimulateurTestkit` pour une sonde externe : seule une sonde de simulateur le porte.
+fn verifier_nature_externe(nature: NatureCible) -> Result<(), ErreurTestkit> {
+    match nature {
+        NatureCible::ImageConstructeur | NatureCible::MaterielReel => Ok(()),
+        NatureCible::SimulateurTestkit => Err(ErreurTestkit::Configuration {
+            raison: "une sonde externe vise une image ou un materiel ; un simulateur passe par SondeGnmi::simulateur".to_string(),
+        }),
+    }
+}
+
 /// Sonde gNMI (sur `ClientControleGnmi`). Pour un simulateur du testkit, la sonde sait lire son
 /// journal, le rendre muet et écrire hors bande ; pour une image ou un matériel, elle écrit hors
 /// bande par un `Set` direct et rend muet par un [`RelaisTcp`].
@@ -1068,16 +1085,18 @@ pub struct SondeGnmi {
 
 impl SondeGnmi {
     /// Sonde vers une image constructeur ou un matériel. `nature` doit être `ImageConstructeur` ou
-    /// `MaterielReel` (`SimulateurTestkit` : refusé à l'usage, `Configuration`). Pas de journal des
-    /// requêtes (`requetes_recues` rend `None`). `relais` : le relais posé devant l'équipement,
-    /// s'il y en a un (`KIT-12`).
+    /// `MaterielReel` ; `SimulateurTestkit` est **refusé ici** ([`ErreurTestkit::Configuration`]) :
+    /// un simulateur passe par [`SondeGnmi::simulateur`]. Pas de journal des requêtes
+    /// (`requetes_recues` rend `None`). `relais` : le relais posé devant l'équipement, s'il y en a
+    /// un (`KIT-12`).
     pub fn externe(
         acces: AccesEquipement,
         nature: NatureCible,
         relais: Option<std::sync::Arc<RelaisTcp>>,
-    ) -> SondeGnmi {
+    ) -> Result<SondeGnmi, ErreurTestkit> {
         let _ = relais;
-        SondeGnmi { acces, nature }
+        verifier_nature_externe(nature)?;
+        Ok(SondeGnmi { acces, nature })
     }
 
     /// Sonde vers un simulateur du testkit en processus : nature `SimulateurTestkit` (fixée ici, non
@@ -1145,13 +1164,16 @@ pub struct SondeNetconf {
 
 impl SondeNetconf {
     /// Sonde vers un équipement NETCONF ; `relais` : relais posé devant l'équipement (`KIT-12`).
+    /// `nature` : `ImageConstructeur` ou `MaterielReel` seulement, sinon
+    /// [`ErreurTestkit::Configuration`].
     pub fn nouvelle(
         acces: AccesEquipement,
         nature: NatureCible,
         relais: Option<std::sync::Arc<RelaisTcp>>,
-    ) -> SondeNetconf {
+    ) -> Result<SondeNetconf, ErreurTestkit> {
         let _ = relais;
-        SondeNetconf { acces, nature }
+        verifier_nature_externe(nature)?;
+        Ok(SondeNetconf { acces, nature })
     }
 
     /// L'accès utilisé.
@@ -1578,8 +1600,11 @@ pub enum EtatProfilRegistre {
 ///   verrou entre processus (les paquets qui l'écrivent sont en série) ;
 /// - **audit partiel** (`rapport.partiel()`) : **n'écrit rien** (un audit partiel ne dégrade pas un
 ///   niveau supérieur et n'en donne pas) ;
-/// - **échec obligatoire** : le niveau devient `communautaire` ; la signature humaine éventuelle est
-///   **retirée** ;
+/// - **audit sur `SimulateurTestkit`** : ne baisse **jamais** un niveau existant (`simulateur` ou
+///   `certifie`), même en cas d'échec : l'entrée existante reste telle quelle (niveau, empreinte,
+///   signature) ; sans entrée, elle est créée avec `communautaire` ;
+/// - **échec obligatoire** (image ou matériel) : le niveau devient `communautaire` ; la signature
+///   humaine éventuelle est **retirée** ;
 /// - sinon le niveau inscrit est `niveau_attribue`, **jamais plus haut** ; **sauf** un `certifie`
 ///   déjà inscrit avec la **même empreinte de profil**, qui reste (avec sa signature) ; toute autre
 ///   modification de niveau ou d'empreinte **retire la signature** ;
