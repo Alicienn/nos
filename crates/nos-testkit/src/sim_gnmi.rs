@@ -2111,6 +2111,10 @@ struct FluxTcp {
     temporisateur: Pin<Box<tokio::time::Sleep>>,
 }
 
+fn activer_nodelay(socket: &tokio::net::TcpStream) -> std::io::Result<()> {
+    socket.set_nodelay(true)
+}
+
 impl FluxTcp {
     fn nouveau(
         socket: tokio::net::TcpStream,
@@ -4203,6 +4207,9 @@ impl SimulateurGnmi {
                     let state_accept = state_accept.clone();
                     async move {
                         let Ok(socket) = socket else { return None };
+                        if activer_nodelay(&socket).is_err() {
+                            return None;
+                        }
                         if state_accept.refuser_connexion() {
                             return None;
                         }
@@ -4621,6 +4628,9 @@ impl ClientControleGnmi {
                 .map_err(|e| ErreurTestkit::Transport {
                     raison: e.to_string(),
                 })?;
+                activer_nodelay(&socket).map_err(|e| ErreurTestkit::Transport {
+                    raison: e.to_string(),
+                })?;
                 let flux = tokio::time::timeout(
                     parametres.delai,
                     tokio_rustls::TlsConnector::from(configuration.clone())
@@ -4646,6 +4656,7 @@ impl ClientControleGnmi {
                             flux
                         } else {
                             let socket = tokio::net::TcpStream::connect(adresse).await?;
+                            activer_nodelay(&socket)?;
                             tokio_rustls::TlsConnector::from(configuration)
                                 .connect(nom, socket)
                                 .await
@@ -4697,6 +4708,9 @@ impl ClientControleGnmi {
                 .map_err(|e| ErreurTestkit::Transport {
                     raison: e.to_string(),
                 })?;
+                activer_nodelay(&preflight_socket).map_err(|e| ErreurTestkit::Transport {
+                    raison: e.to_string(),
+                })?;
                 let preflight_name = rustls::pki_types::ServerName::try_from(
                     parametres.nom_tls.clone(),
                 )
@@ -4727,6 +4741,7 @@ impl ClientControleGnmi {
                     let nom = nom.clone();
                     async move {
                         let socket = tokio::net::TcpStream::connect(adresse).await?;
+                        activer_nodelay(&socket)?;
                         let nom = rustls::pki_types::ServerName::try_from(nom).map_err(|e| {
                             std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
                         })?;
@@ -5347,6 +5362,18 @@ impl Drop for FluxSouscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn flux_acceptes_activent_tcp_nodelay() {
+        let ecouteur = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("écouteur local");
+        let client = tokio::net::TcpStream::connect(ecouteur.local_addr().expect("adresse"));
+        let (_, serveur) = tokio::join!(client, ecouteur.accept());
+        let (socket, _) = serveur.expect("connexion acceptée");
+        activer_nodelay(&socket).expect("TCP_NODELAY doit être activable");
+        assert!(socket.nodelay().expect("lecture de TCP_NODELAY"));
+    }
 
     fn champ_bytes(champ: u8, valeur: &[u8]) -> Vec<u8> {
         let mut resultat = vec![(champ << 3) | 2, valeur.len() as u8];
