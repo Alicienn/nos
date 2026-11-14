@@ -166,6 +166,21 @@ pub enum ErreurTxn {
     #[error("configuration voulue refusée : {0}")]
     ValidationRefusee(RapportValidation),
 
+    /// Le plan réel viole une règle de sécurité ; aucun message n'a été envoyé.
+    #[error("plan bloqué par les règles de sécurité : {}", .regles.join(", "))]
+    PlanBloque {
+        /// Identifiants des règles bloquantes (sans valeur de configuration).
+        regles: Vec<String>,
+    },
+
+    /// Le contrôle de sécurité n'a pas pu évaluer le plan.
+    #[error("évaluation des règles impossible : {0}")]
+    Regles(#[source] ErreurRegle),
+
+    /// Le journal d'audit a refusé le commit ; aucun commit de configuration n'est écrit.
+    #[error("audit du commit impossible : {0}")]
+    Audit(#[source] Box<ErreurAudit>),
+
     /// Erreur de `nos-data` **avant tout contact avec l'équipement** (pas de `From` : après le point
     /// d'effet, voir `ApplicationNonVerifiee`) : schémas différents (`SchemaDifferent`), édition inapplicable
     /// (`appliquer_edition`), encodage impossible de `edit-config` (`AttributInvalide`, car
@@ -526,6 +541,12 @@ impl std::fmt::Debug for ErreurTxn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ErreurTxn::ValidationRefusee(r) => f.debug_tuple("ValidationRefusee").field(r).finish(),
+            ErreurTxn::PlanBloque { regles } => f
+                .debug_struct("PlanBloque")
+                .field("regles", regles)
+                .finish(),
+            ErreurTxn::Regles(e) => f.debug_tuple("Regles").field(e).finish(),
+            ErreurTxn::Audit(e) => f.debug_tuple("Audit").field(e).finish(),
             ErreurTxn::Donnees(e) => f.debug_tuple("Donnees").field(e).finish(),
             ErreurTxn::EmpreinteDifferente { attendue, calculee } => f
                 .debug_struct("EmpreinteDifferente")
@@ -786,6 +807,8 @@ impl ErreurTxn {
     pub fn effet_sur_equipement(&self) -> EffetSurEquipement {
         match self {
             ErreurTxn::ValidationRefusee(_)
+            | ErreurTxn::PlanBloque { .. }
+            | ErreurTxn::Regles(_)
             | ErreurTxn::Donnees(_)
             | ErreurTxn::EmpreinteDifferente { .. }
             | ErreurTxn::PlanPerime { .. }
@@ -816,7 +839,8 @@ impl ErreurTxn {
             ErreurTxn::EchecEquipement { effet, .. } => *effet,
             ErreurTxn::VerificationEchouee { .. }
             | ErreurTxn::ApplicationNonVerifiee { .. }
-            | ErreurTxn::CopieNonEnregistree { .. } => EffetSurEquipement::Modifie,
+            | ErreurTxn::CopieNonEnregistree { .. }
+            | ErreurTxn::Audit(_) => EffetSurEquipement::Modifie,
         }
     }
 

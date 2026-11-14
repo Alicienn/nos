@@ -47,6 +47,9 @@ use std::time::Duration;
 
 use nos_connect::netconf_client::{Connecteur, SessionEquipement};
 use nos_data::diff::diff;
+use nos_store::audit::{
+    CheminTouche, EvenementAudit, GenreEvenement, IdentiteActeur, OperationChemin, PorteEntree,
+};
 use nos_store::historique::FiltreJournal;
 use nos_store::moteur::{
     ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
@@ -56,6 +59,47 @@ use crate::erreurs::ErreurTxn;
 use crate::suivi::IdTransaction;
 use crate::suivi::{GenreMarque, analyser_message, message_de_commit};
 use crate::transaction::{ContexteTransaction, ResultatTransaction};
+
+fn evenement_commit_confirme(
+    auteur: &str,
+    horodatage: Horodatage,
+    id: IdTransaction,
+    changements: &[ChangementEquipement],
+) -> Result<EvenementAudit, nos_store::erreurs::ErreurAudit> {
+    use nos_data::diff::GenreChangement;
+    let acteur = IdentiteActeur::nouvelle(auteur, PorteEntree::Interne)?;
+    let mut evt = EvenementAudit::nouveau(horodatage, acteur, GenreEvenement::Commit);
+    evt.transaction = Some(id.to_string());
+    for changement in changements {
+        if let ChangementEquipement::Config {
+            equipement,
+            difference,
+            ..
+        } = changement
+        {
+            for ligne in difference.changements() {
+                if evt.chemins.len() >= 10_000 {
+                    return Err(nos_store::erreurs::ErreurAudit::LimiteDepassee {
+                        champ: "chemins".to_owned(),
+                        maximum: 10_000,
+                    });
+                }
+                let operation = match ligne.genre {
+                    GenreChangement::Cree { .. } => OperationChemin::Creer,
+                    GenreChangement::Supprime { .. } => OperationChemin::Supprimer,
+                    _ => OperationChemin::Modifier,
+                };
+                evt.chemins.push(CheminTouche {
+                    equipement: Some(equipement.clone()),
+                    chemin: ligne.chemin.to_string(),
+                    operation,
+                    valeur: None,
+                });
+            }
+        }
+    }
+    Ok(evt)
+}
 
 /// Contenu d'un marqueur d'attente.
 ///
@@ -580,12 +624,28 @@ pub async fn confirmer<C: Connecteur>(
         } => Some((equipement.clone(), *base)),
         _ => None,
     });
-    let commit = ctx.magasin.valider_commit(NouveauCommit {
+    let horodatage = ctx.horloge.maintenant();
+    let nouveau_commit = NouveauCommit {
         auteur: options.auteur.clone(),
         message,
-        horodatage: ctx.horloge.maintenant(),
+        horodatage,
         changements,
-    });
+    };
+    let commit = if let Some(audit) = ctx.audit {
+        let evenement = evenement_commit_confirme(
+            &options.auteur,
+            horodatage,
+            attente.marque.id,
+            &nouveau_commit.changements,
+        )
+        .map_err(|e| ErreurTxn::Audit(Box::new(e)))?;
+        match audit.valider_commit_audite(nouveau_commit, &[evenement]) {
+            Ok((numero, _)) => Ok(numero),
+            Err(e) => return Err(ErreurTxn::Audit(Box::new(e))),
+        }
+    } else {
+        ctx.magasin.valider_commit(nouveau_commit)
+    };
     let version = match commit {
         Ok(version) => version,
         Err(source)
