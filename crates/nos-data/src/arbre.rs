@@ -44,7 +44,7 @@ use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema, IdNoeudSchema};
 use nos_yang::schema::{GenreNoeud, GenreType, NoeudSchema};
@@ -1066,6 +1066,7 @@ enum Groupe {
 #[derive(Debug, Clone, Default)]
 struct Fratrie {
     groupes: Vec<(u64, Groupe)>,
+    alias_union: OnceLock<HashMap<(u64, Vec<String>), Id>>,
 }
 
 impl Fratrie {
@@ -1076,6 +1077,7 @@ impl Fratrie {
             } else {
                 Vec::with_capacity(capacite)
             },
+            alias_union: OnceLock::new(),
         }
     }
 
@@ -1505,26 +1507,44 @@ impl Arene {
             Groupe::Un(id) => Some(*id),
             Groupe::Systeme(table) => table.get(cles).copied().or_else(|| {
                 is_union_key(noeud)
-                    .then(|| {
-                        table
-                            .values()
-                            .copied()
-                            .find(|id| cles_egales(self, *id, noeud, cles))
-                    })
+                    .then(|| self.chercher_alias(parent, noeud, cles))
                     .flatten()
             }),
             Groupe::Utilisateur(liste) => liste.index.get(cles).copied().or_else(|| {
                 is_union_key(noeud)
-                    .then(|| {
-                        liste
-                            .index
-                            .values()
-                            .copied()
-                            .find(|id| cles_egales(self, *id, noeud, cles))
-                    })
+                    .then(|| self.chercher_alias(parent, noeud, cles))
                     .flatten()
             }),
         }
+    }
+
+    fn chercher_alias(&self, parent: Id, noeud: NoeudSchema<'_>, cles: &[Valeur]) -> Option<Id> {
+        let fratrie = self.fratrie(parent);
+        let index = fratrie.alias_union.get_or_init(|| {
+            let mut construit = HashMap::new();
+            for (ordre, groupe) in &fratrie.groupes {
+                let ids: Box<dyn Iterator<Item = Id> + '_> = match groupe {
+                    Groupe::Un(id) => Box::new(std::iter::once(*id)),
+                    Groupe::Systeme(table) => Box::new(table.values().copied()),
+                    Groupe::Utilisateur(liste) => Box::new(liste.index.values().copied()),
+                };
+                for id in ids {
+                    let cle = self
+                        .cles_de(id)
+                        .iter()
+                        .map(Valeur::canonique)
+                        .collect::<Vec<_>>();
+                    construit.insert((*ordre, cle), id);
+                }
+            }
+            construit
+        });
+        let cle = cles.iter().map(Valeur::canonique).collect::<Vec<_>>();
+        index.get(&(ordre_de(noeud), cle)).copied()
+    }
+
+    fn invalider_alias(&mut self, parent: Id) {
+        self.fratrie_mut(parent).alias_union.take();
     }
 
     /// Les nœuds existants le long des pas : le plus long préfixe présent.
@@ -1583,6 +1603,7 @@ impl Arene {
         id: Id,
         place: Place,
     ) {
+        self.invalider_alias(parent);
         let rang = match self.fratrie(parent).groupes.last() {
             Some((dernier_ordre, _)) if ordre > *dernier_ordre => {
                 if genre == Genre::Un {
@@ -1677,6 +1698,7 @@ impl Arene {
 
     /// Sort le nœud de la fratrie de son parent (sans le libérer) : il peut être rangé ailleurs.
     fn detacher(&mut self, parent: Id, ordre: u64, cles: &[Valeur], id: Id) {
+        self.invalider_alias(parent);
         let Ok(rang) = self.fratrie(parent).rang(ordre) else {
             return;
         };
@@ -1782,6 +1804,7 @@ impl Arene {
 
     /// Supprime toutes les instances du nœud de schéma sous le parent.
     fn supprimer_groupe(&mut self, parent: Id, noeud: NoeudSchema<'_>) {
+        self.invalider_alias(parent);
         let Ok(rang) = self.fratrie(parent).rang(ordre_de(noeud)) else {
             return;
         };
@@ -2256,25 +2279,6 @@ fn is_union_key(noeud: NoeudSchema<'_>) -> bool {
                 .is_some_and(|type_| type_.genre() == GenreType::Union)
         }),
         _ => false,
-    }
-}
-
-fn cles_egales(arene: &Arene, id: Id, noeud: NoeudSchema<'_>, cles: &[Valeur]) -> bool {
-    let existantes = arene.cles_de(id);
-    if existantes.len() != cles.len() {
-        return false;
-    }
-    match noeud.genre() {
-        GenreNoeud::ListeFeuilles => existantes
-            .first()
-            .zip(cles.first())
-            .is_some_and(|(a, b)| egales_pour_noeud(noeud, a, b)),
-        GenreNoeud::Liste => noeud
-            .cles()
-            .iter()
-            .zip(existantes.iter().zip(cles))
-            .all(|(schema_cle, (a, b))| egales_pour_noeud(*schema_cle, a, b)),
-        _ => existantes == cles,
     }
 }
 
@@ -3043,24 +3047,13 @@ impl Arene {
                 }
                 table.get(cles).copied().or_else(|| {
                     is_union_key(noeud)
-                        .then(|| {
-                            table
-                                .values()
-                                .copied()
-                                .find(|id| cles_egales(self, *id, noeud, cles))
-                        })
+                        .then(|| self.chercher_alias(parent, noeud, cles))
                         .flatten()
                 })
             }
             Groupe::Utilisateur(liste) => liste.index.get(cles).copied().or_else(|| {
                 is_union_key(noeud)
-                    .then(|| {
-                        liste
-                            .index
-                            .values()
-                            .copied()
-                            .find(|id| cles_egales(self, *id, noeud, cles))
-                    })
+                    .then(|| self.chercher_alias(parent, noeud, cles))
                     .flatten()
             }),
         }
