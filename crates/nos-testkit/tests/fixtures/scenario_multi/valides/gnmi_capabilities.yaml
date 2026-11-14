@@ -1,0 +1,21 @@
+version: 1
+nom: gnmi_capabilities
+description: "Étape gnmi capabilities : version et encodages annoncés"
+exigences: [BRIEF-TEST-4, gNMI-spec-3.2-MUST-1]
+cibles:
+  eq:
+    type: simulateur-gnmi
+    donnees_initiales:
+      openconfig:
+        interfaces:
+          interface:
+            - name: eth1
+              config: {name: eth1, mtu: 1500, description: lien}
+etapes:
+  - nom: capacites
+    cible: eq
+    gnmi:
+      capabilities: {}
+    attendu:
+      version_gnmi: "0.10.0"
+      encodages_contiennent: [JSON_IETF, JSON]
