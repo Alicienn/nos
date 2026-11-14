@@ -4,6 +4,7 @@
 //! Les opérations inconnues ou non encore raccordées refusent l'accès (échec fermé).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use crate::erreurs::ErreurNacm;
 use nos_data::arbre::ArbreDonnees;
@@ -267,6 +268,9 @@ pub struct CompteursNacm {
 pub struct MoteurNacm {
     regles: Arc<ReglesEnVigueur>,
     recuperation: Option<SessionRecuperation>,
+    operations_refusees: Arc<AtomicU64>,
+    ecritures_refusees: Arc<AtomicU64>,
+    notifications_refusees: Arc<AtomicU64>,
 }
 
 impl MoteurNacm {
@@ -284,6 +288,9 @@ impl MoteurNacm {
         Ok(Self {
             regles: Arc::new(regles),
             recuperation,
+            operations_refusees: Arc::new(AtomicU64::new(0)),
+            ecritures_refusees: Arc::new(AtomicU64::new(0)),
+            notifications_refusees: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -292,8 +299,35 @@ impl MoteurNacm {
         &self.regles
     }
 
+    /// Renvoie un instantané des compteurs monotones de refus observés par ce moteur.
+    pub fn compteurs(&self) -> CompteursNacm {
+        CompteursNacm {
+            operations_refusees: self.operations_refusees.load(Ordering::Relaxed),
+            ecritures_refusees: self.ecritures_refusees.load(Ordering::Relaxed),
+            notifications_refusees: self.notifications_refusees.load(Ordering::Relaxed),
+        }
+    }
+
     /// Évalue une opération en mode refus par défaut; l'ordre des règles est conservé.
     pub fn autoriser_operation(
+        &self,
+        session: &SessionNacm,
+        demande: &DemandeNacm,
+    ) -> Result<DecisionNacm, ErreurNacm> {
+        let resultat = self.evaluer_operation(session, demande);
+        if resultat == Ok(DecisionNacm::Refuse) {
+            match demande.acces {
+                TypeAcces::Create | TypeAcces::Update | TypeAcces::Delete => {
+                    Self::incrementer(&self.ecritures_refusees);
+                }
+                TypeAcces::Exec => Self::incrementer(&self.operations_refusees),
+                TypeAcces::Read => {}
+            }
+        }
+        resultat
+    }
+
+    fn evaluer_operation(
         &self,
         session: &SessionNacm,
         demande: &DemandeNacm,
@@ -316,8 +350,17 @@ impl MoteurNacm {
         {
             return Ok(DecisionNacm::Refuse);
         }
-        if demande.module.is_empty() && demande.chemin_ou_operation.is_empty() {
+        if demande.chemin_ou_operation.trim().is_empty() {
             return Err(ErreurNacm::RegleInvalide);
+        }
+        if demande.chemin_ou_operation.starts_with('/')
+            && demande.type_regle != Some(TypeRegleNacm::OperationProtocole)
+        {
+            let chemin = nos_data::chemin::CheminDonnees::analyser(&demande.chemin_ou_operation)
+                .map_err(|_| ErreurNacm::RegleInvalide)?;
+            if chemin.est_racine() {
+                return Err(ErreurNacm::RegleInvalide);
+            }
         }
         let acces = demande.acces;
         let groupe_present = |groupe: &str| {
@@ -383,6 +426,12 @@ impl MoteurNacm {
         Ok(self.defaut_operation(acces, demande))
     }
 
+    fn incrementer(compteur: &AtomicU64) {
+        let _ = compteur.try_update(Ordering::Relaxed, Ordering::Relaxed, |valeur| {
+            Some(valeur.saturating_add(1))
+        });
+    }
+
     fn defaut_operation(&self, acces: TypeAcces, demande: &DemandeNacm) -> DecisionNacm {
         if demande.operation_protegee
             || (demande.default_deny_all && (acces != TypeAcces::Exec || demande.module_annonce))
@@ -405,13 +454,34 @@ impl MoteurNacm {
         }
     }
 
-    /// Élague les données non lisibles; tant que WP710 n'est pas raccordé, refuse sans fuite.
+    /// Élague les nœuds non lisibles et conserve les ancêtres nécessaires aux nœuds autorisés.
     pub fn filtrer_lecture(
         &self,
-        _session: &SessionNacm,
-        _arbre: &ArbreDonnees,
+        session: &SessionNacm,
+        arbre: &ArbreDonnees,
     ) -> Result<ArbreDonnees, ErreurNacm> {
-        Err(ErreurNacm::LectureRefusee)
+        if !self.regles.actif || (session.recuperation_locale && self.recuperation.is_some()) {
+            return Ok(arbre.clone());
+        }
+        let mut autorises = Vec::new();
+        for (chemin, vue) in arbre.parcourir() {
+            let demande = DemandeNacm {
+                module: vue.module().to_owned(),
+                chemin_ou_operation: chemin.to_string(),
+                acces: TypeAcces::Read,
+                default_deny_all: false,
+                commande_tokenisee: None,
+                type_regle: Some(TypeRegleNacm::NoeudDonnees),
+                default_deny_write: false,
+                close_session: false,
+                operation_protegee: false,
+                module_annonce: true,
+            };
+            if self.evaluer_operation(session, &demande)? == DecisionNacm::Permis {
+                autorises.push(chemin);
+            }
+        }
+        Ok(arbre.extraire(&autorises))
     }
 
     /// Vérifie les droits de lecture portant sur une notification.
@@ -420,11 +490,11 @@ impl MoteurNacm {
         session: &SessionNacm,
         notification: &crate::notifications::NotificationNord,
     ) -> Result<DecisionNacm, ErreurNacm> {
-        self.autoriser_operation(
+        let resultat = self.evaluer_operation(
             session,
             &DemandeNacm {
                 module: notification.module.clone(),
-                chemin_ou_operation: notification.nom.clone(),
+                chemin_ou_operation: format!("/{}:{}", notification.module, notification.nom),
                 acces: TypeAcces::Read,
                 default_deny_all: false,
                 commande_tokenisee: None,
@@ -434,13 +504,47 @@ impl MoteurNacm {
                 operation_protegee: false,
                 module_annonce: true,
             },
-        )
+        );
+        if resultat == Ok(DecisionNacm::Refuse) {
+            Self::incrementer(&self.notifications_refusees);
+        }
+        resultat
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DecisionNacm, ErreurNacm, MoteurNacm, ReglesEnVigueur, SessionNacm};
+    use super::{
+        DecisionNacm, DemandeNacm, ErreurNacm, MoteurNacm, ReglesEnVigueur, SessionNacm, TypeAcces,
+    };
+
+    fn configuration() -> ReglesEnVigueur {
+        ReglesEnVigueur {
+            generation: 1,
+            actif: true,
+            configuration_operationnelle: true,
+            groupes_externes_actifs: false,
+            exec_defaut: DecisionNacm::Refuse,
+            lecture_defaut: DecisionNacm::Refuse,
+            ecriture_defaut: DecisionNacm::Refuse,
+            listes: Vec::new(),
+        }
+    }
+
+    fn demande(acces: TypeAcces, cible: &str) -> DemandeNacm {
+        DemandeNacm {
+            module: "exemple".to_owned(),
+            chemin_ou_operation: cible.to_owned(),
+            acces,
+            default_deny_all: false,
+            commande_tokenisee: None,
+            type_regle: None,
+            default_deny_write: false,
+            close_session: false,
+            operation_protegee: false,
+            module_annonce: true,
+        }
+    }
 
     #[test]
     fn la_generation_zero_est_refusee() {
@@ -464,5 +568,48 @@ mod tests {
     fn une_session_authentifiee_ne_peut_pas_activer_la_recuperation() {
         let session = SessionNacm::authentifiee("operateur".to_owned(), Vec::new());
         assert!(!session.recuperation_locale);
+    }
+
+    #[test]
+    fn les_chemins_vides_ou_mal_formes_sont_refuses() {
+        let moteur = MoteurNacm::charger(configuration(), None).expect("configuration valide");
+        let session = SessionNacm::authentifiee("utilisateur".to_owned(), Vec::new());
+        assert_eq!(
+            moteur.autoriser_operation(&session, &demande(TypeAcces::Read, "")),
+            Err(ErreurNacm::RegleInvalide)
+        );
+        assert_eq!(
+            moteur.autoriser_operation(&session, &demande(TypeAcces::Read, "/module:chemin[")),
+            Err(ErreurNacm::RegleInvalide)
+        );
+    }
+
+    #[test]
+    fn les_compteurs_saturent_par_categorie_de_refus() {
+        let moteur = MoteurNacm::charger(configuration(), None).expect("configuration valide");
+        let session = SessionNacm::authentifiee("utilisateur".to_owned(), Vec::new());
+        assert_eq!(
+            moteur.autoriser_operation(&session, &demande(TypeAcces::Exec, "redemarrer")),
+            Ok(DecisionNacm::Refuse)
+        );
+        assert_eq!(
+            moteur.autoriser_operation(
+                &session,
+                &demande(TypeAcces::Update, "/exemple:systeme/secret"),
+            ),
+            Ok(DecisionNacm::Refuse)
+        );
+        let compteurs = moteur.compteurs();
+        assert_eq!(compteurs.operations_refusees, 1);
+        assert_eq!(compteurs.ecritures_refusees, 1);
+        assert_eq!(compteurs.notifications_refusees, 0);
+    }
+
+    #[test]
+    fn les_noms_injectes_ne_sont_pas_affiches() {
+        let secret = "admin\\n\"cache";
+        let session = SessionNacm::authentifiee(secret.to_owned(), vec![secret.to_owned()]);
+        let demande = demande(TypeAcces::Exec, secret);
+        assert!(!format!("{session:?} {demande:?}").contains(secret));
     }
 }
