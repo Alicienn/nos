@@ -778,6 +778,63 @@ module nacm-test {
         );
     }
 
+    // exigence: RFC8341-3.4.5-MUST-1
+    #[test]
+    fn nacm_pont_alarme_preuve_opaque() {
+        use nos_north::commandes::{CommandeJ7, CommandesJ7, ContexteCommande};
+        use nos_north::erreurs::ErreurCommandeJ7;
+
+        let mut configuration_permise = regles(
+            true,
+            DecisionNacm::Refuse,
+            DecisionNacm::Refuse,
+            DecisionNacm::Refuse,
+        );
+        configuration_permise.listes.push(ListeReglesNacm {
+            groupes: vec!["exploitation".to_owned()],
+            regles: vec![regle(
+                "acquitter-alarme",
+                Some("alarmes acquitter"),
+                TypeAcces::Exec,
+                &[],
+                DecisionNacm::Permis,
+            )],
+            utilisateurs: Vec::new(),
+            groupes_externes: Vec::new(),
+        });
+        let moteur_permis = moteur(configuration_permise);
+        let operateur = session(&["exploitation"]);
+        let contexte = ContexteCommande {
+            session: &operateur,
+            nacm: &moteur_permis,
+        };
+        let commande = || CommandeJ7::AlarmeAcquitter {
+            cle: "cle-test".to_owned(),
+            raison: "traitement autorise".to_owned(),
+        };
+
+        // L'action autorisée franchit NACM et atteint le handler métier non raccordé.
+        assert_eq!(
+            CommandesJ7::executer(commande(), &contexte),
+            Err(ErreurCommandeJ7::Execution)
+        );
+
+        let moteur_refus = moteur(regles(
+            true,
+            DecisionNacm::Refuse,
+            DecisionNacm::Refuse,
+            DecisionNacm::Refuse,
+        ));
+        let contexte_refus = ContexteCommande {
+            session: &operateur,
+            nacm: &moteur_refus,
+        };
+        assert_eq!(
+            CommandesJ7::executer(commande(), &contexte_refus),
+            Err(ErreurCommandeJ7::AccesRefuse)
+        );
+    }
+
     // exigence: RFC8341-3.4.1-MUST-1, RFC8341-3.5.2-MUST-1
     #[test]
     fn nacm_modele_configuration_valide() {
