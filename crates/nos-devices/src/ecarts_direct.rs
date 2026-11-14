@@ -8,7 +8,7 @@
 //! de `nos_connect::abonnements` convertis en [`NotificationChangement`], les débuts et fins des
 //! transactions de l'orchestrateur, et le temps qui passe ([`DetecteurEcartsDirect::echeance`]).
 //! Ses sorties sont des [`EvenementEcart`] (écart confirmé, écart résolu, resynchronisation
-//! programmée). La relecture complète (`check-sync`) est déléguée à un [`Resynchroniseur`].
+//! programmée). La comparaison complète de l'état est déléguée à un [`Resynchroniseur`].
 //!
 //! Règles fixes :
 //!
@@ -227,7 +227,7 @@ pub enum MotifResynchronisation {
     Demandee,
 }
 
-/// Programme une relecture complète (`check-sync`, puis comparaison) **sans attendre** qu'elle
+/// Programme une comparaison complète de l'état **sans attendre** qu'elle
 /// soit faite. L'appelant rappelle [`DetecteurEcartsDirect::resynchronisation_terminee`] quand
 /// elle l'est. Deux demandes pour le même équipement avant la fin n'en font qu'une.
 pub trait Resynchroniseur: Send + Sync {

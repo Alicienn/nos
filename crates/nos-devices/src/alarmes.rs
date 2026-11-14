@@ -54,7 +54,7 @@ pub const LONGUEUR_TEXTE_MAX: usize = 512;
 /// let o = ObjetGere::Texte("equipement".to_owned());
 /// assert_eq!(o.comme_texte(), "equipement");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjetGere {
     /// Identificateur d'instance YANG (chemin), texte.
     Chemin(String),
@@ -62,6 +62,16 @@ pub enum ObjetGere {
     Oid(String),
     /// Chaîne libre (objet non modélisé).
     Texte(String),
+}
+
+impl fmt::Debug for ObjetGere {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ObjetGere::Chemin(_) => f.write_str("ObjetGere::Chemin([expurgé])"),
+            ObjetGere::Oid(_) => f.write_str("ObjetGere::Oid([expurgé])"),
+            ObjetGere::Texte(_) => f.write_str("ObjetGere::Texte([expurgé])"),
+        }
+    }
 }
 
 impl ObjetGere {
@@ -84,7 +94,7 @@ impl ObjetGere {
 /// assert_eq!(TypeAlarme::ConnexionPerdue.identite(), "connection-failure");
 /// assert_eq!(TypeAlarme::HorsSynchro.identite(), "out-of-sync");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TypeAlarme {
     /// `connection-failure` : l'équipement ne répond plus (`NSO-DEVICE-CONNECT-14`).
     ConnexionPerdue,
@@ -96,6 +106,12 @@ pub enum TypeAlarme {
     NotificationCorrompue,
     /// Autre identité (qualifiée `module:nom`), bornée.
     Autre(String),
+}
+
+impl fmt::Debug for TypeAlarme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TypeAlarme([identité expurgée])")
+    }
 }
 
 impl TypeAlarme {
@@ -158,8 +174,8 @@ impl GraviteAlarme {
     }
 }
 
-/// Clé d'une alarme : le quadruplet (`NSO-OPS-ALARME-03`). `Display` :
-/// `equipement/objet/type/probleme`.
+/// Clé d'une alarme : le quadruplet (`NSO-OPS-ALARME-03`). `Debug` et `Display` l'expurgent ; la
+/// persistance utilise un encodage interne stable qui n'est jamais repris dans un message.
 ///
 /// ```
 /// use nos_devices::alarmes::{CleAlarme, ObjetGere, TypeAlarme};
@@ -171,7 +187,7 @@ impl GraviteAlarme {
 ///     type_alarme: TypeAlarme::ConnexionPerdue,
 ///     probleme_specifique: String::new(),
 /// };
-/// assert!(c.to_string().contains("connection-failure"));
+/// assert!(!c.to_string().contains("connection-failure"));
 /// # Ok(()) }
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -194,14 +210,7 @@ impl fmt::Debug for CleAlarme {
 
 impl fmt::Display for CleAlarme {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}/{}/{}/{}",
-            self.equipement,
-            self.objet_gere.comme_texte(),
-            self.type_alarme.identite(),
-            self.probleme_specifique
-        )
+        f.write_str("[clé d'alarme expurgée]")
     }
 }
 
@@ -422,7 +431,7 @@ pub enum ResultatLevee {
 /// let f = nos_devices::alarmes::FiltreAlarmes::default();
 /// assert!(f.xpath.is_none());
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct FiltreAlarmes {
     /// Équipement.
     pub equipement: Option<IdEquipement>,
@@ -437,13 +446,25 @@ pub struct FiltreAlarmes {
     pub xpath: Option<String>,
 }
 
+impl fmt::Debug for FiltreAlarmes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FiltreAlarmes")
+            .field("equipement_present", &self.equipement.is_some())
+            .field("type_present", &self.type_alarme.is_some())
+            .field("gravite_min", &self.gravite_min)
+            .field("effacee", &self.effacee)
+            .field("xpath_present", &self.xpath.is_some())
+            .finish()
+    }
+}
+
 /// Critères de purge (une alarme est purgée si **tous** les critères présents correspondent).
 ///
 /// ```
 /// let c = nos_devices::alarmes::CriteresPurge::default();
 /// assert!(c.effacees_seulement);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CriteresPurge {
     /// Ne purger que les alarmes effacées (défaut `true`).
     pub effacees_seulement: bool,
@@ -451,6 +472,16 @@ pub struct CriteresPurge {
     pub avant: Option<DateHeure>,
     /// Filtre en plus.
     pub filtre: FiltreAlarmes,
+}
+
+impl fmt::Debug for CriteresPurge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CriteresPurge")
+            .field("effacees_seulement", &self.effacees_seulement)
+            .field("avant", &self.avant)
+            .field("filtre", &self.filtre)
+            .finish()
+    }
 }
 
 impl Default for CriteresPurge {
@@ -602,8 +633,10 @@ impl RecepteurAlarmes {
 /// écrit en **un** commit les alarmes modifiées depuis la dernière fois (annexes
 /// [`PREFIXE_ANNEXES`]). Une première modification non persistée déclenche une échéance de
 /// persistance dans la seconde ; un changement vers une gravité plus grave est persisté avant le
-/// retour de l'opération. Après échec, les données restent sales et une erreur est rendue ; une
-/// nouvelle tentative est requise. La persistance à l'arrêt est seulement un complément. À la
+/// retour de l'opération. Après échec, les données restent sales, l'échéance initiale n'est pas
+/// repoussée et l'erreur est rendue ; une nouvelle tentative est requise. En cas de panne durable
+/// du magasin, aucune borne de durabilité ne peut être garantie et la perte n'est jamais déclarée
+/// réussie. La persistance à l'arrêt est seulement un complément. À la
 /// reprise, une source encore vraie peut relever l'alarme, mais ne peut effacer un traitement
 /// opérateur plus récent. [`TableAlarmes::ouvrir`] relit tout au démarrage.
 ///
@@ -782,8 +815,8 @@ impl TableAlarmes {
     }
 }
 
-/// Signal `connection-failure` (gravité `Majeure`, objet géré : le nom de l'équipement) ; le
-/// texte reprend le message de l'erreur, borné (`NSO-DEVICE-CONNECT-14`).
+/// Signal `connection-failure` (gravité par défaut `Majeure`, à vérifier sur NSO ; objet géré : le
+/// nom de l'équipement) ; le texte reprend le message de l'erreur, borné (`NSO-DEVICE-CONNECT-14`).
 ///
 /// ```no_run
 /// use nos_connect::erreurs::ErreurConnexion;
@@ -801,7 +834,7 @@ pub fn signal_connexion_perdue(
     unimplemented!("WP715")
 }
 
-/// Signal `out-of-sync` d'un écart (gravité `Majeure`, objet : le nom de l'équipement, texte : le
+/// Signal `out-of-sync` d'un écart (gravité par défaut `Majeure`, à vérifier sur NSO ; objet : le nom de l'équipement, texte : le
 /// chemin, **jamais** les valeurs).
 pub fn signal_hors_synchro(_ecart: &EcartDirectDetecte) -> SignalAlarme {
     unimplemented!("WP715")

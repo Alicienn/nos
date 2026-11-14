@@ -1163,6 +1163,10 @@ pub enum ErreurAbonnement {
     #[error("limites d'abonnement invalides")]
     LimitesInvalides,
 
+    /// Paramètre de souscription hors domaine admis (période nulle ou supérieure à 24 h).
+    #[error("paramètres d'abonnement invalides")]
+    DemandeInvalide,
+
     /// Filtre de sélection refusé localement (XPath vide ou trop long, sous-arbre mal formé,
     /// chemin gNMI avec joker interdit, datastore non permis) ; rien n'a été envoyé.
     #[error("filtre d'abonnement invalide : {raison}")]

@@ -587,7 +587,7 @@ impl SessionNotifications {
 
     /// Démarre la lecture **sans** `<create-subscription>` : sert aux abonnements dynamiques
     /// RFC 8639 (`abonnements`), qui s'établissent par RPC sur la session. Exige `:interleave`
-    /// (voir contrat, question 3) sinon [`ErreurNotification::CapaciteAbsente`].
+    /// sinon [`ErreurNotification::CapaciteAbsente`].
     pub fn demarrer_lecture(self) -> Result<SessionAbonnee, ErreurNotification> {
         unimplemented!("WP712")
     }

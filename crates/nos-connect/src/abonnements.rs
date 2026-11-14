@@ -142,6 +142,14 @@ pub enum DeclencheurAbonnement {
     },
 }
 
+impl DeclencheurAbonnement {
+    /// Valide `period` dans 1..=8_640_000 centisecondes (24 h) et `dampening-period` dans
+    /// 0..=8_640_000 centisecondes avant tout calcul d'échéance.
+    pub fn verifier(&self) -> Result<(), ErreurAbonnement> {
+        unimplemented!("WP713")
+    }
+}
+
 /// Mode d'un abonnement gNMI `STREAM` (`Subscription.mode`).
 ///
 /// ```
@@ -160,6 +168,13 @@ pub enum ModeGnmi {
     },
     /// `TARGET_DEFINED`.
     DefiniParCible,
+}
+
+impl ModeGnmi {
+    /// Valide l'intervalle `SAMPLE` dans 1 ms..=24 h.
+    pub fn verifier(&self) -> Result<(), ErreurAbonnement> {
+        unimplemented!("WP713")
+    }
 }
 
 /// Demande `Subscribe` gNMI en mode `STREAM` (gNMI §3.5). Le client n'envoie **jamais**
@@ -758,7 +773,8 @@ impl GestionnaireAbonnements {
     }
 
     /// Sur un client gNMI connecté. Le canal gRPC et la vérification TLS sont ceux du client
-    /// (aucune seconde configuration TLS, contrat question 1).
+    /// (aucune seconde configuration TLS ; les accès internes sont limités aux types nécessaires
+    /// à `Subscribe`).
     pub async fn sur_gnmi(
         _client: ClientGnmi,
         _schema: Arc<ContexteYang>,

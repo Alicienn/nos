@@ -149,11 +149,19 @@ pub struct ConfigNotificationsSimulees {
     pub flux: Vec<FluxSimule>,
     /// Événements gardés par flux pour le rejeu (tampon circulaire, défaut 1 024).
     pub taille_rejeu: usize,
+    /// Octets conservés au plus par historique de rejeu (défaut 16 Mio).
+    pub octets_rejeu_par_flux_max: usize,
     /// Messages en attente d'envoi par session (défaut 1 024 et 16 Mio) ; au-delà, le simulateur
     /// **perd** les messages en trop et les compte ([`SimNotifications::perdus`]).
     pub file_par_session: usize,
     /// Octets cumulés au plus dans la file de chaque session (défaut 16 Mio).
     pub octets_file_par_session_max: usize,
+    /// Sessions simulées simultanées (défaut 64).
+    pub sessions_max: usize,
+    /// Flux déclarés (défaut 32).
+    pub flux_max: usize,
+    /// Budget partagé entre files et historiques de rejeu (défaut 256 Mio).
+    pub octets_total_max: usize,
     /// Période minimale acceptée pour `periodic`, en centisecondes (défaut 10) ; en dessous :
     /// refus avec `period-hint`.
     pub periode_min_cs: u32,
@@ -164,7 +172,8 @@ pub struct ConfigNotificationsSimulees {
 }
 
 impl ConfigNotificationsSimulees {
-    /// Flux `NETCONF` avec rejeu, 1 024, 1 024 messages / 16 Mio, 10 cs, 0 cs, 16.
+    /// Flux `NETCONF` avec rejeu 1 024 / 16 Mio, file par session 1 024 / 16 Mio, 64 sessions,
+    /// 32 flux, budget partagé 256 Mio, 10 cs, 0 cs, 16 abonnements par session.
     ///
     /// ```
     /// let c = nos_testkit::sim_notifications::ConfigNotificationsSimulees::par_defaut();
@@ -178,12 +187,21 @@ impl ConfigNotificationsSimulees {
                 rejeu: true,
             }],
             taille_rejeu: 1024,
+            octets_rejeu_par_flux_max: 16 * 1024 * 1024,
             file_par_session: 1024,
             octets_file_par_session_max: 16 * 1024 * 1024,
+            sessions_max: 64,
+            flux_max: 32,
+            octets_total_max: 256 * 1024 * 1024,
             periode_min_cs: 10,
             amortissement_min_cs: 0,
             abonnements_max_par_session: 16,
         }
+    }
+
+    /// Valide tous les nombres et budgets contre les maxima J7 avant toute file ou archive.
+    pub fn verifier(&self) -> Result<(), ErreurSimulation> {
+        unimplemented!("WP724")
     }
 }
 
@@ -326,7 +344,8 @@ impl SimNotifications {
     /// # Erreurs
     ///
     /// `FluxInconnu`, `Xml` ; `SessionAbsente` si aucune session n'est abonnée (archivé quand
-    /// même) ; `CanalFerme` si le simulateur est arrêté.
+    /// même) ; `ParametreInvalide` si le document dépasse 1 Mio (RFC 5277) ou 16 Mio (YANG-Push) ;
+    /// `CanalFerme` si le simulateur est arrêté.
     pub fn emettre(&self, _notification: NotificationSimulee) -> Result<(), ErreurSimulation> {
         unimplemented!("WP724")
     }
