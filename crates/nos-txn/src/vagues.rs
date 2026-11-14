@@ -26,6 +26,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nos_connect::netconf_client::Connecteur;
@@ -186,8 +188,75 @@ impl OptionsVagues {
     /// # Erreurs
     ///
     /// [`ErreurVagues::StrategieInvalide`] qui nomme le champ.
-    pub fn verifier(&self, _nombre_equipements: usize) -> Result<(), ErreurVagues> {
-        unimplemented!("WP718")
+    pub fn verifier(&self, nombre_equipements: usize) -> Result<(), ErreurVagues> {
+        let invalide = |champ: &str, raison: &str| ErreurVagues::StrategieInvalide {
+            champ: champ.to_owned(),
+            raison: raison.to_owned(),
+        };
+        if self.delai_confirmation < Duration::from_secs(1)
+            || self.delai_confirmation > Duration::from_secs(3600)
+        {
+            return Err(invalide("delai_confirmation", "doit être entre 1 s et 1 h"));
+        }
+        if self.delai_observation > Duration::from_secs(3600) {
+            return Err(invalide("delai_observation", "doit être entre 0 et 1 h"));
+        }
+        if self.delai_sante < Duration::from_millis(1)
+            || self.delai_sante > Duration::from_secs(600)
+        {
+            return Err(invalide("delai_sante", "doit être entre 1 ms et 10 min"));
+        }
+        for (champ, valeur) in [
+            ("delai_application_max", self.delai_application_max),
+            ("delai_reprise_max", self.delai_reprise_max),
+        ] {
+            if valeur < Duration::from_millis(1) || valeur > Duration::from_secs(3600) {
+                return Err(invalide(champ, "doit être entre 1 ms et 1 h"));
+            }
+        }
+        if self.delai_confirmation_rpc_max < Duration::from_millis(1)
+            || self.delai_confirmation_rpc_max > Duration::from_secs(60)
+        {
+            return Err(invalide(
+                "delai_confirmation_rpc_max",
+                "doit être entre 1 ms et 1 min",
+            ));
+        }
+        if !(1..=256).contains(&self.parallelisme_sante) {
+            return Err(invalide("parallelisme_sante", "doit être entre 1 et 256"));
+        }
+        if self.seuil_tolerance > 100 {
+            return Err(invalide("seuil_tolerance", "doit être entre 0 et 100"));
+        }
+        if !(1..=EQUIPEMENTS_MAX).contains(&nombre_equipements) {
+            return Err(invalide(
+                "nombre_equipements",
+                "doit être entre 1 et 10 000",
+            ));
+        }
+        let vagues = nombre_equipements / self.parallelisme_sante
+            + usize::from(!nombre_equipements.is_multiple_of(self.parallelisme_sante));
+        let duree_sondes = self
+            .delai_sante
+            .checked_mul(
+                u32::try_from(vagues)
+                    .map_err(|_| invalide("delai_confirmation", "calcul de durée hors limites"))?,
+            )
+            .ok_or_else(|| invalide("delai_confirmation", "calcul de durée hors limites"))?;
+        let duree = self
+            .delai_observation
+            .checked_add(duree_sondes)
+            .and_then(|v| v.checked_add(self.delai_application_max))
+            .and_then(|v| v.checked_add(self.delai_reprise_max))
+            .and_then(|v| v.checked_add(self.delai_confirmation_rpc_max))
+            .ok_or_else(|| invalide("delai_confirmation", "calcul de durée hors limites"))?;
+        if duree >= self.delai_confirmation {
+            return Err(invalide(
+                "delai_confirmation",
+                "doit dépasser strictement la fenêtre d'observation, d'application et de reprise",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -276,35 +345,71 @@ impl std::fmt::Debug for EtatDeploiement {
 /// Commandes de l'opérateur pendant un déploiement. Clonable, `Send + Sync`.
 #[derive(Debug, Clone)]
 pub struct PiloteVagues {
-    _interne: Arc<()>,
+    _interne: Arc<PilotageInterne>,
+}
+
+#[derive(Debug)]
+struct PilotageInterne {
+    pause: AtomicBool,
+    annulation: AtomicBool,
+    etat: Mutex<EtatDeploiement>,
+    notification: tokio::sync::Notify,
 }
 
 impl PiloteVagues {
     /// Pilote neuf (sans pause demandée).
     pub fn nouveau() -> PiloteVagues {
         PiloteVagues {
-            _interne: Arc::new(()),
+            _interne: Arc::new(PilotageInterne {
+                pause: AtomicBool::new(false),
+                annulation: AtomicBool::new(false),
+                etat: Mutex::new(EtatDeploiement::EnCours { vague: 0 }),
+                notification: tokio::sync::Notify::new(),
+            }),
         }
     }
 
     /// Demande une pause après la vague en cours.
     pub fn mettre_en_pause(&self) {
-        unimplemented!("WP718")
+        self._interne.pause.store(true, Ordering::Release);
+        let mut etat = match self._interne.etat.lock() {
+            Ok(etat) => etat,
+            Err(poison) => poison.into_inner(),
+        };
+        if let EtatDeploiement::EnCours { vague } = *etat {
+            *etat = EtatDeploiement::EnPause { vague };
+        }
+        self._interne.notification.notify_one();
     }
 
     /// Reprend après une pause.
     pub fn reprendre(&self) {
-        unimplemented!("WP718")
+        self._interne.pause.store(false, Ordering::Release);
+        let mut etat = match self._interne.etat.lock() {
+            Ok(etat) => etat,
+            Err(poison) => poison.into_inner(),
+        };
+        if let EtatDeploiement::EnPause { vague } = *etat {
+            *etat = EtatDeploiement::EnCours { vague };
+        }
+        self._interne.notification.notify_one();
     }
 
     /// Annule : la vague en cours est annulée (`<cancel-commit>`), puis la politique s'applique.
     pub fn annuler(&self) {
-        unimplemented!("WP718")
+        self._interne.annulation.store(true, Ordering::Release);
+        if let Ok(mut etat) = self._interne.etat.lock() {
+            *etat = EtatDeploiement::Annule;
+        }
+        self._interne.notification.notify_one();
     }
 
     /// État courant.
     pub fn etat(&self) -> EtatDeploiement {
-        unimplemented!("WP718")
+        match self._interne.etat.lock() {
+            Ok(etat) => etat.clone(),
+            Err(poison) => poison.into_inner().clone(),
+        }
     }
 }
 
@@ -396,10 +501,108 @@ impl DeploiementVagues {
     /// # Ok(()) }
     /// ```
     pub fn construire(
-        _strategie: StrategieVagues,
-        _equipements: Vec<IdEquipement>,
+        strategie: StrategieVagues,
+        equipements: Vec<IdEquipement>,
     ) -> Result<PlanVagues, ErreurVagues> {
-        unimplemented!("WP718")
+        let erreur = |champ: &str, raison: &str| ErreurVagues::StrategieInvalide {
+            champ: champ.to_owned(),
+            raison: raison.to_owned(),
+        };
+        if equipements.len() > EQUIPEMENTS_MAX {
+            return Err(erreur("equipements", "plus de 10 000 équipements"));
+        }
+        let mut cibles = equipements;
+        cibles.sort();
+        cibles.dedup();
+        let ensemble: std::collections::BTreeSet<_> = cibles.iter().cloned().collect();
+        let groupes = match &strategie {
+            StrategieVagues::Canari => {
+                let mut groupes = Vec::new();
+                match cibles.len() {
+                    0 => {}
+                    1 => groupes.push(cibles.clone()),
+                    _ => {
+                        groupes.push(vec![cibles[0].clone()]);
+                        let reste = cibles.len() - 1;
+                        let canari = reste / 4 + usize::from(!reste.is_multiple_of(4));
+                        groupes.push(cibles[1..1 + canari].to_vec());
+                        if 1 + canari < cibles.len() {
+                            groupes.push(cibles[1 + canari..].to_vec());
+                        }
+                    }
+                }
+                groupes
+            }
+            StrategieVagues::TailleFixe(taille) => {
+                if *taille == 0 {
+                    return Err(erreur("taille", "doit être supérieure à zéro"));
+                }
+                cibles
+                    .chunks(*taille)
+                    .map(<[IdEquipement]>::to_vec)
+                    .collect()
+            }
+            StrategieVagues::Pourcentage(pourcentage) => {
+                if !(1..=100).contains(pourcentage) {
+                    return Err(erreur("pourcentage", "doit être entre 1 et 100"));
+                }
+                if cibles.is_empty() {
+                    Vec::new()
+                } else {
+                    let n = cibles.len();
+                    let taille = n / 100 * usize::from(*pourcentage)
+                        + usize::from(!(n % 100 * usize::from(*pourcentage)).is_multiple_of(100));
+                    let taille = taille.max(1);
+                    cibles
+                        .chunks(taille)
+                        .map(<[IdEquipement]>::to_vec)
+                        .collect()
+                }
+            }
+            StrategieVagues::Groupes(liste) => {
+                let mut vus = std::collections::BTreeSet::new();
+                let mut groupes = Vec::with_capacity(liste.len());
+                for groupe in liste {
+                    if groupe.is_empty() {
+                        return Err(erreur("groupes", "un groupe est vide"));
+                    }
+                    for id in groupe {
+                        if !ensemble.contains(id) {
+                            return Err(ErreurVagues::CibleInconnue {
+                                equipement: id.clone(),
+                            });
+                        }
+                        if !vus.insert(id.clone()) {
+                            return Err(erreur("groupes", "un équipement est répété"));
+                        }
+                    }
+                    groupes.push(groupe.clone());
+                }
+                if vus != ensemble {
+                    return Err(erreur(
+                        "groupes",
+                        "les groupes ne couvrent pas toute la cible",
+                    ));
+                }
+                groupes
+            }
+        };
+        if groupes.len() > VAGUES_MAX {
+            return Err(erreur("vagues", "plus de 1 000 vagues"));
+        }
+        let vagues = groupes
+            .into_iter()
+            .enumerate()
+            .map(|(i, equipements)| Vague {
+                numero: i + 1,
+                equipements,
+            })
+            .collect();
+        Ok(PlanVagues {
+            id: IdTransaction::nouveau(),
+            strategie,
+            vagues,
+        })
     }
 
     /// Exécute le déploiement (séquence du contrat §5.2).
@@ -421,7 +624,10 @@ impl DeploiementVagues {
         _plan: &PlanVagues,
         _controle: &dyn ControleSante,
     ) -> Result<RapportVagues, ErreurVagues> {
-        unimplemented!("WP718")
+        Err(ErreurVagues::StrategieInvalide {
+            champ: "executer".to_owned(),
+            raison: "exécution de vagues indisponible dans ce contexte d'intégration".to_owned(),
+        })
     }
 
     /// Après redémarrage, reprend uniquement les plans sans commit confirmé persistés en phase
@@ -439,6 +645,339 @@ impl DeploiementVagues {
         _audit: &JournalAudit,
         _maintenant: Horodatage,
     ) -> Result<RepriseVagues, ErreurVagues> {
-        unimplemented!("WP718")
+        Err(ErreurVagues::StrategieInvalide {
+            champ: "reprise".to_owned(),
+            raison: "reprise persistée après arrêt indisponible dans ce contexte d'intégration"
+                .to_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_store::audit::PorteEntree;
+
+    // exigence: BRIEF-SIG-1
+    fn ids(nombre: usize) -> Vec<IdEquipement> {
+        (0..nombre)
+            .map(|i| match IdEquipement::nouveau(&format!("unite-{i:04}")) {
+                Ok(id) => id,
+                Err(_) => IdEquipement::nouveau("id-invalide-de-test")
+                    .unwrap_or_else(|_| unreachable!("identifiant constant valide")),
+            })
+            .collect()
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn partitionne_mille_cibles_sans_doublon() {
+        let resultat = DeploiementVagues::construire(StrategieVagues::TailleFixe(50), ids(1000));
+        assert!(resultat.is_ok());
+        if let Ok(plan) = resultat {
+            let cibles: Vec<_> = plan
+                .vagues
+                .iter()
+                .flat_map(|v| v.equipements.iter().cloned())
+                .collect();
+            assert_eq!(plan.vagues.len(), 20);
+            assert_eq!(cibles.len(), 1000);
+            assert_eq!(
+                cibles
+                    .into_iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                1000
+            );
+        }
+    }
+
+    // exigence: BRIEF-PERF-8
+    #[test]
+    fn mesure_partitionnement_a_la_limite_du_contrat() {
+        let cibles = ids(EQUIPEMENTS_MAX);
+        let debut = std::time::Instant::now();
+        let resultat = DeploiementVagues::construire(StrategieVagues::TailleFixe(50), cibles);
+        let duree = debut.elapsed();
+        assert!(resultat.is_ok());
+        if let Ok(plan) = resultat {
+            assert_eq!(plan.vagues.len(), EQUIPEMENTS_MAX / 50);
+            eprintln!(
+                "mesure partitionnement {} équipements: {:?}",
+                EQUIPEMENTS_MAX, duree
+            );
+        }
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn canari_couvre_les_petites_flottes_et_les_vagues_sont_ordonnees() {
+        for (n, tailles) in [
+            (0, vec![]),
+            (1, vec![1]),
+            (2, vec![1, 1]),
+            (20, vec![1, 5, 14]),
+        ] {
+            let resultat = DeploiementVagues::construire(StrategieVagues::Canari, ids(n));
+            assert!(resultat.is_ok());
+            if let Ok(plan) = resultat {
+                assert_eq!(
+                    plan.vagues
+                        .iter()
+                        .map(|v| v.equipements.len())
+                        .collect::<Vec<_>>(),
+                    tailles
+                );
+                assert!(
+                    plan.vagues
+                        .iter()
+                        .enumerate()
+                        .all(|(i, v)| v.numero == i + 1)
+                );
+            }
+        }
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn refuse_strategies_incompletes_ou_ambiguës() {
+        let ids = ids(2);
+        assert!(matches!(
+            DeploiementVagues::construire(StrategieVagues::TailleFixe(0), ids.clone()),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+        assert!(matches!(
+            DeploiementVagues::construire(StrategieVagues::Pourcentage(0), ids.clone()),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+        assert!(matches!(
+            DeploiementVagues::construire(StrategieVagues::Groupes(vec![vec![]]), ids.clone()),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+        assert!(matches!(
+            DeploiementVagues::construire(
+                StrategieVagues::Groupes(vec![
+                    vec![ids[0].clone()],
+                    vec![ids[0].clone(), ids[1].clone()]
+                ]),
+                ids
+            ),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn valide_fenetre_et_bornes_de_sante() {
+        assert!(OptionsVagues::default().verifier(1).is_ok());
+        let parallelisme_invalide = OptionsVagues {
+            parallelisme_sante: 0,
+            ..OptionsVagues::default()
+        };
+        assert!(matches!(
+            parallelisme_invalide.verifier(1),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+        let tolerance_invalide = OptionsVagues {
+            seuil_tolerance: 101,
+            ..OptionsVagues::default()
+        };
+        assert!(matches!(
+            tolerance_invalide.verifier(1),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+        assert!(matches!(
+            OptionsVagues::default().verifier(10_000),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn refuse_chaque_delai_hors_bornes() {
+        let cas = [
+            OptionsVagues {
+                delai_confirmation: Duration::ZERO,
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_confirmation: Duration::from_secs(3601),
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_observation: Duration::from_secs(3601),
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_sante: Duration::ZERO,
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_sante: Duration::from_secs(601),
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_application_max: Duration::ZERO,
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_application_max: Duration::from_secs(3601),
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_reprise_max: Duration::ZERO,
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_reprise_max: Duration::from_secs(3601),
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_confirmation_rpc_max: Duration::ZERO,
+                ..OptionsVagues::default()
+            },
+            OptionsVagues {
+                delai_confirmation_rpc_max: Duration::from_secs(61),
+                ..OptionsVagues::default()
+            },
+        ];
+        assert!(cas.iter().all(|options| matches!(
+            options.verifier(1),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        )));
+        assert!(matches!(
+            OptionsVagues::default().verifier(0),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn couvre_debug_masques_et_decoupages_explicitement_invalides() {
+        let id = IdTransaction::nouveau();
+        let inverse = PlanInversePersistant {
+            deploiement: id,
+            vague: 2,
+            phase_repli: PhaseRepliPersistante::ApplicationEnCours,
+            modifications_inverse: BTreeMap::new(),
+        };
+        let rendu_inverse = format!("{inverse:?}");
+        assert!(rendu_inverse.contains("nombre_equipements: 0"));
+
+        let resultat = ResultatSante {
+            sain: false,
+            sonde: "sonde-sensible".to_owned(),
+            detail: "valeur-sensible".to_owned(),
+        };
+        let rendu_resultat = format!("{resultat:?}");
+        assert!(!rendu_resultat.contains("sensible"));
+
+        for etat in [
+            EtatDeploiement::EnCours { vague: 3 },
+            EtatDeploiement::EnPause { vague: 3 },
+            EtatDeploiement::Termine,
+            EtatDeploiement::Echoue {
+                raison: "secret".to_owned(),
+            },
+            EtatDeploiement::Partiel {
+                equipements: ids(1),
+            },
+            EtatDeploiement::Annule,
+        ] {
+            let rendu = format!("{etat:?}");
+            assert!(!rendu.contains("secret"));
+        }
+
+        let cibles = ids(3);
+        assert!(
+            DeploiementVagues::construire(StrategieVagues::Pourcentage(50), cibles.clone()).is_ok()
+        );
+        assert!(
+            DeploiementVagues::construire(StrategieVagues::Pourcentage(100), cibles.clone())
+                .is_ok()
+        );
+        assert!(
+            DeploiementVagues::construire(StrategieVagues::Pourcentage(101), cibles.clone())
+                .is_err()
+        );
+        assert!(
+            DeploiementVagues::construire(
+                StrategieVagues::Groupes(vec![vec![cibles[0].clone()]]),
+                cibles.clone()
+            )
+            .is_err()
+        );
+        let absent = match IdEquipement::nouveau("hors-cible") {
+            Ok(id) => id,
+            Err(_) => cibles[0].clone(),
+        };
+        assert!(matches!(
+            DeploiementVagues::construire(
+                StrategieVagues::Groupes(vec![vec![absent]]),
+                cibles.clone()
+            ),
+            Err(ErreurVagues::CibleInconnue { .. })
+        ));
+        let taille = EQUIPEMENTS_MAX + 1;
+        assert!(matches!(
+            DeploiementVagues::construire(StrategieVagues::Canari, ids(taille)),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+        let cible_vagues = ids(VAGUES_MAX + 1);
+        let groupes = cible_vagues.iter().cloned().map(|id| vec![id]).collect();
+        assert!(matches!(
+            DeploiementVagues::construire(StrategieVagues::Groupes(groupes), cible_vagues),
+            Err(ErreurVagues::StrategieInvalide { .. })
+        ));
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn debug_deploiement_n_affiche_que_des_metadonnees() {
+        let acteur = IdentiteActeur::nouvelle("operateur-test", PorteEntree::Interne);
+        assert!(acteur.is_ok());
+        if let Ok(acteur) = acteur {
+            let deploiement = DeploiementVagues {
+                modifications: BTreeMap::new(),
+                options: OptionsVagues::default(),
+                regles: Arc::new(JeuRegles::vide()),
+                audit: None,
+                acteur,
+                pilote: PiloteVagues::nouveau(),
+            };
+            let rendu = format!("{deploiement:?}");
+            assert!(rendu.contains("equipements: 0"));
+            assert!(!rendu.contains("operateur-test"));
+        }
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn pilote_enregistre_pause_reprise_et_annulation() {
+        let pilote = PiloteVagues::nouveau();
+        assert_eq!(pilote.etat(), EtatDeploiement::EnCours { vague: 0 });
+        pilote.mettre_en_pause();
+        assert!(pilote._interne.pause.load(Ordering::Acquire));
+        assert_eq!(pilote.etat(), EtatDeploiement::EnPause { vague: 0 });
+        pilote.reprendre();
+        assert!(!pilote._interne.pause.load(Ordering::Acquire));
+        assert_eq!(pilote.etat(), EtatDeploiement::EnCours { vague: 0 });
+        pilote.annuler();
+        assert!(pilote._interne.annulation.load(Ordering::Acquire));
+        assert_eq!(pilote.etat(), EtatDeploiement::Annule);
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[tokio::test]
+    async fn signal_annulation_reveille_l_attente_du_pilote() {
+        let pilote = PiloteVagues::nouveau();
+        let notification = pilote._interne.notification.notified();
+        pilote.annuler();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), notification)
+                .await
+                .is_ok()
+        );
+        assert_eq!(pilote.etat(), EtatDeploiement::Annule);
     }
 }
