@@ -1,18 +1,20 @@
 //! Valeurs typées des feuilles YANG (contrat de WP102).
 //!
-//! Une [`Valeur`] est toujours **conservée en forme canonique** (RFC 7950 §9.1) : l'égalité dérivée
-//! est donc l'égalité sémantique. Une `Valeur` n'entre dans un arbre que si elle est conforme au type
+//! Une [`Valeur`] est toujours **conservée en forme canonique** (RFC 7950 §9.1). `Eq`, `Hash` et
+//! `Ord` dérivés comparent les variantes et leurs valeurs : l'ordre est numérique dans une variante
+//! entière et sert au tri des listes « système ». Une `Valeur` n'entre dans un arbre que si elle est conforme au type
 //! de la feuille (invariant I1) ; toute vérification passe par `NoeudSchema::canoniser` de M1.
 //!
 //! # Aller-retour (I14)
 //!
-//! Pour toute valeur `v` issue de `Valeur::depuis_lexical(n, ..)` ou telle que `v.conforme_a(n)` réussit :
-//! `Valeur::depuis_lexical(n, &v.canonique()) == Ok(v)`. Cela vaut pour tous les types, dont :
-//! `union` (l'analyse lexicale XML choisit le membre selon RFC 7950 §9.12 ; `conforme_a` accepte
-//! aussi une `Chaine` déjà choisie depuis JSON lorsqu'une branche `string` l'accepte),
+//! Pour une union chevauchante, la variante peut changer à la relecture XML : `Chaine("42")` et
+//! `Uint8(42)` restent distinctes comme `Valeur`. Les comparaisons dans l'arbre et le diff utilisent
+//! la forme canonique du type de feuille pour traiter ces variantes comme équivalentes. L'analyse
+//! XML choisit toujours le premier membre accepté selon RFC 7950 §9.12 (et le JSON suit RFC 7951 §6.10).
 //! `decimal64` (même `mantisse` et même `chiffres`),
 //! `identityref` (`module:nom`), `instance-identifier` (voir la limite ci-dessous) et `bits` (ordre
-//! des positions). `canonique` est donc injective sur les valeurs conformes à un même nœud.
+//! des positions). La forme canonique n'est pas nécessairement injective pour les branches d'une
+//! union.
 //!
 //! # Limite : `instance-identifier`
 //!
@@ -54,10 +56,8 @@ use crate::erreurs::ErreurDonnees;
 
 /// Valeur d'une feuille ou d'une entrée de liste de feuilles, en forme canonique.
 ///
-/// `Eq`, `Hash`, `Ord` dérivés : ordre naturel à l'intérieur d'une variante (numérique pour les
-/// entiers et les décimaux de même `chiffres`, lexicographique par octets UTF-8 pour les chaînes et
-/// les noms, lexicographique pour `Bits` et `Binaire`, `false` < `true`) ; entre variantes, ordre de
-/// déclaration. Cet ordre sert à trier les entrées des listes « système » (invariant I5).
+/// `Eq`, `Hash` et `Ord` dérivés préservent l'identité de variante et l'ordre naturel des valeurs.
+/// Les comparaisons dépendantes du type de feuille traitent spécialement les unions dans l'arbre.
 ///
 /// ```
 /// use nos_data::valeur::Valeur;
@@ -109,6 +109,26 @@ pub enum Valeur {
     /// `instance-identifier` : chemin (noms de modules comme préfixes), normalisé par l'arbre à
     /// l'écriture.
     InstanceIdentifier(CheminDonnees),
+}
+
+pub(crate) fn egales_pour_noeud(noeud: NoeudSchema<'_>, a: &Valeur, b: &Valeur) -> bool {
+    if a == b {
+        return true;
+    }
+    if noeud
+        .type_feuille()
+        .is_some_and(|t| t.genre() == GenreType::Union)
+    {
+        match (
+            noeud.canoniser(&a.canonique()),
+            noeud.canoniser(&b.canonique()),
+        ) {
+            (Ok(a), Ok(b)) => a.texte == b.texte,
+            _ => a == b,
+        }
+    } else {
+        a == b
+    }
 }
 
 impl Valeur {
@@ -597,6 +617,8 @@ module t-unite {
     leaf cible { type instance-identifier; }
     leaf-list chaines { type string; ordered-by user; }
     list ordonnee { key id; ordered-by user; leaf id { type uint32; } leaf v { type string; } }
+    list union_systeme { key cle; leaf cle { type union { type uint8; type string; } } }
+    list union_utilisateur { key cle; ordered-by user; leaf cle { type union { type uint8; type string; } } }
     leaf vide { type empty; }
     list paire { key "a b"; leaf a { type uint8; } leaf b { type uint8; } }
     leaf texte { type string; }
@@ -980,5 +1002,14 @@ mod tests {
                 .conforme_a(sans_chaine)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn branches_union_de_meme_texte_restent_distinctes_hors_comparaison_typee() {
+        let chaine = Valeur::Chaine("42".to_owned());
+        let nombre = Valeur::Uint8(42);
+
+        assert_ne!(chaine, nombre);
+        assert!(Valeur::Uint8(9) < Valeur::Uint8(10));
     }
 }
