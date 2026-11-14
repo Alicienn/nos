@@ -1197,18 +1197,92 @@ mod tests {
     }
 
     fn config_test() -> ArbreDonnees {
+        config_test_avec_nom("routeur-1")
+    }
+
+    fn config_test_avec_nom(nom_hote: &str) -> ArbreDonnees {
         let mut config = ArbreDonnees::nouveau(schema_test());
         let nom = CheminDonnees::analyser("/git-export-unit:systeme/nom-hote")
             .expect("chemin YANG valide");
         let secret = CheminDonnees::analyser("/git-export-unit:systeme/mot-de-passe")
             .expect("chemin YANG valide");
         config
-            .definir_texte(&nom, "routeur-1")
+            .definir_texte(&nom, nom_hote)
             .expect("valeur texte valide");
         config
             .definir_texte(&secret, "mot-de-passe-secret")
             .expect("valeur secrète valide");
         config
+    }
+
+    fn acteur_test() -> IdentiteActeur {
+        IdentiteActeur {
+            utilisateur: "utilisateur-test".to_owned(),
+            porte: crate::audit::PorteEntree::Interne,
+            adresse_source: None,
+            session: None,
+        }
+    }
+
+    struct DepotTemporaire(PathBuf);
+
+    impl DepotTemporaire {
+        fn nouveau() -> Self {
+            static PROCHAIN: AtomicU64 = AtomicU64::new(0);
+            let numero = PROCHAIN.fetch_add(1, Ordering::Relaxed);
+            Self(std::env::temp_dir().join(format!(
+                "nos-wp719-unitaire-{}-{numero}",
+                std::process::id()
+            )))
+        }
+    }
+
+    impl Drop for DepotTemporaire {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn instantane_test(commit: u64, nom_hote: &str) -> InstantaneConfig {
+        let id = IdEquipement::nouveau("routeur-1").expect("identifiant valide");
+        InstantaneConfig {
+            commit: NumeroCommit(commit),
+            horodatage: Horodatage(1_700_000_000_000 + commit),
+            transaction: Some(format!("txn-{commit}")),
+            trace: None,
+            arbre: ArbreConfig {
+                equipements: [(id, Some(config_test_avec_nom(nom_hote)))].into(),
+                ..ArbreConfig::default()
+            },
+        }
+    }
+
+    struct SourceTest {
+        instantanes: BTreeMap<u64, InstantaneConfig>,
+    }
+
+    impl SourceInstantanes for SourceTest {
+        fn dernier_commit(&self) -> Result<Option<NumeroCommit>, ErreurGit> {
+            Ok(self
+                .instantanes
+                .keys()
+                .next_back()
+                .copied()
+                .map(NumeroCommit))
+        }
+
+        fn instantane(
+            &self,
+            numero: NumeroCommit,
+        ) -> Result<(InstantaneConfig, IdentiteActeur, String), ErreurGit> {
+            self.instantanes
+                .get(&numero.0)
+                .cloned()
+                .map(|instantane| (instantane, acteur_test(), "mise à jour".to_owned()))
+                .ok_or_else(|| ErreurGit::Source {
+                    message: "instantané de test absent".to_owned(),
+                })
+        }
     }
 
     // exigence: BRIEF-TEST-6
@@ -1220,6 +1294,57 @@ mod tests {
         );
         assert_eq!(extraire_numero(b"msg sans index\n"), Ok(None));
         assert!(extraire_numero(b"nos-commit: x\n").is_err());
+    }
+
+    #[test]
+    fn exporter_lister_et_lire_branche_persistes() {
+        let repertoire = DepotTemporaire::nouveau();
+        let export = ExportGit::nouveau(ConfigExportGit::nouvelle(repertoire.0.clone()))
+            .expect("création du dépôt local");
+        let rapport = export
+            .exporter(
+                &instantane_test(1, "routeur-1"),
+                &acteur_test(),
+                "premier export",
+            )
+            .expect("export local");
+
+        assert!(rapport.commit_git.is_some());
+        assert_eq!(
+            export.dernier_exporte().expect("dernier commit"),
+            Some(NumeroCommit(1))
+        );
+        assert_eq!(export.lister(None, 1).expect("historique").len(), 1);
+        let branche = export
+            .lire_branche(&export.config().branche)
+            .expect("lecture branche");
+        assert!(branche.fichiers.contains_key("equipements/routeur-1.xml"));
+        assert!(!branche.fichiers.contains_key(FICHIER_METADONNEES));
+    }
+
+    #[test]
+    fn rattraper_exporte_les_instants_dans_l_ordre() {
+        let repertoire = DepotTemporaire::nouveau();
+        let export = ExportGit::nouveau(ConfigExportGit::nouvelle(repertoire.0.clone()))
+            .expect("création du dépôt local");
+        let source = SourceTest {
+            instantanes: [
+                (1, instantane_test(1, "routeur-1")),
+                (2, instantane_test(2, "routeur-2")),
+            ]
+            .into(),
+        };
+
+        let rapports = export.rattraper(&source).expect("rattrapage complet");
+
+        assert_eq!(
+            rapports.iter().map(|r| r.commit_nos).collect::<Vec<_>>(),
+            [NumeroCommit(1), NumeroCommit(2)]
+        );
+        assert_eq!(
+            export.dernier_exporte().expect("tête rattrapée"),
+            Some(NumeroCommit(2))
+        );
     }
 
     // exigence: BRIEF-SIG-3
@@ -1260,6 +1385,60 @@ mod tests {
         assert!(xml.contains("***"));
         assert!(!xml.contains("mot-de-passe-secret"));
         assert!(!format!("{arbre:?}").contains("mot-de-passe-secret"));
+    }
+
+    #[test]
+    fn preparer_applique_les_motifs_de_chemin() {
+        let id = IdEquipement::nouveau("routeur-1").expect("identifiant valide");
+        let regles = ReglesMasquage {
+            mots_cles: Vec::new(),
+            motifs_chemins: vec!["**/nom-hote".to_owned()],
+        };
+        let arbre = ArbreConfig {
+            equipements: [(id, Some(config_test()))].into(),
+            ..ArbreConfig::default()
+        };
+
+        let sortie = DisposeFichiers::preparer(&arbre, &regles).expect("XML préparé");
+        let xml =
+            std::str::from_utf8(&sortie.fichiers["equipements/routeur-1.xml"]).expect("XML UTF-8");
+
+        assert!(xml.contains("***"));
+        assert!(!xml.contains("routeur-1</"));
+    }
+
+    #[test]
+    fn lister_refuse_une_limite_nulle_et_une_branche_absente_est_vide() {
+        let repertoire = DepotTemporaire::nouveau();
+        let export = ExportGit::nouveau(ConfigExportGit::nouvelle(repertoire.0.clone()))
+            .expect("création du dépôt local");
+
+        assert!(matches!(
+            export.lister(None, 0),
+            Err(ErreurGit::LimiteDepassee { .. })
+        ));
+        assert!(
+            export
+                .lister(Some("branche-inexistante"), 1)
+                .expect("branche absente")
+                .is_empty()
+        );
+        assert!(matches!(
+            extraire_numero(&[0xff]),
+            Err(ErreurGit::Lecture { .. })
+        ));
+    }
+
+    #[test]
+    fn nouveau_refuse_une_capacite_de_file_invalide() {
+        let repertoire = DepotTemporaire::nouveau();
+        let mut config = ConfigExportGit::nouvelle(repertoire.0.clone());
+        config.capacite_file = 0;
+
+        assert!(matches!(
+            ExportGit::nouveau(config),
+            Err(ErreurGit::LimiteDepassee { .. })
+        ));
     }
 
     // exigence: BRIEF-PERF-8
