@@ -114,7 +114,10 @@ async fn test_sim_rejeu_historique() -> Result<(), Box<dyn Error>> {
     let un = flux.try_recv()?;
     let deux = flux.try_recv()?;
     let fin = flux.try_recv()?;
-    assert!(un.find("premier").unwrap_or(usize::MAX) < deux.find("second").unwrap_or(usize::MAX));
+    assert!(un.contains("premier"));
+    assert!(!un.contains("second"));
+    assert!(deux.contains("second"));
+    assert!(!deux.contains("premier"));
     let fin = NoeudXml::analyser(&fin)?;
     assert_eq!(
         fin.enfant(Some(NS_NETMOD_NOTIFICATION), "replayComplete")
