@@ -455,7 +455,11 @@ pub struct ContexteTransaction<'a, C: Connecteur> {
         Arc<crate::regles::RegistreRegles>,
         crate::regles::ContexteRegle<'a>,
     )>,
-    /// Journal d'audit atomique des commits J7.
+    /// Journal d'audit atomique facultatif des commits M4.
+    ///
+    /// Quand il est configuré avec [`ContexteTransaction::avec_audit`], chaque commit de
+    /// configuration passe par `JournalAudit::valider_commit_audite` : un échec d'audit refuse
+    /// aussi le commit. Sans journal, les appels historiques gardent leur comportement actuel.
     pub audit: Option<&'a nos_store::audit::JournalAudit>,
 }
 
@@ -504,6 +508,9 @@ impl<'a, C: Connecteur> ContexteTransaction<'a, C> {
     }
 
     /// Installe le journal qui écrit les commits et leurs événements dans une transaction atomique.
+    ///
+    /// Les commits de cette transaction échouent fermés si l'audit échoue. Le serveur doit fournir
+    /// le journal dans son câblage (WP722) pour que cette garantie s'applique en production.
     pub fn avec_audit(mut self, audit: &'a nos_store::audit::JournalAudit) -> Self {
         self.audit = Some(audit);
         self

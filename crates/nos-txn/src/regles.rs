@@ -1303,4 +1303,352 @@ mod tests {
             assert!(!motif.correspond("/m:system/interface[name='client']/shutdown", &variables));
         }
     }
+
+    #[test]
+    fn analyseur_de_chemins_traite_les_bornes_et_les_predicats() {
+        assert_eq!(decouper_chemin("relatif"), None);
+        assert_eq!(decouper_chemin("/"), Some(Vec::new()));
+        assert_eq!(
+            decouper_chemin("/m:system/interface[name='mgmt/0']"),
+            Some(vec![
+                "m:system".to_owned(),
+                "interface[name='mgmt/0']".to_owned(),
+            ])
+        );
+        assert_eq!(decouper_chemin("/m:system/interface[bad"), None);
+        assert_eq!(decouper_chemin("/m:system/interface]"), None);
+
+        let mut etapes = [None; ETAPES_MOTIF_MAX];
+        assert_eq!(remplir_etapes("/", &mut etapes), Some(0));
+        assert_eq!(remplir_etapes("relatif", &mut etapes), None);
+        assert_eq!(remplir_etapes("/m:system/interface]", &mut etapes), None);
+        let chemin_trop_profond = format!("/{}", vec!["x"; ETAPES_MOTIF_MAX + 1].join("/"));
+        assert_eq!(remplir_etapes(&chemin_trop_profond, &mut etapes), None);
+
+        assert!(etape_valide("*"));
+        assert!(etape_valide("m:interface[name=$management]"));
+        assert!(!etape_valide("m:interface[name]"));
+        assert!(!etape_valide("m:interface[name=value"));
+        assert!(!etape_valide("m:interface[=value]"));
+        assert!(!etape_valide("m:interface[name=]"));
+        assert!(!etape_valide("m:bad name"));
+    }
+
+    #[test]
+    fn correspondance_et_capture_refusent_les_predicats_incompatibles() {
+        let vars = BTreeMap::from([("management".to_owned(), vec!["mgmt".to_owned()])]);
+        assert!(segment_correspond("*", "m:interface", &vars));
+        assert!(segment_correspond(
+            "interface[name=$management]",
+            "m:interface[name='mgmt']",
+            &vars,
+        ));
+        assert!(!segment_correspond("route", "interface", &vars));
+        assert!(!segment_correspond(
+            "interface[name=wan]",
+            "interface[name=mgmt]",
+            &vars,
+        ));
+        assert!(!segment_correspond(
+            "interface[name=$missing]",
+            "interface[name=mgmt]",
+            &vars,
+        ));
+        assert!(!segment_correspond(
+            "interface[name=mgmt]",
+            "interface[name]",
+            &vars,
+        ));
+
+        let motif = MotifChemin::analyser("/m:system/interface[name=$management]");
+        assert!(motif.is_ok());
+        if let Ok(motif) = motif {
+            let capture = variables_capturees(&motif, "/m:system/interface[name='mgmt']");
+            assert_eq!(
+                capture.and_then(|v| v.get("management").cloned()),
+                Some(vec!["mgmt".to_owned()])
+            );
+            assert_eq!(variables_capturees(&motif, "relative"), None);
+            assert_eq!(variables_capturees(&motif, "/m:system"), None);
+            assert_eq!(
+                variables_capturees(&motif, "/m:system/route[name='mgmt']"),
+                None,
+            );
+        }
+    }
+
+    #[test]
+    fn motif_couvre_un_sous_arbre_et_refuse_les_chemins_hors_bornes() {
+        let motif = MotifChemin::analyser("/m:system/aaa/**");
+        assert!(motif.is_ok());
+        if let Ok(motif) = motif {
+            assert_eq!(motif.texte(), "/m:system/aaa/**");
+            assert!(motif.correspond_sous_arbre("/m:system/aaa/password", &BTreeMap::new()));
+            assert!(!motif.correspond_sous_arbre("relative", &BTreeMap::new()));
+            assert!(!motif.correspond(&"x".repeat(TEXTE_MOTIF_MAX + 1), &BTreeMap::new(),));
+        }
+
+        let joker = MotifChemin::analyser("/**");
+        assert!(joker.is_ok());
+        if let Ok(joker) = joker {
+            assert!(joker.correspond_sous_arbre("/m:system/aaa/password", &BTreeMap::new()));
+            assert!(!joker.correspond_sous_arbre("/m:system]", &BTreeMap::new()));
+        }
+    }
+
+    #[test]
+    fn compilateur_rejette_les_definitions_invalides() {
+        let mut definition = def_toucher("safe", "/m:system/**");
+        assert!(JeuRegles::compiler(vec![definition.clone()]).is_ok());
+
+        definition.nom = "Nom invalide".to_owned();
+        assert!(matches!(
+            JeuRegles::compiler(vec![definition.clone()]),
+            Err(ErreurRegle::ExpressionInvalide { .. })
+        ));
+        definition = def_toucher("safe", "/m:system/**");
+        definition.genre = "inconnu".to_owned();
+        assert!(matches!(
+            JeuRegles::compiler(vec![definition.clone()]),
+            Err(ErreurRegle::ExpressionInvalide { .. })
+        ));
+        definition = def_toucher("safe", "/m:system/**");
+        definition.operations.clear();
+        assert!(matches!(
+            JeuRegles::compiler(vec![definition.clone()]),
+            Err(ErreurRegle::ExpressionInvalide { .. })
+        ));
+        definition = def_toucher("safe", "/m:system/**");
+        definition.operations = vec!["inventee".to_owned()];
+        assert!(matches!(
+            JeuRegles::compiler(vec![definition.clone()]),
+            Err(ErreurRegle::ExpressionInvalide { .. })
+        ));
+        assert!(matches!(
+            JeuRegles::compiler(vec![def_toucher("safe", "/m:system/**"); REGLES_MAX + 1]),
+            Err(ErreurRegle::TropDeRegles { .. })
+        ));
+    }
+
+    #[test]
+    fn derogation_construit_evenement_audit_et_refuse_justification_invalide() {
+        let acteur =
+            IdentiteActeur::nouvelle("operateur-securite", nos_store::audit::PorteEntree::Interne);
+        assert!(acteur.is_ok());
+        if let Ok(acteur) = acteur {
+            let auteur =
+                IdentiteActeur::nouvelle("auteur-plan", nos_store::audit::PorteEntree::Interne);
+            assert!(auteur.is_ok());
+            if let Ok(auteur) = auteur {
+                let vide = Derogation::nouvelle(
+                    "aaa-protege",
+                    acteur.clone(),
+                    auteur.clone(),
+                    "  ",
+                    EmpreintePlan::depuis_octets([7; 32]),
+                    Horodatage(1),
+                );
+                assert!(matches!(vide, Err(ErreurRegle::JustificationAbsente)));
+                let controle = Derogation::nouvelle(
+                    "aaa-protege",
+                    acteur.clone(),
+                    auteur.clone(),
+                    "raison\u{0007}",
+                    EmpreintePlan::depuis_octets([7; 32]),
+                    Horodatage(1),
+                );
+                assert!(matches!(controle, Err(ErreurRegle::JustificationAbsente)));
+                let derogation = Derogation::nouvelle(
+                    "aaa-protege",
+                    acteur,
+                    auteur,
+                    "incident documenté",
+                    EmpreintePlan::depuis_octets([7; 32]),
+                    Horodatage(1),
+                );
+                assert!(derogation.is_ok());
+                if let Ok(derogation) = derogation {
+                    let evenement = derogation.evenement_audit();
+                    assert_eq!(evenement.details.len(), 1);
+                    assert!(evenement.details[0].contains("aaa-protege"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn contexte_masque_les_valeurs_et_registre_remplace_son_jeu() {
+        let contexte_equipement = ContexteEquipement {
+            famille: "fabricant-test".to_owned(),
+            taille_base: 17,
+            interfaces_management: vec!["mgmt0".to_owned()],
+            ..ContexteEquipement::default()
+        };
+        let rendu = format!("{contexte_equipement:?}");
+        assert!(rendu.contains("taille_base: 17"));
+        assert!(!rendu.contains("mgmt0"));
+        let variables = variables_equipement(&JeuRegles::vide(), &contexte_equipement);
+        assert_eq!(
+            variables
+                .ok()
+                .and_then(|v| v.get(VARIABLE_MANAGEMENT).cloned()),
+            Some(vec!["mgmt0".to_owned()])
+        );
+
+        let contexte_regle = ContexteRegle {
+            acteur: None,
+            droits: None,
+            mode: ModeDeploiement::CommitDirect,
+            equipements: BTreeMap::new(),
+        };
+        assert!(format!("{contexte_regle:?}").contains("CommitDirect"));
+
+        let registre = RegistreRegles::nouveau(JeuRegles::vide());
+        let remplace = registre.remplacer(vec![def_toucher("chemin-sensible", "/m:system/**")]);
+        assert!(remplace.is_ok());
+        assert_eq!(registre.actif().regles.len(), 1);
+    }
+
+    #[test]
+    fn evaluation_cinq_mille_modifications_reste_bornee() {
+        use std::time::{Duration, Instant};
+
+        use crate::suivi::IdTransaction;
+        use crate::transaction::{ModeProtection, PlanEquipement, SequenceEquipement};
+        use nos_data::arbre::IdDatastore;
+        use nos_data::defauts::ModeDefauts;
+        use nos_data::diff::diff;
+        use nos_data::fusion::{Edition, OperationParDefaut};
+        use nos_store::moteur::NumeroCommit;
+        use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+        let modele = r#"
+            module wp717-perf {
+              yang-version 1.1;
+              namespace "urn:nos:test:wp717-perf";
+              prefix perf;
+              container root {
+                list item {
+                  key "id";
+                  leaf id { type string; }
+                  leaf left { type string; }
+                  leaf right { type string; }
+                }
+              }
+            }
+        "#;
+        let constructeur =
+            ConstructeurContexte::nouveau().ajouter_module_texte(modele, FormatSource::Yang);
+        assert!(constructeur.is_ok());
+        let constructeur = match constructeur {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let schema = constructeur.compiler();
+        assert!(schema.is_ok());
+        let schema = match schema {
+            Ok(s) => Arc::new(s),
+            Err(_) => return,
+        };
+        let mut base = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let mut voulue = ArbreDonnees::nouveau(Arc::clone(&schema));
+        for index in 0..2_500 {
+            let cle = format!("item-{index:04}");
+            for (feuille, avant, apres) in [
+                ("left", "old-left", "new-left"),
+                ("right", "old-right", "new-right"),
+            ] {
+                let chemin = nos_data::chemin::CheminDonnees::analyser(&format!(
+                    "/wp717-perf:root/item[id='{cle}']/{feuille}"
+                ));
+                assert!(chemin.is_ok());
+                if let Ok(chemin) = chemin {
+                    assert!(base.definir_texte(&chemin, avant).is_ok());
+                    assert!(voulue.definir_texte(&chemin, apres).is_ok());
+                }
+            }
+        }
+        let difference = diff(&base, &voulue);
+        assert!(difference.is_ok());
+        let difference = match difference {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        assert_eq!(difference.changements().len(), 5_000);
+
+        let equipement = IdEquipement::nouveau("perf-equipement");
+        assert!(equipement.is_ok());
+        let equipement = match equipement {
+            Ok(id) => id,
+            Err(_) => return,
+        };
+        let plan_equipement = crate::plan::Plan {
+            id: IdTransaction::depuis_valeur(1),
+            equipement: equipement.clone(),
+            version_base: NumeroCommit::PREMIER,
+            cible: IdDatastore::Running,
+            difference,
+            voulue: voulue.clone(),
+            edition_envoyee: Edition::nouvelle(Arc::clone(voulue.schema())),
+            charge: Vec::new(),
+            etapes: Vec::new(),
+            empreinte: EmpreintePlan::depuis_octets([1; 32]),
+            operation_defaut: OperationParDefaut::Fusion,
+            empreinte_schema: voulue.empreinte_schema(),
+            mode_defauts: ModeDefauts::Explicite,
+        };
+        let plan = PlanTransaction {
+            id: IdTransaction::depuis_valeur(1),
+            equipements: vec![PlanEquipement {
+                plan: plan_equipement,
+                sequence: SequenceEquipement {
+                    equipement: equipement.clone(),
+                    mode: ModeProtection::RunningSeul,
+                    preparation: Vec::new(),
+                    decision: Vec::new(),
+                    fin: Vec::new(),
+                },
+            }],
+            empreinte: EmpreintePlan::depuis_octets([2; 32]),
+            confirme: None,
+            jeton: "perf-wp717".to_owned(),
+            delai_decision: Duration::from_secs(30),
+            annexes: BTreeMap::new(),
+        };
+        let definition = DefinitionRegle {
+            nom: "mesure-5000-lignes".to_owned(),
+            description: "mesure du parcours de changements".to_owned(),
+            gravite: Gravite::Bloque,
+            genre: "toucher".to_owned(),
+            motif: Some("/**".to_owned()),
+            operations: vec!["modification".to_owned()],
+            valeurs: Vec::new(),
+            seuil: None,
+            droit_exemption: None,
+            droit_derogation: None,
+        };
+        let jeu = JeuRegles::compiler(vec![definition]);
+        assert!(jeu.is_ok());
+        let jeu = match jeu {
+            Ok(j) => j,
+            Err(_) => return,
+        };
+        let contexte = ContexteRegle {
+            acteur: None,
+            droits: None,
+            mode: ModeDeploiement::CommitDirect,
+            equipements: BTreeMap::from([(equipement, ContexteEquipement::default())]),
+        };
+
+        let debut = Instant::now();
+        let verdicts = jeu.evaluer(&plan, &contexte);
+        let duree = debut.elapsed();
+        assert!(verdicts.is_ok());
+        if let Ok(verdicts) = verdicts {
+            assert_eq!(verdicts[0].issue, Issue::Bloque);
+            assert_eq!(verdicts[0].violations.len(), 5_000);
+        }
+        eprintln!("évaluation de 5 000 modifications : {duree:?}");
+        assert!(duree < Duration::from_millis(50));
+    }
 }
