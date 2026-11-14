@@ -1,0 +1,23 @@
+# Catalogue de dépendances OpenConfig. Aucun schéma YANG n'est embarqué.
+# Les modules sont résolus plus tard par le chargeur de modèles à révision fixe (WP501 §8.2).
+source:
+  type: depot-git
+  url: https://github.com/openconfig/public.git
+  revision: à-définir-par-le-chargeur-de-modèles
+modules:
+  interfaces:
+    nom: openconfig-interfaces
+    revision_yang: à-définir-par-la-révision-du-dépôt
+  vlan:
+    nom: openconfig-vlan
+    revision_yang: à-définir-par-la-révision-du-dépôt
+  bgp:
+    nom: openconfig-network-instance
+    revision_yang: à-définir-par-la-révision-du-dépôt
+  routage-statique:
+    nom: openconfig-network-instance
+    revision_yang: à-définir-par-la-révision-du-dépôt
+  modules-augment:
+    - openconfig-if-ip
+    - openconfig-if-ethernet
+    - openconfig-local-routing
