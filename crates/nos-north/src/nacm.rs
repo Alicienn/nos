@@ -477,7 +477,12 @@ impl MoteurNacm {
                 operation_protegee: false,
                 module_annonce: true,
             };
-            if self.evaluer_operation(session, &demande)? == DecisionNacm::Permis {
+            // `extraire` conserve tout le sous-arbre d'un chemin choisi. Ne choisir que les
+            // feuilles autorisées (et les nœuds vides) empêche qu'un conteneur lisible ne
+            // réintroduise ses descendants refusés.
+            if self.evaluer_operation(session, &demande)? == DecisionNacm::Permis
+                && vue.enfants().is_empty()
+            {
                 autorises.push(chemin);
             }
         }
@@ -515,8 +520,14 @@ impl MoteurNacm {
 #[cfg(test)]
 mod tests {
     use super::{
-        DecisionNacm, DemandeNacm, ErreurNacm, MoteurNacm, ReglesEnVigueur, SessionNacm, TypeAcces,
+        DecisionNacm, DemandeNacm, ErreurNacm, ListeReglesNacm, MoteurNacm, RegleNacm,
+        ReglesEnVigueur, SessionNacm, TypeAcces, TypeRegleNacm,
     };
+    use std::sync::Arc;
+
+    use nos_data::arbre::ArbreDonnees;
+    use nos_data::chemin::CheminDonnees;
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
 
     fn configuration() -> ReglesEnVigueur {
         ReglesEnVigueur {
@@ -611,5 +622,77 @@ mod tests {
         let session = SessionNacm::authentifiee(secret.to_owned(), vec![secret.to_owned()]);
         let demande = demande(TypeAcces::Exec, secret);
         assert!(!format!("{session:?} {demande:?}").contains(secret));
+    }
+
+    #[test]
+    fn un_conteneur_lisible_ne_revele_pas_une_feuille_refusee() {
+        let schema = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                r#"
+module nacm-interne {
+  yang-version 1.1;
+  namespace "urn:nos:test:nacm-interne";
+  prefix ni;
+  container top {
+    leaf visible { type string; }
+    leaf secret { type string; }
+  }
+}
+"#,
+                FormatSource::Yang,
+            )
+            .expect("module valide")
+            .compiler()
+            .expect("modèle compilé");
+        let mut arbre = ArbreDonnees::nouveau(Arc::new(schema));
+        let visible = CheminDonnees::analyser("/nacm-interne:top/visible").expect("chemin valide");
+        let secret = CheminDonnees::analyser("/nacm-interne:top/secret").expect("chemin valide");
+        arbre
+            .definir_texte(&visible, "public")
+            .expect("feuille créée");
+        arbre
+            .definir_texte(&secret, "privé")
+            .expect("feuille créée");
+
+        let mut regles = configuration();
+        regles.listes.push(ListeReglesNacm {
+            groupes: vec!["lecture".to_owned()],
+            regles: vec![
+                RegleNacm {
+                    nom: "refuser-feuille".to_owned(),
+                    module: "*".to_owned(),
+                    chemin: Some("/nacm-interne:top/secret".to_owned()),
+                    rpc: None,
+                    acces: vec![TypeAcces::Read],
+                    tous_acces: false,
+                    groupes: Vec::new(),
+                    commande: None,
+                    decision: DecisionNacm::Refuse,
+                    type_regle: Some(TypeRegleNacm::NoeudDonnees),
+                },
+                RegleNacm {
+                    nom: "autoriser-conteneur".to_owned(),
+                    module: "*".to_owned(),
+                    chemin: Some("/nacm-interne:top".to_owned()),
+                    rpc: None,
+                    acces: vec![TypeAcces::Read],
+                    tous_acces: false,
+                    groupes: Vec::new(),
+                    commande: None,
+                    decision: DecisionNacm::Permis,
+                    type_regle: Some(TypeRegleNacm::NoeudDonnees),
+                },
+            ],
+            utilisateurs: Vec::new(),
+            groupes_externes: Vec::new(),
+        });
+        let moteur = MoteurNacm::charger(regles, None).expect("configuration valide");
+        let session = SessionNacm::authentifiee("lecteur".to_owned(), vec!["lecture".to_owned()]);
+
+        let filtre = moteur
+            .filtrer_lecture(&session, &arbre)
+            .expect("filtrage réussi");
+        assert!(filtre.obtenir(&visible).is_some());
+        assert!(filtre.obtenir(&secret).is_none());
     }
 }
