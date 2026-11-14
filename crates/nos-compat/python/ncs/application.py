@@ -25,10 +25,18 @@ __all__ = [
 def _demarrer_vm():
     """Point d'entree de la VM : `python3 -s -B -c "import ncs.application as a; a._demarrer_vm()"`.
 
-    Lit `NOS_PONT_ADRESSE`, `NOS_PONT_JETON` et `NOS_VM_NOM`, appelle `Bonjour`, importe et
-    instancie les classes des composants (notation pointee), appelle `setup()`, signale l'etat
-    de chaque composant, puis sert le flux `Rappels` jusqu'a la demande d'arret (`teardown()`,
-    sortie propre). Une exception dans un rappel devient une reponse d'erreur : la VM continue.
+    Ordre : (1) lit `NOS_PONT_ADRESSE` et `NOS_VM_NOM`, lit le jeton `NOS_PONT_JETON` et le
+    retire de `os.environ` (`ncs._pont.lire_jeton`), avant tout import de code de paquet ;
+    (2) appelle `Bonjour` ; (3) lance la surveillance du parent avec la periode donnee par
+    `BonjourReponse.periode_surveillance_parent_ms` ; (4) ouvre le flux `Rappels` (premier message
+    `OuvertureFlux`) dans le delai `delai_ouverture_flux_ms` ; (5) importe et instancie les
+    composants de `BonjourReponse.composants` dans l'ordre recu (paquet, composant, classe, phase),
+    appelle `setup()`, signale l'etat de chaque composant ; (6) sert le flux jusqu'a la demande
+    d'arret (`teardown()`, sortie propre). Le modele de rappel demande (`modele_rappel_demande`)
+    est journalise ; seul le modele effectif (`threading` en J6) est applique. Une exception dans
+    un rappel devient une reponse d'erreur : la VM continue. La VM SORT d'elle-meme (`teardown()`
+    dans `delai_arret_ms`, puis `os._exit(0)`) quand le flux `Rappels` se ferme ou que
+    `os.getppid()` change : sans cela, la mort brutale du serveur laisserait une VM orpheline.
     Pas de `-I` (le mode isole ignorerait `PYTHONPATH`) ; pas de `python3 -m ncs.application`.
 
     Statut : J6 (WP615). Exigence : NSO-PYAPI-VM-04, NSO-PYAPI-VM-07, NSO-PYAPI-VM-06. Voir fiche `ncs.application`, classe `Application`.

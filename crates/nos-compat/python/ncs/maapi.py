@@ -135,10 +135,13 @@ class Key(object):
 class CommitParams(object):
     """Parametres d'un commit, regles par des methodes chainables puis passes a `apply_params`.
 
-    En J6 le pont ne transmet que le dry-run (formats natif, xml, cli), le commentaire et
-    l'absence de validation. Une option que le pont ne sait pas transmettre (par exemple
-    `no_networking`) fait lever `NotImplementedError` a `apply_params` plutot que d'etre ignoree
-    en silence. Les methodes de lecture rendent ce qui a ete regle.
+    Le pont transmet le dry-run (formats natif, xml, cli), le commentaire, l'etiquette (`label`),
+    l'absence de validation et `no_networking` (champs de `ParametresCommit`). Le client les
+    envoie tels quels, sans avertissement ni refus de sa part : c'est le serveur qui decide. Si
+    le serveur ne sait pas faire `no_networking`, il refuse avec le code "non supporte" et
+    l'erreur devient `NotImplementedError` ; il ne pousse jamais vers les equipements quand meme.
+    Une option que le pont ne transmet pas (les options de file de commit, par exemple) reste un
+    squelette. Les methodes de lecture rendent ce qui a ete regle.
 
     Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, classe `CommitParams`.
     """
@@ -154,7 +157,7 @@ class CommitParams(object):
         raise NotImplementedError("WP613")
 
     def label(self, label):
-        """Regle l'etiquette du commit ; rend l'objet (non transmise par le pont en J6, avertissement).
+        """Regle l'etiquette du commit ; rend l'objet ; transmise au serveur (`ParametresCommit.label`).
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.label`.
         """
@@ -182,7 +185,7 @@ class CommitParams(object):
         raise NotImplementedError("WP613")
 
     def no_networking(self):
-        """Demande de ne pas toucher aux equipements ; rend l'objet (refusee a l'application en J6).
+        """Demande de ne pas toucher aux equipements ; rend l'objet ; transmise au serveur (`ParametresCommit.no_networking`), qui la refuse s'il ne sait pas la tenir.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.no_networking`.
         """

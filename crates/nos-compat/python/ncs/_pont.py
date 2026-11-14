@@ -66,7 +66,39 @@ class ErreurPont(Exception):
 def adresse_du_pont():
     """Lit l'adresse du serveur dans `NOS_PONT_ADRESSE` ; l'erreur, si absente, nomme la variable.
 
+    Le jeton `NOS_PONT_JETON` est traite a part par `lire_jeton()`.
+
     Statut : J6 (WP613). Exigence : BRIEF-PROD-1. Voir fiche `ncs.maapi`, classe `Maapi`.
+    """
+    raise NotImplementedError("WP613")
+
+
+def lire_jeton():
+    """Lit le jeton dans `NOS_PONT_JETON` puis le RETIRE de `os.environ` (et de lui seul).
+
+    Appelee une seule fois, au tout debut de la VM, avant l'import du moindre code de paquet : un
+    paquet qui regarde son environnement, ou un processus fils qu'il lance, ne voit plus le
+    jeton. Le jeton lu reste dans le client unique du processus (jamais dans un message, un
+    journal ou une exception). Un second appel rend le meme jeton memorise. Absent : l'erreur
+    nomme la variable, jamais sa valeur. Limite connue : cela evite les fuites par accident, pas
+    un paquet hostile (meme utilisateur que le serveur, voir la proposition de WP601).
+
+    Statut : J6 (WP613). Exigence : BRIEF-PROD-1. Voir fiche `ncs.maapi`, classe `Maapi`.
+    """
+    raise NotImplementedError("WP613")
+
+
+def surveiller_parent(periode_ms, a_la_sortie):
+    """Lance le fil de surveillance du processus parent (a appeler apres `Bonjour`).
+
+    Memorise `os.getppid()` au moment de l'appel puis le compare toutes les `periode_ms`
+    millisecondes (valeur `periode_surveillance_parent_ms` de `BonjourReponse`). Des qu'il
+    differe, le serveur est mort ou a change : `a_la_sortie()` est appelee (la VM fait `teardown()`
+    dans le delai d'arret, puis `os._exit(0)`). Le fil est un fil de fond qui ne retient pas la
+    sortie du processus. `periode_ms` nul : pas de surveillance (tests). Rend un objet
+    `threading.Event` dont `set()` arrete la surveillance.
+
+    Statut : J6 (WP613, utilisee par WP615). Exigence : NSO-PYAPI-VM-06. Voir fiche `ncs.application`, classe `Application`.
     """
     raise NotImplementedError("WP613")
 
@@ -74,8 +106,9 @@ def adresse_du_pont():
 def client():
     """Rend le client gRPC unique du processus, cree au premier appel (import de `grpc` ici).
 
-    Sur par appels concurrents de plusieurs fils d'execution. Le jeton `NOS_PONT_JETON` part en
-    metadonnee `nos-jeton` de chaque appel et n'apparait dans aucun message d'erreur.
+    Sur par appels concurrents de plusieurs fils d'execution. Le jeton (lu par `lire_jeton()`,
+    donc deja retire de `os.environ`) part en metadonnee `nos-jeton` de chaque appel et
+    n'apparait dans aucun message d'erreur.
 
     Statut : J6 (WP613). Exigence : BRIEF-PROD-1, BRIEF-TECH-16. Voir fiche `ncs.maapi`, classe `Maapi`.
     """
@@ -128,8 +161,10 @@ class ClientPont(object):
     `appeler(rpc, requete)` envoie une demande unaire et rend la reponse ; si la reponse porte
     une `erreur`, `convertir_erreur` est appliquee et l'exception levee. `contexte(transaction)`
     construit le message `Contexte` (VM, transaction, traceparent). `ouvrir_rappels` ouvre le
-    flux bidirectionnel `Rappels` (utilise par `ncs.application`). Aucun port reseau : l'adresse
-    est une socket Unix posee par le serveur.
+    flux bidirectionnel `Rappels` (utilise par `ncs.application`) ; la fermeture de ce flux,
+    par le serveur ou sur erreur, fait sortir la VM (meme chemin que la surveillance du parent :
+    `teardown()` dans le delai d'arret, puis `os._exit(0)`). Aucun port reseau : l'adresse est une
+    socket Unix posee par le serveur.
 
     Statut : J6 (WP613). Exigence : BRIEF-PROD-1, BRIEF-SIG-4. Voir fiche `ncs.maapi`, classe `Maapi`.
     """
