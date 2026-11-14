@@ -8077,6 +8077,10 @@ pub struct ContexteCommande<'a> {
 pub struct CommandesJ7;
 
 const ARGUMENT_J7_MAX: usize = 16 * 1024;
+/// Plafond strict d'éléments rendus par page J7.
+pub const PAGE_J7_MAX: usize = 1_000;
+/// Plafond strict de sortie texte ou JSON d'une commande J7.
+pub const SORTIE_J7_MAX: usize = 1024 * 1024;
 
 /// Normalise les alias CLI en forme canonique avant contrôle NACM; aucun argument n'est journalisé.
 pub fn normaliser_alias_j7(
@@ -8131,7 +8135,7 @@ fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
         CommandeJ7::AlarmePurger { avant } => &[avant],
         CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => &[],
         CommandeJ7::AuditLister { depuis, limite } => {
-            if !(1..=1_000).contains(limite) {
+            if !(1..=PAGE_J7_MAX).contains(limite) {
                 return false;
             }
             return depuis.as_deref().is_none_or(|s| s.len() <= ARGUMENT_J7_MAX);

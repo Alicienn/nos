@@ -9,6 +9,8 @@ pub use crate::erreurs::ErreurFluxNord;
 pub const EVENEMENTS_REJEU_MAX: usize = 10_000;
 /// Limite maximale par défaut de la charge utile d'un événement, en octets.
 pub const TAILLE_EVENEMENT_MAX: usize = 1024 * 1024;
+/// Limite maximale de la notification complète encodée.
+pub const TAILLE_NOTIFICATION_COMPLETE_MAX: usize = 1024 * 1024;
 /// Borne totale du tampon de rejeu, indépendante du nombre d'abonnés.
 pub const TAILLE_TAMPON_REJEU_MAX: usize = 64 * 1024 * 1024;
 /// Borne maximale de tous les délais de souscription, en secondes.
@@ -106,6 +108,17 @@ pub enum EvenementLivraisonNord {
     NotificationTerminee,
     /// Changement d'état RFC 8639, non filtrable ni supprimable par le filtre métier.
     EtatChangement(EtatSouscriptionNord),
+}
+
+/// Bilan d'une publication, y compris les événements filtrés ou les abonnements résiliés.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResultatPublicationNord {
+    /// Notifications mises en file après autorisation NACM.
+    pub mises_en_file: usize,
+    /// Destinataires exclus par le filtre métier.
+    pub filtrees: usize,
+    /// Abonnements arrêtés après perte d'autorisation.
+    pub terminees: usize,
 }
 
 /// État de vie envoyé aux clients RFC 8639.
@@ -310,6 +323,11 @@ pub struct GestionnaireSouscriptionsNord {
 }
 
 impl GestionnaireSouscriptionsNord {
+    /// Prochain identifiant monotone, ou `None` si l'espace d'identifiants est épuisé.
+    pub fn prochain_identifiant(&self) -> Option<IdentifiantAbonnement> {
+        self.prochain.checked_add(1).map(IdentifiantAbonnement)
+    }
+
     /// Crée un abonnement authentifié; l'identité doit utiliser TLS/SSH ou la récupération locale.
     pub fn abonner(
         &mut self,
@@ -320,16 +338,16 @@ impl GestionnaireSouscriptionsNord {
         unimplemented!("WP703")
     }
 
-    /// Publie un événement et rend le nombre de sessions destinataires potentielles.
-    pub fn publier(&self, evenement: EvenementNord) -> Result<usize, ErreurFluxNord> {
+    /// Publie un événement avec filtrage NACM individuel et bilan explicite, sans perte silencieuse.
+    pub fn publier(
+        &self,
+        evenement: EvenementNord,
+    ) -> Result<ResultatPublicationNord, ErreurFluxNord> {
         if evenement.notification.contenu.len() > TAILLE_EVENEMENT_MAX {
             return Err(ErreurFluxNord::TamponPlein);
         }
-        Ok(self
-            .abonnements
-            .iter()
-            .filter(|a| a.filtre.flux == evenement.flux)
-            .count())
+        let _ = evenement;
+        unimplemented!("WP703")
     }
 
     /// Supprime l'abonnement appartenant à la session authentifiée.

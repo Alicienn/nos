@@ -275,6 +275,9 @@ impl MoteurNacm {
         regles: ReglesEnVigueur,
         recuperation: Option<SessionRecuperation>,
     ) -> Result<Self, ErreurNacm> {
+        // Référence interne au constructeur local; aucune interface réseau ne peut l'appeler.
+        let _constructeur_local: fn() -> SessionRecuperation =
+            SessionRecuperation::depuis_demarrage_local;
         if regles.generation == 0 {
             return Err(ErreurNacm::ConfigurationInvalide);
         }
@@ -317,25 +320,25 @@ impl MoteurNacm {
             return Err(ErreurNacm::RegleInvalide);
         }
         let acces = demande.acces;
-        let mut groupes = session.groupes.clone();
-        if self.regles.groupes_externes_actifs {
-            groupes.extend(session.groupes_transport.iter().cloned());
-        }
+        let groupe_present = |groupe: &str| {
+            session.groupes.iter().any(|g| g == groupe)
+                || self.regles.groupes_externes_actifs
+                    && session.groupes_transport.iter().any(|g| g == groupe)
+        };
         let a_groupes = self.regles.listes.iter().any(|liste| {
             liste.utilisateurs.iter().any(|u| u == &session.utilisateur)
-                || liste.groupes.iter().any(|g| groupes.contains(g))
+                || liste.groupes.iter().any(|g| groupe_present(g))
                 || (self.regles.groupes_externes_actifs
-                    && liste.groupes_externes.iter().any(|g| groupes.contains(g)))
+                    && liste.groupes_externes.iter().any(|g| groupe_present(g)))
         });
         if !a_groupes {
             return Ok(self.defaut_operation(acces, demande));
         }
         for liste in &self.regles.listes {
             if !liste.utilisateurs.iter().any(|u| u == &session.utilisateur)
-                && !liste.groupes.is_empty()
-                && !liste.groupes.iter().any(|g| groupes.contains(g))
+                && !liste.groupes.iter().any(|g| groupe_present(g))
                 && !(self.regles.groupes_externes_actifs
-                    && liste.groupes_externes.iter().any(|g| groupes.contains(g)))
+                    && liste.groupes_externes.iter().any(|g| groupe_present(g)))
             {
                 continue;
             }
@@ -353,7 +356,7 @@ impl MoteurNacm {
                     .as_deref()
                     .is_none_or(|nom| nom == "*" || nom == demande.chemin_ou_operation);
                 let groupe =
-                    regle.groupes.is_empty() || regle.groupes.iter().any(|g| groupes.contains(g));
+                    regle.groupes.is_empty() || regle.groupes.iter().any(|g| groupe_present(g));
                 let type_regle = demande.type_regle.is_none_or(|type_demande| {
                     regle
                         .type_regle
@@ -425,11 +428,6 @@ impl MoteurNacm {
                 acces: TypeAcces::Read,
                 default_deny_all: false,
                 commande_tokenisee: None,
-                type_regle: Some(TypeRegleNacm::NoeudDonnees),
-                default_deny_write: false,
-                close_session: false,
-                operation_protegee: false,
-                module_annonce: true,
                 type_regle: Some(TypeRegleNacm::NoeudDonnees),
                 default_deny_write: false,
                 close_session: false,

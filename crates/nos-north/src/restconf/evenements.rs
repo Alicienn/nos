@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 pub use crate::erreurs::ErreurEvenementRestconf;
-use crate::notifications::EvenementNord;
+use crate::notifications::{EvenementNord, FluxEvenementsNord};
 
 /// Taille maximale d'un événement SSE encodé, en octets.
 pub const TAILLE_SSE_MAX: usize = 1024 * 1024;
