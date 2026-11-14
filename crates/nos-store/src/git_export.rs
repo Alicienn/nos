@@ -65,38 +65,16 @@ fn erreur_limite(champ: &str, maximum: usize) -> ErreurGit {
 }
 
 fn chemin_sensible(chemin: &nos_data::chemin::CheminDonnees, regles: &ReglesMasquage) -> bool {
-    if chemin.etapes().iter().any(|etape| {
-        let nom = etape.nom.to_lowercase();
-        regles
-            .mots_cles
-            .iter()
-            .any(|mot| nom.contains(&mot.to_lowercase()))
-    }) {
+    if regles.est_sensible(&chemin.to_string()) {
         return true;
     }
-    regles.motifs_chemins.iter().any(|motif| {
-        let attendus: Vec<_> = motif.trim_start_matches('/').split('/').collect();
-        let reel = chemin.etapes();
-        let mut courant = vec![false; reel.len() + 1];
-        courant[0] = true;
-        for attendu in attendus {
-            let mut suivant = vec![false; reel.len() + 1];
-            if attendu == "**" {
-                suivant[0] = courant[0];
-                for index in 1..=reel.len() {
-                    suivant[index] = courant[index] || suivant[index - 1];
-                }
-            } else {
-                let nom = attendu.split_once('[').map_or(attendu, |(nom, _)| nom);
-                let nom = nom.rsplit(':').next().unwrap_or(nom);
-                for index in 1..=reel.len() {
-                    suivant[index] =
-                        courant[index - 1] && (nom == "*" || nom == reel[index - 1].nom);
-                }
-            }
-            courant = suivant;
-        }
-        courant[reel.len()]
+    // Les clés d'infrastructure sont souvent nommées en français dans les modèles YANG.
+    // Comparer des mots entiers évite de classer par erreur « client » comme une clé.
+    chemin.etapes().iter().any(|etape| {
+        etape
+            .nom
+            .split(|caractere: char| !caractere.is_alphanumeric())
+            .any(|mot| matches!(mot.to_lowercase().as_str(), "cle" | "clé" | "clef"))
     })
 }
 
@@ -890,7 +868,6 @@ impl ExportGit {
                 blob.detach(),
             )
             .map_err(erreur_git)?;
-        fichiers_modifies.push(FICHIER_METADONNEES.to_owned());
         let tree = editor.write().map_err(erreur_git)?.detach();
         let mut texte = message.to_owned();
         if !texte.ends_with('\n') {
@@ -1101,14 +1078,13 @@ impl FileExportGit {
             tokio::sync::mpsc::channel::<Option<NumeroCommit>>(export._config.capacite_file);
         let retard = Arc::new(AtomicU64::new(0));
         let retard_tache = Arc::clone(&retard);
+        let amorcage_export = Arc::clone(&export);
+        let amorcage_source = Arc::clone(&source);
+        let amorcage = tokio::task::spawn_blocking(move || {
+            amorcage_export.rattraper(amorcage_source.as_ref())
+        });
         let tache = tokio::spawn(async move {
-            let amorcage_export = Arc::clone(&export);
-            let amorcage_source = Arc::clone(&source);
-            tokio::task::spawn_blocking(move || {
-                amorcage_export.rattraper(amorcage_source.as_ref())
-            })
-            .await
-            .map_err(|_| ErreurGit::FileArretee)??;
+            amorcage.await.map_err(|_| ErreurGit::FileArretee)??;
             while let Some(signal) = receveur.recv().await {
                 let arreter = signal.is_none();
                 let export = Arc::clone(&export);
