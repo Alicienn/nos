@@ -4448,7 +4448,6 @@ mod tests {
         tranche.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    // exigence: NSO-NB-RCRESSOURCE-01
     #[test]
     fn configuration_j4_active_restconf_uniquement_si_sa_section_est_presente() {
         let dossier = dossier_test("j4-restconf-configure");
@@ -4472,7 +4471,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dossier);
     }
 
-    // exigence: NSO-NB-RCRESSOURCE-02
     #[test]
     fn configuration_j4_conserve_le_transport_propre_a_restconf() {
         let dossier = dossier_test("j4-restconf-transport-configure");
@@ -4915,8 +4913,7 @@ mod tests {
             .expect("simulateur démarré")
     }
 
-    // exigence: RFC8040-4.2-MUST-1, RFC6241-7.1-MUST-1, BRIEF-SIG-4,
-    // NSO-NB-RCRESSOURCE-01, NSO-NB-RCRESSOURCE-02
+    // exigence: RFC8040-4.2-MUST-1, RFC6241-7.1-MUST-1, BRIEF-SIG-4
     #[tokio::test]
     async fn assemblage_j4_relies_https_netconf_historique_et_metriques_au_meme_moteur() {
         let var_utilisateur = "CARGO_PKG_NAME";
