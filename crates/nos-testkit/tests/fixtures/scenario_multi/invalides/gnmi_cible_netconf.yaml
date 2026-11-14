@@ -1,0 +1,18 @@
+version: 1
+nom: gnmi_cible_netconf
+description: "Étape gnmi sur une cible NETCONF"
+exigences: [BRIEF-TEST-4]
+cibles:
+  eq:
+    type: simulateur-gnmi
+  sim:
+    type: simulateur
+etapes:
+  - nom: etape_saine
+    cible: eq
+    gnmi:
+      capabilities: {}
+  - nom: etape_fautive
+    cible: sim
+    gnmi:
+      capabilities: {}

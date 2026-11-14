@@ -4076,10 +4076,17 @@ impl ClientGnmi {
     ///   illisible : [`ErreurConnexion::ReponseSetInvalide`] (effet incertain).
     /// - **Effet** de toute erreur : [`ErreurConnexion::effet_ecriture`] (table du contrat, section 3) ;
     ///   un succès : [`SetResultat::effet`].
-    /// - Coupure, délai ou statut `UNAVAILABLE` / `UNKNOWN` / `DEADLINE_EXCEEDED` après l'envoi :
-    ///   résultat **incertain** : `details` contient `résultat incertain`, la session devient
-    ///   inutilisable, **aucun nouvel essai** (`f02`). Un délai écoulé côté client est
-    ///   [`ErreurConnexion::DelaiDepasse`] (`operation` = `set`).
+    /// - Tout statut dont le code est classé **`Incertain`** (1, 2, 4, 8, 13, 14, 15 et tout code
+    ///   inconnu : coupure, délai, ressources, erreur interne, perte de données) reçu **après l'envoi** :
+    ///   `details` contient `résultat incertain` et la session devient **inutilisable** (même règle
+    ///   pour tous ces codes), **aucun nouvel essai** (`f02`). Un code classé `Inchange` (3, 5, 6, 7, 9,
+    ///   10, 11, 12, 16) est un refus définitif de la transaction : `details` n'a pas cette phrase et la
+    ///   session reste utilisable. Une coupure TCP ou TLS pendant le `Set` arrive de `tonic` comme un
+    ///   statut (`UNAVAILABLE`) : le client ne rend jamais `Reseau` ni `SessionFermee` après l'envoi.
+    ///   Un délai écoulé côté client est [`ErreurConnexion::DelaiDepasse`] (`operation` = `set`).
+    /// - La réponse du `Set` est décodée : toute erreur de décodage (protobuf illisible, taille,
+    ///   limite) est **convertie** en [`ErreurConnexion::ReponseSetInvalide`], jamais rendue en
+    ///   `ReponseGnmiInvalide`.
     /// - Refus avant envoi : plan plus grand que [`LimitesGnmi::message_envoye_max`], chemin à joker.
     ///
     /// ```no_run
