@@ -27,6 +27,16 @@ use nos_data::erreurs::ErreurDonnees;
 use nos_yang::erreurs::ErreurYang;
 use thiserror::Error;
 
+/// Écrit `, …` quand la liste d'instances d'un retrait est tronquée (`total` plus grand que la liste),
+/// rien sinon.
+fn suffixe_instances(total: &usize, instances: &[String]) -> &'static str {
+    if *total > instances.len() {
+        ", …"
+    } else {
+        ""
+    }
+}
+
 /// Écrit ` (élément « E »)` quand l'élément est connu, rien sinon.
 fn suffixe_element(element: &Option<String>) -> String {
     match element {
@@ -350,7 +360,8 @@ pub enum ErreurCompat {
     DelaiDepasse {
         /// Nom de la VM.
         vm: String,
-        /// Nom exact de l'appel (`connexion`, `nouvelle-session`, `requete`, `action`, `arret`).
+        /// Nom exact de l'appel (`connexion`, `ouverture-flux`, `nouvelle-session`, `requete`, `action`,
+        /// `arret`, `file-rappels`) ; la table complète « RPC -> délai » est au § 6.4 de la proposition.
         appel: String,
         /// Le délai réglé, en millisecondes.
         delai_ms: u64,
@@ -422,6 +433,24 @@ pub enum ErreurCompat {
     /// **J6** (ajout du contrat) : le pont est arrêté ; il n'accepte plus de demande.
     #[error("le pont Python est arrêté")]
     PontArrete,
+
+    /// **J6** (2e passe) : un fichier de paquet (métadonnées, YANG, template) n'est pas un fichier
+    /// **ordinaire** (lien symbolique, tube nommé, périphérique, dossier). Rien n'est ouvert.
+    #[error("le fichier {} du paquet n'est pas un fichier ordinaire", .fichier.display())]
+    FichierNonOrdinaire {
+        /// Le fichier refusé.
+        fichier: PathBuf,
+    },
+
+    /// **J6** (2e passe) : le dossier du pont existe avec de mauvais droits, un autre propriétaire ou
+    /// comme lien symbolique ; ou ce n'est pas un dossier. Rien n'est corrigé en silence.
+    #[error("dossier du pont Python {} refusé : {raison}", .repertoire.display())]
+    PontRepertoireInvalide {
+        /// Le dossier (`<répertoire d'état>/pont`).
+        repertoire: PathBuf,
+        /// `droits` (autres que `0700`), `proprietaire`, `lien-symbolique` ou `pas-un-dossier`.
+        raison: String,
+    },
 }
 
 /// Pourquoi un rechargement est refusé (`NSO-PKG-CHARGEMENT-05`, `-06`).
@@ -451,11 +480,20 @@ pub enum RaisonRechargement {
 
     /// Un paquet à retirer a encore des instances de service (`instances_par_paquet`) et `forcer`
     /// n'est pas demandé.
-    #[error("le paquet {paquet} a encore des instances de service : {}", .instances.join(", "))]
+    ///
+    /// **Bornes des textes** : `instances` ne contient que les **10 premières** instances (triées),
+    /// chacune assainie (caractères de contrôle remplacés) et tronquée à 128 octets ; `total` donne le
+    /// nombre réel. Le message écrit `<total> instance(s)` puis la liste, suivie de `…` quand
+    /// `total > instances.len()` : il ne dépasse donc jamais quelques Kio, quel que soit le nombre
+    /// d'instances (`instances_par_paquet` est une donnée du serveur, mais l'identifiant d'une instance
+    /// vient de la configuration des utilisateurs).
+    #[error("le paquet {paquet} a encore {total} instance(s) de service : {}{}", .instances.join(", "), suffixe_instances(.total, .instances))]
     RetraitAvecInstances {
         /// Le paquet à retirer.
         paquet: String,
-        /// Ses instances (identifiants texte), triées.
+        /// Nombre réel d'instances.
+        total: usize,
+        /// Ses 10 premières instances (identifiants texte), triées, assainies et tronquées.
         instances: Vec<String>,
     },
 }

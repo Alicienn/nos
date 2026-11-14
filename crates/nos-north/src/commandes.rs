@@ -6069,9 +6069,21 @@ pub fn analyser_arguments_paquets(args: &[String]) -> Result<CommandePaquets, Er
     unimplemented!("WP620")
 }
 
+/// Longueur maximale (en caractères) d'un texte venu d'un paquet ou d'une VM dans une sortie J6
+/// (nom, classe, raison d'erreur, avertissement, détail de la dernière erreur) : 200.
+pub const LONGUEUR_TEXTE_SORTIE_MAX: usize = 200;
+
 /// Exécute les commandes J6 ; toute autre commande est passée à `executer_utilisateurs`. Sorties
 /// exactes et codes : proposition WP601, § 4 et § 8. Les résultats vont sur la sortie standard ; les
 /// erreurs et avertissements sur la sortie d'erreur, préfixés `erreur : ` ou `avertissement : `.
+///
+/// **Textes venus d'un paquet ou d'une VM** : chaque texte écrit (nom, version, classe, raison,
+/// avertissement, détail) est **assaini à l'affichage**, quelle que soit sa provenance : tout caractère
+/// de contrôle (dont saut de ligne et échappement) est remplacé par une espace, et le texte est tronqué
+/// à [`LONGUEUR_TEXTE_SORTIE_MAX`] caractères, `…` en fin s'il est coupé. Une ligne de sortie reste donc
+/// une ligne : un paquet ne peut ni fabriquer une fausse ligne `composant ...`, ni injecter des séquences
+/// de contrôle du terminal. Les **raisons** sont aussi bornées côté moteur (même règle) : c'est une
+/// double garde.
 ///
 /// ```no_run
 /// use nos_north::commandes::{executer_paquets, MoteurPaquets};
