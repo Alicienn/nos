@@ -1029,6 +1029,10 @@ impl ErreurRpc {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ErreurNotification {
+    /// Limites de taille ou de mémoire nulles, incohérentes ou supérieures au plafond du contrat.
+    #[error("limites de notifications invalides")]
+    LimitesInvalides,
+
     /// L'équipement n'annonce pas la capacité exigée (`notification`, `interleave`) ; rien n'a été
     /// envoyé (on ne s'abonne jamais à l'aveugle).
     #[error("capacité de notification absente : {capacite}")]
@@ -1111,8 +1115,9 @@ pub enum ErreurNotification {
         raison: String,
     },
 
-    /// Notification plus grande que `LimitesNotifications::taille_notification_max` : refusée
-    /// **avant** toute analyse XML. La session continue.
+    /// Le lecteur de transport a dépassé `LimitesNotifications::taille_notification_max` pendant
+    /// l'accumulation par morceaux, avant de conserver une trame complète. Le surplus n'est pas
+    /// accumulé ; si le cadrage ne peut pas reprendre proprement, la session est fermée.
     #[error("{equipement} : notification trop grande (limite {limite} octets)")]
     NotificationTropGrande {
         /// Nom de l'équipement.
@@ -1154,6 +1159,10 @@ pub enum ErreurNotification {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ErreurAbonnement {
+    /// Limites de message ou budgets mémoire invalides, incohérents ou hors contrat.
+    #[error("limites d'abonnement invalides")]
+    LimitesInvalides,
+
     /// Filtre de sélection refusé localement (XPath vide ou trop long, sous-arbre mal formé,
     /// chemin gNMI avec joker interdit, datastore non permis) ; rien n'a été envoyé.
     #[error("filtre d'abonnement invalide : {raison}")]
@@ -1208,9 +1217,11 @@ pub enum ErreurAbonnement {
         limite: usize,
     },
 
-    /// L'équipement refuse l'abonnement (`establish-subscription` ou `modify-subscription` en
-    /// `<rpc-error>`, ou statut gRPC d'erreur sur `Subscribe`) ; `indices` porte les suggestions
-    /// lues dans `<error-info>`.
+    /// Refus protocolaire terminal d'un abonnement (RPC NETCONF ou statut gRPC `Subscribe`) ;
+    /// `indices` porte les suggestions lues dans `<error-info>`. gNMI `INVALID_ARGUMENT` pour un
+    /// chemin syntaxiquement invalide est converti en `FiltreInvalide`; un chemin inexistant en
+    /// `STREAM` ne termine pas le RPC et ne produit pas de mise à jour. `PERMISSION_DENIED` devient
+    /// `AccesRefuse`. Un abonnement refusé n'est pas conservé ; un flux terminal n'est jamais réutilisé.
     #[error("abonnement refusé par l'équipement : {motif}")]
     Rejete {
         /// Identité de la raison (`ietf-subscribed-notifications:...`, `ietf-yang-push:...`) ou

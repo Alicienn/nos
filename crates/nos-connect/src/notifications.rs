@@ -12,7 +12,7 @@
 //! | Brique | Rôle |
 //! |---|---|
 //! | [`SessionNotifications`] puis [`SessionAbonnee`] | une session NETCONF dédiée : `<hello>`, découverte des flux, `<create-subscription>`, lecture des `<notification>`, RPC entrelacées si `:interleave` |
-//! | [`RecepteurDurable`] | la même chose avec **reconnexion** (attente exponentielle) et **reprise par rejeu** depuis le dernier `eventTime` reçu, sans trou ni doublon |
+//! | [`RecepteurDurable`] | la même chose avec **reconnexion** (attente exponentielle) et reprise par rejeu **au moins une fois** ; les consommateurs sont idempotents |
 //! | [`FluxNotifications`] | répartiteur local : plusieurs consommateurs par flux, une file bornée par consommateur, historique de rejeu borné |
 //!
 //! Règles fixes (détail dans le contrat) :
@@ -21,13 +21,14 @@
 //!   de `ClientNetconf`. Sans `:interleave`, la session dédiée ne sert qu'aux notifications ; toute
 //!   autre RPC y est quand même envoyée (le refus `resource-denied` de l'équipement est rendu tel
 //!   quel), sauf `<close-session>` qui est toujours permis.
-//! - **Bornes avant allocation** : une notification plus grande que
-//!   [`LimitesNotifications::taille_notification_max`] est refusée avant l'analyse XML.
+//! - **Lecture bornée au transport** : le lecteur configure le plafond de trame avant chaque
+//!   accumulation et arrête la lecture dès son dépassement. La limite métier est aussi vérifiée
+//!   après réception et avant analyse XML.
 //! - **Débordement** : une file pleine ne bloque jamais la lecture du réseau. La notification est
 //!   comptée perdue pour ce consommateur ; il reçoit ensuite **un** événement
 //!   [`EvenementNotification::PerteNotifications`] avant la notification suivante, et son état passe
 //!   à [`EtatAbonnement::Perdu`] jusqu'à ce qu'il ait lu cet événement. Le consommateur doit alors
-//!   programmer une vérification complète (`check-sync`).
+//!   programmer une comparaison complète de l'état.
 //! - **Aucun secret** : `Debug` d'une notification montre l'équipement, le nom, l'heure et la
 //!   taille, jamais le contenu.
 
@@ -291,17 +292,24 @@ pub struct LimitesNotifications {
     pub profondeur_xml_max: usize,
     /// Capacité de chaque file de consommateur, en événements (défaut 4 096).
     pub capacite_file: usize,
+    /// Octets XML cumulés au plus dans la file d'un consommateur (défaut 8 Mio).
+    pub octets_file_max: usize,
     /// Notifications gardées pour le rejeu local, par flux (défaut 1 024 ; 0 : pas de rejeu).
     pub historique_max: usize,
+    /// Octets XML cumulés au plus dans l'historique d'un flux (défaut 16 Mio).
+    pub octets_historique_max: usize,
     /// Consommateurs simultanés par répartiteur (défaut 64).
     pub abonnes_max: usize,
     /// Flux déclarés par répartiteur (défaut 32).
     pub flux_max: usize,
+    /// Budget total d'octets partagés par le répartiteur, files et historiques inclus (défaut
+    /// 256 Mio). Les notifications immuables comptent une fois par stockage physique.
+    pub octets_repartiteur_max: usize,
 }
 
 impl LimitesNotifications {
-    /// Valeurs par défaut : 1 Mio, profondeur 64, file de 4 096, historique 1 024, 64 abonnés,
-    /// 32 flux.
+    /// Valeurs par défaut : 1 Mio, profondeur 64, file 4 096 / 8 Mio, historique 1 024 / 16 Mio,
+    /// budget répartiteur 256 Mio, 64 abonnés et 32 flux.
     ///
     /// ```
     /// let l = nos_connect::notifications::LimitesNotifications::par_defaut();
@@ -312,10 +320,20 @@ impl LimitesNotifications {
             taille_notification_max: 1024 * 1024,
             profondeur_xml_max: 64,
             capacite_file: 4096,
+            octets_file_max: 8 * 1024 * 1024,
             historique_max: 1024,
+            octets_historique_max: 16 * 1024 * 1024,
             abonnes_max: 64,
             flux_max: 32,
+            octets_repartiteur_max: 256 * 1024 * 1024,
         }
+    }
+
+    /// Vérifie que toutes les capacités sont non nulles, que la file et l'historique tiennent
+    /// dans le budget partagé et que chaque dimension est plafonnée avant usage.
+    /// `ErreurNotification::LimitesInvalides` si une règle échoue.
+    pub fn verifier(&self) -> Result<(), ErreurNotification> {
+        unimplemented!("WP712")
     }
 }
 
@@ -377,7 +395,8 @@ impl NotificationNetconf {
     /// Lit une `<notification>` complète (un message NETCONF). Ordre des contrôles : taille
     /// (avant toute analyse), XML bien formé et profondeur, racine `<notification>` dans
     /// [`ESPACE_NOTIFICATION`], `<eventTime>` présent et valide, exactement un élément de contenu.
-    /// Ne panique jamais (fuzzing : `RFC5277-7-MUST-1`, `BRIEF-TEST-7`).
+    /// Ne panique jamais (entrée hostile : `BRIEF-TEST-7`). `RFC5277-7-MUST-1` impose une
+    /// autorisation au serveur éditeur ; ce lecteur client ne prétend pas vérifier ce droit.
     ///
     /// # Erreurs
     ///
@@ -414,7 +433,7 @@ impl NotificationNetconf {
 }
 
 /// Ce qu'un consommateur reçoit, dans l'ordre d'arrivée sur la session (aucun réordonnancement :
-/// `RFC8639-2.1-MUST-3` appliqué côté client).
+/// `RFC8641-3.11.1-MUST-1` appliqué côté client).
 ///
 /// ```
 /// use nos_connect::notifications::EvenementNotification;
@@ -450,9 +469,9 @@ pub enum EvenementNotification {
     },
     /// [`RecepteurDurable`] seulement : la session est rouverte.
     FluxRepris {
-        /// `true` : reprise par rejeu depuis le dernier `eventTime`, sans trou. `false` : rejeu
-        /// impossible, un trou est possible : le consommateur doit programmer une vérification
-        /// complète.
+        /// `true` uniquement si le pair apporte une preuve fiable de continuité ; sans curseur de
+        /// séquence fourni par le protocole, la valeur reste `false` et une comparaison complète
+        /// est demandée. Le rejeu peut livrer des doublons, traités de façon idempotente.
         sans_trou: bool,
     },
     /// [`RecepteurDurable`] seulement : nombre maximal d'essais atteint, plus rien n'arrive.
@@ -516,7 +535,11 @@ impl fmt::Debug for SessionNotifications {
 }
 
 impl SessionNotifications {
-    /// Fait le `<hello>` (capacités client : `base:1.0`, `base:1.1`) et lit les capacités.
+    /// Fait le `<hello>` (capacités client : `base:1.0`, `base:1.1`) et lit les capacités. Le
+    /// plafond de transport est posé avant toute lecture réseau. Les lectures ultérieures utilisent
+    /// [`SessionAbonnee::recevoir_message_borne`] avec le plafond applicable au message ; le
+    /// transport accumule par morceaux, refuse dès le premier octet au-delà et ne réserve jamais
+    /// selon une taille déclarée par le pair.
     ///
     /// # Erreurs
     ///
@@ -607,6 +630,19 @@ impl SessionAbonnee {
         self._capacites
     }
 
+    /// Primitive de lecture imposée à WP712 : fixe `limite_octets` dans le décodeur de transport
+    /// avant de commencer la trame. Une trame excédentaire rend `NotificationTropGrande` dès le
+    /// dépassement, sans accumuler le reste. Le plafond doit être au plus 1 Mio pour les
+    /// notifications RFC 5277 et 16 Mio pour les messages YANG-Push. L'implémentation doit
+    /// déléguer au lecteur par morceaux du transport, jamais lire une trame complète puis la
+    /// contrôler.
+    pub async fn recevoir_message_borne(
+        &mut self,
+        _limite_octets: usize,
+    ) -> Result<Vec<u8>, ErreurNotification> {
+        unimplemented!("WP712")
+    }
+
     /// Prochain événement, dans l'ordre d'arrivée. `None` quand la session est finie et que tous
     /// les événements ont été lus (le dernier est alors `FinNotifications` ou `FluxInterrompu`).
     pub async fn recevoir(&mut self) -> Option<EvenementNotification> {
@@ -686,16 +722,22 @@ impl ReglagesReconnexion {
             essais_max: None,
         }
     }
+
+    /// Valide des délais non nuls, `attente_initiale <= attente_max <= 300 s`, un facteur de 2 à
+    /// 10 et un calcul exponentiel par `checked_mul` plafonné à `attente_max`.
+    pub fn verifier(&self) -> Result<(), ErreurNotification> {
+        unimplemented!("WP712")
+    }
 }
 
 /// Abonnement RFC 5277 qui survit aux coupures.
 ///
 /// Après une coupure : [`EvenementNotification::FluxInterrompu`], attente, nouvelle session
 /// par [`OuvreurSession`], nouvelle demande avec `debut` = dernier `eventTime` reçu (si le flux
-/// permet le rejeu), puis [`EvenementNotification::FluxRepris`]. Les notifications rejouées
-/// dont `(eventTime, contenu)` est égal à une notification déjà remise **au même instant** sont
-/// écartées (pas de doublon) ; les traitements doivent quand même être idempotents
-/// (`NSO-OPS-NOTIF-02`). Un `stopTime` déjà passé termine sans reconnexion.
+/// permet le rejeu), puis [`EvenementNotification::FluxRepris`]. Livraison au moins une fois :
+/// aucun doublon n'est supprimé sur `(eventTime, contenu)`, car des notifications distinctes
+/// peuvent partager ces champs. Les traitements consommateurs sont idempotents. Un `stopTime`
+/// déjà passé termine sans reconnexion.
 pub struct RecepteurDurable {
     _nom: String,
 }

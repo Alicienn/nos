@@ -334,12 +334,19 @@ pub struct ReglagesDetecteur {
     /// Écarts en attente (amortissement ou fenêtre) par équipement ; au-delà : tout est oublié et
     /// une relecture est programmée (défaut 1 024).
     pub en_attente_max: usize,
+    /// Octets de changements en attente par équipement (défaut 8 Mio).
+    pub octets_attente_max: usize,
     /// Écarts signalés non résolus gardés par équipement ; au-delà : relecture (défaut 4 096).
     pub signales_max: usize,
+    /// Octets des écarts signalés par équipement (défaut 16 Mio).
+    pub octets_signales_max: usize,
+    /// Budget total d'octets des changements suivis par ce détecteur (défaut 128 Mio).
+    pub octets_detecteur_max: usize,
 }
 
 impl ReglagesDetecteur {
-    /// 500 ms, 2 s, 300 s, 60 s, 20 000, 1 024, 4 096.
+    /// Durées 500 ms, 2 s, 300 s, 60 s ; 20 000 équipements ; 1 024 / 8 Mio en attente,
+    /// 4 096 / 16 Mio signalés par équipement, 128 Mio cumulés.
     ///
     /// ```
     /// let r = nos_devices::ecarts_direct::ReglagesDetecteur::par_defaut();
@@ -353,8 +360,18 @@ impl ReglagesDetecteur {
             periode_echantillon: Duration::from_secs(60),
             equipements_max: 20_000,
             en_attente_max: 1024,
+            octets_attente_max: 8 * 1024 * 1024,
             signales_max: 4096,
+            octets_signales_max: 16 * 1024 * 1024,
+            octets_detecteur_max: 128 * 1024 * 1024,
         }
+    }
+
+    /// Refuse une période nulle, toute durée supérieure à 24 h et les réglages dont une échéance
+    /// composée déborde. Les échéances sont calculées avec `checked_add`; un dépassement rend
+    /// `ReglagesInvalides`, jamais une panique ni une échéance saturée implicite.
+    pub fn verifier(&self) -> Result<(), ErreurEcart> {
+        unimplemented!("WP714")
     }
 }
 

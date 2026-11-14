@@ -149,9 +149,11 @@ pub struct ConfigNotificationsSimulees {
     pub flux: Vec<FluxSimule>,
     /// Événements gardés par flux pour le rejeu (tampon circulaire, défaut 1 024).
     pub taille_rejeu: usize,
-    /// Messages en attente d'envoi par session (défaut 1 024) ; au-delà, le simulateur **perd**
-    /// les messages en trop et les compte ([`SimNotifications::perdus`]).
+    /// Messages en attente d'envoi par session (défaut 1 024 et 16 Mio) ; au-delà, le simulateur
+    /// **perd** les messages en trop et les compte ([`SimNotifications::perdus`]).
     pub file_par_session: usize,
+    /// Octets cumulés au plus dans la file de chaque session (défaut 16 Mio).
+    pub octets_file_par_session_max: usize,
     /// Période minimale acceptée pour `periodic`, en centisecondes (défaut 10) ; en dessous :
     /// refus avec `period-hint`.
     pub periode_min_cs: u32,
@@ -162,7 +164,7 @@ pub struct ConfigNotificationsSimulees {
 }
 
 impl ConfigNotificationsSimulees {
-    /// Flux `NETCONF` avec rejeu, 1 024, 1 024, 10 cs, 0 cs, 16.
+    /// Flux `NETCONF` avec rejeu, 1 024, 1 024 messages / 16 Mio, 10 cs, 0 cs, 16.
     ///
     /// ```
     /// let c = nos_testkit::sim_notifications::ConfigNotificationsSimulees::par_defaut();
@@ -177,6 +179,7 @@ impl ConfigNotificationsSimulees {
             }],
             taille_rejeu: 1024,
             file_par_session: 1024,
+            octets_file_par_session_max: 16 * 1024 * 1024,
             periode_min_cs: 10,
             amortissement_min_cs: 0,
             abonnements_max_par_session: 16,
@@ -198,7 +201,7 @@ impl Default for ConfigNotificationsSimulees {
 /// let n = NotificationSimulee { flux: "NETCONF".to_owned(), heure: None, contenu: NoeudXml::element(Some("urn:ex"), "evenement") };
 /// assert!(n.heure.is_none());
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct NotificationSimulee {
     /// Flux.
     pub flux: String,
@@ -206,6 +209,16 @@ pub struct NotificationSimulee {
     pub heure: Option<Duration>,
     /// Élément de contenu.
     pub contenu: NoeudXml,
+}
+
+impl fmt::Debug for NotificationSimulee {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NotificationSimulee")
+            .field("flux", &self.flux)
+            .field("heure", &self.heure)
+            .field("taille_contenu", &"[bornée]")
+            .finish()
+    }
 }
 
 /// Défaut à injecter dans un abonnement YANG-Push (tests de robustesse du client).

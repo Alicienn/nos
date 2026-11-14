@@ -297,6 +297,13 @@ impl ErreurEquipement {
 /// ```
 #[derive(Debug, Error)]
 pub enum ErreurEcart {
+    /// Réglage de durée nul, excessif ou dont le calcul d'échéance déborde.
+    #[error("réglages du détecteur invalides : {raison}")]
+    ReglagesInvalides {
+        /// Raison courte, sans donnée sensible.
+        raison: String,
+    },
+
     /// L'équipement n'est pas suivi par le détecteur (jamais démarré, ou arrêté).
     #[error("équipement {equipement} : non suivi par le détecteur d'écarts")]
     EquipementInconnu {
@@ -380,6 +387,10 @@ pub enum ErreurEcart {
 /// ```
 #[derive(Debug, Error)]
 pub enum ErreurAlarme {
+    /// Limites de capacité nulles, incohérentes ou supérieures aux plafonds J7.
+    #[error("limites de la table d'alarmes invalides")]
+    LimitesInvalides,
+
     /// Clé refusée (objet géré vide ou trop long, type vide, caractère de contrôle).
     #[error("clé d'alarme invalide : {raison}")]
     CleInvalide {
@@ -388,18 +399,12 @@ pub enum ErreurAlarme {
     },
 
     /// Aucune alarme de cette clé.
-    #[error("alarme absente : {cle}")]
-    Absente {
-        /// Clé, sous forme de texte.
-        cle: String,
-    },
+    #[error("alarme absente")]
+    Absente,
 
     /// L'acteur n'a pas le droit de traiter les alarmes (décision prise en amont par NACM).
-    #[error("{acteur} : droit insuffisant pour traiter les alarmes")]
-    DroitInsuffisant {
-        /// Nom de l'acteur.
-        acteur: String,
-    },
+    #[error("droit insuffisant pour traiter les alarmes")]
+    DroitInsuffisant,
 
     /// Filtre refusé (XPath invalide ou sans schéma, bornes incohérentes).
     #[error("filtre d'alarmes invalide : {raison}")]
@@ -424,10 +429,8 @@ pub enum ErreurAlarme {
 
     /// Une alarme relue du magasin n'a pas le format attendu ; elle est ignorée au chargement et
     /// signalée.
-    #[error("alarme persistée corrompue ({cle}) : {raison}")]
+    #[error("alarme persistée corrompue : {raison}")]
     Corrompue {
-        /// Clé d'annexe.
-        cle: String,
         /// Raison.
         raison: String,
     },
