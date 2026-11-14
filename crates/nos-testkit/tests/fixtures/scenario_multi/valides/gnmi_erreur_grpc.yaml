@@ -1,0 +1,46 @@
+version: 1
+nom: gnmi_erreur_grpc
+description: "Étape gnmi : codes gRPC d'erreur attendus (lecture seule, chemin absent, encodage absent)"
+exigences: [BRIEF-TEST-4, gNMI-spec-2.5-MUST-1]
+cibles:
+  eq:
+    type: simulateur-gnmi
+    mode_datastore: lecture-seule
+    donnees_initiales:
+      openconfig:
+        interfaces:
+          interface:
+            - name: eth1
+              config: {name: eth1, mtu: 1500}
+etapes:
+  - nom: ecriture_refusee
+    cible: eq
+    gnmi:
+      set:
+        mettre_a_jour:
+          - {chemin: "openconfig:/interfaces/interface[name=eth1]/config/mtu", valeur: 9000}
+    attendu:
+      code_grpc: PERMISSION_DENIED
+      message_grpc_contient: ["mtu"]
+  - nom: mtu_inchange
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+    attendu:
+      valeurs: [1500]
+  - nom: chemin_absent
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/inexistant"]
+    attendu:
+      code_grpc: NOT_FOUND
+  - nom: encodage_absent
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        encodage: proto
+    attendu:
+      code_grpc: UNIMPLEMENTED

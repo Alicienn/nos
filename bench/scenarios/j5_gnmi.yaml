@@ -1,0 +1,7 @@
+# Mesure chaque Set gNMI suivi d'un Get qui relit les mêmes feuilles, simulateur TLS local compris.
+mesures:
+  - id: j5_aller_retour_gnmi_200
+    type: aller_retour_gnmi
+    parametres:
+      lignes: 200
+    repetitions: 5
