@@ -10,8 +10,9 @@
 //!   `<config>`, indentation de 2 espaces, `\n` final) ;
 //! - `services/<type>/<id>.xml` : données d'une instance de service ; `<type>` et `<id>` passent
 //!   par [`encoder_composant`] ;
-//! - `.nos-export` : indice du dernier commit exporté (la vérité est la ligne `nos-commit:` du
-//!   dernier commit Git).
+//! - `.nos-export` : fichier UTF-8 canonique `version=1\ncommit=<u64>\n`, inclus dans chaque
+//!   commit qui modifie l'export. C'est un index vérifiable ; la vérité est la ligne `nos-commit:`
+//!   du dernier commit Git.
 //!
 //! # Garanties
 //!

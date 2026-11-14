@@ -23,6 +23,8 @@
 //!
 //! Fait **avant** l'encodage et le chaînage : aucun secret n'est jamais écrit
 //! ([`ReglesMasquage`], [`masquer_texte`] ; `NSO-OPS-AUDIT-06` pour les traces NED brutes).
+//! Les rendus `Debug` expurgent identités, chemins, valeurs, causes et textes libres ; les erreurs
+//! d'audit n'incluent pas les chaînes brutes reçues.
 //!
 //! # Échec fermé
 //!
@@ -273,7 +275,7 @@ pub enum Resultat {
     Succes,
     /// Échec ; `cause` est masquée et bornée à 1 024 octets à l'écriture.
     Echec {
-        /// Cause en clair.
+        /// Cause avant masquage ; elle n'est jamais rendue par `Debug` ou `Display`.
         cause: String,
     },
 }
@@ -307,7 +309,7 @@ pub struct EvenementAudit {
     pub chemins: Vec<CheminTouche>,
     /// Résultat.
     pub resultat: Resultat,
-    /// Textes libres (messages, trace NED) ; masqués par [`masquer_texte`] avant écriture.
+    /// Textes libres (messages, trace NED) ; au plus 256 éléments de 1 Kio, masqués avant écriture.
     pub details: Vec<String>,
 }
 

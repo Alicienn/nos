@@ -191,7 +191,8 @@ impl RegleSecurite {
     }
 }
 
-/// Définition textuelle d'une règle (produite par le lecteur de fichier du serveur).
+/// Définition textuelle d'une règle (produite par le lecteur `nos-server` du schéma YAML version
+/// 1). `nos-txn` ne dépend pas de `serde` et ne parse pas le fichier lui-même.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionRegle {
     /// Nom.
