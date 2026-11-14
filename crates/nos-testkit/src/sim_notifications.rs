@@ -206,10 +206,12 @@ impl ConfigNotificationsSimulees {
             raison: raison.into(),
         };
         if self.flux.is_empty()
-            || self.flux.len() > 32
+            || self.flux.len() > self.flux_max
             || self.taille_rejeu == 0
+            || self.taille_rejeu > 1024
             || self.octets_rejeu_par_flux_max == 0
             || self.file_par_session == 0
+            || self.file_par_session > 4096
             || self.octets_file_par_session_max == 0
             || self.sessions_max == 0
             || self.sessions_max > 64
@@ -219,6 +221,8 @@ impl ConfigNotificationsSimulees {
             || self.octets_total_max > 256 * 1024 * 1024
             || self.abonnements_max_par_session == 0
             || self.abonnements_max_par_session > 16
+            || self.periode_min_cs == 0
+            || self.periode_min_cs > 10
             || self.octets_rejeu_par_flux_max > 16 * 1024 * 1024
             || self.octets_file_par_session_max > 16 * 1024 * 1024
         {
@@ -363,6 +367,7 @@ struct EtatInterne {
     config: ConfigNotificationsSimulees,
     sessions: BTreeMap<u32, Session>,
     historique: BTreeMap<String, VecDeque<Entree>>,
+    historique_octets: BTreeMap<String, usize>,
     abonnements: BTreeMap<u32, Abonnement>,
     prochain_id: u32,
 }
@@ -400,6 +405,7 @@ impl SimNotifications {
                 config,
                 sessions: BTreeMap::new(),
                 historique: BTreeMap::new(),
+                historique_octets: BTreeMap::new(),
                 abonnements: BTreeMap::new(),
                 prochain_id: 1,
             })),
@@ -425,9 +431,29 @@ impl SimNotifications {
         }
         config.verifier()?;
         if let Ok(mut e) = self.etat.lock() {
-            for h in e.historique.values_mut() {
+            let EtatInterne {
+                historique,
+                historique_octets,
+                ..
+            } = &mut *e;
+            for (flux, h) in historique {
                 while h.len() > config.taille_rejeu {
-                    h.pop_front();
+                    if let Some(evince) = h.pop_front()
+                        && let Some(octets) = historique_octets.get_mut(flux)
+                    {
+                        *octets = octets.saturating_sub(evince.xml.len());
+                    }
+                }
+                while historique_octets.get(flux).copied().unwrap_or_default()
+                    > config.octets_rejeu_par_flux_max
+                {
+                    if let Some(evince) = h.pop_front()
+                        && let Some(octets) = historique_octets.get_mut(flux)
+                    {
+                        *octets = octets.saturating_sub(evince.xml.len());
+                    } else {
+                        break;
+                    }
                 }
             }
             e.config = config;
@@ -468,12 +494,24 @@ impl SimNotifications {
         };
         let historique_max = e.config.taille_rejeu;
         let octets_max = e.config.octets_rejeu_par_flux_max;
-        let hist = e.historique.entry(notification.flux.clone()).or_default();
+        let octets_entree = entre.xml.len();
+        let EtatInterne {
+            historique,
+            historique_octets,
+            ..
+        } = &mut *e;
+        let hist = historique.entry(notification.flux.clone()).or_default();
         hist.push_back(entre);
-        while hist.len() > historique_max
-            || hist.iter().map(|x| x.xml.len()).sum::<usize>() > octets_max
-        {
-            hist.pop_front();
+        let octets = historique_octets
+            .entry(notification.flux.clone())
+            .or_default();
+        *octets = octets.saturating_add(octets_entree);
+        while hist.len() > historique_max || *octets > octets_max {
+            if let Some(evince) = hist.pop_front() {
+                *octets = octets.saturating_sub(evince.xml.len());
+            } else {
+                break;
+            }
         }
         let destinataires: Vec<u32> = e
             .abonnements
@@ -602,13 +640,25 @@ impl SimNotifications {
                 let start = val("startTime").and_then(parser_heure);
                 let genre = if let Some(p) = op.enfants.iter().find(|n| n.nom == "periodic") {
                     let cs = descendant_texte(p, "period")
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(100);
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .filter(|v| *v >= e.config.periode_min_cs && *v > 0);
+                    let Some(cs) = cs else {
+                        return Some(Err(erreur_protocole(
+                            TagErreur::BadElement,
+                            "period doit respecter la période minimale configurée",
+                        )));
+                    };
                     GenreAbonnementSimule::Periodique { periode_cs: cs }
                 } else if let Some(p) = op.enfants.iter().find(|n| n.nom == "on-change") {
                     let cs = descendant_texte(p, "dampening-period")
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(0);
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .filter(|v| *v >= e.config.amortissement_min_cs);
+                    let Some(cs) = cs else {
+                        return Some(Err(erreur_protocole(
+                            TagErreur::BadElement,
+                            "dampening-period invalide ou inférieur au minimum configuré",
+                        )));
+                    };
                     GenreAbonnementSimule::SurChangement {
                         amortissement_cs: cs,
                     }
@@ -757,6 +807,7 @@ impl SimNotifications {
                 ) {
                     let session = a.etat.session;
                     let msg = push_change(id, a, avant, apres, maintenant);
+                    a.attente = None;
                     immediats.push((session, msg));
                 }
             }
@@ -786,17 +837,15 @@ impl SimNotifications {
                 && a.prochaine.is_some_and(|t| maintenant >= t)
             {
                 let p = Duration::from_millis(u64::from(periode_cs) * 10);
-                while a.prochaine.is_some_and(|t| maintenant >= t) {
-                    a.prochaine = a.prochaine.and_then(|t| t.checked_add(p));
-                }
+                a.prochaine = maintenant.checked_add(p);
                 envois.push((a.etat.session, push_update(maintenant)));
-                a.etat.envoyes += 1;
+                a.etat.envoyes = a.etat.envoyes.saturating_add(1);
             }
             if let (GenreAbonnementSimule::SurChangement { amortissement_cs }, Some((t, node))) =
                 (&a.etat.genre, a.attente.take())
             {
-                if maintenant
-                    >= t.saturating_add(Duration::from_millis(u64::from(*amortissement_cs) * 10))
+                if t.checked_add(Duration::from_millis(u64::from(*amortissement_cs) * 10))
+                    .is_some_and(|echeance| maintenant >= echeance)
                 {
                     let avant = NoeudXml::element(None, "data");
                     let msg = push_change(a.etat.id, a, &avant, &node, maintenant);
@@ -975,24 +1024,35 @@ fn parser_heure(s: &str) -> Option<Duration> {
     let y: i64 = d.next()?.parse().ok()?;
     let m: i64 = d.next()?.parse().ok()?;
     let day: i64 = d.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
     let mut t = time.split(':');
     let h: u64 = t.next()?.parse().ok()?;
     let mi: u64 = t.next()?.parse().ok()?;
     let sec = t.next()?;
     let (ss, frac) = sec.split_once('.').unwrap_or((sec, ""));
     let s: u64 = ss.parse().ok()?;
+    if h >= 24 || mi >= 60 || s >= 60 || frac.len() > 9 || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
     let days = days_civil(y, m, day);
+    let seconds = h
+        .checked_mul(3600)?
+        .checked_add(mi.checked_mul(60)?)?
+        .checked_add(s)?;
     let base = days
         .checked_mul(86400)?
-        .checked_add((h * 3600 + mi * 60 + s) as i64)?;
-    Some(Duration::new(
-        base.max(0) as u64,
-        frac.chars()
-            .take(9)
-            .collect::<String>()
-            .parse::<u32>()
-            .unwrap_or(0),
-    ))
+        .checked_add(i64::try_from(seconds).ok()?)?;
+    let nanos = if frac.is_empty() {
+        0
+    } else {
+        frac.parse::<u32>()
+            .ok()?
+            .checked_mul(10u32.checked_pow((9 - frac.len()) as u32)?)?
+    };
+    Some(Duration::new(base.max(0) as u64, nanos))
 }
 fn days_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - i64::from(m <= 2);
@@ -1095,5 +1155,46 @@ mod tests {
     #[test]
     fn date_d_epoque_est_formatee_en_utc() {
         assert_eq!(formater_heure(Duration::ZERO), "1970-01-01T00:00:00Z");
+    }
+
+    // exigence: RFC8641-3.6-MUST-1
+    #[test]
+    fn periode_periodique_nulle_est_rejetee() {
+        let sim = SimNotifications::nouveau(ConfigNotificationsSimulees::par_defaut())
+            .unwrap_or_else(|e| panic!("configuration: {e}"));
+        let _rx = sim.ouvrir_session(9);
+        let rpc = NoeudXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc").avec_enfant(
+            NoeudXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "establish-subscription")
+                .avec_enfant(
+                    NoeudXml::element(Some(NS_YANG_PUSH), "periodic").avec_enfant(
+                        NoeudXml::element(Some(NS_YANG_PUSH), "period").avec_texte("0"),
+                    ),
+                ),
+        );
+        let resultat = sim.traiter_rpc(9, &rpc, true, Duration::ZERO);
+        assert!(resultat.is_some_and(|r| r.is_err()));
+        assert!(sim.abonnements().is_empty());
+    }
+
+    // exigence: RFC8641-3.6-MUST-1
+    #[test]
+    fn tic_loin_dans_le_temps_ne_parcourt_pas_chaque_periode_manquee() {
+        let sim = SimNotifications::nouveau(ConfigNotificationsSimulees::par_defaut())
+            .unwrap_or_else(|e| panic!("configuration: {e}"));
+        let mut rx = sim.ouvrir_session(10);
+        let rpc = NoeudXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc").avec_enfant(
+            NoeudXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "establish-subscription")
+                .avec_enfant(
+                    NoeudXml::element(Some(NS_YANG_PUSH), "periodic").avec_enfant(
+                        NoeudXml::element(Some(NS_YANG_PUSH), "period").avec_texte("10"),
+                    ),
+                ),
+        );
+        assert!(
+            sim.traiter_rpc(10, &rpc, true, Duration::ZERO)
+                .is_some_and(|r| r.is_ok())
+        );
+        assert_eq!(sim.tic(Duration::MAX), 1);
+        assert!(rx.try_recv().is_ok());
     }
 }
