@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn test_yang_push_suspension_et_reprise() {
         let xml = enveloppe_push(&format!(
-            "<subscription-suspended xmlns=\"{NS_SN}\"><id>7</id>< కారణ>resource-denied</reason></subscription-suspended>"
+            "<subscription-suspended xmlns=\"{NS_SN}\"><id>7</id><reason>resource-denied</reason></subscription-suspended>"
         ));
         let etat = decoder_notification_etat(&xml, &limites());
         assert!(matches!(etat, Ok(Some(NotificationEtat::Suspendu { id, .. })) if id.0 == 7));
