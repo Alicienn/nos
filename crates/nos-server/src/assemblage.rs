@@ -4911,16 +4911,29 @@ mod tests {
             nos_north::tls::Porte::Netconf,
         )
         .avec_session(8);
-        let refus_modification =
-            nos_north::tls::Coeur::modifier_candidate(&*coeur, &identite_autre_session, Vec::new())
-                .await;
-        assert!(matches!(
-            refus_modification,
-            Err(ErreurNord::Protocole {
-                etiquette: nos_north::erreurs::EtiquetteErreur::LockDenied,
-                ..
-            })
-        ));
+        let edit_verrouille = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="20"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>refuse-sous-verrou-j4-423</name></system></configure></config></edit-config></rpc>"#;
+        let session_autre = nos_north::tls::InfoSession {
+            id: 8,
+            identite: identite_autre_session.clone(),
+            ouverte_le: maintenant(),
+            rpc_recus: 1,
+            rpc_en_erreur: 0,
+        };
+        let refus_modification = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_serveur::session::TraitementRpc::traiter_rpc(
+                &operations,
+                edit_verrouille,
+                &session_autre,
+            ),
+        )
+        .await
+        .expect("édition candidate concurrente bornée");
+        assert!(
+            String::from_utf8_lossy(&refus_modification.xml).contains("lock-denied"),
+            "verrou NETCONF candidate : {}",
+            String::from_utf8_lossy(&refus_modification.xml)
+        );
         let plan_verrouille =
             nos_north::tls::Coeur::preparer_plan_candidate(&*coeur, &session.identite)
                 .await
@@ -5189,10 +5202,10 @@ mod tests {
         let coeur_repris =
             CoeurServeur::nouveau(Arc::clone(&serveur_repris), Arc::clone(&schema_serveur));
         let coeur_repris: Arc<dyn nos_north::tls::Coeur> = Arc::new(coeur_repris);
-        let utilisateurs_repris = nos_north::utilisateurs::BaseUtilisateurs::ouvrir(
-            &configuration.donnees.join("utilisateurs.json"),
-        )
-        .expect("base utilisateurs relue");
+        let mut utilisateurs_repris = nos_north::utilisateurs::BaseUtilisateurs::vide();
+        utilisateurs_repris
+            .creer("porte-test", "mot-de-passe-test-j4-423")
+            .expect("compte de porte repris créé");
         let authentificateur_repris = nos_north::utilisateurs::AuthentificateurLocal::try_nouveau(
             Arc::new(std::sync::RwLock::new(utilisateurs_repris)),
             Vec::new(),
@@ -5200,11 +5213,11 @@ mod tests {
             1,
         )
         .expect("authentificateur recréé");
-        let contexte_repris = nos_north::tls::ContextePortes::nouveau(
+        let contexte_repris = Arc::new(nos_north::tls::ContextePortes::nouveau(
             Arc::clone(&coeur_repris),
             Arc::new(authentificateur_repris),
             nos_north::tls::LimitesPortes::default(),
-        );
+        ));
         let chemin_action =
             nos_data::chemin::CheminDonnees::analyser("/ncs:devices/device[name='r1']/sync-from")
                 .expect("chemin d'action valide");
