@@ -67,18 +67,39 @@ use crate::config::Configuration;
 pub struct CoeurServeur {
     serveur: Arc<Serveur>,
     schema_serveur: Arc<ContexteYang>,
+    sources_yang: HashMap<(String, Option<String>), String>,
     verrous_nord: Mutex<HashMap<nos_north::tls::Datastore, nos_north::tls::VerrouNord>>,
     confirmations_session: Mutex<HashMap<u32, nos_txn::suivi::IdTransaction>>,
+    candidate: Mutex<HashMap<IdEquipement, EtatCandidate>>,
+    plans_candidate: Mutex<HashMap<nos_txn::suivi::IdTransaction, Vec<IdEquipement>>>,
+}
+
+#[derive(Clone)]
+struct EtatCandidate {
+    base: Option<NumeroCommit>,
+    arbre: ArbreDonnees,
 }
 
 impl CoeurServeur {
     /// Construit la façade des portes à partir du serveur déjà ouvert.
     pub fn nouveau(serveur: Arc<Serveur>, schema_serveur: Arc<ContexteYang>) -> Self {
+        Self::avec_sources(serveur, schema_serveur, HashMap::new())
+    }
+
+    /// Construit le cœur avec les fichiers YANG connus du chargeur de démarrage.
+    pub fn avec_sources(
+        serveur: Arc<Serveur>,
+        schema_serveur: Arc<ContexteYang>,
+        sources_yang: HashMap<(String, Option<String>), String>,
+    ) -> Self {
         Self {
             serveur,
             schema_serveur,
+            sources_yang,
             verrous_nord: Mutex::new(HashMap::new()),
             confirmations_session: Mutex::new(HashMap::new()),
+            candidate: Mutex::new(HashMap::new()),
+            plans_candidate: Mutex::new(HashMap::new()),
         }
     }
 
@@ -114,6 +135,59 @@ impl CoeurServeur {
         }
         Ok(arbre)
     }
+
+    async fn charger_candidate(&self, id: &IdEquipement) -> Result<EtatCandidate, ErreurNord> {
+        if let Some(etat) = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+        {
+            return Ok(etat);
+        }
+        let schema = self.serveur.modeles(id).await?;
+        let config = self
+            .serveur
+            .magasin
+            .lire_config(id, &schema)
+            .map_err(|e| ErreurNord::Stockage(Box::new(e)))?;
+        let etat = EtatCandidate {
+            base: config.as_ref().map(|c| c.version),
+            arbre: config
+                .map(|c| c.arbre)
+                .unwrap_or_else(|| ArbreDonnees::nouveau(schema)),
+        };
+        let mut candidats = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(candidats.entry(id.clone()).or_insert(etat).clone())
+    }
+
+    fn verifier_verrou_candidate(
+        &self,
+        identite: &nos_north::tls::Identite,
+    ) -> Result<(), ErreurNord> {
+        if let Some(detenteur) = self
+            .verrous_nord
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&nos_north::tls::Datastore::Candidate)
+            .filter(|detenteur| Some(detenteur.session) != identite.session)
+            .cloned()
+        {
+            return Err(ErreurNord::Protocole {
+                type_erreur: nos_north::erreurs::TypeErreur::Protocol,
+                etiquette: nos_north::erreurs::EtiquetteErreur::LockDenied,
+                chemin: None,
+                message: "le datastore candidate est verrouillé par une autre session".to_owned(),
+                app_tag: None,
+                info: vec![("session-id".to_owned(), detenteur.session.to_string())],
+            });
+        }
+        Ok(())
+    }
 }
 
 fn erreur_operation_non_raccordee(nom: &'static str) -> ErreurNord {
@@ -127,8 +201,70 @@ fn erreur_operation_non_raccordee(nom: &'static str) -> ErreurNord {
     }
 }
 
-fn operation_non_raccordee<'a, T: 'a>(nom: &'static str) -> nos_north::tls::FuturCoeur<'a, T> {
-    Box::pin(async move { Err(erreur_operation_non_raccordee(nom)) })
+fn resultat_action_sync(
+    entree: &nos_data::codec_json::ArbreOperation,
+    equipement: &IdEquipement,
+    resultat: bool,
+) -> Result<Option<nos_data::codec_json::ArbreOperation>, ErreurNord> {
+    use nos_data::chemin::{CheminDonnees, Etape, Predicat};
+    use nos_data::codec_json::{ArbreOperation, NoeudOperation, SensOperation};
+    use nos_yang::schema::GenreNoeud;
+
+    let chemin_schema = CheminDonnees::depuis_etapes(
+        entree
+            .operation
+            .etapes()
+            .iter()
+            .map(|etape| Etape::nouvelle(etape.module.as_deref(), &etape.nom, Predicat::Aucun))
+            .collect(),
+    );
+    let Ok(action) = entree.schema.noeud(&chemin_schema.to_string()) else {
+        return Ok(None);
+    };
+    let Some(sortie) = action
+        .enfants()
+        .into_iter()
+        .find(|noeud| noeud.genre() == GenreNoeud::Sortie)
+    else {
+        return Ok(None);
+    };
+    let Some(sync_resultat) = sortie
+        .enfants()
+        .into_iter()
+        .find(|noeud| noeud.nom() == "sync-result" && noeud.genre() == GenreNoeud::Liste)
+    else {
+        return Ok(None);
+    };
+    let Some(device) = sync_resultat
+        .enfants()
+        .into_iter()
+        .find(|noeud| noeud.nom() == "device" && noeud.genre() == GenreNoeud::Feuille)
+    else {
+        return Ok(None);
+    };
+    let Some(feuille_resultat) = sync_resultat
+        .enfants()
+        .into_iter()
+        .find(|noeud| noeud.nom() == "result" && noeud.genre() == GenreNoeud::Feuille)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ArbreOperation {
+        schema: Arc::clone(&entree.schema),
+        operation: entree.operation.clone(),
+        sens: SensOperation::Sortie,
+        noeuds: vec![NoeudOperation::Liste {
+            noeud: sync_resultat.id(),
+            cles: vec![(
+                device.id(),
+                nos_data::valeur::Valeur::Chaine(equipement.as_str().to_owned()),
+            )],
+            enfants: vec![NoeudOperation::Feuille {
+                noeud: feuille_resultat.id(),
+                valeur: nos_data::valeur::Valeur::Booleen(resultat),
+            }],
+        }],
+    }))
 }
 
 impl nos_north::tls::Coeur for CoeurServeur {
@@ -185,7 +321,31 @@ impl nos_north::tls::Coeur for CoeurServeur {
         Box::pin(async move {
             let resultat = async {
                 if datastore == nos_north::tls::Datastore::Candidate {
-                    return Err(erreur_operation_non_raccordee("lecture de candidate"));
+                    match &cible {
+                        nos_north::tls::CibleNord::Equipement { id, .. } => {
+                            let etat = self.charger_candidate(id).await?;
+                            return Ok(Some(etat.arbre));
+                        }
+                        nos_north::tls::CibleNord::Serveur(_) => {
+                            let mut arbre = ArbreDonnees::nouveau(Arc::clone(&self.schema_serveur));
+                            for equipement in self.serveur.lister_equipements().await? {
+                                let etat = self.charger_candidate(&equipement.id).await?;
+                                for (chemin, noeud) in etat.arbre.parcourir() {
+                                    if let Some(valeur) = noeud.valeur()
+                                        && self
+                                            .schema_serveur
+                                            .noeud(&chemin.to_string())
+                                            .is_ok_and(|schema| schema.est_config())
+                                    {
+                                        arbre
+                                            .definir_texte(&chemin, &valeur.canonique())
+                                            .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                                    }
+                                }
+                            }
+                            return Ok(Some(arbre));
+                        }
+                    }
                 }
                 let nos_north::tls::CibleNord::Equipement { id, .. } = &cible else {
                     return self.lire_arbre_serveur().await.map(Some);
@@ -284,9 +444,54 @@ impl nos_north::tls::Coeur for CoeurServeur {
 
     fn preparer_plan_candidate(
         &self,
-        _identite: &nos_north::tls::Identite,
+        identite: &nos_north::tls::Identite,
     ) -> nos_north::tls::FuturCoeur<'_, nos_north::tls::PlanNord> {
-        operation_non_raccordee("préparation du commit de candidate")
+        let identite = identite.clone();
+        Box::pin(async move {
+            self.verifier_verrou_candidate(&identite)?;
+            let candidats = self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .map(|(id, etat)| (id.clone(), etat.clone()))
+                .collect::<Vec<_>>();
+            let mut candidats = candidats;
+            candidats.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+            let (id_plan_cible, etat_plan) =
+                candidats
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| ErreurNord::Protocole {
+                        type_erreur: nos_north::erreurs::TypeErreur::Application,
+                        etiquette: nos_north::erreurs::EtiquetteErreur::OperationFailed,
+                        chemin: None,
+                        message: "candidate ne contient aucune configuration d'équipement"
+                            .to_owned(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    })?;
+            let plan = self
+                .serveur
+                .calculer_plan(&id_plan_cible, CibleModification::Voulue(etat_plan.arbre))
+                .await?;
+            let id_plan = plan.id;
+            let empreinte = plan.empreinte;
+            let vide = plan.est_vide();
+            self.plans_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(
+                    id_plan,
+                    candidats.iter().map(|(id, _)| id.clone()).collect(),
+                );
+            Ok(nos_north::tls::PlanNord {
+                plan,
+                empreinte,
+                equipements: candidats.into_iter().map(|(id, _)| id).collect(),
+                vide,
+            })
+        })
     }
 
     fn appliquer_plan(
@@ -301,6 +506,40 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let debut = std::time::Instant::now();
         Box::pin(async move {
             let resultat = async {
+                let candidate_ids = self
+                    .plans_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&plan.plan.id)
+                    .cloned();
+                if let Some(ids) = &candidate_ids {
+                    self.verifier_verrou_candidate(&identite)?;
+                    for id in ids {
+                        let base_attendue = self
+                            .candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .get(id)
+                            .and_then(|etat| etat.base);
+                        let schema = self.serveur.modeles(id).await?;
+                        let base_actuelle = self
+                            .serveur
+                            .magasin
+                            .lire_config(id, &schema)
+                            .map_err(|e| ErreurNord::Stockage(Box::new(e)))?
+                            .map(|c| c.version);
+                        if base_actuelle != base_attendue {
+                            return Err(ErreurNord::Protocole {
+                                type_erreur: nos_north::erreurs::TypeErreur::Application,
+                                etiquette: nos_north::erreurs::EtiquetteErreur::OperationFailed,
+                                chemin: None,
+                                message: "candidate est fondé sur un running périmé".to_owned(),
+                                app_tag: Some("candidate-perime".to_owned()),
+                                info: Vec::new(),
+                            });
+                        }
+                    }
+                }
                 if let Some(detenteur) = self
                     .verrous_nord
                     .lock()
@@ -327,13 +566,31 @@ impl nos_north::tls::Coeur for CoeurServeur {
                     });
                 }
                 let confirmation = options.confirme.as_ref();
-                let transaction = self
-                    .serveur
-                    .planifier_transaction(
+                let cibles = candidate_ids
+                    .as_ref()
+                    .map(|ids| {
+                        let candidats = self
+                            .candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        ids.iter()
+                            .filter_map(|id| {
+                                candidats.get(id).map(|etat| {
+                                    (id.clone(), CibleModification::Voulue(etat.arbre.clone()))
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| {
                         vec![(
                             plan.plan.equipement.clone(),
                             CibleModification::Voulue(plan.plan.voulue.clone()),
-                        )],
+                        )]
+                    });
+                let transaction = self
+                    .serveur
+                    .planifier_transaction(
+                        cibles,
                         confirmation.map(|confirme| confirme.delai),
                         confirmation.and_then(|confirme| confirme.persist.clone()),
                     )
@@ -347,6 +604,19 @@ impl nos_north::tls::Coeur for CoeurServeur {
                         &identite.nom,
                     )
                     .await?;
+                if let Some(ids) = candidate_ids {
+                    let mut candidats = self
+                        .candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for id in ids {
+                        candidats.remove(&id);
+                    }
+                    self.plans_candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                }
                 if matches!(
                     rapport.resultat,
                     nos_txn::transaction::ResultatTransaction::EnAttente { .. }
@@ -381,10 +651,92 @@ impl nos_north::tls::Coeur for CoeurServeur {
 
     fn modifier_candidate(
         &self,
-        _identite: &nos_north::tls::Identite,
-        _modifications: Vec<nos_north::tls::ModificationNord>,
+        identite: &nos_north::tls::Identite,
+        modifications: Vec<nos_north::tls::ModificationNord>,
     ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        operation_non_raccordee("édition du datastore candidate")
+        let identite = identite.clone();
+        Box::pin(async move {
+            self.verifier_verrou_candidate(&identite)?;
+            if modifications.is_empty() {
+                return Ok(());
+            }
+            let mut candidats = self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            for modification in modifications {
+                let id = match modification.equipement {
+                    Some(id) => id,
+                    None => {
+                        let presente = candidats.keys().next().cloned();
+                        match presente {
+                            Some(id) => id,
+                            None => self
+                                .serveur
+                                .lister_equipements()
+                                .await?
+                                .into_iter()
+                                .next()
+                                .map(|e| e.id)
+                                .ok_or_else(|| {
+                                    erreur_operation_non_raccordee("candidate sans équipement")
+                                })?,
+                        }
+                    }
+                };
+                let mut etat = match candidats.get(&id).cloned() {
+                    Some(etat) => etat,
+                    None => self.charger_candidate(&id).await?,
+                };
+                match modification.cible {
+                    CibleModification::Voulue(arbre) => {
+                        if arbre.empreinte_schema() == etat.arbre.empreinte_schema() {
+                            etat.arbre = arbre;
+                        } else {
+                            let mut converti =
+                                ArbreDonnees::nouveau(Arc::clone(etat.arbre.schema()));
+                            for (chemin, noeud) in arbre.parcourir() {
+                                if let Some(valeur) = noeud.valeur()
+                                    && converti
+                                        .schema()
+                                        .noeud(&chemin.to_string())
+                                        .is_ok_and(|s| s.est_config())
+                                {
+                                    converti
+                                        .definir_texte(&chemin, &valeur.canonique())
+                                        .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                                }
+                            }
+                            etat.arbre = converti;
+                        }
+                    }
+                    CibleModification::Edition(edition) => {
+                        let edition_convertie =
+                            if edition.empreinte_schema() == etat.arbre.empreinte_schema() {
+                                edition
+                            } else {
+                                nos_data::fusion::Edition {
+                                    schema: Arc::clone(etat.arbre.schema()),
+                                    racines: edition.racines,
+                                }
+                            };
+                        nos_data::fusion::appliquer_edition(
+                            &mut etat.arbre,
+                            &edition_convertie,
+                            nos_data::fusion::OperationParDefaut::Fusion,
+                        )
+                        .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                    }
+                }
+                candidats.insert(id, etat);
+            }
+            *self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = candidats;
+            Ok(())
+        })
     }
 
     fn valider(
@@ -395,9 +747,39 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let identite = identite.clone();
         Box::pin(async move {
             let resultat = if datastore == nos_north::tls::Datastore::Candidate {
-                Err(erreur_operation_non_raccordee(
-                    "validation du datastore candidate",
-                ))
+                let candidats = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .values()
+                    .map(|etat| etat.arbre.clone())
+                    .collect::<Vec<_>>();
+                let arbres = if candidats.is_empty() {
+                    vec![self.lire_arbre_serveur().await?]
+                } else {
+                    candidats
+                };
+                let mut erreur = None;
+                for arbre in arbres {
+                    if let Err(rapport) = nos_data::validation::valider(
+                        &arbre,
+                        &nos_data::validation::OptionsValidation::default(),
+                    ) {
+                        erreur = Some(ErreurNord::Protocole {
+                            type_erreur: nos_north::erreurs::TypeErreur::Application,
+                            etiquette: nos_north::erreurs::EtiquetteErreur::OperationFailed,
+                            chemin: None,
+                            message: format!(
+                                "validation refusée : {} erreur(s)",
+                                rapport.erreurs.len()
+                            ),
+                            app_tag: None,
+                            info: Vec::new(),
+                        });
+                        break;
+                    }
+                }
+                erreur.map_or(Ok(()), Err)
             } else {
                 let arbre = self.lire_arbre_serveur().await?;
                 nos_data::validation::valider(
@@ -420,9 +802,21 @@ impl nos_north::tls::Coeur for CoeurServeur {
 
     fn annuler_candidate(
         &self,
-        _identite: &nos_north::tls::Identite,
+        identite: &nos_north::tls::Identite,
     ) -> nos_north::tls::FuturCoeur<'_, ()> {
-        operation_non_raccordee("abandon de candidate")
+        let identite = identite.clone();
+        Box::pin(async move {
+            self.verifier_verrou_candidate(&identite)?;
+            self.candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.plans_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            Ok(())
+        })
     }
 
     fn poser_verrou(
@@ -612,19 +1006,85 @@ impl nos_north::tls::Coeur for CoeurServeur {
 
     fn executer_operation(
         &self,
-        _identite: &nos_north::tls::Identite,
-        _equipement: Option<&IdEquipement>,
-        _entree: nos_data::codec_json::ArbreOperation,
+        identite: &nos_north::tls::Identite,
+        equipement: Option<&IdEquipement>,
+        entree: nos_data::codec_json::ArbreOperation,
     ) -> nos_north::tls::FuturCoeur<'_, Option<nos_data::codec_json::ArbreOperation>> {
-        operation_non_raccordee("exécution d'une RPC ou action")
+        let identite = identite.clone();
+        let equipement = equipement.cloned();
+        let nom = entree.operation.etapes().last().map(|e| e.nom.clone());
+        let id_chemin = entree
+            .operation
+            .etapes()
+            .iter()
+            .find_map(|e| match &e.predicat {
+                nos_data::chemin::Predicat::Cles(cles) => cles
+                    .iter()
+                    .find(|(nom, _)| nom == "name")
+                    .and_then(|(_, valeur)| IdEquipement::nouveau(valeur).ok()),
+                _ => None,
+            });
+        Box::pin(async move {
+            let Some(nom) = nom else {
+                return Err(erreur_operation_non_raccordee("RPC/action sans nom"));
+            };
+            let id = equipement.or(id_chemin);
+            match nom.as_str() {
+                "sync-from" => {
+                    let id = id.ok_or_else(|| {
+                        erreur_operation_non_raccordee("sync-from sans équipement")
+                    })?;
+                    self.serveur.synchroniser_depuis(&id, &identite.nom).await?;
+                    resultat_action_sync(&entree, &id, true)
+                }
+                "check-sync" | "compare-config" => {
+                    let id =
+                        id.ok_or_else(|| erreur_operation_non_raccordee("action sans équipement"))?;
+                    let rapport = self.serveur.verifier_ecarts(&id).await?;
+                    if nom == "check-sync" {
+                        resultat_action_sync(&entree, &id, rapport.en_phase())
+                    } else {
+                        Ok(None)
+                    }
+                }
+                "sync-to" => Err(erreur_operation_non_raccordee(
+                    "sync-to : aucune commande de J1-J3",
+                )),
+                _ => Err(erreur_operation_non_raccordee("RPC/action non raccordée")),
+            }
+        })
     }
 
     fn source_module(
         &self,
-        _nom: &str,
-        _revision: Option<&str>,
+        nom: &str,
+        revision: Option<&str>,
     ) -> nos_north::tls::FuturCoeur<'_, String> {
-        operation_non_raccordee("lecture de source YANG")
+        let nom = nom.to_owned();
+        let revision = revision.map(str::to_owned);
+        Box::pin(async move {
+            let module = self.schema_serveur.module_ref(&nom);
+            let Some(module) = module.filter(|module| {
+                module.implemente
+                    && revision
+                        .as_ref()
+                        .is_none_or(|r| module.revision.as_ref() == Some(r))
+            }) else {
+                return Err(erreur_operation_non_raccordee(
+                    "get-schema : module/révision absent du schéma chargé",
+                ));
+            };
+            let Some(texte) = self
+                .sources_yang
+                .get(&(nom.clone(), module.revision.clone()))
+                .or_else(|| self.sources_yang.get(&(nom.clone(), None)))
+            else {
+                return Err(erreur_operation_non_raccordee(
+                    "get-schema : le chargeur J1-J3 ne conserve pas le texte source de ce module",
+                ));
+            };
+            Ok(texte.clone())
+        })
     }
 
     fn historique(
@@ -3731,6 +4191,28 @@ mod tests {
         }
     }"#;
 
+    const MODULE_NCS_ACTIONS: &str = r#"module ncs {
+        yang-version 1.1;
+        namespace "urn:ncs";
+        prefix ncs;
+        container devices {
+            list device {
+                key name;
+                leaf name { type string; }
+                action sync-from {
+                    input { }
+                    output {
+                        list sync-result {
+                            key device;
+                            leaf device { type string; }
+                            leaf result { type boolean; }
+                        }
+                    }
+                }
+            }
+        }
+    }"#;
+
     fn args_vec(tranche: &[&str]) -> Vec<String> {
         tranche.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -4233,13 +4715,24 @@ mod tests {
             ConstructeurContexte::nouveau()
                 .ajouter_module_texte(MODULE_NOKIA_CONF, nos_yang::contexte::FormatSource::Yang)
                 .expect("module de configuration ajouté")
+                .ajouter_module_texte(MODULE_NCS_ACTIONS, nos_yang::contexte::FormatSource::Yang)
+                .expect("module d'action NCS ajouté")
                 .compiler()
                 .expect("schéma de configuration serveur compilé"),
         );
-        let coeur = Arc::new(CoeurServeur::nouveau(
+        let coeur = Arc::new(CoeurServeur::avec_sources(
             Arc::clone(&serveur),
             Arc::clone(&schema_serveur),
+            HashMap::from([(
+                ("nokia-conf".to_owned(), Some("2025-10-01".to_owned())),
+                MODULE_NOKIA_CONF.to_owned(),
+            )]),
         ));
+        let source_module =
+            nos_north::tls::Coeur::source_module(&*coeur, "nokia-conf", Some("2025-10-01"))
+                .await
+                .expect("texte YANG connu rendu");
+        assert_eq!(source_module, MODULE_NOKIA_CONF);
         let coeur_contrat: Arc<dyn nos_north::tls::Coeur> = coeur.clone();
         let authentificateur: Arc<dyn nos_north::tls::Authentificateur> =
             Arc::new(authentificateur);
@@ -4358,6 +4851,239 @@ mod tests {
             "127.0.0.1".parse().expect("IP valide"),
             nos_north::tls::Porte::Restconf,
         );
+        let identite = nos_north::tls::Identite::nouvelle(
+            "porte-test",
+            nos_north::tls::Methode::MotDePasse,
+            "127.0.0.1".parse().expect("IP valide"),
+            nos_north::tls::Porte::Netconf,
+        )
+        .avec_session(7);
+        let session = nos_north::tls::InfoSession {
+            id: 7,
+            identite,
+            ouverte_le: maintenant(),
+            rpc_recus: 1,
+            rpc_en_erreur: 0,
+        };
+        let operations = nos_north::netconf_serveur::operations::OperationsNetconf::nouvelles(
+            Arc::clone(&contexte),
+        );
+        let edit_candidate = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="2"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>candidate-j4-423</name></system></configure></config></edit-config></rpc>"#;
+        let reponse_edit_candidate = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_serveur::session::TraitementRpc::traiter_rpc(
+                &operations,
+                edit_candidate,
+                &session,
+            ),
+        )
+        .await
+        .expect("edit-config candidate borné");
+        assert!(
+            String::from_utf8_lossy(&reponse_edit_candidate.xml).contains("<ok"),
+            "edit-config candidate : {}",
+            String::from_utf8_lossy(&reponse_edit_candidate.xml)
+        );
+        let running_avant_commit = serveur
+            .lire_config(&id, None)
+            .await
+            .expect("running lu avant commit")
+            .expect("running initialisé");
+        assert_eq!(
+            running_avant_commit
+                .obtenir(&chemin_nom)
+                .and_then(|n| n.valeur())
+                .map(|v| v.canonique()),
+            Some("valeur-j4-423".to_owned()),
+            "edit-config candidate ne modifie pas running"
+        );
+        nos_north::tls::Coeur::poser_verrou(
+            &*coeur,
+            &session.identite,
+            nos_north::tls::Datastore::Candidate,
+        )
+        .await
+        .expect("verrou candidate posé");
+        let identite_autre_session = nos_north::tls::Identite::nouvelle(
+            "autre-session",
+            nos_north::tls::Methode::MotDePasse,
+            "127.0.0.1".parse().expect("IP valide"),
+            nos_north::tls::Porte::Netconf,
+        )
+        .avec_session(8);
+        let refus_modification =
+            nos_north::tls::Coeur::modifier_candidate(&*coeur, &identite_autre_session, Vec::new())
+                .await;
+        assert!(matches!(
+            refus_modification,
+            Err(ErreurNord::Protocole {
+                etiquette: nos_north::erreurs::EtiquetteErreur::LockDenied,
+                ..
+            })
+        ));
+        let plan_verrouille =
+            nos_north::tls::Coeur::preparer_plan_candidate(&*coeur, &session.identite)
+                .await
+                .expect("plan candidate préparé sous verrou");
+        let refus_publication = nos_north::tls::Coeur::appliquer_plan(
+            &*coeur,
+            &identite_autre_session,
+            &plan_verrouille,
+            &nos_north::tls::OptionsCommitNord::nouvelles("publication refusée"),
+        )
+        .await;
+        assert!(matches!(
+            refus_publication,
+            Err(ErreurNord::Protocole {
+                etiquette: nos_north::erreurs::EtiquetteErreur::LockDenied,
+                ..
+            })
+        ));
+        nos_north::tls::Coeur::liberer_verrou(
+            &*coeur,
+            &session.identite,
+            nos_north::tls::Datastore::Candidate,
+        )
+        .await
+        .expect("verrou candidate libéré");
+        let commit_candidate = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="3"><commit/></rpc>"#;
+        let reponse_commit_candidate = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            nos_north::netconf_serveur::session::TraitementRpc::traiter_rpc(
+                &operations,
+                commit_candidate,
+                &session,
+            ),
+        )
+        .await
+        .expect("commit candidate borné");
+        let corps_commit_candidate = String::from_utf8_lossy(&reponse_commit_candidate.xml);
+        assert!(
+            corps_commit_candidate.contains("<ok"),
+            "commit candidate : {corps_commit_candidate}"
+        );
+        let running_apres_commit = serveur
+            .lire_config(&id, None)
+            .await
+            .expect("running lu après commit")
+            .expect("running initialisé après commit");
+        assert_eq!(
+            running_apres_commit
+                .obtenir(&chemin_nom)
+                .and_then(|n| n.valeur())
+                .map(|v| v.canonique()),
+            Some("candidate-j4-423".to_owned()),
+            "commit candidate publie la modification"
+        );
+        let historique_candidate = serveur
+            .journal(Some(&id))
+            .await
+            .expect("historique candidate lu");
+        assert!(
+            historique_candidate
+                .iter()
+                .any(|commit| commit.auteur == "porte-test"),
+            "commit candidate écrit une entrée dans l'historique"
+        );
+        let edit_a_abandonner = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="4"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>discard-j4-423</name></system></configure></config></edit-config></rpc>"#;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_serveur::session::TraitementRpc::traiter_rpc(
+                &operations,
+                edit_a_abandonner,
+                &session,
+            ),
+        )
+        .await
+        .expect("édition candidate à abandonner bornée");
+        let abandon = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="5"><discard-changes/></rpc>"#;
+        let reponse_abandon = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_serveur::session::TraitementRpc::traiter_rpc(
+                &operations,
+                abandon,
+                &session,
+            ),
+        )
+        .await
+        .expect("discard-changes borné");
+        assert!(
+            String::from_utf8_lossy(&reponse_abandon.xml).contains("<ok"),
+            "discard-changes : {}",
+            String::from_utf8_lossy(&reponse_abandon.xml)
+        );
+        let lecture_candidate = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="6"><get-config><source><candidate/></source></get-config></rpc>"#;
+        let reponse_candidate = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_serveur::session::TraitementRpc::traiter_rpc(
+                &operations,
+                lecture_candidate,
+                &session,
+            ),
+        )
+        .await
+        .expect("get-config candidate borné");
+        assert!(
+            String::from_utf8_lossy(&reponse_candidate.xml).contains("candidate-j4-423"),
+            "discard-changes remet candidate au niveau de running : {}",
+            String::from_utf8_lossy(&reponse_candidate.xml)
+        );
+        let edit_perime = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="7"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>candidate-perime-j4-423</name></system></configure></config></edit-config></rpc>"#;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_serveur::session::TraitementRpc::traiter_rpc(
+                &operations,
+                edit_perime,
+                &session,
+            ),
+        )
+        .await
+        .expect("édition candidate périmée bornée");
+        let mut running_externe = serveur
+            .lire_config(&id, None)
+            .await
+            .expect("running relu avant écriture externe")
+            .expect("running présent");
+        running_externe
+            .definir_texte(&chemin_nom, "running-externe-j4-423")
+            .expect("valeur externe valide");
+        let plan_externe = nos_north::tls::Coeur::preparer_plan(
+            &*coeur,
+            &identite_porte,
+            vec![nos_north::tls::ModificationNord {
+                equipement: Some(id.clone()),
+                cible: CibleModification::Voulue(running_externe),
+            }],
+        )
+        .await
+        .expect("plan running concurrent préparé");
+        nos_north::tls::Coeur::appliquer_plan(
+            &*coeur,
+            &identite_porte,
+            &plan_externe,
+            &nos_north::tls::OptionsCommitNord::nouvelles("écriture concurrente"),
+        )
+        .await
+        .expect("running concurrent publié");
+        let commit_perime = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="8"><commit/></rpc>"#;
+        let reponse_perime = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_serveur::session::TraitementRpc::traiter_rpc(
+                &operations,
+                commit_perime,
+                &session,
+            ),
+        )
+        .await
+        .expect("commit candidate périmé borné");
+        assert!(
+            String::from_utf8_lossy(&reponse_perime.xml).contains("candidate-perime"),
+            "commit sur running périmé : {}",
+            String::from_utf8_lossy(&reponse_perime.xml)
+        );
+        nos_north::tls::Coeur::annuler_candidate(&*coeur, &session.identite)
+            .await
+            .expect("candidate périmé abandonné");
         let plan_confirme =
             nos_north::tls::Coeur::preparer_plan(&*coeur, &identite_porte, vec![modification])
                 .await
@@ -4397,23 +5123,6 @@ mod tests {
                 changements: Vec::new(),
             })
             .expect("échéance expirée persistée");
-        let identite = nos_north::tls::Identite::nouvelle(
-            "porte-test",
-            nos_north::tls::Methode::MotDePasse,
-            "127.0.0.1".parse().expect("IP valide"),
-            nos_north::tls::Porte::Netconf,
-        )
-        .avec_session(7);
-        let session = nos_north::tls::InfoSession {
-            id: 7,
-            identite,
-            ouverte_le: maintenant(),
-            rpc_recus: 1,
-            rpc_en_erreur: 0,
-        };
-        let operations = nos_north::netconf_serveur::operations::OperationsNetconf::nouvelles(
-            Arc::clone(&contexte),
-        );
         let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><get-config><source><running/></source></get-config></rpc>"#;
         let reponse_netconf = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -4427,7 +5136,7 @@ mod tests {
         .expect("get-config borné");
         let corps_netconf = String::from_utf8_lossy(&reponse_netconf.xml);
         assert!(
-            corps_netconf.contains("valeur-j4-423"),
+            corps_netconf.contains("running-externe-j4-423"),
             "get-config NETCONF : {corps_netconf}"
         );
         let metriques = dossier.join("metriques.prom");
@@ -4475,7 +5184,71 @@ mod tests {
                 .and_then(|noeud| noeud.valeur())
                 .map(nos_data::valeur::Valeur::canonique)
                 .as_deref(),
-            Some("valeur-j4-423")
+            Some("running-externe-j4-423")
+        );
+        let coeur_repris =
+            CoeurServeur::nouveau(Arc::clone(&serveur_repris), Arc::clone(&schema_serveur));
+        let coeur_repris: Arc<dyn nos_north::tls::Coeur> = Arc::new(coeur_repris);
+        let utilisateurs_repris = nos_north::utilisateurs::BaseUtilisateurs::ouvrir(
+            &configuration.donnees.join("utilisateurs.json"),
+        )
+        .expect("base utilisateurs relue");
+        let authentificateur_repris = nos_north::utilisateurs::AuthentificateurLocal::try_nouveau(
+            Arc::new(std::sync::RwLock::new(utilisateurs_repris)),
+            Vec::new(),
+            std::time::Duration::from_secs(30),
+            1,
+        )
+        .expect("authentificateur recréé");
+        let contexte_repris = nos_north::tls::ContextePortes::nouveau(
+            Arc::clone(&coeur_repris),
+            Arc::new(authentificateur_repris),
+            nos_north::tls::LimitesPortes::default(),
+        );
+        let chemin_action =
+            nos_data::chemin::CheminDonnees::analyser("/ncs:devices/device[name='r1']/sync-from")
+                .expect("chemin d'action valide");
+        let requete_action = nos_north::restconf::donnees::RequeteRestconf {
+            methode: nos_north::restconf::requete::MethodeHttp::Post,
+            uri: "/restconf/data/ncs:devices/device=r1/sync-from".to_owned(),
+            en_tetes: Vec::new(),
+            corps: Vec::new(),
+            identite: session.identite.clone(),
+        };
+        let reponse_action = nos_north::restconf::operations::executer_action(
+            &contexte_repris,
+            &requete_action,
+            &nos_north::tls::CibleNord::Serveur(chemin_action),
+        )
+        .await;
+        assert_eq!(
+            reponse_action.statut,
+            200,
+            "action RESTCONF sync-from : {}",
+            String::from_utf8_lossy(&reponse_action.corps)
+        );
+        let corps_action = String::from_utf8_lossy(&reponse_action.corps);
+        assert!(
+            corps_action.contains("sync-result")
+                && corps_action.contains("device")
+                && corps_action.contains("r1")
+                && corps_action.contains("result")
+                && corps_action.contains("true"),
+            "résultat sync-from selon le modèle tailf-ncs : {corps_action}"
+        );
+        let configuration_sync = serveur_repris
+            .lire_config(&id, None)
+            .await
+            .expect("configuration relue après sync-from")
+            .expect("configuration synchronisée présente");
+        assert_eq!(
+            configuration_sync
+                .obtenir(&chemin_nom)
+                .and_then(|noeud| noeud.valeur())
+                .map(nos_data::valeur::Valeur::canonique)
+                .as_deref(),
+            Some("running-externe-j4-423"),
+            "sync-from aligne la copie locale sur le simulateur"
         );
         drop(simulateur);
         let _ = std::fs::remove_dir_all(dossier);

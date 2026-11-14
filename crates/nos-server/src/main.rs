@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+use anyhow::Context;
 use nos_north::commandes::{
     aide_j2, aide_services, est_commande_service, est_commande_utilisateur, executer_j2,
     executer_services, executer_utilisateurs,
@@ -174,15 +175,35 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         4,
     )?;
     let authentificateur: Arc<dyn Authentificateur> = Arc::new(authentificateur);
-    let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
+    let mut constructeur_schema = nos_yang::contexte::ConstructeurContexte::nouveau();
+    let source_ncs = nos_compat::modeles_ncs::SourceModelesNcs::depuis_environnement()?;
+    let mut sources_yang = std::collections::HashMap::new();
+    if let Some(source_ncs) = &source_ncs {
+        constructeur_schema = source_ncs
+            .clone()
+            .ajouter_au_constructeur(constructeur_schema)?;
+        for (nom, revision) in [("tailf-common", None), ("tailf-ncs", None)] {
+            let chemin = source_ncs.dossier().join(format!("{nom}.yang"));
+            let metadonnees = std::fs::metadata(&chemin)
+                .with_context(|| format!("lecture du fichier YANG {}", chemin.display()))?;
+            if metadonnees.len() > 16 * 1024 * 1024 {
+                anyhow::bail!("le fichier YANG {} dépasse 16 Mio", chemin.display());
+            }
+            let texte = std::fs::read_to_string(&chemin)
+                .with_context(|| format!("lecture du fichier YANG {}", chemin.display()))?;
+            sources_yang.insert((nom.to_owned(), revision.map(str::to_owned)), texte);
+        }
+    }
+    let schema = constructeur_schema
         .ajouter_module_texte(
             "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; container system-state { config false; leaf status { type enumeration { enum running; } } } }",
             nos_yang::contexte::FormatSource::Yang,
         )?
         .compiler()?;
-    let coeur = Arc::new(nos_server::assemblage::CoeurServeur::nouveau(
+    let coeur = Arc::new(nos_server::assemblage::CoeurServeur::avec_sources(
         Arc::clone(&base),
         Arc::new(schema),
+        sources_yang,
     ));
     let mut limites = LimitesPortes::default();
     limites.taille_message_max = j4.limites.taille_max_mio.saturating_mul(1024 * 1024);
