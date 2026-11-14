@@ -769,7 +769,6 @@ impl nos_north::tls::Coeur for CoeurServeur {
                 if let Some(etiquette) = &options.etiquette {
                     message.push_str(&format!(" etiquette {etiquette}"));
                 }
-                message.push_str(&format!(" [transaction {}]", transaction.id));
                 let rapport = self
                     .serveur
                     .appliquer_transaction(
@@ -1108,7 +1107,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
                     .annuler_transaction_avec_message(
                         Some(id),
                         None,
-                        &format!("netconf session_terminee [transaction {id}]"),
+                        "netconf session_terminee",
                         &auteur,
                     )
                     .await?;
@@ -5061,6 +5060,30 @@ mod tests {
                 .iter()
                 .any(|commit| commit.auteur == "porte-test"),
             "l'auteur RESTCONF doit apparaître dans l'historique"
+        );
+        let entree_restconf = historique
+            .iter()
+            .find(|commit| commit.auteur == "porte-test")
+            .expect("entrée RESTCONF présente dans l'historique");
+        assert!(
+            entree_restconf.message.starts_with("restconf PUT "),
+            "le message d'historique commence par la porte et l'opération : {}",
+            entree_restconf.message
+        );
+        let marqueur_transaction = entree_restconf
+            .message
+            .lines()
+            .last()
+            .and_then(|ligne| ligne.strip_prefix("transaction "))
+            .expect("marqueur de transaction en fin de message");
+        assert_eq!(
+            entree_restconf
+                .message
+                .matches(marqueur_transaction)
+                .count(),
+            1,
+            "une seule occurrence de l'identifiant final doit figurer dans le message : {}",
+            entree_restconf.message
         );
         let mut configuration_confirmee = serveur
             .lire_config(&id, None)
