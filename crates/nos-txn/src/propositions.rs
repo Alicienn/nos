@@ -11,7 +11,8 @@
 //!
 //! `Rejetee`, `Deployee`, `Echouee` et `Perimee` sont finales. L'auteur ne peut jamais approuver
 //! sa proposition (quatre yeux). L'approbation porte sur l'**empreinte de contenu** du plan
-//! ([`empreinte_contenu`], sans `version_base`) : au déploiement, le plan est recalculé sous les
+//! ([`empreinte_contenu`], sans `version_base`) que le réviseur fournit depuis le plan montré ; une
+//! empreinte différente de celle qui est courante est refusée. Au déploiement, le plan est recalculé sous les
 //! verrous ; s'il diffère, la proposition devient `Perimee` et rien n'est envoyé
 //! (`BRIEF-SIG-1`). Chaque transition est écrite avec son entrée d'audit dans un seul commit.
 //!
@@ -423,17 +424,19 @@ impl WorkflowProposition {
         unimplemented!("WP720")
     }
 
-    /// Approuve : état `PlanCalcule` ou `EnRevue`, validateur ≠ auteur, droit [`DROIT_VALIDATION`],
-    /// aucun `Bloque` non dérogé.
+    /// Approuve le plan dont le réviseur a vu `empreinte_vue` : état `PlanCalcule` ou `EnRevue`,
+    /// empreinte égale à l'empreinte courante (`EmpreinteVueDifferente` sinon), validateur ≠ auteur,
+    /// droit [`DROIT_VALIDATION`], aucun `Bloque` non dérogé.
     ///
     /// # Erreurs
     ///
     /// `Absente`, `EtatInvalide`, `AutoApprobationInterdite`, `DroitsInsuffisants`,
-    /// `BloqueeParRegle`, `Audit`, `Stockage`.
+    /// `BloqueeParRegle`, `EmpreinteVueDifferente`, `Audit`, `Stockage`.
     pub fn valider(
         &self,
         _id: IdentifiantProposition,
         _validateur: IdentiteActeur,
+        _empreinte_vue: EmpreintePlan,
     ) -> Result<Proposition, ErreurProposition> {
         unimplemented!("WP720")
     }

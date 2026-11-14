@@ -52,6 +52,10 @@ pub const PREFIXE_ANNEXE_VAGUES: &str = "vagues/";
 pub const EQUIPEMENTS_MAX: usize = 10_000;
 /// Nombre maximal de vagues.
 pub const VAGUES_MAX: usize = 1000;
+/// Taille maximale encodée du plan inverse persistant, en octets par vague.
+pub const PLAN_INVERSE_MAX_OCTETS: usize = 64 * 1024 * 1024;
+/// Longueur maximale en octets de la raison d'échec persistée après masquage.
+pub const RAISON_ECHEC_MAX_OCTETS: usize = 1024;
 
 /// Découpage en vagues.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,8 +97,23 @@ pub struct PlanInversePersistant {
     pub deploiement: IdTransaction,
     /// Vague dont il restaure la configuration précédente.
     pub vague: usize,
+    /// Phase enregistrée qui autorise ou interdit le rejeu après arrêt.
+    pub phase_repli: PhaseRepliPersistante,
     /// Modifications inverses, indexées par équipement.
     pub modifications_inverse: BTreeMap<IdEquipement, CibleModification>,
+}
+
+/// Phase persistée qui décide si le plan inverse d'un équipement sans commit confirmé est rejoué.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhaseRepliPersistante {
+    /// L'application a commencé ; après arrêt brutal, le retour doit être repris.
+    ApplicationEnCours,
+    /// L'application a échoué ou l'opérateur a annulé ; le retour doit être exécuté.
+    EchecOuAnnulation,
+    /// La vague est réussie et validée ; aucun retour automatique ne doit être exécuté.
+    Succes,
+    /// Le retour a été confirmé.
+    RetourConfirme,
 }
 
 impl std::fmt::Debug for PlanInversePersistant {
@@ -203,7 +222,7 @@ pub trait ControleSante: Send + Sync {
 }
 
 /// État d'un déploiement.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum EtatDeploiement {
     /// Vague en cours d'application ou d'observation.
     EnCours {
@@ -219,7 +238,7 @@ pub enum EtatDeploiement {
     Termine,
     /// Échec (retour effectué ou non, voir le rapport).
     Echoue {
-        /// Raison en clair.
+        /// Raison masquée et limitée à [`RAISON_ECHEC_MAX_OCTETS`] octets avant persistance.
         raison: String,
     },
     /// Déploiement interrompu dont le rejeu du plan inverse a échoué ; état et audit conservés.
@@ -229,6 +248,29 @@ pub enum EtatDeploiement {
     },
     /// Annulé par l'opérateur.
     Annule,
+}
+
+impl std::fmt::Debug for EtatDeploiement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EtatDeploiement::EnCours { vague } => {
+                f.debug_struct("EnCours").field("vague", vague).finish()
+            }
+            EtatDeploiement::EnPause { vague } => {
+                f.debug_struct("EnPause").field("vague", vague).finish()
+            }
+            EtatDeploiement::Termine => f.write_str("Termine"),
+            EtatDeploiement::Echoue { .. } => f
+                .debug_struct("Echoue")
+                .field("raison", &"[EXPURGEE]")
+                .finish(),
+            EtatDeploiement::Partiel { equipements } => f
+                .debug_struct("Partiel")
+                .field("nombre_equipements", &equipements.len())
+                .finish(),
+            EtatDeploiement::Annule => f.write_str("Annule"),
+        }
+    }
 }
 
 /// Commandes de l'opérateur pendant un déploiement. Clonable, `Send + Sync`.
@@ -382,16 +424,16 @@ impl DeploiementVagues {
         unimplemented!("WP718")
     }
 
-    /// Après redémarrage, rejoue depuis le magasin le plan inverse persistant de tout déploiement
-    /// non terminé. Le plan inverse a été enregistré avant le premier envoi réseau. Un rejeu
-    /// incomplet est marqué `Partiel`, audité et rendu dans `RepriseVagues::partiels` ; aucun retour
-    /// matériel n'est annoncé comme réussi sans confirmation effective. Chaque appel réseau reste
-    /// borné par les délais du contexte fourni.
+    /// Après redémarrage, reprend uniquement les plans sans commit confirmé persistés en phase
+    /// `ApplicationEnCours` ou `EchecOuAnnulation`. Les vagues marquées `Succes` ne sont jamais
+    /// annulées. Un rejeu incomplet est marqué `Partiel`, audité et rendu dans
+    /// `RepriseVagues::partiels` ; aucun retour matériel n'est annoncé comme réussi sans confirmation
+    /// effective. La reprise est asynchrone et chaque appel réseau est borné par le contexte fourni.
     ///
     /// # Erreurs
     ///
     /// `Persistance`.
-    pub fn reprendre_apres_arret<C: Connecteur>(
+    pub async fn reprendre_apres_arret<C: Connecteur>(
         _magasin: &Magasin,
         _ctx: &ContexteTransaction<'_, C>,
         _audit: &JournalAudit,

@@ -65,6 +65,8 @@ pub const PAGE_MAX: usize = 1000;
 
 /// Nombre maximal d'événements dans un lot.
 pub const LOT_MAX: usize = 10_000;
+/// Taille maximale totale, en octets encodés, d'un lot d'audit.
+pub const LOT_AUDIT_MAX_OCTETS: usize = 16 * 1024 * 1024;
 
 /// Nombre maximal de chemins touchés par événement, vérifié avant copie ou encodage.
 pub const CHEMINS_EVENEMENT_MAX: usize = 10_000;
@@ -680,7 +682,8 @@ impl JournalAudit {
     }
 
     /// Comme [`JournalAudit::enregistrer`], un seul commit pour tout le lot (chaîné dans l'ordre) ;
-    /// lot vide : aucun commit ; plus de [`LOT_MAX`] événements : `FormatInvalide`.
+    /// lot vide : aucun commit ; plus de [`LOT_MAX`] événements ou de [`LOT_AUDIT_MAX_OCTETS`]
+    /// octets encodés : `LimiteDepassee`. Le total est vérifié avant copie, sérialisation et écriture.
     ///
     /// # Erreurs
     ///
@@ -704,8 +707,9 @@ impl JournalAudit {
     ///
     /// # Erreurs
     ///
-    /// `Stockage` (un changement du commit est refusé : rien n'est écrit), puis celles
-    /// d'`enregistrer` (le commit n'est pas écrit).
+    /// `LotVide` si aucun événement n'est fourni ; `Stockage` (un changement du commit est refusé :
+    /// rien n'est écrit), puis celles d'`enregistrer` (le commit n'est pas écrit). Le total du lot
+    /// est vérifié avant toute copie/sérialisation ou ouverture d'écriture.
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::JournalAudit, c: nos_store::moteur::NouveauCommit, e: &[nos_store::audit::EvenementAudit]) -> Result<(), nos_store::erreurs::ErreurAudit> {
