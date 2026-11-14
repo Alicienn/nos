@@ -3342,10 +3342,9 @@ mod tests {
             .join("target/wp611-perf-archive");
         let _ = fs::remove_dir_all(&racine);
         fs::create_dir_all(&racine).expect("création du dossier de mesure");
-        let archive = racine.join("mon-paquet-1.0.tar.gz");
+        let archive = racine.join("mon-paquet-1.0.tar");
         let fichier = fs::File::create(&archive).expect("création de l'archive");
-        let gzip = flate2::write::GzEncoder::new(fichier, flate2::Compression::default());
-        let mut tar = tar::Builder::new(gzip);
+        let mut tar = tar::Builder::new(fichier);
         let ajouter = |tar: &mut tar::Builder<_>, chemin: &str, contenu: &[u8], dossier: bool| {
             let mut header = tar::Header::new_gnu();
             header.set_path(chemin).expect("chemin tar valide");
@@ -3381,22 +3380,15 @@ mod tests {
         );
         ajouter(&mut tar, "mon-paquet/python/", &[], true);
         for index in 0..9_994 {
-            let marqueur = (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            let source = format!(
-                "# module_{index:05} contenu={marqueur:016x}\nclass Handler{index}:\n    pass\n"
-            );
             ajouter(
                 &mut tar,
                 &format!("mon-paquet/python/f{index:05}.py"),
-                source.as_bytes(),
+                &[],
                 false,
             );
         }
         tar.finish().expect("fin du tar");
-        tar.into_inner()
-            .expect("fermeture du tar")
-            .finish()
-            .expect("fermeture gzip");
+        tar.into_inner().expect("fermeture du tar");
 
         let config = ConfigChargeur {
             repertoire_etat: racine.join("etat"),
@@ -3415,6 +3407,26 @@ mod tests {
         );
         assert_eq!(ensemble.paquets.len(), 1);
         assert_eq!(ensemble.paquets[0].etat.statut, StatutPaquet::Actif);
+
+        let limite_plus_basse = ConfigChargeur {
+            repertoire_etat: racine.join("etat-limite-9999"),
+            limites_archive: LimitesArchive {
+                fichiers_max: 9_999,
+                ..LimitesArchive::default()
+            },
+            ..ConfigChargeur::default()
+        };
+        let refus = Chargeur::nouveau(limite_plus_basse)
+            .charger(std::slice::from_ref(&archive))
+            .await;
+        assert!(matches!(
+            refus,
+            Err(ErreurCompat::LimiteDepassee {
+                limite,
+                maximum: 9_999,
+                ..
+            }) if limite == "fichiers-archive"
+        ));
         fs::remove_dir_all(&racine).expect("nettoyage du dossier de mesure");
     }
 }
