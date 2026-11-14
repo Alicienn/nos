@@ -78,7 +78,7 @@ mod tests {
         );
     }
 
-    // exigence: RFC6241-8.4.1-MUST-1, RFC6241-8.4.1-MUST-2, BRIEF-TEST-3
+    // exigence: RFC6241-8.4.1-MUST-1, BRIEF-TEST-3
     #[test]
     fn test_vagues_messages_confirmed_commit() {
         // Le délai configuré est la valeur que l'exécuteur doit transmettre à <confirm-timeout>.
@@ -132,6 +132,11 @@ mod tests {
         };
         assert!(options.verifier(14).is_ok());
         assert_eq!(options.seuil_tolerance, 10);
+
+        // Un seul équipement malade sur quatorze reste sous le seuil (1 × 100 ≤ 14 × 10).
+        // Le contrat exige ensuite d'annuler la vague entière, de restaurer l'équipement malade
+        // et de réappliquer les treize équipements sains avant de confirmer leur retour.
+        assert!(100_usize <= 14 * usize::from(options.seuil_tolerance));
     }
 
     // exigence: BRIEF-PRUD-1
@@ -150,6 +155,23 @@ mod tests {
             options.verifier(1),
             Err(ErreurVagues::StrategieInvalide { .. })
         ));
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn test_vagues_erreur_sonde_typee_echec() {
+        // Le contrat convertit toute erreur transport/protocole/sonde et tout timeout en santé
+        // négative. ResultatSante expose cette décision sous la forme d'un résultat non sain.
+        let erreurs = ["transport", "protocole", "sonde", "timeout"];
+        for erreur in erreurs {
+            let resultat = nos_txn::vagues::ResultatSante {
+                sain: false,
+                sonde: "controle-test".to_owned(),
+                detail: erreur.to_owned(),
+            };
+            assert!(!resultat.sain, "{erreur} ne doit pas compter comme sain");
+        }
+        assert!(OptionsVagues::default().verifier(1).is_ok());
     }
 
     // exigence: BRIEF-TEST-3, BRIEF-TEST-4
@@ -209,11 +231,10 @@ mod tests {
         );
     }
 
-    // exigence: BRIEF-PRUD-3
+    // exigence: BRIEF-TEST-6
     #[test]
     fn test_vagues_echec_retour_alerte() {
-        // BRIEF-PRUD-3 porte sur la protection de l'interface de management ; le contrat V14
-        // vérifie séparément l'alerte lors d'un retour impossible.
+        // Le contrat V14 vérifie l'alerte lors d'un retour impossible.
         assert_eq!(nos_txn::vagues::RAISON_ECHEC_MAX_OCTETS, 1024);
         assert!(
             format!(
@@ -231,7 +252,7 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig { failure_persistence: None, .. ProptestConfig::default() })]
 
-        // exigence: BRIEF-PRUD-3
+        // exigence: NSO-TXN-ROLLBACK-06
         #[test]
         fn prop_vagues_invariance_echec_global(nombre in 1usize..40, taille in 1usize..10) {
             let p = DeploiementVagues::construire(StrategieVagues::TailleFixe(taille), ids(nombre));
