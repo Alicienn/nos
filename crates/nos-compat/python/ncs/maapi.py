@@ -10,6 +10,28 @@ Contrat de WP602 ; corps ecrits par WP613. Les noms marques `squelette` levent
 """
 
 from ncs import _pont
+from ncs._proto import pont_python_pb2 as _pb
+
+
+def _construire(type_message, **champs):
+    """Construit une demande protobuf sans exposer les details aux methodes."""
+    return getattr(_pb, type_message)(**champs)
+
+
+def _rpc(rpc_name, type_message, transaction=0, **champs):
+    """Envoie un RPC avec le contexte de la transaction donnee."""
+    client = _pont.client()
+    champs["contexte"] = client.contexte(transaction)
+    return client.appeler(rpc_name, _construire(type_message, **champs))
+
+
+def _valeur_texte(valeur):
+    """Valeur de lecture comparable a une chaine et conservant le texte canonique."""
+    class Valeur(str):
+        def as_pyval(self):
+            """Rend le texte canonique de la valeur."""
+            return str(self)
+    return Valeur(valeur)
 
 __all__ = [
     "ConflictError",
@@ -66,6 +88,31 @@ class ConflictError(Exception):
         return self.message
 
 
+def _single_trans(ecriture, user, context, groups, db, ip, port, path, src_ip, src_port, proto, vendor, product, version, client_id, load_schemas, flags):
+    maapi = Maapi(ip=ip, port=port, path=path, load_schemas=load_schemas)
+    try:
+        maapi.start_user_session(user, context, groups, src_ip, src_port, proto, vendor, product, version, client_id, path)
+        transaction = maapi.start_write_trans(db=db, flags=flags, vendor=vendor, product=product, version=version, client_id=client_id) if ecriture else maapi.start_read_trans(db=db, flags=flags, vendor=vendor, product=product, version=version, client_id=client_id)
+        return _TransactionContext(maapi, transaction)
+    except BaseException:
+        maapi.close()
+        raise
+
+
+class _TransactionContext(object):
+    """Gestionnaire imbrique qui ferme toujours transaction puis session."""
+    def __init__(self, maapi, transaction):
+        self.maapi, self.transaction = maapi, transaction
+    def __enter__(self):
+        return self.transaction
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            self.transaction.__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.maapi.close()
+        return False
+
+
 def connect(ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc"):
     """Ouvre la connexion vers le pont et rend un objet de connexion opaque.
 
@@ -74,7 +121,7 @@ def connect(ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc"):
 
     Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-01. Voir fiche `ncs.maapi`, fonction `connect`.
     """
-    raise NotImplementedError("WP613")
+    return _pont.client()
 
 
 def retry_on_conflict(retries=10, log=None):
@@ -86,7 +133,22 @@ def retry_on_conflict(retries=10, log=None):
 
     Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-06. Voir fiche `ncs.maapi`, fonction `retry_on_conflict`.
     """
-    raise NotImplementedError("WP613")
+    def decorateur(fonction):
+        def enveloppe(*args, **kwargs):
+            essais = 0
+            while True:
+                try:
+                    return fonction(*args, **kwargs)
+                except ConflictError as erreur:
+                    if essais >= retries:
+                        raise
+                    essais += 1
+                    if log is not None:
+                        log("conflit de transaction, nouvelle tentative %d" % essais)
+        enveloppe.__name__ = getattr(fonction, "__name__", "enveloppe")
+        enveloppe.__doc__ = getattr(fonction, "__doc__", None)
+        return enveloppe
+    return decorateur
 
 
 def single_read_trans(user, context, groups=[], db=2, ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc", src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, load_schemas=True, flags=0):
@@ -98,7 +160,7 @@ def single_read_trans(user, context, groups=[], db=2, ip="127.0.0.1", port=None,
 
     Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-03. Voir fiche `ncs.maapi`, fonction `single_read_trans`.
     """
-    raise NotImplementedError("WP613")
+    return _single_trans(False, user, context, groups, db, ip, port, path, src_ip, src_port, proto, vendor, product, version, client_id, load_schemas, flags)
 
 
 def single_write_trans(user, context, groups=[], db=2, ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc", src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, load_schemas=True, flags=0):
@@ -109,7 +171,7 @@ def single_write_trans(user, context, groups=[], db=2, ip="127.0.0.1", port=None
 
     Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-03. Voir fiche `ncs.maapi`, fonction `single_write_trans`.
     """
-    raise NotImplementedError("WP613")
+    return _single_trans(True, user, context, groups, db, ip, port, path, src_ip, src_port, proto, vendor, product, version, client_id, load_schemas, flags)
 
 
 class Key(object):
@@ -122,14 +184,26 @@ class Key(object):
     """
 
     def __init__(self, key, enum_cs_nodes=None):
-        raise NotImplementedError("WP613")
+        if isinstance(key, str):
+            values = (key,)
+        else:
+            try:
+                values = tuple(key)
+            except TypeError as exc:
+                raise TypeError("Key attend une chaine ou une suite de cles") from exc
+        self.key = values
 
     def __str__(self):
         """Rend la cle sous forme de segment de chemin.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAGIC-09. Voir fiche `ncs.maapi`, classe `Key`.
         """
-        raise NotImplementedError("WP613")
+        def _formater(valeur):
+            texte = str(valeur)
+            if any(c.isspace() for c in texte) or "{" in texte or "}" in texte:
+                return '"' + texte + '"'
+            return texte
+        return "{" + " ".join(_formater(v) for v in self.key) + "}"
 
 
 class CommitParams(object):
@@ -147,84 +221,96 @@ class CommitParams(object):
     """
 
     def __init__(self, result=None):
-        raise NotImplementedError("WP613")
+        self._dry_run = False
+        self._format = None
+        self._no_networking = False
+        self._comment = None
+        self._label = None
+        self._sans_validation = False
+        self.result = result
 
     def comment(self, comment):
         """Regle le commentaire du commit ; rend l'objet.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.comment`.
         """
-        raise NotImplementedError("WP613")
+        self._comment = comment
+        return self
 
     def label(self, label):
         """Regle l'etiquette du commit ; rend l'objet ; transmise au serveur (`ParametresCommit.label`).
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.label`.
         """
-        raise NotImplementedError("WP613")
+        self._label = label
+        return self
 
     def dry_run_native(self):
         """Demande un dry-run au format natif de l'equipement ; rend l'objet.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_native`.
         """
-        raise NotImplementedError("WP613")
+        self._dry_run, self._format = True, "native"
+        return self
 
     def dry_run_xml(self):
         """Demande un dry-run au format XML ; rend l'objet.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_xml`.
         """
-        raise NotImplementedError("WP613")
+        self._dry_run, self._format = True, "xml"
+        return self
 
     def dry_run_cli(self):
         """Demande un dry-run au format CLI ; rend l'objet.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_cli`.
         """
-        raise NotImplementedError("WP613")
+        self._dry_run, self._format = True, "cli"
+        return self
 
     def no_networking(self):
         """Demande de ne pas toucher aux equipements ; rend l'objet ; transmise au serveur (`ParametresCommit.no_networking`), qui la refuse s'il ne sait pas la tenir.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.no_networking`.
         """
-        raise NotImplementedError("WP613")
+        self._no_networking = True
+        return self
 
     def is_dry_run(self):
         """Dit si un dry-run a ete demande.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.is_dry_run`.
         """
-        raise NotImplementedError("WP613")
+        return self._dry_run
 
     def is_no_networking(self):
         """Dit si `no_networking` a ete demande.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.is_no_networking`.
         """
-        raise NotImplementedError("WP613")
+        return self._no_networking
 
     def get_dry_run_outformat(self):
         """Rend le format de dry-run regle, ou `None`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_dry_run_outformat`.
         """
-        raise NotImplementedError("WP613")
+        return self._format
 
     def get_comment(self):
         """Rend le commentaire regle, ou `None`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_comment`.
         """
-        raise NotImplementedError("WP613")
+        return self._comment
 
     def get_label(self):
         """Rend l'etiquette reglee, ou `None`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_label`.
         """
-        raise NotImplementedError("WP613")
+        return self._label
 
     # Reglages et lectures sans effet en J6 : squelettes.
 
@@ -505,28 +591,43 @@ class Session(object):
     """
 
     def __init__(self, maapi, user, context, groups=[], src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, path="/tmp/nso/nso-ipc"):
-        raise NotImplementedError("WP613")
+        self.maapi = maapi
+        self.user = user
+        self.context = context
+        reponse = _rpc("OuvrirSession", "OuvrirSessionDemande", utilisateur=user,
+                       nom_contexte=context, groupes=list(groups))
+        self.usid = reponse.session
+        self._ouvert = True
+        maapi._sessions.add(self)
+        maapi._active_session_id = self.usid
 
     def close(self):
         """Ferme la session utilisateur.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, methode `Session.close`.
         """
-        raise NotImplementedError("WP613")
+        if self._ouvert:
+            _rpc("FermerSession", "FermerSessionDemande", session=self.usid)
+            self._ouvert = False
+            self.maapi._sessions.discard(self)
+            if self.maapi._active_session_id == self.usid:
+                restantes = [session.usid for session in self.maapi._sessions if session._ouvert]
+                self.maapi._active_session_id = restantes[-1] if restantes else 0
 
     def __enter__(self):
         """Entree du bloc `with` : rend la session.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Session`.
         """
-        raise NotImplementedError("WP613")
+        return self
 
     def __exit__(self, exc_type, exc_value, traceback):
         """Sortie du bloc `with` : ferme la session sans masquer l'exception.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Session`.
         """
-        raise NotImplementedError("WP613")
+        self.close()
+        return False
 
 
 class Transaction(object):
@@ -541,84 +642,108 @@ class Transaction(object):
     """
 
     def __init__(self, maapi, th=None, rw=None, db=2, vendor=None, product=None, version=None, client_id=None):
-        raise NotImplementedError("WP613")
+        import ncs
+        self.maapi = maapi
+        self.rw = rw
+        import ncs
+        self._writable = rw != ncs.READ
+        self._ouvert = True
+        self._appliquee = False
+        if th is None:
+            base = {2: _pb.BASE_RUNNING, 1: _pb.BASE_CANDIDATE, 3: _pb.BASE_STARTUP}.get(db, db)
+            mode = _pb.MODE_LECTURE if rw == ncs.READ else _pb.MODE_ECRITURE
+            reponse = _rpc("OuvrirTransaction", "OuvrirTransactionDemande", session=maapi._session_id(), base=base, mode=mode)
+            self.th = reponse.transaction
+        else:
+            self.th = th
+        maapi._transactions.add(self)
 
     def get_elem(self, path):
         """Lit une valeur ; le chemin est transmis tel quel ; rend un objet compatible `str`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.get_elem`.
         """
-        raise NotImplementedError("WP613")
+        return self.maapi.get_elem(self.th, path)
 
     def set_elem(self, value, path):
         """Ecrit une valeur (convertie en texte) a un chemin.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.set_elem`.
         """
-        raise NotImplementedError("WP613")
+        self._exiger_ecriture()
+        return self.maapi.set_elem(self.th, value, path)
+
+    def _exiger_ecriture(self):
+        """Refuse localement une ecriture dans une transaction de lecture."""
+        if not self._writable:
+            from ncs.maagic import Error
+            raise Error("ecriture interdite dans une transaction de lecture")
 
     def set_elem2(self, strval, path):
         """Ecrit une valeur deja en texte a un chemin.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.set_elem2`.
         """
-        raise NotImplementedError("WP613")
+        self._exiger_ecriture()
+        return self.maapi.set_elem2(self.th, strval, path)
 
     def create(self, path):
         """Cree un element (entree de liste, conteneur de presence) ; erreur s'il existe.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.create`.
         """
-        raise NotImplementedError("WP613")
+        self._exiger_ecriture()
+        return self.maapi.create(self.th, path)
 
     def delete(self, path):
         """Supprime un element ; erreur s'il n'existe pas.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.delete`.
         """
-        raise NotImplementedError("WP613")
+        self._exiger_ecriture()
+        return self.maapi.delete(self.th, path)
 
     def exists(self, path):
         """Rend `True` si le chemin existe, sinon `False`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.exists`.
         """
-        raise NotImplementedError("WP613")
+        return self.maapi.exists(self.th, path)
 
     def safe_create(self, path):
         """Cree l'element seulement s'il n'existe pas ; aucune erreur sinon.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_create`.
         """
-        raise NotImplementedError("WP613")
+        return self.maapi.safe_create(self.th, path)
 
     def safe_delete(self, path):
         """Supprime l'element seulement s'il existe ; aucune erreur sinon.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_delete`.
         """
-        raise NotImplementedError("WP613")
+        return self.maapi.safe_delete(self.th, path)
 
     def safe_get_elem(self, path):
         """Lit une valeur ; rend `None` quand elle n'existe pas.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_get_elem`.
         """
-        raise NotImplementedError("WP613")
+        return self.maapi.safe_get_elem(self.th, path)
 
     def apply_template(self, name, path, vars=None, flags=0):
         """Applique le template `name` au chemin donne (variables : `ncs.template.Variables`).
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.apply_template`.
         """
-        raise NotImplementedError("WP613")
+        return self.maapi.apply_template(self.th, name, path, vars, flags)
 
     def apply(self, keep_open=True, flags=0):
         """Valide puis applique la transaction ; en cas d'erreur de validation, elle reste ouverte.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.apply`.
         """
-        raise NotImplementedError("WP613")
+        return self.apply_params(keep_open, self.get_params())
 
     def apply_params(self, keep_open=True, params=None):
         """Comme `apply`, avec un objet `CommitParams` ; rend un dictionnaire pour un dry-run.
@@ -627,63 +752,92 @@ class Transaction(object):
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05, NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `Transaction.apply_params`.
         """
-        raise NotImplementedError("WP613")
+        if params is None:
+            params = CommitParams()
+        response = _rpc("Appliquer", "AppliquerDemande", self.th,
+                        parametres=_pb.ParametresCommit(dry_run=params._dry_run,
+                            format_dry_run=params._format or "", sans_validation=params._sans_validation,
+                            commentaire=params._comment or "", label=params._label or "",
+                            no_networking=params._no_networking))
+        if params._dry_run:
+            return {"dry-run": response.resultat}
+        self._appliquee = True
+        if not keep_open:
+            self.finish()
+        return None
 
     def get_params(self):
         """Rend un objet `CommitParams` neuf, pret a etre regle.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.get_params`.
         """
-        raise NotImplementedError("WP613")
+        return CommitParams()
 
     def validate(self, unlock, forcevalidation=False):
         """Valide la transaction sans l'appliquer ; leve une erreur si la validation echoue.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.validate`.
         """
-        raise NotImplementedError("WP613")
+        _rpc("Valider", "ValiderDemande", self.th)
+        return True
 
     def prepare(self, flags=0):
         """Prepare la transaction (premiere phase du commit en deux temps).
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.prepare`.
         """
-        raise NotImplementedError("WP613")
+        self.validate(False)
+        return True
 
     def commit(self):
         """Termine un commit prepare (seconde phase).
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.commit`.
         """
-        raise NotImplementedError("WP613")
+        return self.apply()
 
     def finish(self):
         """Ferme la transaction sans rien appliquer de plus (appel `FermerTransaction`).
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.finish`.
         """
-        raise NotImplementedError("WP613")
+        if self._ouvert:
+            _rpc("FermerTransaction", "FermerTransactionDemande", self.th)
+            self._ouvert = False
+            self.maapi._transactions.discard(self)
 
     def abort(self):
         """Abandonne les changements de la transaction.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.abort`.
         """
-        raise NotImplementedError("WP613")
+        if self._ouvert:
+            _rpc("Abandonner", "AbandonnerDemande", self.th)
+            self._ouvert = False
+            self.maapi._transactions.discard(self)
 
     def __enter__(self):
         """Entree du bloc `with` : rend la transaction.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Transaction`.
         """
-        raise NotImplementedError("WP613")
+        return self
 
     def __exit__(self, exc_type, exc_value, traceback):
         """Sortie du bloc `with` : appelle `finish()` sans masquer l'exception.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Transaction`.
         """
-        raise NotImplementedError("WP613")
+        try:
+            if exc_type is not None and self._ouvert and not self._appliquee:
+                try:
+                    self.abort()
+                except Exception:
+                    self.finish()
+            else:
+                self.finish()
+        finally:
+            return False
 
     def hide_group(self, group_name):
         """Cache un groupe de masquage.
@@ -733,63 +887,98 @@ class Maapi(object):
     """
 
     def __init__(self, ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc", load_schemas=True, msock=None):
-        raise NotImplementedError("WP613")
+        self._client = msock if msock is not None else _pont.client()
+        self._sessions = set()
+        self._default_session = None
+        self._active_session_id = 0
+        self._transactions = set()
+        self._ferme = False
+        self._load_schemas = load_schemas
+        self._schema_generation = getattr(self._client, "_schema_generation", 0)
+        if load_schemas == LOAD_SCHEMAS_RELOAD:
+            self._schema_generation += 1
+            self._client._schema_generation = self._schema_generation
+
+    def _session_id(self):
+        """Rend l'identifiant de la session active, ou une erreur utile."""
+        if self._active_session_id:
+            return self._active_session_id
+        from ncs.maagic import Error
+        raise Error("aucune session utilisateur n'est ouverte")
+
+    def _exiger_ecriture(self, th):
+        """Refuse une ecriture si l'identifiant appartient a une transaction de lecture."""
+        for transaction in self._transactions:
+            if transaction.th == th and not transaction._writable:
+                from ncs.maagic import Error
+                raise Error("ecriture interdite dans une transaction de lecture")
 
     def __enter__(self):
         """Entree du bloc `with` : rend la connexion.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Maapi`.
         """
-        raise NotImplementedError("WP613")
+        return self
 
     def __exit__(self, exc_type, exc_value, traceback):
         """Sortie du bloc `with` : appelle `close()`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Maapi`.
         """
-        raise NotImplementedError("WP613")
+        self.close()
+        return False
 
     def close(self):
         """Termine la session en cours et ferme la connexion.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, methode `Maapi.close`.
         """
-        raise NotImplementedError("WP613")
+        for transaction in list(getattr(self, "_transactions", ())):
+            transaction.finish()
+        for session in list(self._sessions):
+            session.close()
+        self._ferme = True
 
     def start_user_session(self, user, context, groups=[], src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, path="/tmp/nso/nso-ipc"):
         """Ouvre une session utilisateur (appel `OuvrirSession`) ; rend son identifiant.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, methode `Maapi.start_user_session`.
         """
-        raise NotImplementedError("WP613")
+        session = Session(self, user, context, groups, src_ip, src_port, proto, vendor, product, version, client_id, path)
+        self._default_session = session
+        return session.usid
 
     def end_user_session(self):
         """Ferme la session utilisateur courante.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Session`.
         """
-        raise NotImplementedError("WP613")
+        if self._default_session is not None:
+            self._default_session.close()
+            self._default_session = None
 
     def start_trans(self, rw, db=2, usid=0, flags=0, vendor=None, product=None, version=None, client_id=None):
         """Ouvre une transaction sur une base ; rend un objet `Transaction`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.start_trans`.
         """
-        raise NotImplementedError("WP613")
+        return Transaction(self, rw=rw, db=db)
 
     def start_read_trans(self, db=2, usid=0, flags=0, vendor=None, product=None, version=None, client_id=None):
         """Raccourci de `start_trans` pour une transaction de lecture.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.start_read_trans`.
         """
-        raise NotImplementedError("WP613")
+        import ncs
+        return self.start_trans(ncs.READ, db, usid, flags, vendor, product, version, client_id)
 
     def start_write_trans(self, db=2, usid=0, flags=0, vendor=None, product=None, version=None, client_id=None):
         """Raccourci de `start_trans` pour une transaction de lecture-ecriture.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.start_write_trans`.
         """
-        raise NotImplementedError("WP613")
+        import ncs
+        return self.start_trans(ncs.READ_WRITE, db, usid, flags, vendor, product, version, client_id)
 
     def run_with_retry(self, fun, max_num_retries=10, commit_params=None, usid=0, flags=0, vendor=None, product=None, version=None, client_id=None):
         """Execute `fun(transaction)` dans une transaction neuve, rejouee seulement sur conflit.
@@ -799,70 +988,107 @@ class Maapi(object):
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-06. Voir fiche `ncs.maapi`, methode `Maapi.run_with_retry`.
         """
-        raise NotImplementedError("WP613")
+        essais = 0
+        while True:
+            transaction = self.start_write_trans(usid=usid, flags=flags, vendor=vendor, product=product, version=version, client_id=client_id)
+            try:
+                resultat = fun(transaction)
+                if resultat:
+                    transaction.apply_params(False, commit_params or CommitParams())
+                else:
+                    transaction.abort()
+                return bool(resultat)
+            except ConflictError:
+                transaction.finish()
+                if essais >= max_num_retries:
+                    raise
+                essais += 1
+            except BaseException:
+                transaction.finish()
+                raise
 
     def get_elem(self, th, path):
         """Lit une valeur dans la transaction `th` ; rend un objet compatible `str`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.get_elem`.
         """
-        raise NotImplementedError("WP613")
+        reponse = _rpc("Lire", "LireDemande", th, chemin=path)
+        if not reponse.present:
+            from ncs.maagic import Error
+            raise Error("donnee absente : " + path, path=path)
+        return _valeur_texte(reponse.valeur)
 
     def set_elem(self, th, value, path):
         """Ecrit une valeur (convertie en texte) dans la transaction `th`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.set_elem`.
         """
-        raise NotImplementedError("WP613")
+        return self.set_elem2(th, str(value), path)
 
     def set_elem2(self, th, strval, path):
         """Ecrit une valeur deja en texte dans la transaction `th`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.set_elem2`.
         """
-        raise NotImplementedError("WP613")
+        self._exiger_ecriture(th)
+        _rpc("Ecrire", "EcrireDemande", th, chemin=path, valeur=str(strval))
+        return None
 
     def create(self, th, path):
         """Cree un element dans la transaction `th`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.create`.
         """
-        raise NotImplementedError("WP613")
+        self._exiger_ecriture(th)
+        _rpc("Creer", "CreerDemande", th, chemin=path)
+        return None
 
     def delete(self, th, path):
         """Supprime un element dans la transaction `th`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.delete`.
         """
-        raise NotImplementedError("WP613")
+        self._exiger_ecriture(th)
+        _rpc("Supprimer", "SupprimerDemande", th, chemin=path)
+        return None
 
     def exists(self, th, path):
         """Rend `True` si le chemin existe dans la transaction `th`.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.exists`.
         """
-        raise NotImplementedError("WP613")
+        return bool(_rpc("Existe", "ExisteDemande", th, chemin=path).existe)
 
     def safe_create(self, th, path):
         """Cree l'element seulement s'il n'existe pas.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_create`.
         """
-        raise NotImplementedError("WP613")
+        if not self.exists(th, path):
+            return self.create(th, path)
+        return None
 
     def safe_delete(self, th, path):
         """Supprime l'element seulement s'il existe.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_delete`.
         """
-        raise NotImplementedError("WP613")
+        if self.exists(th, path):
+            return self.delete(th, path)
+        return None
 
     def safe_get_elem(self, th, path):
         """Lit une valeur ; rend `None` quand elle n'existe pas.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_get_elem`.
         """
-        raise NotImplementedError("WP613")
+        try:
+            return self.get_elem(th, path)
+        except Exception as exc:
+            from ncs.maagic import Error
+            if isinstance(exc, Error) and (exc.path == path or "absente" in str(exc)):
+                return None
+            raise
 
     def apply_template(self, th, name, path, vars=None, flags=0):
         """Applique le template `name` au chemin `path` (appel `AppliquerTemplate`).
@@ -871,28 +1097,31 @@ class Maapi(object):
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.apply_template`.
         """
-        raise NotImplementedError("WP613")
+        variables = [] if vars is None else vars
+        proprietes = [_pb.Propriete(nom=str(nom), valeur=str(valeur)) for nom, valeur in variables]
+        return _rpc("AppliquerTemplate", "AppliquerTemplateDemande", th,
+                    nom=name, chemin_contexte=path, variables=proprietes, drapeaux=flags)
 
     def shared_apply_template(self, th, name, path, vars=None, flags=0):
         """Variante de `apply_template` pour le code de service (memoire de service).
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_apply_template`.
         """
-        raise NotImplementedError("WP613")
+        return self.apply_template(th, name, path, vars, flags)
 
     def shared_create(self, th, path, flags=0):
         """Variante de `create` pour le code de service.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_create`.
         """
-        raise NotImplementedError("WP613")
+        return self.create(th, path)
 
     def shared_set_elem(self, th, value, path, flags=0):
         """Variante de `set_elem` pour le code de service.
 
         Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_set_elem`.
         """
-        raise NotImplementedError("WP613")
+        return self.set_elem(th, value, path)
 
     # Squelettes : toute la suite leve `NotImplementedError` ... "non pris en charge par NOS".
 
