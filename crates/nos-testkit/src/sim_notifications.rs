@@ -729,6 +729,66 @@ impl SimNotifications {
                 }
                 Some(Ok(std::mem::replace(&mut rep, NoeudXml::element(None, ""))))
             }
+            "modify-subscription" => {
+                let id =
+                    descendant_texte(op, "subscription-id").and_then(|v| v.parse::<u32>().ok());
+                let Some(id) = id else {
+                    return Some(Err(erreur_protocole(
+                        TagErreur::BadElement,
+                        "subscription-id absent ou invalide",
+                    )));
+                };
+                let periode_min_cs = e.config.periode_min_cs;
+                let amortissement_min_cs = e.config.amortissement_min_cs;
+                let Some(a) = e.abonnements.get_mut(&id) else {
+                    return Some(Err(erreur_protocole(
+                        TagErreur::DataMissing,
+                        "abonnement inconnu",
+                    )));
+                };
+                if a.etat.session != session {
+                    return Some(Err(erreur_protocole(
+                        TagErreur::AccessDenied,
+                        "abonnement rattaché à une autre session",
+                    )));
+                }
+                if let Some(p) = op.enfants.iter().find(|n| n.nom == "periodic") {
+                    let periode = descendant_texte(p, "period")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .filter(|v| *v >= periode_min_cs && *v > 0);
+                    let Some(periode_cs) = periode else {
+                        return Some(Err(erreur_protocole(
+                            TagErreur::BadElement,
+                            "period doit respecter la période minimale configurée",
+                        )));
+                    };
+                    a.etat.genre = GenreAbonnementSimule::Periodique { periode_cs };
+                    a.prochaine =
+                        maintenant.checked_add(Duration::from_millis(u64::from(periode_cs) * 10));
+                    a.attente = None;
+                } else if let Some(p) = op.enfants.iter().find(|n| n.nom == "on-change") {
+                    let amortissement = match descendant_texte(p, "dampening-period") {
+                        None => Some(0),
+                        Some(v) => v
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|valeur| *valeur >= amortissement_min_cs),
+                    };
+                    let Some(amortissement_cs) = amortissement else {
+                        return Some(Err(erreur_protocole(
+                            TagErreur::BadElement,
+                            "dampening-period invalide ou inférieur au minimum configuré",
+                        )));
+                    };
+                    a.etat.genre = GenreAbonnementSimule::SurChangement { amortissement_cs };
+                    a.prochaine = None;
+                    a.attente = None;
+                }
+                if let Some(filtre) = op.enfants.iter().find(|n| n.nom == "stream-filter") {
+                    a.filtre = Some(filtre.clone());
+                }
+                Some(Ok(ok()))
+            }
             "delete-subscription" | "kill-subscription" => {
                 let id = descendant_texte(
                     op,
@@ -1200,6 +1260,44 @@ mod tests {
         );
         assert_eq!(sim.tic(Duration::MAX), 1);
         assert!(rx.try_recv().is_ok());
+    }
+
+    // exigence: RFC8639-2.4.6-MUST-1
+    #[test]
+    fn modification_abonnement_change_le_type_sur_la_session_proprietaire() {
+        let sim = SimNotifications::nouveau(ConfigNotificationsSimulees::par_defaut())
+            .unwrap_or_else(|e| panic!("configuration: {e}"));
+        let _rx = sim.ouvrir_session(11);
+        let etablir =
+            NoeudXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc").avec_enfant(
+                NoeudXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "establish-subscription"),
+            );
+        assert!(
+            sim.traiter_rpc(11, &etablir, true, Duration::ZERO)
+                .is_some_and(|r| r.is_ok())
+        );
+        let id = sim.abonnements()[0].id;
+        let modifier = NoeudXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc")
+            .avec_enfant(
+                NoeudXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "modify-subscription")
+                    .avec_enfant(
+                        NoeudXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "subscription-id")
+                            .avec_texte(&id.to_string()),
+                    )
+                    .avec_enfant(
+                        NoeudXml::element(Some(NS_YANG_PUSH), "periodic").avec_enfant(
+                            NoeudXml::element(Some(NS_YANG_PUSH), "period").avec_texte("20"),
+                        ),
+                    ),
+            );
+        assert!(
+            sim.traiter_rpc(11, &modifier, true, Duration::ZERO)
+                .is_some_and(|r| r.is_ok())
+        );
+        assert_eq!(
+            sim.abonnements()[0].genre,
+            GenreAbonnementSimule::Periodique { periode_cs: 20 }
+        );
     }
 
     // exigence: BRIEF-BANC-2
