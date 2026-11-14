@@ -1,4 +1,4 @@
-//! Erreurs typées de nos-north (contrat de WP107, portée J1 : erreurs de commande).
+//! Erreurs typées de nos-north : erreurs de commande des jalons J1 à J6.
 //!
 //! [`ErreurNord`] est l'erreur d'une commande de l'interface en ligne de commande simple. Chaque
 //! variante range, **sans conversion implicite** (aucun `From`), l'erreur d'un module (M1 à M6) ou une
@@ -748,6 +748,17 @@ pub fn code_sortie_service(erreur: &ErreurService) -> CodeSortie {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn j6_erreur_paquets_utilise_le_code_11_et_un_texte_sans_secret() {
+        // exigence: NSO-PKG-CHARGEMENT-03
+        let erreur = ErreurNord::Paquets {
+            raison: "rechargement refusé".to_owned(),
+        };
+        assert_eq!(erreur.code_sortie(), CodeSortie::Paquets);
+        assert_eq!(erreur.code_sortie().valeur(), 11);
+        assert_eq!(erreur.to_string(), "paquets : rechargement refusé");
+    }
 
     #[test]
     fn code_transaction_j2_reste_stable() {
