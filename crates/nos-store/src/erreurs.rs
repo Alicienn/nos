@@ -1,4 +1,4 @@
-//! Erreurs typées de `nos-store` (J1, plus cinq variantes de J2 ajoutées par WP202).
+//! Erreurs typées de `nos-store` (J1, cinq variantes de J2 ajoutées par WP202, et en J7 `ErreurAudit` et `ErreurGit` ajoutées par WP701).
 //!
 //! Toutes les fonctions faillibles du module M3 rendent une [`ErreurStockage`]. Les messages disent
 //! quel équipement, quel commit et pourquoi (brief, « Rust »). Une erreur de `redb` n'est jamais
@@ -250,5 +250,186 @@ pub enum ErreurStockage {
         texte: String,
         /// Ce qui ne va pas (longueur, caractère interdit).
         raison: String,
+    },
+}
+
+/// Erreur du journal d'audit (J7, contrat WP701 §2.7 ; corps : WP711).
+///
+/// Aucun message ne contient une valeur auditée non masquée. Ne dérive que `Debug` (elle peut
+/// porter une [`ErreurStockage`]).
+///
+/// | Variante | Rendue quand |
+/// |---|---|
+/// | `Ouverture` | le magasin refuse la lecture de la tête à l'ouverture |
+/// | `FormatInvalide` | tête illisible, identité ou événement mal formé, événement trop grand, lot trop grand |
+/// | `Ecriture` | l'écriture du commit d'audit échoue (autre cause que la place) |
+/// | `DisquePlein` | disque plein, ou quota d'audit dépassé (rien n'est écrit) |
+/// | `Verrouille` | une écriture du magasin est déjà ouverte dans ce fil |
+/// | `Lecture` | une lecture du magasin échoue |
+/// | `FiltreInvalide` | filtre incohérent (`depuis` après `jusqu_a`, limite 0 ou trop grande) |
+/// | `ChaineAlteree` | une empreinte, un index ou la tête ne correspond pas |
+/// | `EntreeAbsente` | l'entrée demandée n'existe pas |
+/// | `Encodage` | une entrée ne peut pas être encodée (taille hors borne) |
+/// | `Stockage` | le commit audité est refusé par le magasin (`BaseObsolete`…) |
+///
+/// ```
+/// use nos_store::erreurs::ErreurAudit;
+///
+/// let e = ErreurAudit::ChaineAlteree { index: 7, raison: "empreinte différente".to_owned() };
+/// assert_eq!(e.to_string(), "chaîne d'audit altérée à l'entrée 7 : empreinte différente");
+/// ```
+#[derive(Debug, Error)]
+pub enum ErreurAudit {
+    /// Le journal ne peut pas être ouvert.
+    #[error("ouverture du journal d'audit impossible : {message}")]
+    Ouverture {
+        /// Explication en clair.
+        message: String,
+    },
+    /// Donnée mal formée (tête, identité, événement, lot).
+    #[error("audit : format invalide ({raison})")]
+    FormatInvalide {
+        /// Règle non respectée.
+        raison: String,
+    },
+    /// Écriture refusée par le magasin (hors manque de place).
+    #[error("écriture de l'audit impossible : {message}")]
+    Ecriture {
+        /// Explication en clair.
+        message: String,
+    },
+    /// Disque plein ou quota d'audit dépassé ; rien n'est écrit.
+    #[error("audit : place insuffisante ({message})")]
+    DisquePlein {
+        /// Explication en clair.
+        message: String,
+    },
+    /// Une écriture du magasin est déjà ouverte dans ce fil.
+    #[error("audit : écriture déjà ouverte dans ce fil")]
+    Verrouille,
+    /// Lecture refusée par le magasin.
+    #[error("lecture de l'audit impossible : {message}")]
+    Lecture {
+        /// Explication en clair.
+        message: String,
+    },
+    /// Filtre incohérent.
+    #[error("filtre d'audit invalide : {raison}")]
+    FiltreInvalide {
+        /// Règle non respectée.
+        raison: String,
+    },
+    /// La chaîne est rompue ; `index` est la première entrée compromise.
+    #[error("chaîne d'audit altérée à l'entrée {index} : {raison}")]
+    ChaineAlteree {
+        /// Première entrée compromise.
+        index: u64,
+        /// Ce qui ne correspond pas.
+        raison: String,
+    },
+    /// L'entrée n'existe pas (ou a été purgée).
+    #[error("entrée d'audit {index} absente")]
+    EntreeAbsente {
+        /// Index demandé.
+        index: u64,
+    },
+    /// Encodage impossible.
+    #[error("encodage de l'entrée d'audit impossible : {raison}")]
+    Encodage {
+        /// Explication en clair.
+        raison: String,
+    },
+    /// Le commit audité est refusé par le magasin ; rien n'est écrit.
+    #[error("commit audité refusé : {0}")]
+    Stockage(#[source] ErreurStockage),
+}
+
+/// Erreur de l'export Git (J7, contrat WP701 §3.4 ; corps : WP719).
+///
+/// Aucun message ne contient une valeur de configuration.
+///
+/// ```
+/// use std::path::PathBuf;
+/// use nos_store::erreurs::ErreurGit;
+///
+/// let e = ErreurGit::Verrouille { chemin: PathBuf::from("depot/.git/index.lock") };
+/// assert!(e.to_string().contains("index.lock"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ErreurGit {
+    /// Le dossier n'est pas un dépôt Git utilisable.
+    #[error("dépôt Git invalide {} : {raison}", .chemin.display())]
+    DepotInvalide {
+        /// Dossier du dépôt.
+        chemin: PathBuf,
+        /// Explication en clair.
+        raison: String,
+    },
+    /// La branche d'export n'existe pas dans un dépôt non vide.
+    #[error("branche Git {branche} absente")]
+    BrancheAbsente {
+        /// Nom de la branche.
+        branche: String,
+    },
+    /// Erreur du dépôt (objets, références).
+    #[error("erreur du dépôt Git : {message}")]
+    Depot {
+        /// Explication en clair.
+        message: String,
+    },
+    /// La tête de la branche n'est pas le dernier commit écrit par l'export.
+    #[error("conflit sur la branche {branche} : sa tête n'est pas le dernier export")]
+    Conflit {
+        /// Nom de la branche.
+        branche: String,
+    },
+    /// Écriture d'un objet ou d'une référence impossible.
+    #[error("écriture Git impossible : {message}")]
+    Ecriture {
+        /// Explication en clair.
+        message: String,
+    },
+    /// Une valeur sensible n'est pas masquée après masquage ; rien n'est écrit.
+    #[error("secret détecté dans {fichier} : export refusé")]
+    SecretDetecte {
+        /// Fichier relatif concerné (jamais la valeur).
+        fichier: String,
+    },
+    /// Lecture du dépôt impossible.
+    #[error("lecture Git impossible : {message}")]
+    Lecture {
+        /// Explication en clair.
+        message: String,
+    },
+    /// Nom de fichier impossible (composant vide, `.`, `..`, trop long, hors arborescence).
+    #[error("chemin invalide {chemin:?} : {raison}")]
+    CheminInvalide {
+        /// Chemin refusé.
+        chemin: String,
+        /// Règle non respectée.
+        raison: String,
+    },
+    /// Encodage XML impossible.
+    #[error("encodage de {fichier} impossible : {raison}")]
+    Encodage {
+        /// Fichier relatif concerné.
+        fichier: String,
+        /// Explication en clair.
+        raison: String,
+    },
+    /// Un verrou Git (`index.lock`, verrou de référence) est présent ; rien n'est écrit.
+    #[error("dépôt Git verrouillé ({})", .chemin.display())]
+    Verrouille {
+        /// Fichier de verrou trouvé.
+        chemin: PathBuf,
+    },
+    /// La file d'export est arrêtée.
+    #[error("file d'export Git arrêtée")]
+    FileArretee,
+    /// La source des instantanés (magasin) a échoué.
+    #[error("source des instantanés : {message}")]
+    Source {
+        /// Explication en clair.
+        message: String,
     },
 }
