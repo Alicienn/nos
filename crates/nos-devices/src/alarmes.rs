@@ -54,7 +54,7 @@ pub const LONGUEUR_TEXTE_MAX: usize = 512;
 /// let o = ObjetGere::Texte("equipement".to_owned());
 /// assert_eq!(o.comme_texte(), "equipement");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjetGere {
     /// Identificateur d'instance YANG (chemin), texte.
     Chemin(String),
@@ -62,6 +62,16 @@ pub enum ObjetGere {
     Oid(String),
     /// Chaîne libre (objet non modélisé).
     Texte(String),
+}
+
+impl fmt::Debug for ObjetGere {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ObjetGere::Chemin(_) => f.write_str("ObjetGere::Chemin([expurgé])"),
+            ObjetGere::Oid(_) => f.write_str("ObjetGere::Oid([expurgé])"),
+            ObjetGere::Texte(_) => f.write_str("ObjetGere::Texte([expurgé])"),
+        }
+    }
 }
 
 impl ObjetGere {
@@ -84,7 +94,7 @@ impl ObjetGere {
 /// assert_eq!(TypeAlarme::ConnexionPerdue.identite(), "connection-failure");
 /// assert_eq!(TypeAlarme::HorsSynchro.identite(), "out-of-sync");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TypeAlarme {
     /// `connection-failure` : l'équipement ne répond plus (`NSO-DEVICE-CONNECT-14`).
     ConnexionPerdue,
@@ -96,6 +106,12 @@ pub enum TypeAlarme {
     NotificationCorrompue,
     /// Autre identité (qualifiée `module:nom`), bornée.
     Autre(String),
+}
+
+impl fmt::Debug for TypeAlarme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TypeAlarme([identité expurgée])")
+    }
 }
 
 impl TypeAlarme {
@@ -158,8 +174,8 @@ impl GraviteAlarme {
     }
 }
 
-/// Clé d'une alarme : le quadruplet (`NSO-OPS-ALARME-03`). `Display` :
-/// `equipement/objet/type/probleme`.
+/// Clé d'une alarme : le quadruplet (`NSO-OPS-ALARME-03`). `Debug` et `Display` l'expurgent ; la
+/// persistance utilise un encodage interne stable qui n'est jamais repris dans un message.
 ///
 /// ```
 /// use nos_devices::alarmes::{CleAlarme, ObjetGere, TypeAlarme};
@@ -171,10 +187,10 @@ impl GraviteAlarme {
 ///     type_alarme: TypeAlarme::ConnexionPerdue,
 ///     probleme_specifique: String::new(),
 /// };
-/// assert!(c.to_string().contains("connection-failure"));
+/// assert!(!c.to_string().contains("connection-failure"));
 /// # Ok(()) }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CleAlarme {
     /// Équipement.
     pub equipement: IdEquipement,
@@ -186,16 +202,15 @@ pub struct CleAlarme {
     pub probleme_specifique: String,
 }
 
+impl fmt::Debug for CleAlarme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CleAlarme([expurgée])")
+    }
+}
+
 impl fmt::Display for CleAlarme {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}/{}/{}/{}",
-            self.equipement,
-            self.objet_gere.comme_texte(),
-            self.type_alarme.identite(),
-            self.probleme_specifique
-        )
+        f.write_str("[clé d'alarme expurgée]")
     }
 }
 
@@ -224,7 +239,7 @@ impl CleAlarme {
 /// let c = ChangementEtatAlarme { heure_evenement: DateHeure::depuis_nanos(0), heure_reception: DateHeure::depuis_nanos(1), gravite: GraviteAlarme::Majeure, texte: "coupure".to_owned() };
 /// assert_eq!(c.gravite, GraviteAlarme::Majeure);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChangementEtatAlarme {
     /// Heure rapportée par la source (`event-time`).
     pub heure_evenement: DateHeure,
@@ -234,6 +249,17 @@ pub struct ChangementEtatAlarme {
     pub gravite: GraviteAlarme,
     /// Texte (borné, sans secret).
     pub texte: String,
+}
+
+impl fmt::Debug for ChangementEtatAlarme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChangementEtatAlarme")
+            .field("heure_evenement", &self.heure_evenement)
+            .field("heure_reception", &self.heure_reception)
+            .field("gravite", &self.gravite)
+            .field("texte", &"[expurgé]")
+            .finish()
+    }
 }
 
 /// État de traitement posé par un opérateur (vue de l'opérateur, `NSO-OPS-ALARME-06`).
@@ -273,24 +299,23 @@ impl EtatTraitementAlarme {
     }
 }
 
-/// Qui agit sur une alarme. Le droit est décidé **en amont** (NACM, portes nord) ; la table ne
-/// fait que le respecter.
+/// Preuve opaque qu'une requête de traitement a été autorisée par NACM.
 ///
-/// ```
-/// use nos_devices::alarmes::IdentiteActeur;
-/// let a = IdentiteActeur { nom: "alice".to_owned(), peut_traiter: true };
-/// assert!(a.peut_traiter);
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IdentiteActeur {
-    /// Nom de l'utilisateur (jamais un secret).
-    pub nom: String,
-    /// Droit de traiter les alarmes.
-    pub peut_traiter: bool,
+/// Les champs et le constructeur restent privés : aucun appelant ne peut fabriquer cette preuve
+/// ni déclarer lui-même son droit. La couche de contrôle d'accès de confiance la remet après une
+/// décision positive. Son formatage ne révèle pas l'identité de l'opérateur.
+pub struct AutorisationTraitementAlarme {
+    _opaque: std::marker::PhantomData<fn() -> ()>,
+}
+
+impl fmt::Debug for AutorisationTraitementAlarme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AutorisationTraitementAlarme([expurgé])")
+    }
 }
 
 /// Un traitement d'opérateur.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TraitementOperateur {
     /// État posé.
     pub etat: EtatTraitementAlarme,
@@ -302,12 +327,23 @@ pub struct TraitementOperateur {
     pub note: String,
 }
 
+impl fmt::Debug for TraitementOperateur {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TraitementOperateur")
+            .field("etat", &self.etat)
+            .field("acteur", &"[expurgé]")
+            .field("heure", &self.heure)
+            .field("note", &"[expurgée]")
+            .finish()
+    }
+}
+
 /// Une alarme de la table.
 ///
 /// Invariants : `historique` est chronologique, non vide, au plus `historique_max` entrées ;
 /// `est_effacee` vaut `true` si et seulement si le dernier changement est un effacement ;
 /// `derniere_gravite` n'est jamais `Effacee` (dernière gravité active, gardée après effacement).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Alarme {
     /// Clé.
     pub cle: CleAlarme,
@@ -327,12 +363,27 @@ pub struct Alarme {
     pub historique_traitements: VecDeque<TraitementOperateur>,
 }
 
+impl fmt::Debug for Alarme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Alarme")
+            .field("cle", &"[expurgée]")
+            .field("est_effacee", &self.est_effacee)
+            .field("derniere_gravite", &self.derniere_gravite)
+            .field("dernier_changement", &self.dernier_changement)
+            .field("dernier_texte", &"[expurgé]")
+            .field("historique", &self.historique.len())
+            .field("traitement_present", &self.traitement.is_some())
+            .field("historique_traitements", &self.historique_traitements.len())
+            .finish()
+    }
+}
+
 /// Ce qu'une source soumet (« puits d'alarmes », `NSO-OPS-ALARME-11`).
 ///
 /// ```no_run
 /// # fn exemple(s: &nos_devices::alarmes::SignalAlarme) { println!("{}", s.cle); }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignalAlarme {
     /// Clé.
     pub cle: CleAlarme,
@@ -342,6 +393,17 @@ pub struct SignalAlarme {
     pub texte: String,
     /// Heure de la source.
     pub heure_evenement: DateHeure,
+}
+
+impl fmt::Debug for SignalAlarme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignalAlarme")
+            .field("cle", &"[expurgée]")
+            .field("gravite", &self.gravite)
+            .field("texte", &"[expurgé]")
+            .field("heure_evenement", &self.heure_evenement)
+            .finish()
+    }
 }
 
 /// Résultat d'une levée.
@@ -369,7 +431,7 @@ pub enum ResultatLevee {
 /// let f = nos_devices::alarmes::FiltreAlarmes::default();
 /// assert!(f.xpath.is_none());
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct FiltreAlarmes {
     /// Équipement.
     pub equipement: Option<IdEquipement>,
@@ -384,13 +446,25 @@ pub struct FiltreAlarmes {
     pub xpath: Option<String>,
 }
 
+impl fmt::Debug for FiltreAlarmes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FiltreAlarmes")
+            .field("equipement_present", &self.equipement.is_some())
+            .field("type_present", &self.type_alarme.is_some())
+            .field("gravite_min", &self.gravite_min)
+            .field("effacee", &self.effacee)
+            .field("xpath_present", &self.xpath.is_some())
+            .finish()
+    }
+}
+
 /// Critères de purge (une alarme est purgée si **tous** les critères présents correspondent).
 ///
 /// ```
 /// let c = nos_devices::alarmes::CriteresPurge::default();
 /// assert!(c.effacees_seulement);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CriteresPurge {
     /// Ne purger que les alarmes effacées (défaut `true`).
     pub effacees_seulement: bool,
@@ -398,6 +472,16 @@ pub struct CriteresPurge {
     pub avant: Option<DateHeure>,
     /// Filtre en plus.
     pub filtre: FiltreAlarmes,
+}
+
+impl fmt::Debug for CriteresPurge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CriteresPurge")
+            .field("effacees_seulement", &self.effacees_seulement)
+            .field("avant", &self.avant)
+            .field("filtre", &self.filtre)
+            .finish()
+    }
 }
 
 impl Default for CriteresPurge {
@@ -430,13 +514,14 @@ pub enum GenreEvenementAlarme {
     Purgee,
 }
 
-/// Événement remis aux abonnés (« source d'alarmes », `NSO-OPS-ALARME-11`).
+/// Événement remis aux abonnés. Le canal est un signal de changement ; la table et son instantané
+/// atomique sont la source de vérité après toute perte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvenementAlarme {
     /// Changement d'une alarme.
     Changement {
-        /// Numéro croissant, sans trou entre deux événements émis par la table (les types
-        /// silencieux ne consomment pas de numéro).
+        /// Numéro croissant attribué à chaque changement visible (les types silencieux ne
+        /// consomment pas de numéro). Un abonné peut observer des trous après une perte.
         numero: u64,
         /// Genre.
         genre: GenreEvenementAlarme,
@@ -447,11 +532,21 @@ pub enum EvenementAlarme {
         /// Instant (réception).
         heure: DateHeure,
     },
-    /// Cet abonné a perdu des événements (file pleine) : il relit la table.
+    /// Signal coalescé de perte ; `perdus` compte les changements omis. L'abonné prend ensuite un
+    /// `TableAlarmes::instantane` atomique, et reprend les numéros postérieurs au curseur.
     Perte {
         /// Événements perdus.
         perdus: u64,
     },
+}
+
+/// Instantané cohérent de la table au numéro d'événement indiqué.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstantaneAlarmes {
+    /// Dernier numéro attribué dans la même section critique que la copie des alarmes.
+    pub dernier_numero: u64,
+    /// État faisant autorité à ce curseur.
+    pub alarmes: Vec<Alarme>,
 }
 
 /// Bornes de la table (`BRIEF-PERF-8`).
@@ -471,12 +566,16 @@ pub struct ReglagesAlarmes {
     pub traitements_max: usize,
     /// Capacité de la file de chaque abonné (défaut 4 096).
     pub capacite_file: usize,
+    /// Octets cumulés au plus dans la file de chaque abonné (défaut 4 Mio).
+    pub octets_file_max: usize,
     /// Abonnés au plus (défaut 16).
     pub abonnes_max: usize,
+    /// Budget total de mémoire d'événements de la table et de ses files (défaut 32 Mio).
+    pub octets_table_max: usize,
 }
 
 impl ReglagesAlarmes {
-    /// 100 000, 32, 16, 4 096, 16.
+    /// 100 000 alarmes, historiques 32 / 16, files 4 096 / 4 Mio, 16 abonnés, budget 32 Mio.
     ///
     /// ```
     /// assert_eq!(nos_devices::alarmes::ReglagesAlarmes::par_defaut().alarmes_max, 100_000);
@@ -487,8 +586,15 @@ impl ReglagesAlarmes {
             historique_max: 32,
             traitements_max: 16,
             capacite_file: 4096,
+            octets_file_max: 4 * 1024 * 1024,
             abonnes_max: 16,
+            octets_table_max: 32 * 1024 * 1024,
         }
+    }
+
+    /// Valide tous les compteurs et budgets mémoire avant l'ouverture ou l'allocation d'une file.
+    pub fn verifier(&self) -> Result<(), ErreurAlarme> {
+        unimplemented!("WP715")
     }
 }
 
@@ -519,12 +625,20 @@ impl RecepteurAlarmes {
 }
 
 /// Table des alarmes. `Send + Sync`, méthodes en `&self` (verrou interne court, jamais tenu
-/// pendant une écriture dans le magasin).
+/// pendant une écriture dans le magasin). Les budgets en octets de `ReglagesAlarmes` sont vérifiés
+/// avant de copier ou conserver une charge ; un manque de budget rend `ErreurAlarme::TablePleine`,
+/// sans perte silencieuse.
 ///
 /// Persistance : la table en mémoire fait foi pendant la marche ; [`TableAlarmes::persister`]
 /// écrit en **un** commit les alarmes modifiées depuis la dernière fois (annexes
-/// [`PREFIXE_ANNEXES`]). L'appelant l'appelle périodiquement (au plus chaque seconde) et à
-/// l'arrêt ; [`TableAlarmes::ouvrir`] relit tout au démarrage.
+/// [`PREFIXE_ANNEXES`]). Une première modification non persistée déclenche une échéance de
+/// persistance dans la seconde ; un changement vers une gravité plus grave est persisté avant le
+/// retour de l'opération. Après échec, les données restent sales, l'échéance initiale n'est pas
+/// repoussée et l'erreur est rendue ; une nouvelle tentative est requise. En cas de panne durable
+/// du magasin, aucune borne de durabilité ne peut être garantie et la perte n'est jamais déclarée
+/// réussie. La persistance à l'arrêt est seulement un complément. À la
+/// reprise, une source encore vraie peut relever l'alarme, mais ne peut effacer un traitement
+/// opérateur plus récent. [`TableAlarmes::ouvrir`] relit tout au démarrage.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -584,7 +698,9 @@ impl TableAlarmes {
     ///
     /// # Erreurs
     ///
-    /// `CleInvalide` (clé, ou gravité `Effacee`), `TablePleine`.
+    /// `CleInvalide` (clé, ou gravité `Effacee`), `TablePleine` (nombre ou budget d'octets),
+    /// `Stockage` si une aggravation ne peut pas être persistée immédiatement. Une erreur de
+    /// stockage ne marque jamais l'alarme comme persistée.
     pub fn lever(&self, _signal: SignalAlarme) -> Result<ResultatLevee, ErreurAlarme> {
         unimplemented!("WP715")
     }
@@ -613,7 +729,8 @@ impl TableAlarmes {
     pub fn acquitter(
         &self,
         _cle: CleAlarme,
-        _acteur: IdentiteActeur,
+        _acteur: String,
+        _autorisation: AutorisationTraitementAlarme,
     ) -> Result<Alarme, ErreurAlarme> {
         unimplemented!("WP715")
     }
@@ -627,7 +744,8 @@ impl TableAlarmes {
         &self,
         _cle: CleAlarme,
         _etat: EtatTraitementAlarme,
-        _acteur: IdentiteActeur,
+        _acteur: String,
+        _autorisation: AutorisationTraitementAlarme,
         _note: &str,
     ) -> Result<Alarme, ErreurAlarme> {
         unimplemented!("WP715")
@@ -639,6 +757,13 @@ impl TableAlarmes {
     ///
     /// `FiltreInvalide`, `Lecture`.
     pub fn lister(&self, _filtre: FiltreAlarmes) -> Result<Vec<Alarme>, ErreurAlarme> {
+        unimplemented!("WP715")
+    }
+
+    /// Copie atomique de la table et de son dernier numéro d'événement. Après un `Perte`, le
+    /// consommateur reprend cette source de vérité à `dernier_numero`, puis reprend les événements
+    /// strictement postérieurs à ce curseur.
+    pub fn instantane(&self) -> Result<InstantaneAlarmes, ErreurAlarme> {
         unimplemented!("WP715")
     }
 
@@ -690,8 +815,8 @@ impl TableAlarmes {
     }
 }
 
-/// Signal `connection-failure` (gravité `Majeure`, objet géré : le nom de l'équipement) ; le
-/// texte reprend le message de l'erreur, borné (`NSO-DEVICE-CONNECT-14`).
+/// Signal `connection-failure` (gravité par défaut `Majeure`, à vérifier sur NSO ; objet géré : le
+/// nom de l'équipement) ; le texte reprend le message de l'erreur, borné (`NSO-DEVICE-CONNECT-14`).
 ///
 /// ```no_run
 /// use nos_connect::erreurs::ErreurConnexion;
@@ -709,7 +834,7 @@ pub fn signal_connexion_perdue(
     unimplemented!("WP715")
 }
 
-/// Signal `out-of-sync` d'un écart (gravité `Majeure`, objet : le nom de l'équipement, texte : le
+/// Signal `out-of-sync` d'un écart (gravité par défaut `Majeure`, à vérifier sur NSO ; objet : le nom de l'équipement, texte : le
 /// chemin, **jamais** les valeurs).
 pub fn signal_hors_synchro(_ecart: &EcartDirectDetecte) -> SignalAlarme {
     unimplemented!("WP715")

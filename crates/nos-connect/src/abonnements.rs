@@ -12,7 +12,7 @@
 //! Règle centrale : **toute ambiguïté donne une demande de resynchronisation**
 //! ([`EvenementAbonnement::DemandeResynchronisation`]) : trou de `patch-id`, drapeau
 //! `incomplete-update`, reprise après suspension, perte de file, coupure, mise à jour illisible,
-//! reconnexion gNMI. Le consommateur programme alors une vérification complète (`check-sync`).
+//! reconnexion gNMI. Le consommateur programme alors une comparaison complète de l'état.
 //!
 //! Une vue n'est **synchronisée** qu'après la première mise à jour complète (`push-update` de
 //! `sync-on-start`, ou `sync_response: true` en gNMI) : [`EvenementAbonnement::Synchronise`].
@@ -142,6 +142,14 @@ pub enum DeclencheurAbonnement {
     },
 }
 
+impl DeclencheurAbonnement {
+    /// Valide `period` dans 1..=8_640_000 centisecondes (24 h) et `dampening-period` dans
+    /// 0..=8_640_000 centisecondes avant tout calcul d'échéance.
+    pub fn verifier(&self) -> Result<(), ErreurAbonnement> {
+        unimplemented!("WP713")
+    }
+}
+
 /// Mode d'un abonnement gNMI `STREAM` (`Subscription.mode`).
 ///
 /// ```
@@ -160,6 +168,13 @@ pub enum ModeGnmi {
     },
     /// `TARGET_DEFINED`.
     DefiniParCible,
+}
+
+impl ModeGnmi {
+    /// Valide l'intervalle `SAMPLE` dans 1 ms..=24 h.
+    pub fn verifier(&self) -> Result<(), ErreurAbonnement> {
+        unimplemented!("WP713")
+    }
 }
 
 /// Demande `Subscribe` gNMI en mode `STREAM` (gNMI §3.5). Le client n'envoie **jamais**
@@ -602,7 +617,9 @@ impl SuiviPatch {
     }
 }
 
-/// Bornes des abonnements (`BRIEF-PERF-8`), appliquées avant allocation.
+/// Bornes des abonnements (`BRIEF-PERF-8`). Le plafond de message est appliqué par le lecteur du
+/// transport, avant accumulation par morceaux ; nombres d'éléments et budgets d'octets sont
+/// vérifiés avant les allocations correspondantes.
 ///
 /// ```
 /// let l = nos_connect::abonnements::LimitesAbonnements::par_defaut();
@@ -619,12 +636,18 @@ pub struct LimitesAbonnements {
     pub profondeur_xml_max: usize,
     /// Capacité de la file vers le consommateur, en événements (défaut 4 096).
     pub capacite_file: usize,
+    /// Octets cumulés au plus dans la file de chaque abonnement (défaut 16 Mio).
+    pub octets_file_max: usize,
     /// Abonnements simultanés par gestionnaire (défaut 16).
     pub abonnements_max: usize,
+    /// Budget total d'octets détenus par ce gestionnaire, files comprises (défaut 128 Mio).
+    /// Les messages immuables partagés sont comptés une seule fois par stockage physique.
+    pub octets_gestionnaire_max: usize,
 }
 
 impl LimitesAbonnements {
-    /// 16 Mio, 10 000 éditions, profondeur 64, file de 4 096, 16 abonnements.
+    /// Messages 16 Mio, 10 000 éditions, profondeur 64, file 4 096 / 16 Mio, 16 abonnements,
+    /// budget du gestionnaire 128 Mio.
     ///
     /// ```
     /// let l = nos_connect::abonnements::LimitesAbonnements::par_defaut();
@@ -636,8 +659,16 @@ impl LimitesAbonnements {
             editions_max: 10_000,
             profondeur_xml_max: 64,
             capacite_file: 4096,
+            octets_file_max: 16 * 1024 * 1024,
             abonnements_max: 16,
+            octets_gestionnaire_max: 128 * 1024 * 1024,
         }
+    }
+
+    /// Vérifie les limites non nulles et la cohérence des budgets par file et par gestionnaire
+    /// avant d'ouvrir un flux ou d'allouer une file.
+    pub fn verifier(&self) -> Result<(), ErreurAbonnement> {
+        unimplemented!("WP713")
     }
 }
 
@@ -742,7 +773,8 @@ impl GestionnaireAbonnements {
     }
 
     /// Sur un client gNMI connecté. Le canal gRPC et la vérification TLS sont ceux du client
-    /// (aucune seconde configuration TLS, contrat question 1).
+    /// (aucune seconde configuration TLS ; les accès internes sont limités aux types nécessaires
+    /// à `Subscribe`).
     pub async fn sur_gnmi(
         _client: ClientGnmi,
         _schema: Arc<ContexteYang>,
@@ -760,9 +792,12 @@ impl GestionnaireAbonnements {
     ///
     /// # Erreurs
     ///
-    /// `FiltreInvalide` (avant envoi), `CapaciteAbsente` (déclencheur `on-change` non annoncé,
-    /// demande gNMI sur une session NETCONF ou l'inverse), `LimiteAtteinte`, `Rejete` avec indices,
-    /// `AccesRefuse` (`access-denied` de l'équipement), `Connexion`.
+    /// `FiltreInvalide` (avant envoi ; chemin gNMI syntaxiquement invalide ⇒ `INVALID_ARGUMENT`,
+    /// RPC fermée, abonnement non conservé), `CapaciteAbsente` (`UNIMPLEMENTED` pour un chemin ou
+    /// capacité absente), `AccesRefuse` (`PERMISSION_DENIED` ou `access-denied`), `Rejete` pour les
+    /// autres refus gRPC terminaux ou NETCONF, `LimiteAtteinte`, `Connexion`. Un chemin inexistant
+    /// en gNMI `STREAM` ne produit aucune mise à jour et ne ferme pas l'appel. Toute erreur terminale
+    /// supprime l'appel concerné ; une coupure transport marque tous les abonnements perdus.
     pub async fn etablir(
         &mut self,
         _demande: DemandeAbonnement,
