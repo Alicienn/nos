@@ -650,9 +650,13 @@ impl SimNotifications {
                     };
                     GenreAbonnementSimule::Periodique { periode_cs: cs }
                 } else if let Some(p) = op.enfants.iter().find(|n| n.nom == "on-change") {
-                    let cs = descendant_texte(p, "dampening-period")
-                        .and_then(|v| v.parse::<u32>().ok())
-                        .filter(|v| *v >= e.config.amortissement_min_cs);
+                    let cs = match descendant_texte(p, "dampening-period") {
+                        None => Some(0),
+                        Some(v) => v
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|valeur| *valeur >= e.config.amortissement_min_cs),
+                    };
                     let Some(cs) = cs else {
                         return Some(Err(erreur_protocole(
                             TagErreur::BadElement,
@@ -1196,5 +1200,57 @@ mod tests {
         );
         assert_eq!(sim.tic(Duration::MAX), 1);
         assert!(rx.try_recv().is_ok());
+    }
+
+    // exigence: BRIEF-BANC-2
+    #[test]
+    fn mesure_archive_sur_un_historique_proche_de_sa_limite() {
+        use std::time::Instant;
+
+        let mut config = ConfigNotificationsSimulees::par_defaut();
+        config.octets_rejeu_par_flux_max = 16 * 1024 * 1024;
+        let sim =
+            SimNotifications::nouveau(config).unwrap_or_else(|e| panic!("configuration: {e}"));
+        let notifications: Vec<_> = (0..18_u64)
+            .map(|index| {
+                let mut valeur = String::with_capacity(1_000_000);
+                let mut graine = index.wrapping_add(1);
+                for _ in 0..1_000_000 {
+                    graine = graine
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    valeur.push(char::from(b'a' + ((graine >> 32) % 26) as u8));
+                }
+                NotificationSimulee {
+                    flux: "NETCONF".into(),
+                    heure: Some(Duration::from_secs(index)),
+                    contenu: NoeudXml::element(Some("urn:test:notification"), "sample")
+                        .avec_texte(&valeur),
+                }
+            })
+            .collect();
+        let debut = Instant::now();
+        for notification in notifications {
+            assert!(matches!(
+                sim.emettre(notification),
+                Err(ErreurSimulation::SessionAbsente { .. })
+            ));
+        }
+        let duree = debut.elapsed();
+        let e = sim
+            .etat
+            .lock()
+            .unwrap_or_else(|_| panic!("verrou indisponible"));
+        let gardes = e.historique.get("NETCONF").map_or(0, VecDeque::len);
+        let octets = e
+            .historique_octets
+            .get("NETCONF")
+            .copied()
+            .unwrap_or_default();
+        assert!(octets <= 16 * 1024 * 1024);
+        assert!(gardes > 0 && gardes < 18);
+        println!(
+            "mesure WP724: 18 notifications de 1 000 000 octets, {gardes} conservées ({octets} octets), {duree:?}"
+        );
     }
 }
