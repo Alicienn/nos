@@ -5,12 +5,17 @@
 //! sera envoyée à l'équipement. Propriétés (I7 à I11, pour des arbres **sans nœud marqué** « défaut »
 //! ; normaliser d'abord avec `forme_reduite`) :
 //!
-//! - **I7** `appliquer(&mut a, &diff(&a, &b)?)` donne un arbre égal à `b` ;
+//! - **I7** `appliquer(&mut a, &diff(&a, &b)?)` donne un arbre égal à `b`, sauf pour la relecture
+//!   chaîne vers branche non-chaîne d'une feuille `union` décrite en I9 ;
 //! - **I8** pour `s` valant `Suppression::Delete` ou `Suppression::Remove`,
 //!   `appliquer_edition(&mut a, &diff(&a, &b)?.en_edition(s), OperationParDefaut::Fusion)` donne un
-//!   arbre égal à `b` ;
-//! - **I9** `diff(a, b)` est vide si et seulement si `a == b` ; `diff(a, b).inverse() == diff(b, a)`
-//!   (l'égalité de [`Difference`] ne tient pas compte de l'ordre des changements) ;
+//!   arbre égal à `b`, avec la même exception de représentation `union` qu'en I9 ;
+//! - **I9** `diff(a, b)` est vide si et seulement si `a == b`, sauf pour les feuilles d'union :
+//!   quand A porte une branche non-chaîne et B la branche `string` de même forme canonique, le diff
+//!   contient `ValeurModifiee` afin de propager la représentation demandée par une écriture JSON ;
+//!   dans le sens chaîne vers non-chaîne, le diff reste vide, car il s'agit d'une relecture XML de
+//!   la même valeur. Pour ces transitions, `diff(a, b).inverse()` n'est donc pas toujours
+//!   `diff(b, a)` (l'égalité de [`Difference`] ne tient pas compte de l'ordre des changements) ;
 //! - **I10** pour une liste `ordered-by user`, le nombre de changements `Deplace` est égal au nombre
 //!   d'entrées communes à A et B moins la longueur de la plus longue sous-suite commune de leurs
 //!   ordres ;
@@ -42,7 +47,8 @@
 //!
 //! 1. nœuds de schéma différents : ordre du schéma (I5) ;
 //! 2. entrées d'une liste ou liste de feuilles `ordered-by system` : fusion triée des clés (ordre de
-//!    `Valeur`, clé par clé) de A et de B ;
+//!    `Valeur`, clé par clé) de A et de B ; une clé de type union est normalisée selon son type avant
+//!    la jointure ;
 //! 3. entrées d'une liste ou liste de feuilles `ordered-by user` : dans l'**ordre de B** ; chaque entrée
 //!    supprimée (présente dans A seulement) est placée juste après l'entrée de A qui la précède le
 //!    plus près et qui existe aussi dans B (et après les autres entrées supprimées déjà rattachées à
@@ -61,7 +67,9 @@
 //! PLSC ont la même longueur, on garde celle dont l'**ensemble d'entrées**, trié dans l'ordre de
 //! `Valeur` (clé par clé pour une liste à plusieurs clés), est le plus petit lexicographiquement
 //! (on compare les deux suites triées terme à terme). Cette règle ne dépend pas du sens (A vers B ou
-//! B vers A), donc `diff(a, b).inverse() == diff(b, a)` tient (I9).
+//! B vers A), donc pour les déplacements de listes `diff(a, b).inverse() == diff(b, a)` tient. Les
+//! changements de représentation des feuilles `union` suivent l'exception asymétrique décrite en
+//! I9.
 //!
 //! Exemple : A = [1, 2, 3, 4], B = [4, 3, 2, 1]. La PLSC est de longueur 1 ; les ensembles possibles
 //! sont {1}, {2}, {3}, {4} ; le plus petit est {1}. L'entrée 1 reste en place ; **trois** `Deplace` :
@@ -99,7 +107,7 @@ use crate::fusion::{
     ArbreJournalise, Edition, GenreOperation, Insertion, NoeudEdition, Suppression, chaine_des_cas,
     enfants_de,
 };
-use crate::valeur::Valeur;
+use crate::valeur::{Valeur, egales_pour_noeud};
 
 /// Ce qui change à un chemin.
 ///
@@ -180,7 +188,8 @@ pub struct ResumeDifference {
 
 /// Différence entre deux arbres : une liste de [`Changement`]s sans doublon de chemin.
 ///
-/// `==` compare les **ensembles** de changements (l'ordre ne compte pas), ce qui rend I9 vérifiable
+/// `==` compare les **ensembles** de changements (l'ordre ne compte pas), ce qui rend la propriété
+/// d'inversion vérifiable hors de l'exception asymétrique des feuilles `union` décrite en I9
 /// (`inverse()` ne reconstitue pas l'ordre exact de `diff(b, a)`). Les tests qui vérifient l'ordre
 /// lisent `changements()` sur le résultat de `diff`.
 ///
@@ -409,7 +418,8 @@ impl Difference {
     /// `Cree` devient `Supprime` (`position` devient `ancienne_position`) et réciproquement ;
     /// `ValeurModifiee` échange `avant` et `apres` ; `Deplace` échange `avant` et `apres`. Les
     /// changements sont rendus dans l'ordre **inverse** de la séquence d'origine (l'ordre exact de
-    /// `diff(b, a)` n'est pas reconstitué, voir `==`). Vérifie `d.inverse().inverse() == d` et I9.
+    /// `diff(b, a)` n'est pas reconstitué, voir `==`). Vérifie `d.inverse().inverse() == d` ; pour
+    /// les feuilles `union`, I9 documente pourquoi cette inversion n'est pas toujours `diff(b, a)`.
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { let _i = d.inverse(); }
@@ -785,7 +795,10 @@ pub fn appliquer(arbre: &mut ArbreDonnees, d: &Difference) -> Result<(), ErreurD
                         chemin: c.chemin.clone(),
                     });
                 }
-                if vue.valeur() != Some(avant) {
+                if !vue
+                    .valeur()
+                    .is_some_and(|actuel| egales_pour_noeud(vue.schema(), actuel, avant))
+                {
                     return Err(ErreurDonnees::Conflit {
                         chemin: c.chemin.clone(),
                         raison: "la valeur actuelle diffère de la valeur attendue".to_owned(),
@@ -1036,6 +1049,49 @@ fn executer_changements(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct CleTri(Vec<Valeur>);
 
+fn comparer_cles(noeud: NoeudSchema<'_>, a: &CleTri, b: &CleTri) -> std::cmp::Ordering {
+    let schemas = match noeud.genre() {
+        GenreNoeud::Liste => noeud.cles(),
+        GenreNoeud::ListeFeuilles => vec![noeud],
+        _ => Vec::new(),
+    };
+    for ((va, vb), schema_cle) in a.0.iter().zip(&b.0).zip(schemas) {
+        if egales_pour_noeud(schema_cle, va, vb) {
+            continue;
+        }
+        let ordre = va.cmp(vb);
+        if ordre != std::cmp::Ordering::Equal {
+            return ordre;
+        }
+    }
+    a.0.len().cmp(&b.0.len())
+}
+
+fn cle_tri_normalisee(vue: &VueNoeud<'_>, noeud: NoeudSchema<'_>) -> CleTri {
+    let mut cle = extraire_cle_tri(vue, noeud);
+    let schemas = match noeud.genre() {
+        GenreNoeud::Liste => noeud.cles(),
+        GenreNoeud::ListeFeuilles => vec![noeud],
+        _ => Vec::new(),
+    };
+    for (valeur, schema_cle) in cle.0.iter_mut().zip(schemas) {
+        *valeur = normaliser_cle_union(schema_cle, valeur);
+    }
+    cle
+}
+
+fn normaliser_cle_union(schema: NoeudSchema<'_>, valeur: &Valeur) -> Valeur {
+    if schema
+        .type_feuille()
+        .is_some_and(|type_feuille| type_feuille.genre() == nos_yang::schema::GenreType::Union)
+        && let Ok(canonique) = schema.canoniser(&valeur.canonique())
+    {
+        Valeur::Chaine(canonique.texte)
+    } else {
+        valeur.clone()
+    }
+}
+
 fn extraire_cle_tri(vue: &VueNoeud<'_>, noeud_schema: NoeudSchema<'_>) -> CleTri {
     match noeud_schema.genre() {
         GenreNoeud::Liste => {
@@ -1253,8 +1309,8 @@ fn diff_groupe_schema(
     match schema.genre() {
         GenreNoeud::Feuille => {
             if let (Some(na), Some(nb)) = (nodes_a.first(), nodes_b.first())
-                && na.valeur() != nb.valeur()
                 && let (Some(v_a), Some(v_b)) = (na.valeur(), nb.valeur())
+                && !egales_pour_diff(schema, v_a, v_b)
             {
                 changements.push(Changement {
                     chemin: nb.chemin(),
@@ -1283,6 +1339,37 @@ fn diff_groupe_schema(
     Ok(())
 }
 
+/// Compare une feuille dans le sens A → B du diff.
+///
+/// Une chaîne JSON cible la branche `string` d'une union même si une autre branche accepte le même
+/// texte. Cette demande de représentation doit donc être propagée comme `ValeurModifiee`. Dans le
+/// sens inverse, une valeur chaîne relue ensuite comme branche non-chaîne (par exemple XML) est la
+/// même donnée et ne produit aucun diff. Les clés de listes gardent la comparaison canonique
+/// symétrique `egales_pour_noeud`, car leur identité ne dépend pas de la branche lexicalement relue.
+fn egales_pour_diff(noeud: NoeudSchema<'_>, a: &Valeur, b: &Valeur) -> bool {
+    if a == b {
+        return true;
+    }
+    if !noeud
+        .type_feuille()
+        .is_some_and(|t| t.genre() == nos_yang::schema::GenreType::Union)
+    {
+        return false;
+    }
+
+    let Ok(canonique_a) = noeud.canoniser(&a.canonique()) else {
+        return false;
+    };
+    let Ok(canonique_b) = noeud.canoniser(&b.canonique()) else {
+        return false;
+    };
+    if canonique_a.texte != canonique_b.texte {
+        return false;
+    }
+
+    !(matches!(b, Valeur::Chaine(_)) && !matches!(a, Valeur::Chaine(_)))
+}
+
 /// Différence d'une liste ou liste de feuilles `ordered-by system`.
 fn diff_liste_systeme(
     a: &ArbreDonnees,
@@ -1292,17 +1379,25 @@ fn diff_liste_systeme(
     nodes_b: &[VueNoeud<'_>],
     changements: &mut Vec<Changement>,
 ) -> Result<(), ErreurDonnees> {
+    let mut tries_a: Vec<_> = nodes_a
+        .iter()
+        .map(|vue| (cle_tri_normalisee(vue, schema), vue))
+        .collect();
+    let mut tries_b: Vec<_> = nodes_b
+        .iter()
+        .map(|vue| (cle_tri_normalisee(vue, schema), vue))
+        .collect();
+    tries_a.sort_by(|(cle_a, _), (cle_b, _)| comparer_cles(schema, cle_a, cle_b));
+    tries_b.sort_by(|(cle_a, _), (cle_b, _)| comparer_cles(schema, cle_a, cle_b));
+
     let mut ia = 0;
     let mut ib = 0;
 
-    while ia < nodes_a.len() && ib < nodes_b.len() {
-        let na = &nodes_a[ia];
-        let nb = &nodes_b[ib];
+    while ia < tries_a.len() && ib < tries_b.len() {
+        let (cle_a, na) = &tries_a[ia];
+        let (cle_b, nb) = &tries_b[ib];
 
-        let cle_a = extraire_cle_tri(na, schema);
-        let cle_b = extraire_cle_tri(nb, schema);
-
-        match cle_a.cmp(&cle_b) {
+        match comparer_cles(schema, cle_a, cle_b) {
             std::cmp::Ordering::Less => {
                 if let Some(ancien) = a.sous_arbre(&na.chemin()) {
                     changements.push(Changement {
@@ -1337,8 +1432,8 @@ fn diff_liste_systeme(
         }
     }
 
-    while ia < nodes_a.len() {
-        let na = &nodes_a[ia];
+    while ia < tries_a.len() {
+        let na = tries_a[ia].1;
         if let Some(ancien) = a.sous_arbre(&na.chemin()) {
             changements.push(Changement {
                 chemin: na.chemin(),
@@ -1351,8 +1446,8 @@ fn diff_liste_systeme(
         ia += 1;
     }
 
-    while ib < nodes_b.len() {
-        let nb = &nodes_b[ib];
+    while ib < tries_b.len() {
+        let nb = tries_b[ib].1;
         if let Some(contenu) = b.sous_arbre(&nb.chemin()) {
             changements.push(Changement {
                 chemin: nb.chemin(),
@@ -2043,6 +2138,10 @@ module t-diff {
       leaf id { type uint32; }
       leaf action { type string; }
     }
+    list union-cle {
+      key id;
+      leaf id { type union { type uint8; type string; } }
+    }
   }
 }
 "#;
@@ -2054,6 +2153,35 @@ module t-diff {
             .compiler()
             .expect("compilation");
         Arc::new(ctx)
+    }
+
+    #[test]
+    fn normalisation_tri_union_aligne_les_ordres_lexical_et_numerique() {
+        let ctx = test_ctx();
+        let liste = ctx.noeud("/t-diff:racine/union-cle").expect("liste");
+        let cle = liste.cles().into_iter().next().expect("clé");
+        let mut cles = [Valeur::Uint8(2), Valeur::Uint8(11), Valeur::Uint8(7)]
+            .into_iter()
+            .map(|valeur| normaliser_cle_union(cle, &valeur))
+            .collect::<Vec<_>>();
+        cles.sort();
+
+        assert_eq!(
+            normaliser_cle_union(cle, &Valeur::Uint8(42)),
+            Valeur::Chaine("42".to_owned())
+        );
+        assert_eq!(
+            normaliser_cle_union(cle, &Valeur::Chaine("42".to_owned())),
+            Valeur::Chaine("42".to_owned())
+        );
+        assert_eq!(
+            cles,
+            vec![
+                Valeur::Chaine("11".to_owned()),
+                Valeur::Chaine("2".to_owned()),
+                Valeur::Chaine("7".to_owned())
+            ]
+        );
     }
 
     const T_DONNEES: &str = r#"
