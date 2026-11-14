@@ -837,7 +837,7 @@ pub enum ErreurFluxNord {
     /// Nom de flux absent du catalogue publié.
     #[error("flux d'événements inconnu")]
     FluxInconnu,
-    /// Le rejeu demandé a déjà été purgé.
+    /// Rejeu purgé; RFC 8639 refuse sans watermark avec `reason = replay-unsupported`.
     #[error("rejeu non disponible")]
     RejeuNonDisponible,
     /// L'abonnement ciblé n'existe plus.
@@ -858,6 +858,9 @@ pub enum ErreurFluxNord {
     /// Fenêtre temporelle ou forme de souscription invalide.
     #[error("demande de souscription invalide")]
     DemandeInvalide,
+    /// Gestionnaire de souscriptions non raccordé.
+    #[error("gestionnaire de souscriptions indisponible")]
+    Indisponible,
 }
 
 /// Erreurs de l'endpoint d'événements RESTCONF.

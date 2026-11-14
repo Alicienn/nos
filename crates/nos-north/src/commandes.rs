@@ -7834,8 +7834,8 @@ mod tests {
 pub enum CommandeJ7 {
     /// Liste les alarmes après filtrage NACM.
     AlarmesLister {
-        /// Critères textuels validés et bornés par le parseur.
-        filtre: Option<String>,
+        /// Filtres structurés et pagination validés avant délégation.
+        filtre: FiltreAlarmesJ7,
         /// Demande une sortie JSON stable.
         json: bool,
     },
@@ -7860,10 +7860,8 @@ pub enum CommandeJ7 {
     AlarmesCompresser,
     /// Liste une page filtrée du journal d'audit.
     AuditLister {
-        /// Borne temporelle basse RFC 3339.
-        depuis: Option<String>,
-        /// Taille de page, entre 1 et 1 000.
-        limite: usize,
+        /// Filtres structurés et pagination validés avant délégation.
+        filtre: FiltreAuditJ7,
     },
     /// Vérifie la chaîne d'intégrité du journal d'audit.
     AuditVerifier,
@@ -8077,8 +8075,11 @@ pub struct ContexteCommande<'a> {
 pub struct CommandesJ7;
 
 const ARGUMENT_J7_MAX: usize = 16 * 1024;
+const NOMBRE_ARGUMENTS_J7_MAX: usize = 64;
 /// Plafond strict d'éléments rendus par page J7.
 pub const PAGE_J7_MAX: usize = 1_000;
+/// Décalage maximal dans une liste J7, vérifié avant la requête au délégataire.
+pub const PAGE_J7_OFFSET_MAX: usize = 1_000_000;
 /// Plafond strict de sortie texte ou JSON d'une commande J7.
 pub const SORTIE_J7_MAX: usize = 1024 * 1024;
 
@@ -8086,8 +8087,22 @@ pub const SORTIE_J7_MAX: usize = 1024 * 1024;
 pub fn normaliser_alias_j7(
     arguments: &[String],
 ) -> Result<Vec<String>, crate::erreurs::ErreurCommandeJ7> {
-    let _ = arguments;
-    unimplemented!("WP721")
+    if arguments.len() > NOMBRE_ARGUMENTS_J7_MAX
+        || arguments
+            .iter()
+            .try_fold(0usize, |total, argument| total.checked_add(argument.len()))
+            .is_none_or(|total| total > ARGUMENT_J7_MAX)
+    {
+        return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
+    }
+    if arguments.len() == 3
+        && arguments[0] == "show"
+        && arguments[1] == "alarms"
+        && arguments[2] == "alarm-list"
+    {
+        return Ok(vec!["alarmes".to_owned(), "lister".to_owned()]);
+    }
+    Ok(arguments.to_vec())
 }
 
 impl CommandesJ7 {
@@ -8128,17 +8143,34 @@ impl CommandesJ7 {
 fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
     let textes: &[&str] = match commande {
         CommandeJ7::AlarmesLister { filtre, .. } => {
-            return filtre.as_deref().is_none_or(|s| s.len() <= ARGUMENT_J7_MAX);
+            return filtre.page.debut <= PAGE_J7_OFFSET_MAX
+                && (1..=PAGE_J7_MAX).contains(&filtre.page.limite)
+                && [
+                    filtre.gravite.as_deref(),
+                    filtre.equipement.as_deref(),
+                    filtre.type_alarme.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .all(|valeur| valeur.len() <= ARGUMENT_J7_MAX);
         }
         CommandeJ7::AlarmeAcquitter { cle, raison } => &[cle, raison],
         CommandeJ7::AlarmeFermer { cle } => &[cle],
         CommandeJ7::AlarmePurger { avant } => &[avant],
         CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => &[],
-        CommandeJ7::AuditLister { depuis, limite } => {
-            if !(1..=PAGE_J7_MAX).contains(limite) {
-                return false;
-            }
-            return depuis.as_deref().is_none_or(|s| s.len() <= ARGUMENT_J7_MAX);
+        CommandeJ7::AuditLister { filtre } => {
+            return filtre.page.debut <= PAGE_J7_OFFSET_MAX
+                && (1..=PAGE_J7_MAX).contains(&filtre.page.limite)
+                && [
+                    filtre.depuis.as_deref(),
+                    filtre.jusqua.as_deref(),
+                    filtre.utilisateur.as_deref(),
+                    filtre.equipement.as_deref(),
+                    filtre.porte.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .all(|valeur| valeur.len() <= ARGUMENT_J7_MAX);
         }
         CommandeJ7::VagueLancer { proposition } => &[proposition],
         CommandeJ7::VagueStatut { identifiant }

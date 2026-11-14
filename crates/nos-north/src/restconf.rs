@@ -285,9 +285,10 @@ async fn traiter_http(
         corps: corps.to_vec(),
         identite,
     };
+    let est_donnees = chemin == "/restconf/data" || chemin.starts_with("/restconf/data/");
     let reponse = if est_chemin_decouverte(chemin) {
         decouverte::traiter(&contexte, &req).await
-    } else if chemin == "/restconf/data" || chemin.starts_with("/restconf/data/") {
+    } else if est_donnees {
         donnees::traiter(&contexte, &req).await
     } else if chemin == "/restconf/operations" || chemin.starts_with("/restconf/operations/") {
         operations::traiter(&contexte, &req).await
@@ -302,6 +303,9 @@ async fn traiter_http(
         r.statut = 404;
         r
     };
+    if est_donnees && matches!(reponse.statut, 403 | 404) {
+        return reponse_cible_invisible();
+    }
     vers_http(reponse)
 }
 
