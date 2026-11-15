@@ -1557,6 +1557,45 @@ mod tests {
         })
     }
 
+    fn contenu_non_vide_test() -> Option<ContenuProposition> {
+        let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module wp720-unit { yang-version 1.1; namespace \"urn:wp720:unit\"; prefix u; }",
+                nos_yang::contexte::FormatSource::Yang,
+            )
+            .ok()?
+            .compiler()
+            .ok()?;
+        let equipement = IdEquipement::nouveau("routeur-test").ok()?;
+        let mut modifications = BTreeMap::new();
+        modifications.insert(
+            equipement,
+            CibleModification::Voulue(nos_data::arbre::ArbreDonnees::nouveau(Arc::new(schema))),
+        );
+        Some(ContenuProposition {
+            modifications,
+            strategie: None,
+        })
+    }
+
+    fn inserer_test(workflow: &WorkflowProposition, proposition: Proposition) {
+        let key = (Arc::as_ptr(&workflow.magasin) as usize, proposition.id);
+        let resultat = cache().lock();
+        assert!(resultat.is_ok());
+        if let Ok(mut propositions) = resultat {
+            propositions.insert(key, proposition);
+        }
+    }
+
+    fn retirer_test(workflow: &WorkflowProposition, id: IdentifiantProposition) {
+        let key = (Arc::as_ptr(&workflow.magasin) as usize, id);
+        let resultat = cache().lock();
+        assert!(resultat.is_ok());
+        if let Ok(mut propositions) = resultat {
+            propositions.remove(&key);
+        }
+    }
+
     // exigence: BRIEF-SIG-3
     #[test]
     fn identifiant_proposition_format_strict_et_aller_retour() {
@@ -1588,6 +1627,52 @@ mod tests {
         assert!(nom_fichier_equipement("equipements/sous/routeur.xml").is_err());
         assert!(nom_fichier_equipement("equipements/.xml").is_err());
         assert!(nom_fichier_equipement("autre/routeur.xml").is_err());
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn import_git_absent_est_une_erreur_typee() {
+        struct FournisseurAbsent;
+        impl FournisseurEquipement for FournisseurAbsent {
+            fn schema(
+                &self,
+                _: &nos_devices::inventaire::Equipement,
+            ) -> Result<Arc<nos_yang::contexte::ContexteYang>, crate::erreurs::ErreurTxn>
+            {
+                Err(crate::erreurs::ErreurTxn::TransactionVide)
+            }
+            fn reglages(
+                &self,
+                _: &nos_devices::inventaire::Equipement,
+            ) -> Result<nos_connect::profil::ReglagesEffectifs, crate::erreurs::ErreurTxn>
+            {
+                Err(crate::erreurs::ErreurTxn::TransactionVide)
+            }
+        }
+
+        let chemin = std::env::temp_dir().join(format!(
+            "wp720-import-git-{}",
+            crate::suivi::IdTransaction::nouveau().valeur()
+        ));
+        let export = ExportGit::nouveau(nos_store::git_export::ConfigExportGit::nouvelle(
+            chemin.clone(),
+        ));
+        assert!(export.is_ok());
+        let Ok(export) = export else { return };
+        let workflow = workflow_test();
+        assert!(workflow.is_some(), "le magasin de test doit s'ouvrir");
+        let Some(workflow) = workflow else { return };
+        let resultat = workflow.creer_depuis_branche(
+            &export,
+            "branche-absente",
+            &FournisseurAbsent,
+            identite_test("auteur-git").expect("identité valide"),
+            "import absent",
+            Horodatage(1),
+        );
+        assert!(matches!(resultat, Err(ErreurProposition::Git(_))));
+        let suppression = std::fs::remove_dir_all(chemin);
+        assert!(suppression.is_ok());
     }
 
     // exigence: BRIEF-SIG-3
@@ -1833,6 +1918,295 @@ mod tests {
         ));
     }
 
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn relecture_distingue_annexe_absente_et_format_inconnu() {
+        let workflow = workflow_test();
+        assert!(workflow.is_some());
+        let Some(workflow) = workflow else { return };
+        let absent = IdentifiantProposition::depuis_valeur(31_001);
+        assert!(matches!(
+            workflow.lire(absent),
+            Err(ErreurProposition::Absente { .. })
+        ));
+        let id = IdentifiantProposition::depuis_valeur(31_002);
+        let commit = nos_store::moteur::NouveauCommit {
+            auteur: "testeur".to_owned(),
+            message: "annexe invalide de test".to_owned(),
+            horodatage: Horodatage(1),
+            changements: vec![nos_store::moteur::ChangementEquipement::Annexe {
+                cle: cle_annexe(id),
+                octets: Some(b"version-inconnue".to_vec()),
+            }],
+        };
+        let resultat = workflow.magasin.valider_commit(commit);
+        assert!(resultat.is_ok());
+        assert!(matches!(
+            workflow.lire(id),
+            Err(ErreurProposition::PlanInvalide { ref raison }) if raison.contains("corrompue")
+        ));
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn encodage_couvre_options_presentes_et_borne_de_commentaires() {
+        let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module wp720-encode { yang-version 1.1; namespace \"urn:wp720:encode\"; prefix e; }",
+                nos_yang::contexte::FormatSource::Yang,
+            )
+            .ok()
+            .and_then(|constructeur| constructeur.compiler().ok())
+            .map(Arc::new);
+        assert!(schema.is_some());
+        let Some(schema) = schema else { return };
+        let auteur = identite_test("auteur-encode");
+        let acteur = identite_test("acteur-encode");
+        assert!(auteur.is_some() && acteur.is_some());
+        let (Some(auteur), Some(acteur)) = (auteur, acteur) else {
+            return;
+        };
+        let empreinte = EmpreintePlan::depuis_octets([9; 32]);
+        let derogation = Derogation {
+            regle: "regle-encode".to_owned(),
+            acteur: acteur.clone(),
+            auteur_plan: auteur.clone(),
+            justification: "raison".to_owned(),
+            empreinte_plan: empreinte,
+            horodatage: Horodatage(9),
+        };
+        let equipement = IdEquipement::nouveau("routeur-encode");
+        assert!(equipement.is_ok());
+        let Ok(equipement) = equipement else { return };
+        let proposition = Proposition {
+            id: IdentifiantProposition::depuis_valeur(31_003),
+            titre: "encodage options".to_owned(),
+            auteur: auteur.clone(),
+            cree_le: Horodatage(9),
+            statut: StatutProposition::Approuvee,
+            contenu: ContenuProposition {
+                modifications: BTreeMap::from([(
+                    equipement.clone(),
+                    CibleModification::Edition(nos_data::fusion::Edition::nouvelle(Arc::clone(
+                        &schema,
+                    ))),
+                )]),
+                strategie: Some(StrategieVagues::Canari),
+            },
+            plan: Some(PlanTransaction {
+                id: crate::suivi::IdTransaction::depuis_valeur(9),
+                equipements: Vec::new(),
+                empreinte,
+                confirme: Some(std::time::Duration::from_secs(1)),
+                jeton: "jeton-test".to_owned(),
+                delai_decision: std::time::Duration::from_secs(2),
+                annexes: BTreeMap::new(),
+            }),
+            empreinte_contenu: Some(empreinte),
+            verdicts: vec![VerdictRegle {
+                regle: "regle-encode".to_owned(),
+                issue: crate::regles::Issue::Avertit,
+                violations: vec![crate::regles::Violation {
+                    equipement: Some(equipement.clone()),
+                    indice_ligne: Some(0),
+                    chemin: Some("/encode:secret".to_owned()),
+                    explication: "valeur masquée".to_owned(),
+                }],
+                derogation: Some(derogation.clone()),
+            }],
+            derogations: vec![derogation],
+            commentaires: vec![CommentairePlan {
+                auteur: auteur.clone(),
+                horodatage: Horodatage(9),
+                ligne: Some(RefLigne {
+                    equipement,
+                    indice: 0,
+                }),
+                obsolete: false,
+                texte: "commentaire".to_owned(),
+            }],
+            avis: vec![Avis {
+                acteur,
+                horodatage: Horodatage(9),
+                approuve: true,
+                motif: None,
+                empreinte: None,
+            }],
+            commit_deploiement: Some(NumeroCommit(9)),
+        };
+        let encodage = encoder_proposition(&proposition);
+        assert!(encodage.is_ok());
+        assert!(encodage.is_ok_and(|octets| octets.len() < PROPOSITION_MAX_OCTETS));
+
+        let commentaire = proposition.commentaires[0].clone();
+        let mut trop_commentee = proposition;
+        trop_commentee.commentaires = vec![commentaire; COMMENTAIRES_MAX + 1];
+        assert!(matches!(
+            encoder_proposition(&trop_commentee),
+            Err(ErreurProposition::LimiteDepassee { ref champ, .. }) if champ == "commentaires"
+        ));
+    }
+
+    // exigence: BRIEF-PRUD-2
+    #[test]
+    fn approbation_verifie_toutes_les_conditions_de_derogation() {
+        struct SansDroits;
+        impl ControleDroits for SansDroits {
+            fn autorise(&self, _: &IdentiteActeur, _: &str) -> bool {
+                false
+            }
+        }
+        let workflow = workflow_test();
+        assert!(workflow.is_some());
+        let Some(mut workflow) = workflow else { return };
+        workflow.regles = Arc::new(
+            JeuRegles::compiler(vec![crate::regles::DefinitionRegle {
+                nom: "regle-derogation".to_owned(),
+                description: "règle de test".to_owned(),
+                gravite: crate::regles::Gravite::Bloque,
+                genre: "toucher".to_owned(),
+                motif: Some("/x:test".to_owned()),
+                operations: vec!["creation".to_owned()],
+                valeurs: Vec::new(),
+                seuil: None,
+                droit_exemption: None,
+                droit_derogation: Some("droit-test".to_owned()),
+            }])
+            .expect("règle valide"),
+        );
+        let auteur = identite_test("auteur-derogation").expect("auteur valide");
+        let autre = identite_test("autre-derogation").expect("acteur valide");
+        let empreinte = EmpreintePlan::depuis_octets([8; 32]);
+        let plan = PlanTransaction {
+            id: crate::suivi::IdTransaction::depuis_valeur(80),
+            equipements: Vec::new(),
+            empreinte,
+            confirme: None,
+            jeton: "test".to_owned(),
+            delai_decision: std::time::Duration::ZERO,
+            annexes: BTreeMap::new(),
+        };
+        let verdict = VerdictRegle {
+            regle: "regle-derogation".to_owned(),
+            issue: crate::regles::Issue::Bloque,
+            violations: Vec::new(),
+            derogation: None,
+        };
+        let derogation = |regle: &str,
+                          acteur: IdentiteActeur,
+                          auteur_plan: IdentiteActeur,
+                          empreinte_plan| Derogation {
+            regle: regle.to_owned(),
+            acteur,
+            auteur_plan,
+            justification: "raison valable".to_owned(),
+            empreinte_plan,
+            horodatage: Horodatage(80),
+        };
+        assert!(matches!(
+            verdicts_pour_approbation(
+                &workflow,
+                &plan,
+                std::slice::from_ref(&verdict),
+                &[derogation(
+                    "inconnue",
+                    autre.clone(),
+                    auteur.clone(),
+                    empreinte
+                )],
+                &auteur
+            ),
+            Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::RegleInconnue { .. }
+            ))
+        ));
+        assert!(matches!(
+            verdicts_pour_approbation(
+                &workflow,
+                &plan,
+                std::slice::from_ref(&verdict),
+                &[derogation(
+                    "regle-derogation",
+                    autre.clone(),
+                    auteur.clone(),
+                    EmpreintePlan::depuis_octets([0; 32])
+                )],
+                &auteur
+            ),
+            Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::DerogationInvalide { .. }
+            ))
+        ));
+        assert!(matches!(
+            verdicts_pour_approbation(
+                &workflow,
+                &plan,
+                std::slice::from_ref(&verdict),
+                &[derogation(
+                    "regle-derogation",
+                    auteur.clone(),
+                    auteur.clone(),
+                    empreinte
+                )],
+                &auteur
+            ),
+            Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::AuteurPlanDerogationInterdite
+            ))
+        ));
+        assert!(matches!(
+            verdicts_pour_approbation(
+                &workflow,
+                &plan,
+                std::slice::from_ref(&verdict),
+                &[derogation(
+                    "regle-derogation",
+                    autre.clone(),
+                    autre.clone(),
+                    empreinte
+                )],
+                &auteur
+            ),
+            Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::DerogationInvalide { .. }
+            ))
+        ));
+        workflow.droits = Arc::new(SansDroits);
+        assert!(matches!(
+            verdicts_pour_approbation(
+                &workflow,
+                &plan,
+                std::slice::from_ref(&verdict),
+                &[derogation(
+                    "regle-derogation",
+                    autre.clone(),
+                    auteur.clone(),
+                    empreinte
+                )],
+                &auteur
+            ),
+            Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::DroitsInsuffisants { .. }
+            ))
+        ));
+        workflow.droits = Arc::new(DroitsTest);
+        let valide = verdicts_pour_approbation(
+            &workflow,
+            &plan,
+            &[verdict],
+            &[derogation(
+                "regle-derogation",
+                autre,
+                auteur.clone(),
+                empreinte,
+            )],
+            &auteur,
+        );
+        assert!(
+            matches!(valide, Ok(ref verdicts) if verdicts[0].issue == crate::regles::Issue::Avertit && verdicts[0].derogation.is_some())
+        );
+    }
+
     // exigence: BRIEF-PRUD-1
     #[test]
     fn strategie_vagues_sans_controleur_est_refusee_typiquement() {
@@ -1844,5 +2218,486 @@ mod tests {
                     if champ == "controle_sante")
         ));
         assert!(verifier_controle_sante(false).is_ok());
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn creation_refuse_contenu_vide_et_titres_invalides() {
+        let workflow = workflow_test();
+        assert!(workflow.is_some());
+        let Some(workflow) = workflow else { return };
+        let auteur = identite_test("auteur-test");
+        assert!(auteur.is_some());
+        let Some(auteur) = auteur else { return };
+        let contenu = contenu_non_vide_test();
+        assert!(contenu.is_some());
+        let Some(contenu) = contenu else { return };
+        let vide = ContenuProposition {
+            modifications: BTreeMap::new(),
+            strategie: None,
+        };
+        assert!(matches!(
+            workflow.creer(vide.clone(), auteur.clone(), "titre", Horodatage(1)),
+            Err(ErreurProposition::PlanInvalide { .. })
+        ));
+        for titre in ["", "titre\ninterdit"] {
+            assert!(matches!(
+                workflow.creer(contenu.clone(), auteur.clone(), titre, Horodatage(1)),
+                Err(ErreurProposition::TexteInvalide { .. })
+            ));
+        }
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn transitions_refusent_les_textes_et_etats_invalides() {
+        let workflow = workflow_test();
+        assert!(workflow.is_some());
+        let Some(workflow) = workflow else { return };
+        let lecteur = identite_test("lecteur-test");
+        assert!(lecteur.is_some());
+        let Some(lecteur) = lecteur else { return };
+        let proposition = proposition_test(41, StatutProposition::Brouillon);
+        assert!(proposition.is_some());
+        let Some(proposition) = proposition else {
+            return;
+        };
+        let id = proposition.id;
+        inserer_test(&workflow, proposition);
+
+        assert!(matches!(
+            workflow.soumettre(id, lecteur.clone()),
+            Err(ErreurProposition::EtatInvalide { .. })
+        ));
+        assert!(matches!(
+            workflow.commenter(id, lecteur.clone(), None, String::new()),
+            Err(ErreurProposition::EtatInvalide { .. })
+        ));
+        assert!(matches!(
+            workflow.rejeter(id, lecteur.clone(), "motif"),
+            Err(ErreurProposition::EtatInvalide { .. })
+        ));
+        assert!(matches!(
+            workflow.valider(id, lecteur.clone(), EmpreintePlan::depuis_octets([0; 32])),
+            Err(ErreurProposition::EtatInvalide { .. })
+        ));
+
+        let autre = proposition_test(42, StatutProposition::PlanCalcule);
+        assert!(autre.is_some());
+        let Some(mut autre) = autre else { return };
+        autre.empreinte_contenu = Some(EmpreintePlan::depuis_octets([1; 32]));
+        let autre_id = autre.id;
+        inserer_test(&workflow, autre);
+        assert!(matches!(
+            workflow.valider(
+                autre_id,
+                lecteur.clone(),
+                EmpreintePlan::depuis_octets([2; 32])
+            ),
+            Err(ErreurProposition::EmpreinteVueDifferente { .. })
+        ));
+        assert!(matches!(
+            workflow.commenter(autre_id, lecteur.clone(), None, "\u{7}".to_owned()),
+            Err(ErreurProposition::TexteInvalide { .. })
+        ));
+        assert!(matches!(
+            workflow.commenter(
+                autre_id,
+                lecteur.clone(),
+                None,
+                "x".repeat(COMMENTAIRE_MAX + 1)
+            ),
+            Err(ErreurProposition::TexteInvalide { .. })
+        ));
+        assert!(matches!(
+            workflow.rejeter(autre_id, lecteur.clone(), " \t"),
+            Err(ErreurProposition::TexteInvalide { .. })
+        ));
+        assert!(matches!(
+            workflow.rejeter(autre_id, lecteur.clone(), "motif\ninterdit"),
+            Err(ErreurProposition::TexteInvalide { .. })
+        ));
+        assert!(matches!(
+            workflow.commenter(
+                autre_id,
+                lecteur.clone(),
+                Some(RefLigne {
+                    equipement: IdEquipement::nouveau("routeur-test").expect("id valide"),
+                    indice: 0,
+                }),
+                "commentaire".to_owned()
+            ),
+            Err(ErreurProposition::LigneInconnue)
+        ));
+        retirer_test(&workflow, id);
+        retirer_test(&workflow, autre_id);
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn derogation_et_commentaire_refusent_un_etat_final() {
+        let workflow = workflow_test();
+        assert!(workflow.is_some());
+        let Some(workflow) = workflow else { return };
+        let proposition = proposition_test(43, StatutProposition::Rejetee);
+        assert!(proposition.is_some());
+        let Some(proposition) = proposition else {
+            return;
+        };
+        let id = proposition.id;
+        inserer_test(&workflow, proposition);
+        let acteur = identite_test("derogateur-test");
+        let auteur = identite_test("auteur-test");
+        assert!(acteur.is_some() && auteur.is_some());
+        let (Some(acteur), Some(auteur)) = (acteur, auteur) else {
+            return;
+        };
+        let derogation = Derogation {
+            regle: "regle-test".to_owned(),
+            acteur: acteur.clone(),
+            auteur_plan: auteur,
+            justification: "raison".to_owned(),
+            empreinte_plan: EmpreintePlan::depuis_octets([0; 32]),
+            horodatage: Horodatage(43),
+        };
+        assert!(matches!(
+            workflow.deroger(id, derogation),
+            Err(ErreurProposition::EtatInvalide { .. })
+        ));
+        assert!(matches!(
+            workflow.commenter(id, acteur, None, "texte".to_owned()),
+            Err(ErreurProposition::EtatInvalide { .. })
+        ));
+        retirer_test(&workflow, id);
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn identite_encode_adresse_et_session_et_ajout_octets_borne() {
+        let identite = IdentiteActeur::nouvelle("auteur-test", nos_store::audit::PorteEntree::Cli)
+            .map(|a| {
+                a.avec_adresse(Some("192.0.2.1".parse().expect("adresse valide")))
+                    .avec_session("session-test")
+                    .expect("session valide")
+            })
+            .expect("identité valide");
+        let mut sortie = Vec::new();
+        assert!(ajouter_identite(&mut sortie, &identite).is_ok());
+        assert!(!sortie.is_empty());
+
+        let mut trop_grand = vec![0; PROPOSITION_MAX_OCTETS];
+        assert!(matches!(
+            ajouter_octets(&mut trop_grand, b"x"),
+            Err(ErreurProposition::LimiteDepassee { ref champ, .. })
+                if champ == "proposition_octets"
+        ));
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn erreurs_des_dependances_sont_enveloppees_typiquement() {
+        let stockage = erreur_stockage(nos_store::erreurs::ErreurStockage::FormatInconnu {
+            trouvee: 7,
+            attendue: 1,
+        });
+        assert!(matches!(stockage, ErreurProposition::Stockage(_)));
+        let audit = erreur_audit(nos_store::erreurs::ErreurAudit::FormatInvalide {
+            raison: "entrée de test".to_owned(),
+        });
+        assert!(matches!(audit, ErreurProposition::Audit(_)));
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn helpers_de_validation_rendent_les_erreurs_attendues() {
+        let id = IdentifiantProposition::depuis_valeur(99);
+        assert_eq!(cle_annexe(id), "propositions/p-0000000000000063");
+        let etat = etat_invalide("plan calculé", StatutProposition::Brouillon);
+        assert!(
+            matches!(etat, ErreurProposition::EtatInvalide { ref attendu, ref actuel }
+            if attendu == "plan calculé" && actuel == "brouillon")
+        );
+        assert!(verifier_controle_sante(false).is_ok());
+        assert!(matches!(
+            verifier_controle_sante(true),
+            Err(ErreurProposition::Vagues(source))
+                if matches!(*source, crate::erreurs::ErreurVagues::StrategieInvalide { ref champ, .. }
+                    if champ == "controle_sante")
+        ));
+        assert!(matches!(
+            nom_fichier_equipement("equipements/edge.xml"),
+            Ok("edge")
+        ));
+        assert!(matches!(
+            nom_fichier_equipement("equipements/a/b.xml"),
+            Err(ErreurProposition::FichierHorsArborescence { .. })
+        ));
+        assert!(matches!(
+            nom_fichier_equipement("services/service.xml"),
+            Err(ErreurProposition::FichierHorsArborescence { .. })
+        ));
+        let equipement = IdEquipement::nouveau("routeur-helper");
+        assert!(equipement.is_ok());
+        let Ok(equipement) = equipement else { return };
+        let ligne = RefLigne {
+            equipement,
+            indice: usize::MAX,
+        };
+        assert!(!ligne_existe(None, &ligne));
+        assert!(!StatutProposition::Brouillon.est_final());
+        assert!(StatutProposition::Rejetee.est_final());
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn affichages_debug_ne_divulguent_pas_les_textes() {
+        let auteur = identite_test("secret-auteur");
+        assert!(auteur.is_some());
+        let Some(auteur) = auteur else { return };
+        let commentaire = CommentairePlan {
+            auteur: auteur.clone(),
+            horodatage: Horodatage(1),
+            ligne: None,
+            obsolete: false,
+            texte: "secret-commentaire".to_owned(),
+        };
+        let avis = Avis {
+            acteur: auteur.clone(),
+            horodatage: Horodatage(1),
+            approuve: false,
+            motif: Some("secret-motif".to_owned()),
+            empreinte: None,
+        };
+        let contenu = ContenuProposition {
+            modifications: BTreeMap::new(),
+            strategie: None,
+        };
+        assert!(!format!("{commentaire:?}").contains("secret-commentaire"));
+        assert!(!format!("{avis:?}").contains("secret-motif"));
+        assert!(format!("{contenu:?}").contains("strategie_presente"));
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[tokio::test]
+    async fn parcours_complet_calcul_revue_approbation_et_rejet() {
+        use crate::transaction::{ContexteTransaction, FournisseurEquipement, Horloge};
+        use crate::verrous::GestionnaireVerrous;
+        use nos_connect::netconf_client::Capacites;
+        use nos_connect::profil::ProfilEquipement;
+        use nos_data::arbre::ArbreDonnees;
+        use nos_data::chemin::CheminDonnees;
+        use nos_data::diff::diff;
+        use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
+        use nos_store::moteur::{ChangementEquipement, NouveauCommit};
+
+        struct HorlogeTest;
+        impl Horloge for HorlogeTest {
+            fn maintenant(&self) -> Horodatage {
+                Horodatage(900)
+            }
+        }
+        struct FournisseurTest(
+            Arc<nos_yang::contexte::ContexteYang>,
+            nos_connect::profil::ReglagesEffectifs,
+        );
+        impl FournisseurEquipement for FournisseurTest {
+            fn schema(
+                &self,
+                _: &nos_devices::inventaire::Equipement,
+            ) -> Result<Arc<nos_yang::contexte::ContexteYang>, crate::erreurs::ErreurTxn>
+            {
+                Ok(Arc::clone(&self.0))
+            }
+            fn reglages(
+                &self,
+                _: &nos_devices::inventaire::Equipement,
+            ) -> Result<nos_connect::profil::ReglagesEffectifs, crate::erreurs::ErreurTxn>
+            {
+                Ok(self.1.clone())
+            }
+        }
+
+        let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
+            .ajouter_module_texte(
+                "module wp720-cycle { yang-version 1.1; namespace \"urn:wp720:cycle\"; prefix c; container systeme { leaf nom { type string; } } }",
+                nos_yang::contexte::FormatSource::Yang,
+            ).expect("module YANG valide")
+            .compiler().expect("schéma compilable");
+        let schema = Arc::new(schema);
+        let workflow = workflow_test();
+        assert!(workflow.is_some());
+        let Some(workflow) = workflow else { return };
+        let equipement_id = IdEquipement::nouveau("routeur-cycle").expect("id valide");
+        let equipement = Equipement::nouveau(
+            "routeur-cycle",
+            "127.0.0.1",
+            "profil-cycle",
+            SourceIdentifiants::Environnement {
+                utilisateur: "NOS_TEST_USER".to_owned(),
+                mot_de_passe: "NOS_TEST_PASSWORD".to_owned(),
+            },
+            "SHA256:empreinte-cycle",
+        )
+        .expect("équipement valide")
+        .avec_capacites(vec![
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]);
+        assert!(
+            Inventaire::sur(&workflow.magasin)
+                .ajouter(
+                    equipement,
+                    &["profil-cycle".to_owned()],
+                    "testeur",
+                    Horodatage(1),
+                )
+                .is_ok()
+        );
+        let vide = ArbreDonnees::nouveau(Arc::clone(&schema));
+        let difference = diff(&vide, &vide);
+        assert!(difference.is_ok());
+        let Ok(difference) = difference else { return };
+        assert!(
+            workflow
+                .magasin
+                .valider_commit(NouveauCommit {
+                    auteur: "testeur".to_owned(),
+                    message: "initialisation".to_owned(),
+                    horodatage: Horodatage(1),
+                    changements: vec![ChangementEquipement::Config {
+                        equipement: equipement_id.clone(),
+                        base: None,
+                        difference
+                    }],
+                })
+                .is_ok()
+        );
+
+        let profil = ProfilEquipement::depuis_yaml(
+            "nom: profil-cycle\nmarque: exemple\nmodele: routeur\nfamille: test\nniveau_support: simulateur\nreconnaissance:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  depart: [\"wp720-cycle\"]\ndatastore_cible: running\nfiltres_lecture:\n  - '<systeme xmlns=\"urn:wp720:cycle\"/>'\n",
+        ).expect("profil valide");
+        let capacites = Capacites::depuis_uris(&[
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ])
+        .expect("capacités valides");
+        let fournisseur = FournisseurTest(
+            Arc::clone(&schema),
+            profil
+                .reglages_effectifs(&capacites)
+                .expect("réglages valides"),
+        );
+        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::nouveau();
+        let verrous = GestionnaireVerrous::nouveau();
+        let horloge = HorlogeTest;
+        let ctx = ContexteTransaction::nouveau(
+            &workflow.magasin,
+            &connecteur,
+            &verrous,
+            &fournisseur,
+            &horloge,
+        );
+
+        let mut arbre = ArbreDonnees::nouveau(schema);
+        let chemin = CheminDonnees::analyser("/wp720-cycle:systeme/nom");
+        assert!(chemin.is_ok());
+        let Ok(chemin) = chemin else { return };
+        assert!(arbre.definir_texte(&chemin, "cycle-test").is_ok());
+        let mut modifications = BTreeMap::new();
+        modifications.insert(equipement_id, CibleModification::Voulue(arbre));
+        let proposition = workflow.creer(
+            ContenuProposition {
+                modifications,
+                strategie: None,
+            },
+            identite_test("auteur-cycle").expect("auteur valide"),
+            "cycle-test",
+            Horodatage(1),
+        );
+        assert!(proposition.is_ok());
+        let Ok(proposition) = proposition else { return };
+        let calculee = workflow.calculer_plan(
+            &ctx,
+            proposition.id,
+            identite_test("auteur-cycle").expect("auteur valide"),
+        );
+        assert!(calculee.is_ok());
+        let Ok(calculee) = calculee else { return };
+        assert_eq!(calculee.statut, StatutProposition::PlanCalcule);
+        assert!(calculee.empreinte_contenu.is_some());
+        let ligne_invalide = RefLigne {
+            equipement: IdEquipement::nouveau("routeur-cycle").expect("id valide"),
+            indice: usize::MAX,
+        };
+        assert!(matches!(
+            workflow.commenter(
+                calculee.id,
+                identite_test("relecteur-cycle").expect("identité valide"),
+                Some(ligne_invalide),
+                "avis".to_owned()
+            ),
+            Err(ErreurProposition::LigneInconnue)
+        ));
+        assert!(
+            workflow
+                .commenter(
+                    calculee.id,
+                    identite_test("relecteur-cycle").expect("identité valide"),
+                    None,
+                    "avis général".to_owned()
+                )
+                .is_ok()
+        );
+        let en_revue = workflow.soumettre(
+            calculee.id,
+            identite_test("relecteur-cycle").expect("identité valide"),
+        );
+        assert!(matches!(
+            en_revue,
+            Err(ErreurProposition::EtatInvalide { .. })
+        ));
+        let empreinte = calculee.empreinte_contenu.expect("empreinte présente");
+        let approuvee = workflow.valider(
+            calculee.id,
+            identite_test("relecteur-cycle").expect("identité valide"),
+            empreinte,
+        );
+        assert!(matches!(
+            approuvee,
+            Ok(Proposition {
+                statut: StatutProposition::Approuvee,
+                ..
+            })
+        ));
+        let deploiement = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            workflow.deployer(
+                &ctx,
+                calculee.id,
+                identite_test("operateur-cycle").expect("opérateur valide"),
+            ),
+        )
+        .await;
+        assert!(matches!(
+            deploiement,
+            Ok(Err(ErreurProposition::Application(_)))
+        ));
+        assert!(matches!(
+            workflow.lire(calculee.id),
+            Ok(Proposition {
+                statut: StatutProposition::Echouee,
+                ..
+            })
+        ));
+        let rejeter_approuvee = workflow.rejeter(
+            calculee.id,
+            identite_test("relecteur-cycle").expect("identité valide"),
+            "rejet tardif",
+        );
+        assert!(matches!(
+            rejeter_approuvee,
+            Err(ErreurProposition::EtatInvalide { .. })
+        ));
+        retirer_test(&workflow, proposition.id);
     }
 }
