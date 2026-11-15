@@ -277,3 +277,168 @@ impl ErreurEquipement {
         ErreurEquipement::Connexion { equipement, source }
     }
 }
+
+// ------------------------------------------------------------------------------------------------
+// Ajouts de J7 (contrat WP702) : écarts en direct et alarmes. `ErreurEquipement` est inchangée.
+// ------------------------------------------------------------------------------------------------
+
+/// Erreur du détecteur d'écarts en direct (`ecarts_direct`, contrat WP702 § 5).
+///
+/// Ne dérive que `Debug` (comme [`ErreurEquipement`]). Aucun secret, aucune valeur de
+/// configuration dans les messages : chemins et raisons courtes seulement.
+///
+/// ```no_run
+/// use nos_devices::erreurs::ErreurEcart;
+/// use nos_store::moteur::IdEquipement;
+/// # fn exemple() -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// let e = ErreurEcart::EquipementInconnu { equipement: IdEquipement::nouveau("r1")? };
+/// assert!(e.to_string().contains("r1"));
+/// # Ok(()) }
+/// ```
+#[derive(Debug, Error)]
+pub enum ErreurEcart {
+    /// Réglage de durée nul, excessif ou dont le calcul d'échéance déborde.
+    #[error("réglages du détecteur invalides : {raison}")]
+    ReglagesInvalides {
+        /// Raison courte, sans donnée sensible.
+        raison: String,
+    },
+
+    /// L'équipement n'est pas suivi par le détecteur (jamais démarré, ou arrêté).
+    #[error("équipement {equipement} : non suivi par le détecteur d'écarts")]
+    EquipementInconnu {
+        /// Équipement.
+        equipement: IdEquipement,
+    },
+
+    /// L'équipement est déjà suivi (`demarrer` deux fois).
+    #[error("équipement {equipement} : déjà suivi par le détecteur d'écarts")]
+    DejaSuivi {
+        /// Équipement.
+        equipement: IdEquipement,
+    },
+
+    /// La source demandée n'est pas offerte par l'équipement ; l'appelant choisit une autre
+    /// source ou le sondage ([`crate::ecarts_direct::choisir_source`]).
+    #[error("équipement {equipement} : source de changements indisponible : {capacite}")]
+    CapaciteAbsente {
+        /// Équipement.
+        equipement: IdEquipement,
+        /// Capacité manquante.
+        capacite: String,
+    },
+
+    /// Erreur de `nos-connect` pendant la mise en place de la source.
+    #[error("équipement {equipement} : {source}")]
+    Connexion {
+        /// Équipement.
+        equipement: IdEquipement,
+        /// Erreur de fond.
+        source: ErreurConnexion,
+    },
+
+    /// Notification de changement inutilisable (équipement différent de celui annoncé, chemin
+    /// hors schéma, arbre complet d'un autre schéma). Rien n'est modifié dans le détecteur.
+    #[error("équipement {equipement} : changement inutilisable : {raison}")]
+    DonneesInvalides {
+        /// Équipement.
+        equipement: IdEquipement,
+        /// Raison courte.
+        raison: String,
+    },
+
+    /// La configuration attendue (copie gardée par M3) n'a pas pu être lue.
+    #[error("équipement {equipement} : lecture de la configuration attendue impossible : {raison}")]
+    LectureConfiguration {
+        /// Équipement.
+        equipement: IdEquipement,
+        /// Raison courte.
+        raison: String,
+    },
+
+    /// La demande de resynchronisation n'a pas pu être programmée (file pleine, programmeur
+    /// arrêté).
+    #[error("équipement {equipement} : resynchronisation impossible à programmer : {raison}")]
+    Application {
+        /// Équipement.
+        equipement: IdEquipement,
+        /// Raison courte.
+        raison: String,
+    },
+
+    /// Une borne du détecteur est atteinte (équipements suivis).
+    #[error("détecteur d'écarts : limite atteinte : {quoi} (au plus {limite})")]
+    LimiteAtteinte {
+        /// Ce qui est compté.
+        quoi: String,
+        /// Borne.
+        limite: usize,
+    },
+}
+
+/// Erreur de la table d'alarmes (`alarmes`, contrat WP702 § 6).
+///
+/// Ne dérive que `Debug` (`ErreurStockage` ne dérive que `Debug`).
+///
+/// ```
+/// use nos_devices::erreurs::ErreurAlarme;
+/// let e = ErreurAlarme::CleInvalide { raison: "objet géré vide".to_owned() };
+/// assert!(e.to_string().contains("objet géré"));
+/// ```
+#[derive(Debug, Error)]
+pub enum ErreurAlarme {
+    /// Limites de capacité nulles, incohérentes ou supérieures aux plafonds J7.
+    #[error("limites de la table d'alarmes invalides")]
+    LimitesInvalides,
+
+    /// Clé refusée (objet géré vide ou trop long, type vide, caractère de contrôle).
+    #[error("clé d'alarme invalide : {raison}")]
+    CleInvalide {
+        /// Règle non respectée.
+        raison: String,
+    },
+
+    /// Aucune alarme de cette clé.
+    #[error("alarme absente")]
+    Absente,
+
+    /// L'acteur n'a pas le droit de traiter les alarmes (décision prise en amont par NACM).
+    #[error("droit insuffisant pour traiter les alarmes")]
+    DroitInsuffisant,
+
+    /// Filtre refusé (XPath invalide ou sans schéma, bornes incohérentes).
+    #[error("filtre d'alarmes invalide : {raison}")]
+    FiltreInvalide {
+        /// Raison courte.
+        raison: String,
+    },
+
+    /// Lecture de la table impossible (verrou empoisonné, évaluation XPath échouée).
+    #[error("lecture des alarmes impossible : {raison}")]
+    Lecture {
+        /// Raison courte.
+        raison: String,
+    },
+
+    /// La table est pleine d'alarmes **actives** : aucune alarme effacée à évincer.
+    #[error("table d'alarmes pleine (au plus {limite} alarmes)")]
+    TablePleine {
+        /// Borne.
+        limite: usize,
+    },
+
+    /// Une alarme relue du magasin n'a pas le format attendu ; elle est ignorée au chargement et
+    /// signalée.
+    #[error("alarme persistée corrompue : {raison}")]
+    Corrompue {
+        /// Raison.
+        raison: String,
+    },
+
+    /// Erreur de `nos-store` (lecture ou écriture des annexes `alarmes/`).
+    #[error("alarmes : stockage : {source}")]
+    Stockage {
+        /// Erreur de fond.
+        source: ErreurStockage,
+    },
+}
