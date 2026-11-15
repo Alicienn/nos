@@ -2834,6 +2834,31 @@ pub enum MessageGnmi {
     ReponseEcriture(SetResultat),
 }
 
+/// Flux `Subscribe` interne : le transport, les types protobuf et les bornes restent crate-private.
+pub(crate) struct FluxGnmi {
+    stream: tonic::Streaming<protocole::SubscribeResponse>,
+    limite_octets: usize,
+}
+
+impl FluxGnmi {
+    pub(crate) async fn recevoir(
+        &mut self,
+    ) -> Result<Option<protocole::SubscribeResponse>, ErreurConnexion> {
+        self.stream
+            .message()
+            .await
+            .map_err(|s| ErreurConnexion::GnmiStatut {
+                code: s.code() as i32,
+                message: crate::erreurs::borner_message(s.message()),
+                details: String::new(),
+            })
+    }
+
+    pub(crate) fn limite_octets(&self) -> usize {
+        self.limite_octets
+    }
+}
+
 /// Décode des octets protobuf en message gNMI du projet : **seule porte d'accès** au décodage de
 /// `prost`, pour WP517 (fuzzing), les tests et le client.
 ///
@@ -3051,6 +3076,21 @@ fn convertir_get_response(
             })
         })
         .collect()
+}
+
+pub(crate) fn decoder_notification_subscribe(
+    notification: protocole::Notification,
+) -> Result<NotificationGnmi, ErreurConnexion> {
+    convertir_get_response(
+        protocole::GetResponse {
+            notification: vec![notification],
+            error: None,
+            extension: Vec::new(),
+        },
+        LimitesGnmi::par_defaut(),
+    )?
+    .pop()
+    .ok_or_else(|| invalide("SubscribeResponse sans notification"))
 }
 
 /// Encode un message du projet en protobuf (propriétés `décoder(encoder(m)) == m` de WP510T ;
@@ -3803,6 +3843,85 @@ impl ClientGnmi {
         caps.exiger_encodage(&client.nom, client.params.encodage_requis)
             .map_err(|e| envelopper(&client.nom, "connexion", e))?;
         Ok(client)
+    }
+
+    /// Ouvre un flux gNMI `Subscribe` sur le canal TLS déjà authentifié.
+    pub(crate) async fn commencer_subscribe(
+        &mut self,
+        prefixe: &PrefixeGnmi,
+        chemins: &[CheminGnmi],
+        mode: i32,
+        intervalle_ns: u64,
+        encoding: i32,
+    ) -> Result<FluxGnmi, ErreurConnexion> {
+        if !self.utilisable {
+            return Err(ErreurConnexion::SessionFermee);
+        }
+        let request = protocole::SubscribeRequest {
+            request: Some(protocole::subscribe_request::Request::Subscribe(
+                protocole::SubscriptionList {
+                    prefix: Some(vers_prefix(prefixe)),
+                    subscription: chemins
+                        .iter()
+                        .map(|chemin| protocole::Subscription {
+                            path: Some(vers_path(chemin)),
+                            mode,
+                            sample_interval: intervalle_ns,
+                            suppress_redundant: false,
+                            heartbeat_interval: 0,
+                        })
+                        .collect(),
+                    qos: None,
+                    mode: protocole::subscription_list::Mode::Stream as i32,
+                    allow_aggregation: false,
+                    use_models: Vec::new(),
+                    encoding,
+                    updates_only: false,
+                },
+            )),
+            extension: Vec::new(),
+        };
+        let mut grpc = tonic::client::Grpc::new(self.canal.clone())
+            .max_decoding_message_size(self.params.limites.message_recu_max.min(4_194_304))
+            .max_encoding_message_size(self.params.limites.message_envoye_max);
+        grpc.ready().await.map_err(|e| ErreurConnexion::Reseau {
+            hote: format!("{}:{}", self.params.hote, self.params.port),
+            message: crate::erreurs::borner_message(&e.to_string()),
+        })?;
+        struct UneRequete(Option<protocole::SubscribeRequest>);
+        impl tonic::codegen::tokio_stream::Stream for UneRequete {
+            type Item = protocole::SubscribeRequest;
+            fn poll_next(
+                mut self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Self::Item>> {
+                std::task::Poll::Ready(self.0.take())
+            }
+        }
+        let mut req = tonic::Request::new(UneRequete(Some(request)));
+        self.ajouter_auth(req.metadata_mut());
+        let response = tokio::time::timeout(
+            self.params.delais.reponse,
+            grpc.streaming(
+                req,
+                tonic::codegen::http::uri::PathAndQuery::from_static("/gnmi.gNMI/Subscribe"),
+                tonic::codec::ProstCodec::default(),
+            ),
+        )
+        .await
+        .map_err(|_| ErreurConnexion::DelaiDepasse {
+            operation: "subscribe".to_owned(),
+            duree: self.params.delais.reponse,
+        })?
+        .map_err(|s| ErreurConnexion::GnmiStatut {
+            code: s.code() as i32,
+            message: crate::erreurs::borner_message(s.message()),
+            details: String::new(),
+        })?;
+        Ok(FluxGnmi {
+            stream: response.into_inner(),
+            limite_octets: self.params.limites.message_recu_max.min(4_194_304),
+        })
     }
 
     /// Joint le schéma de M1 de l'équipement ; nécessaire à [`ClientGnmi::lire`] (qui construit un
