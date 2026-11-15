@@ -1,3 +1,5 @@
+//! Justifications de non-applicabilité RFC 8639 pour le périmètre J7.
+
 // RFC 8639 §2.3 QoS; WP702 §1 exclut explicitement DSCP, pondération et dépendances de J7.
 // WP703 §2.1 décrit le gestionnaire de souscriptions dynamiques; il ne réalise pas la QoS publisher.
 // exigence-na: RFC8639-2.3-MUST-1 WP702 §1 exclut le marquage DSCP des notifications de J7.

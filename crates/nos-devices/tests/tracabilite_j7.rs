@@ -1,3 +1,5 @@
+//! Justifications de non-applicabilité NSO pour le périmètre J7 de `nos-devices`.
+
 // Le contrat WP702 §10 limite ADMINSTATE-09 à l'écoute de notifications quand la configuration est verrouillée;
 // le contrôle des écritures de transaction, lectures et RPC n'est pas un comportement livré par ce contrat.
 // exigence-na: NSO-DEVICE-ADMINSTATE-09 WP702 §10 ne spécifie que l'écoute des notifications en état config-locked.
