@@ -165,6 +165,8 @@ impl std::fmt::Debug for LigneTrace {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Effets {
     effets: Vec<EffetEquipement>,
+    effets_hors_memoire: Vec<EffetEquipement>,
+    nombre_effets_avant_memoire: usize,
     trace: Vec<LigneTrace>,
 }
 
@@ -195,9 +197,42 @@ impl Effets {
     /// Construit sans contrôle (sert aux tests de la mémoire). Fonction écrite.
     pub fn nouveau(effets: Vec<EffetEquipement>) -> Effets {
         Effets {
+            nombre_effets_avant_memoire: 0,
             effets,
+            effets_hors_memoire: Vec::new(),
             trace: Vec::new(),
         }
+    }
+
+    /// Ajoute les écritures du plan hors mémoire, avant puis après les effets ordinaires. Les
+    /// effets ordinaires restent accessibles par [`Effets::effets`]. Fonction écrite.
+    pub fn avec_effets_hors_memoire(
+        mut self,
+        avant: Vec<EffetEquipement>,
+        apres: Vec<EffetEquipement>,
+    ) -> Effets {
+        self.nombre_effets_avant_memoire = avant.len();
+        self.effets_hors_memoire = avant;
+        self.effets_hors_memoire.extend(apres);
+        self
+    }
+
+    /// Les écritures du plan dans leur ordre d'émission. Fonction écrite.
+    pub(crate) fn effets_du_plan(&self) -> impl Iterator<Item = &EffetEquipement> {
+        self.effets_hors_memoire[..self.nombre_effets_avant_memoire]
+            .iter()
+            .chain(&self.effets)
+            .chain(&self.effets_hors_memoire[self.nombre_effets_avant_memoire..])
+    }
+
+    /// Les écritures hors mémoire émises avant les effets ordinaires.
+    pub(crate) fn effets_avant_memoire(&self) -> &[EffetEquipement] {
+        &self.effets_hors_memoire[..self.nombre_effets_avant_memoire]
+    }
+
+    /// Les écritures hors mémoire émises après les effets ordinaires.
+    pub(crate) fn effets_apres_memoire(&self) -> &[EffetEquipement] {
+        &self.effets_hors_memoire[self.nombre_effets_avant_memoire..]
     }
 
     /// Ajoute la trace (WP314). Fonction écrite.
@@ -206,7 +241,7 @@ impl Effets {
         self
     }
 
-    /// Les effets dans l'ordre d'émission. Fonction écrite.
+    /// Les effets enregistrés dans la mémoire, dans leur ordre d'émission. Fonction écrite.
     pub fn effets(&self) -> &[EffetEquipement] {
         &self.effets
     }
@@ -215,7 +250,7 @@ impl Effets {
     /// écrite.
     pub fn par_equipement(&self) -> BTreeMap<String, Vec<EffetEquipement>> {
         let mut groupes: BTreeMap<String, Vec<EffetEquipement>> = BTreeMap::new();
-        for e in &self.effets {
+        for e in self.effets_du_plan() {
             groupes
                 .entry(e.equipement.clone())
                 .or_default()
@@ -226,7 +261,7 @@ impl Effets {
 
     /// `true` si aucun effet. Fonction écrite.
     pub fn est_vide(&self) -> bool {
-        self.effets.is_empty()
+        self.effets.is_empty() && self.effets_hors_memoire.is_empty()
     }
 
     /// La trace (vide sans `avec_trace(true)`). Fonction écrite.
