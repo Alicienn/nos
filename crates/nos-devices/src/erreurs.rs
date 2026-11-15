@@ -237,6 +237,41 @@ pub enum ErreurEquipement {
         /// Règle non respectée.
         raison: String,
     },
+
+    /// Un équipement seul exige plus de mémoire que le budget total autorisé.
+    #[error("équipement {equipement} : besoin mémoire {besoin} octets, budget {budget} octets")]
+    BudgetDepasse {
+        /// Équipement qui ne peut pas être traité.
+        equipement: IdEquipement,
+        /// Mémoire estimée avant la lecture.
+        besoin: u64,
+        /// Plafond configuré.
+        budget: u64,
+    },
+
+    /// La flotte ne peut pas accepter une tâche avec les budgets disponibles.
+    #[error("flotte occupée : aucun budget de ressource disponible")]
+    FlotteOccupee,
+
+    /// Le suivi demandé ne correspond à aucune tâche connue.
+    #[error("flotte : tâche inconnue")]
+    TacheInconnue,
+
+    /// La sélection demandée est vide ou contient une valeur refusée.
+    #[error("sélection d'équipements invalide : {raison}")]
+    SelectionInvalide {
+        /// Cause précise du refus.
+        raison: String,
+    },
+
+    /// L'inventaire dépasse la borne avant sa mise en mémoire.
+    #[error("inventaire trop grand : {nombre} équipements, maximum {maximum}")]
+    InventaireTropGrand {
+        /// Nombre observé ou estimé dans le stockage.
+        nombre: usize,
+        /// Nombre maximal accepté.
+        maximum: usize,
+    },
 }
 
 fn texte_equipement_option(e: &Option<IdEquipement>) -> String {

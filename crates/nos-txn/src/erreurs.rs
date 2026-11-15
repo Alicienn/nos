@@ -54,6 +54,7 @@ use nos_store::erreurs::{ErreurAudit, ErreurGit, ErreurStockage};
 use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
 use thiserror::Error;
 
+use crate::file_commits::IdElement;
 use crate::plan::{EmpreintePlan, EtapePlan};
 use crate::suivi::IdTransaction;
 
@@ -533,6 +534,61 @@ pub enum ErreurTxn {
         /// Écart entre la copie et la relecture.
         difference: Difference,
     },
+
+    /// L'identifiant de file demandé n'existe pas.
+    #[error("élément de file {id} inconnu")]
+    ElementInconnu {
+        /// Identifiant recherché.
+        id: IdElement,
+    },
+
+    /// L'élément demandé est bloqué par un verrou explicite.
+    #[error("élément de file {id} verrouillé : {raison}")]
+    ElementVerrouille {
+        /// Identifiant de l'élément.
+        id: IdElement,
+        /// Cause du verrou.
+        raison: String,
+    },
+
+    /// L'élément ne peut pas être modifié pendant son envoi.
+    #[error("élément de file {id} en cours d'envoi")]
+    ElementEnCours {
+        /// Identifiant de l'élément.
+        id: IdElement,
+    },
+
+    /// L'envoi vers un équipement a échoué.
+    #[error("élément de file : envoi vers {equipement} échoué : {raison}")]
+    EnvoiEchoue {
+        /// Équipement qui a refusé l'envoi.
+        equipement: IdEquipement,
+        /// Étape et cause de l'échec, sans données de configuration.
+        raison: String,
+    },
+
+    /// Le retour arrière d'un élément terminé n'a pas pu être déposé.
+    #[error("élément de file {id} : retour arrière impossible pour {} équipement(s)", .equipements.len())]
+    RetourFileEchoue {
+        /// Identifiant de l'élément à inverser.
+        id: IdElement,
+        /// Équipements dont l'inverse n'a pas pu être préparé.
+        equipements: Vec<IdEquipement>,
+    },
+
+    /// Le délai d'attente de l'élément est arrivé à échéance.
+    #[error("élément de file {id} : délai d'attente dépassé")]
+    DelaiDepasse {
+        /// Identifiant de l'élément attendu.
+        id: IdElement,
+    },
+
+    /// Les données persistées de la file sont illisibles ou incohérentes.
+    #[error("file des commits corrompue : {raison}")]
+    FileCorrompue {
+        /// Cause détectée au chargement ou pendant la reprise.
+        raison: String,
+    },
 }
 
 impl std::fmt::Debug for ErreurTxn {
@@ -738,6 +794,34 @@ impl std::fmt::Debug for ErreurTxn {
                 .field("equipement", equipement)
                 .field("changements", &difference.changements().len())
                 .finish(),
+            ErreurTxn::ElementInconnu { id } => {
+                f.debug_struct("ElementInconnu").field("id", id).finish()
+            }
+            ErreurTxn::ElementVerrouille { id, raison } => f
+                .debug_struct("ElementVerrouille")
+                .field("id", id)
+                .field("raison", raison)
+                .finish(),
+            ErreurTxn::ElementEnCours { id } => {
+                f.debug_struct("ElementEnCours").field("id", id).finish()
+            }
+            ErreurTxn::EnvoiEchoue { equipement, raison } => f
+                .debug_struct("EnvoiEchoue")
+                .field("equipement", equipement)
+                .field("raison", raison)
+                .finish(),
+            ErreurTxn::RetourFileEchoue { id, equipements } => f
+                .debug_struct("RetourFileEchoue")
+                .field("id", id)
+                .field("equipements", equipements)
+                .finish(),
+            ErreurTxn::DelaiDepasse { id } => {
+                f.debug_struct("DelaiDepasse").field("id", id).finish()
+            }
+            ErreurTxn::FileCorrompue { raison } => f
+                .debug_struct("FileCorrompue")
+                .field("raison", raison)
+                .finish(),
         }
     }
 }
@@ -833,6 +917,13 @@ impl ErreurTxn {
             | ErreurTxn::TransactionVide
             | ErreurTxn::ValidationRefuseeEquipement { .. }
             | ErreurTxn::ReglagesInvalides { .. } => EffetSurEquipement::Inchange,
+            ErreurTxn::ElementInconnu { .. }
+            | ErreurTxn::ElementVerrouille { .. }
+            | ErreurTxn::ElementEnCours { .. }
+            | ErreurTxn::EnvoiEchoue { .. }
+            | ErreurTxn::RetourFileEchoue { .. }
+            | ErreurTxn::DelaiDepasse { .. }
+            | ErreurTxn::FileCorrompue { .. } => EffetSurEquipement::Inchange,
             ErreurTxn::AbandonIncomplet { .. } | ErreurTxn::ChangementManuelDetecte { .. } => {
                 EffetSurEquipement::Incertain
             }
