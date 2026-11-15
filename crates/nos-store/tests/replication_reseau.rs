@@ -325,7 +325,7 @@ async fn rattrapage(nombre: u64) -> Result<bool, Box<dyn std::error::Error>> {
     for i in 0..nombre {
         tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(i)?)).await??;
     }
-    Ok(meme_etat(&b)?)
+    meme_etat(&b)
 }
 
 #[tokio::test]
