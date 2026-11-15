@@ -538,7 +538,7 @@ pub enum ErreurTxn {
 /// Erreurs propres aux opérations de file J8. Elles restent séparées de [`ErreurTxn`] afin que
 /// l'ajout de commandes de file ne casse pas les `match` exhaustifs des consommateurs de M4.
 /// Les erreurs issues du chemin transactionnel existant sont conservées dans [`Self::Transaction`].
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum ErreurFileCommits {
     /// Un numéro de file ne désigne aucun élément.
     #[error("élément de file {id} inconnu")]
@@ -547,7 +547,7 @@ pub enum ErreurFileCommits {
         id: crate::file_commits::IdElement,
     },
     /// L'élément est verrouillé et ne peut pas être repris.
-    #[error("élément de file {id} verrouillé : {raison}")]
+    #[error("élément de file {id} verrouillé")]
     ElementVerrouille {
         /// Identifiant de l'élément.
         id: crate::file_commits::IdElement,
@@ -561,7 +561,7 @@ pub enum ErreurFileCommits {
         id: crate::file_commits::IdElement,
     },
     /// Un envoi a échoué pour l'équipement indiqué.
-    #[error("élément de file : envoi vers {equipement} échoué : {raison}")]
+    #[error("élément de file : envoi vers {equipement} échoué")]
     EnvoiEchoue {
         /// Équipement ciblé.
         equipement: IdEquipement,
@@ -583,14 +583,62 @@ pub enum ErreurFileCommits {
         id: crate::file_commits::IdElement,
     },
     /// L'état persistant de la file est incohérent ou illisible.
-    #[error("file des commits corrompue : {raison}")]
+    #[error("file des commits corrompue")]
     FileCorrompue {
         /// Cause courte, sans données sensibles.
         raison: String,
     },
     /// Erreur du chemin transactionnel M4 existant.
-    #[error("transaction : {0}")]
+    #[error("transaction : échec du traitement")]
     Transaction(#[source] Box<ErreurTxn>),
+    /// Capacité active dépassée ; aucun octet n'a été écrit et aucun envoi n'a commencé.
+    #[error("file des commits pleine : capacité d'admission dépassée")]
+    FilePleine {
+        /// Éléments actifs observés.
+        elements: usize,
+        /// Limite d'éléments actifs.
+        limite_elements: usize,
+        /// Octets actifs observés.
+        octets: usize,
+        /// Limite d'octets actifs.
+        limite_octets: usize,
+    },
+}
+
+impl std::fmt::Debug for ErreurFileCommits {
+    /// Rend uniquement les variantes et identifiants, jamais une cause distante ou une charge.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ElementInconnu { id } => f.debug_tuple("ElementInconnu").field(id).finish(),
+            Self::ElementVerrouille { id, .. } => {
+                f.debug_tuple("ElementVerrouille").field(id).finish()
+            }
+            Self::ElementEnCours { id } => f.debug_tuple("ElementEnCours").field(id).finish(),
+            Self::EnvoiEchoue { equipement, .. } => {
+                f.debug_tuple("EnvoiEchoue").field(equipement).finish()
+            }
+            Self::RetourFileEchoue { id, equipements } => f
+                .debug_struct("RetourFileEchoue")
+                .field("id", id)
+                .field("equipements", equipements)
+                .finish(),
+            Self::DelaiDepasse { id } => f.debug_tuple("DelaiDepasse").field(id).finish(),
+            Self::FileCorrompue { .. } => f.write_str("FileCorrompue([cause expurgée])"),
+            Self::Transaction(_) => f.write_str("Transaction([détails expurgés])"),
+            Self::FilePleine {
+                elements,
+                limite_elements,
+                octets,
+                limite_octets,
+            } => f
+                .debug_struct("FilePleine")
+                .field("elements", elements)
+                .field("limite_elements", limite_elements)
+                .field("octets", octets)
+                .field("limite_octets", limite_octets)
+                .finish(),
+        }
+    }
 }
 
 impl std::fmt::Debug for ErreurTxn {

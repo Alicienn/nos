@@ -18,6 +18,13 @@ use crate::ecarts::EtatSynchro;
 use crate::erreurs::{ErreurEquipement, ErreurFlotte};
 use crate::inventaire::{Equipement, Inventaire};
 
+/// Nombre maximal d'équipements indexés par une flotte.
+pub const EQUIPEMENTS_FLOTTE_MAX: usize = 100_000;
+/// Longueur maximale d'un préfixe et d'une cause textuelle non sensible.
+pub const TEXTE_FLOTTE_MAX_OCTETS: usize = 256;
+/// Taille maximale initiale estimée d'une réponse de configuration.
+pub const ESTIMATION_LECTURE_INITIALE_OCTETS: u64 = 1_048_576;
+
 /// Budget partagé de mémoire, de connexions et de tâches concurrentes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetRessources {
@@ -27,6 +34,15 @@ pub struct BudgetRessources {
     pub connexions_max: usize,
     /// Nombre maximal d'équipements traités en même temps.
     pub parallelisme_max: usize,
+    /// Délai maximal accordé à une opération de session, à la tâche personnalisée incluse.
+    pub delai_operation: Duration,
+}
+
+impl BudgetRessources {
+    /// Vérifie les capacités et le délai fini avant qu'une tâche ne réserve de ressource.
+    pub fn valider(&self) -> Result<(), ErreurFlotte> {
+        unimplemented!("WP813")
+    }
 }
 
 impl Default for BudgetRessources {
@@ -36,6 +52,7 @@ impl Default for BudgetRessources {
             memoire_max: 536_870_912,
             connexions_max: 256,
             parallelisme_max: 64,
+            delai_operation: Duration::from_secs(30),
         }
     }
 }
@@ -54,7 +71,7 @@ pub enum Tache {
 /// Ensemble d'équipements à traiter.
 #[derive(Debug, Clone)]
 pub enum SelectionEquipements {
-    /// Tous les équipements qui ne sont pas verrouillés.
+    /// Tous les équipements de l'inventaire. J1 ne définit aucun état de verrouillage d'inventaire.
     Tous,
     /// Identifiants explicitement choisis.
     Liste(Vec<IdEquipement>),
@@ -73,26 +90,35 @@ pub trait SourceContexte: Send + Sync {
     fn schema(&self, eq: &Equipement) -> Result<Arc<ContexteYang>, ErreurEquipement>;
 }
 
-/// Vue objet-sûre des opérations de session accessibles à une tâche personnalisée.
+/// Vue objet-sûre des opérations autorisées à une tâche personnalisée.
 ///
 /// Les méthodes asynchrones de `SessionEquipement` utilisent des types de retour opaques et ne sont
-/// pas directement appelables par objet dynamique ; cette interface de frontière garde la tâche
-/// personnalisée indépendante du connecteur concret.
+/// pas directement appelables par objet dynamique ; seuls la lecture, l'édition de configuration et
+/// la fermeture sont exposées. Chaque appel reçoit une échéance finie ; l'expiration annule le futur,
+/// ferme la session et libère la connexion. La tâche entière a également le même délai maximal.
 pub trait SessionTache: Send {
     /// Lit la configuration demandée depuis l'équipement.
     fn lire_config<'a>(
         &'a mut self,
+        echeance: std::time::Instant,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, ErreurEquipement>> + Send + 'a>>;
 
     /// Envoie la charge de configuration exacte au connecteur.
     fn editer<'a>(
         &'a mut self,
         charge: &'a [u8],
+        echeance: std::time::Instant,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ErreurEquipement>> + Send + 'a>>;
+
+    /// Ferme explicitement la session après succès, échec ou annulation.
+    fn fermer<'a>(
+        &'a mut self,
+        echeance: std::time::Instant,
     ) -> Pin<Box<dyn Future<Output = Result<(), ErreurEquipement>> + Send + 'a>>;
 }
 
 /// Résultat normalisé de la tâche effectuée sur un équipement.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ResultatEquipement {
     /// La configuration gardée et lue sont identiques.
     EnPhase,
@@ -102,6 +128,18 @@ pub enum ResultatEquipement {
     Synchronise,
     /// Résultat propre à une tâche personnalisée, sous forme de message borné.
     Personnalise(String),
+}
+
+impl std::fmt::Debug for ResultatEquipement {
+    /// Expurge le texte fourni par une tâche personnalisée.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EnPhase => f.write_str("EnPhase"),
+            Self::Ecart => f.write_str("Ecart"),
+            Self::Synchronise => f.write_str("Synchronise"),
+            Self::Personnalise(_) => f.write_str("Personnalise([détails expurgés])"),
+        }
+    }
 }
 
 /// Sortie d'une tâche personnalisée, avec sa différence facultative.
@@ -130,12 +168,11 @@ pub trait RecepteurResultats: Send + Sync {
 }
 
 /// Résultat détaillé pour un équipement.
-#[derive(Debug, Clone)]
 pub struct RapportEquipement {
     /// Équipement traité.
     pub equipement: IdEquipement,
     /// Résultat ou échec de l'opération.
-    pub resultat: Result<ResultatEquipement, String>,
+    pub resultat: Result<ResultatEquipement, ErreurFlotte>,
     /// Temps total de la tâche pour cet équipement.
     pub duree: Duration,
     /// Temps propre à l'outil, hors attente réseau.
@@ -169,6 +206,18 @@ pub struct RapportFlotte {
     pub taux_surcout_outil: f64,
     /// Pic de mémoire comptée pendant la tâche.
     pub pic_memoire_comptee: u64,
+}
+
+impl std::fmt::Debug for RapportEquipement {
+    /// N'affiche jamais le texte fourni par une tâche ou une erreur distante.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RapportEquipement")
+            .field("equipement", &self.equipement)
+            .field("resultat", &self.resultat.as_ref().map(|_| "[résultat]"))
+            .field("duree", &self.duree)
+            .field("duree_propre_outil", &self.duree_propre_outil)
+            .finish()
+    }
 }
 
 /// Instantané des compteurs de la flotte.

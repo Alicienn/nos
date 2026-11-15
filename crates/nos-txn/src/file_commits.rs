@@ -5,6 +5,8 @@
 //! WP814.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +15,7 @@ use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
 use crate::erreurs::ErreurFileCommits;
 use crate::plan::EmpreintePlan;
 use crate::suivi::IdTransaction;
-use crate::transaction::{ContexteTransaction, PlanTransaction};
+use crate::transaction::PlanTransaction;
 
 /// Identifiant croissant d'un élément de la file. Les identifiants ne sont jamais réutilisés.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -89,6 +91,10 @@ pub struct ReglagesFile {
     pub parallelisme: usize,
     /// Nombre maximal d'éléments terminés conservés.
     pub retention_termines: usize,
+    /// Nombre maximal d'éléments en attente ou en cours.
+    pub attente_max: usize,
+    /// Nombre maximal d'octets sérialisés pour les éléments en attente ou en cours.
+    pub octets_attente_max: usize,
 }
 
 impl Default for ReglagesFile {
@@ -101,12 +107,14 @@ impl Default for ReglagesFile {
             delai_nouvel_essai: Duration::from_secs(30),
             parallelisme: 16,
             retention_termines: 1_000,
+            attente_max: 10_000,
+            octets_attente_max: 268_435_456,
         }
     }
 }
 
 /// Élément durable de la file et charge exacte associée à chaque équipement.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ElementFile {
     /// Identifiant monotone de l'élément.
     pub id: IdElement,
@@ -127,7 +135,7 @@ pub struct ElementFile {
 }
 
 /// Changement et charge NETCONF retenus pour un équipement.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ChangementFile {
     /// Version de base de la configuration, si elle existe.
     pub base: Option<NumeroCommit>,
@@ -139,8 +147,31 @@ pub struct ChangementFile {
     pub empreinte_plan: EmpreintePlan,
 }
 
+impl std::fmt::Debug for ElementFile {
+    /// N'expose ni charge, ni auteur, ni message, ni différence encodée.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ElementFile")
+            .field("id", &self.id)
+            .field("equipements", &self.changements.len())
+            .field("contenu", &"[expurgé]")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ChangementFile {
+    /// N'expose jamais le contenu de configuration ni les octets encodés.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChangementFile")
+            .field("base", &self.base)
+            .field("octets_difference", &self.difference_encodee.len())
+            .field("charge", &"[expurgée]")
+            .field("empreinte_plan", &"[expurgée]")
+            .finish()
+    }
+}
+
 /// État courant d'un élément.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum EtatElement {
     /// Attend les éléments plus anciens qui touchent ses équipements.
     EnAttente {
@@ -156,8 +187,21 @@ pub enum EtatElement {
     },
 }
 
+impl std::fmt::Debug for EtatElement {
+    /// N'affiche jamais la cause d'un verrou, qui peut provenir d'un pair distant.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EnAttente { attend } => {
+                f.debug_struct("EnAttente").field("attend", attend).finish()
+            }
+            Self::EnCours => f.write_str("EnCours"),
+            Self::Verrouille { .. } => f.write_str("Verrouille([cause expurgée])"),
+        }
+    }
+}
+
 /// Échec transitoire associé à un équipement.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ErreurPassagere {
     /// Équipement concerné.
     pub equipement: IdEquipement,
@@ -165,6 +209,17 @@ pub struct ErreurPassagere {
     pub raison: String,
     /// Heure du premier échec observé.
     pub depuis: Horodatage,
+}
+
+impl std::fmt::Debug for ErreurPassagere {
+    /// N'affiche pas le texte distant de la cause.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErreurPassagere")
+            .field("equipement", &self.equipement)
+            .field("raison", &"[expurgée]")
+            .field("depuis", &self.depuis)
+            .finish()
+    }
 }
 
 /// Vue compacte d'un élément pour les commandes de consultation.
@@ -189,7 +244,7 @@ pub struct ResumeElement {
 }
 
 /// Résultat final d'un élément traité.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ElementTermine {
     /// Identifiant terminé.
     pub id: IdElement,
@@ -201,6 +256,18 @@ pub struct ElementTermine {
     pub echoues: Vec<(IdEquipement, String)>,
 }
 
+impl std::fmt::Debug for ElementTermine {
+    /// Ne révèle aucune cause d'échec qui pourrait contenir des données distantes.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ElementTermine")
+            .field("id", &self.id)
+            .field("quand", &self.quand)
+            .field("reussis", &self.reussis)
+            .field("echoues", &self.echoues.len())
+            .finish()
+    }
+}
+
 /// Résultat d'une attente bornée sur la file.
 #[derive(Debug, Clone)]
 pub enum ResultatAttente {
@@ -209,6 +276,20 @@ pub enum ResultatAttente {
     /// Le délai fourni a expiré.
     Delai,
 }
+
+/// Résultat du dépôt ; le mode synchrone rend le résultat final plutôt qu'un identifiant ambigu.
+#[derive(Debug, Clone)]
+pub enum Deposition {
+    /// L'élément a été écrit et continue en arrière-plan.
+    Identifiant(IdElement),
+    /// L'attente synchrone a atteint un résultat final.
+    Termine(ElementTermine),
+}
+
+/// Limites du format durable vérifiées avant toute allocation et avant toute reprise.
+pub const ELEMENT_OCTETS_MAX: usize = 16_777_216;
+/// Borne maximale d'équipements sérialisés dans un élément.
+pub const EQUIPEMENTS_ELEMENT_MAX: usize = 100_000;
 
 /// Filtre de consultation de la file.
 #[derive(Debug, Clone, Default)]
@@ -282,10 +363,10 @@ impl FileCommits {
     /// Dépose un plan ou attend son résultat selon `options.envoi`.
     pub async fn deposer<C: nos_connect::netconf_client::Connecteur>(
         &self,
-        _ctx: &ContexteTransaction<'_, C>,
+        _ctx: &dyn ContexteDepot<C>,
         _plan: PlanTransaction,
         _options: OptionsFile,
-    ) -> Result<IdElement, ErreurFileCommits> {
+    ) -> Result<Deposition, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
@@ -376,9 +457,9 @@ impl FileCommits {
     }
 
     /// Démarre l'ordonnanceur sur le meneur courant.
-    pub fn demarrer<C: nos_connect::netconf_client::Connecteur>(
+    pub fn demarrer<C: nos_connect::netconf_client::Connecteur + 'static>(
         &self,
-        _ctx: Arc<ContexteTransaction<'_, C>>,
+        _executeur: Arc<dyn ExecuteurFile<C>>,
     ) -> Result<PoigneeFile, ErreurFileCommits> {
         unimplemented!("WP814")
     }
@@ -386,10 +467,40 @@ impl FileCommits {
     /// Réconcilie les éléments en cours après un redémarrage.
     pub async fn reprendre<C: nos_connect::netconf_client::Connecteur>(
         &self,
-        _ctx: &ContexteTransaction<'_, C>,
+        _executeur: &dyn ExecuteurFile<C>,
     ) -> Result<RapportRepriseFile, ErreurFileCommits> {
         unimplemented!("WP814")
     }
+}
+
+/// Exécuteur possédé par référence comptée, valide pendant toute la vie de l'ordonnanceur.
+/// Son implémentation conserve ses dépendances dans des `Arc` et ne contient aucune référence
+/// empruntée ; son arrêt est attendu par `PoigneeFile::arreter`.
+pub trait ExecuteurFile<C: nos_connect::netconf_client::Connecteur>: Send + Sync + 'static {
+    /// Applique un élément avec les dépendances détenues par l'exécuteur.
+    fn executer<'a>(
+        &'a self,
+        element: &'a ElementFile,
+    ) -> Pin<Box<dyn Future<Output = Result<ElementTermine, ErreurFileCommits>> + Send + 'a>>;
+}
+
+/// Erreur de capacité d'admission de la file, avant écriture durable ni envoi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilePleine {
+    /// Nombre d'éléments actifs observé.
+    pub elements: usize,
+    /// Nombre maximal d'éléments actifs.
+    pub limite_elements: usize,
+    /// Octets sérialisés actifs observés.
+    pub octets: usize,
+    /// Nombre maximal d'octets actifs.
+    pub limite_octets: usize,
+}
+
+/// Contrat du contexte de dépôt : toutes les valeurs conservées par l'ordonnanceur sont possédées.
+pub trait ContexteDepot<C: nos_connect::netconf_client::Connecteur>: Send + Sync {
+    /// Connecteur disponible pour la requête de dépôt immédiate.
+    fn connecteur(&self) -> &C;
 }
 
 /// Poignée permettant d'arrêter proprement l'ordonnanceur.
