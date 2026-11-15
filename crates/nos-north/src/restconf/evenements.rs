@@ -63,8 +63,33 @@ pub fn decouvrir_flux(
 /// et le payload XML ou JSON validé par le sérialiseur YANG. La taille complète est validée avant
 /// allocation; `start-time` est le seul curseur de reprise.
 pub fn encoder_sse(evenement: &EvenementNord) -> Result<String, ErreurEvenementRestconf> {
-    let _ = evenement;
-    unimplemented!("WP703")
+    let contenu = std::str::from_utf8(&evenement.notification.contenu)
+        .map_err(|_| ErreurEvenementRestconf::Encodage)?;
+    let limite = TAILLE_SSE_MAX.min(crate::notifications::TAILLE_NOTIFICATION_COMPLETE_MAX);
+    if contenu.len() > limite {
+        return Err(ErreurEvenementRestconf::TailleDepassee { maximum: limite });
+    }
+    let lignes = contenu.bytes().filter(|octet| *octet == b'\n').count() + 1;
+    let taille_sortie = contenu
+        .len()
+        .checked_add(
+            lignes
+                .checked_mul(7)
+                .ok_or(ErreurEvenementRestconf::TailleDepassee { maximum: limite })?,
+        )
+        .and_then(|taille| taille.checked_add(1))
+        .ok_or(ErreurEvenementRestconf::TailleDepassee { maximum: limite })?;
+    if taille_sortie > limite {
+        return Err(ErreurEvenementRestconf::TailleDepassee { maximum: limite });
+    }
+    let mut sortie = String::with_capacity(taille_sortie);
+    for ligne in contenu.split('\n') {
+        sortie.push_str("data: ");
+        sortie.push_str(ligne.strip_suffix('\r').unwrap_or(ligne));
+        sortie.push('\n');
+    }
+    sortie.push('\n');
+    Ok(sortie)
 }
 
 #[cfg(test)]
