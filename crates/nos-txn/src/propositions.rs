@@ -143,6 +143,201 @@ fn nom_fichier_equipement(chemin: &str) -> Result<&str, ErreurProposition> {
     Ok(nom)
 }
 
+fn contexte_regles<'a, C: Connecteur>(
+    workflow: &'a WorkflowProposition,
+    ctx: &'a ContexteTransaction<'_, C>,
+    plan: &PlanTransaction,
+    acteur: &'a IdentiteActeur,
+    strategie_vagues: bool,
+) -> crate::regles::ContexteRegle<'a> {
+    let (mode, mut equipements) = if let Some((_, contexte)) = &ctx.regles {
+        (contexte.mode, contexte.equipements.clone())
+    } else {
+        (
+            crate::regles::ModeDeploiement::CommitDirect,
+            BTreeMap::new(),
+        )
+    };
+    for equipement in &plan.equipements {
+        equipements
+            .entry(equipement.plan.equipement.clone())
+            .or_default();
+    }
+    crate::regles::ContexteRegle {
+        acteur: Some(acteur),
+        droits: Some(workflow.droits.as_ref()),
+        mode: if strategie_vagues {
+            crate::regles::ModeDeploiement::Vagues
+        } else {
+            mode
+        },
+        equipements,
+    }
+}
+
+fn creation_contient_chemin_protege(
+    plan: &PlanTransaction,
+    violation: &crate::regles::Violation,
+    motif: &crate::regles::MotifChemin,
+    variables: &BTreeMap<String, Vec<String>>,
+) -> bool {
+    if motif.texte().contains('$') && variables.is_empty() {
+        return true;
+    }
+    let Some(pe) = violation
+        .equipement
+        .as_ref()
+        .and_then(|id| plan.plan_de(id))
+    else {
+        return true;
+    };
+    let Some(changement) = violation
+        .indice_ligne
+        .and_then(|indice| pe.plan.difference.changements().get(indice))
+    else {
+        return true;
+    };
+    if !matches!(
+        changement.genre,
+        nos_data::diff::GenreChangement::Cree { .. }
+    ) {
+        return true;
+    }
+    let racine = changement.chemin.to_string();
+    pe.plan.voulue.parcourir().any(|(chemin, _)| {
+        let texte = chemin.to_string();
+        let sous_arbre = texte == racine
+            || texte
+                .strip_prefix(&racine)
+                .is_some_and(|reste| reste.starts_with('/') || reste.starts_with('['));
+        sous_arbre && motif.correspond(&texte, variables)
+    })
+}
+
+fn evaluer_verdicts<C: Connecteur>(
+    workflow: &WorkflowProposition,
+    ctx: &ContexteTransaction<'_, C>,
+    plan: &PlanTransaction,
+    acteur: &IdentiteActeur,
+    derogations: &[Derogation],
+    strategie_vagues: bool,
+) -> Result<Vec<VerdictRegle>, ErreurProposition> {
+    let contexte = contexte_regles(workflow, ctx, plan, acteur, strategie_vagues);
+    let mut verdicts = workflow
+        .regles
+        .evaluer(plan, &contexte)
+        .map_err(ErreurProposition::Regles)?;
+    for verdict in &mut verdicts {
+        let Some(regle) = workflow
+            .regles
+            .regles
+            .iter()
+            .find(|regle| regle.nom == verdict.regle)
+        else {
+            continue;
+        };
+        if let crate::regles::ConditionRegle::Toucher { motif, .. } = &regle.condition {
+            let variables_vides = BTreeMap::new();
+            verdict.violations.retain(|violation| {
+                let variables = violation
+                    .equipement
+                    .as_ref()
+                    .and_then(|id| contexte.equipements.get(id))
+                    .map_or(&variables_vides, |equipement| &equipement.variables);
+                creation_contient_chemin_protege(plan, violation, motif, variables)
+            });
+            if verdict.violations.is_empty() {
+                verdict.issue = crate::regles::Issue::Autorise;
+                verdict.derogation = None;
+            }
+        }
+    }
+    for derogation in derogations {
+        let contexte_derogation =
+            contexte_regles(workflow, ctx, plan, &derogation.acteur, strategie_vagues);
+        let verifies = workflow
+            .regles
+            .evaluer_avec_derogations(plan, &contexte_derogation, std::slice::from_ref(derogation))
+            .map_err(ErreurProposition::Regles)?;
+        if let Some(verdict) = verifies
+            .into_iter()
+            .find(|verdict| verdict.regle == derogation.regle)
+            && let Some(cible) = verdicts
+                .iter_mut()
+                .find(|verdict| verdict.regle == derogation.regle)
+            && verdict.issue != crate::regles::Issue::Bloque
+        {
+            *cible = verdict;
+        }
+    }
+    Ok(verdicts)
+}
+
+fn verdicts_pour_approbation(
+    workflow: &WorkflowProposition,
+    plan: &PlanTransaction,
+    verdicts: &[VerdictRegle],
+    derogations: &[Derogation],
+    auteur: &IdentiteActeur,
+) -> Result<Vec<VerdictRegle>, ErreurProposition> {
+    let mut resultat = verdicts.to_vec();
+    for derogation in derogations {
+        let Some(regle) = workflow
+            .regles
+            .regles
+            .iter()
+            .find(|regle| regle.nom == derogation.regle)
+        else {
+            return Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::RegleInconnue {
+                    regle: derogation.regle.clone(),
+                },
+            ));
+        };
+        if derogation.empreinte_plan != plan.empreinte {
+            return Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::DerogationInvalide {
+                    regle: derogation.regle.clone(),
+                    raison: "empreinte du plan différente".to_owned(),
+                },
+            ));
+        }
+        if derogation.acteur.utilisateur == auteur.utilisateur {
+            return Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::AuteurPlanDerogationInterdite,
+            ));
+        }
+        if derogation.auteur_plan.utilisateur != auteur.utilisateur {
+            return Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::DerogationInvalide {
+                    regle: derogation.regle.clone(),
+                    raison: "auteur du plan différent".to_owned(),
+                },
+            ));
+        }
+        if !workflow
+            .droits
+            .autorise(&derogation.acteur, &regle.droit_derogation)
+        {
+            return Err(ErreurProposition::Regles(
+                crate::erreurs::ErreurRegle::DroitsInsuffisants {
+                    utilisateur: derogation.acteur.utilisateur.clone(),
+                    droit: regle.droit_derogation.clone(),
+                },
+            ));
+        }
+        if let Some(verdict) = resultat
+            .iter_mut()
+            .find(|verdict| verdict.regle == derogation.regle)
+            && verdict.issue == crate::regles::Issue::Bloque
+        {
+            verdict.issue = crate::regles::Issue::Avertit;
+            verdict.derogation = Some(derogation.clone());
+        }
+    }
+    Ok(resultat)
+}
+
 /// Droit NACM demandé pour approuver une proposition.
 pub const DROIT_VALIDATION: &str = "nos:valider-proposition";
 /// Préfixe des annexes de propositions.
@@ -680,6 +875,14 @@ impl WorkflowProposition {
             .planifier(ctx, &options)
             .map_err(|e| ErreurProposition::Application(Box::new(e)))?;
         let empreinte = empreinte_contenu(&plan);
+        let verdicts = evaluer_verdicts(
+            self,
+            ctx,
+            &plan,
+            &p.auteur,
+            &p.derogations,
+            p.contenu.strategie.is_some(),
+        )?;
         if p.empreinte_contenu != Some(empreinte) {
             for c in &mut p.commentaires {
                 if c.ligne.is_some() {
@@ -689,6 +892,7 @@ impl WorkflowProposition {
         }
         p.plan = Some(plan);
         p.empreinte_contenu = Some(empreinte);
+        p.verdicts = verdicts;
         p.statut = if p.statut == StatutProposition::Brouillon {
             StatutProposition::PlanCalcule
         } else {
@@ -845,10 +1049,17 @@ impl WorkflowProposition {
                 droit: DROIT_VALIDATION.to_owned(),
             });
         }
-        let bloques = crate::regles::regles_bloquantes(&p.verdicts);
+        let plan = p
+            .plan
+            .as_ref()
+            .ok_or_else(|| etat_invalide("plan calculé", p.statut))?;
+        let verdicts =
+            verdicts_pour_approbation(self, plan, &p.verdicts, &p.derogations, &p.auteur)?;
+        let bloques = crate::regles::regles_bloquantes(&verdicts);
         if !bloques.is_empty() {
             return Err(ErreurProposition::BloqueeParRegle { regles: bloques });
         }
+        p.verdicts = verdicts;
         p.statut = StatutProposition::Approuvee;
         p.avis.push(Avis {
             acteur: validateur.clone(),
@@ -951,6 +1162,18 @@ impl WorkflowProposition {
                 approuvee,
                 recalculee,
             });
+        }
+        p.verdicts = evaluer_verdicts(
+            self,
+            ctx,
+            &plan,
+            &acteur,
+            &p.derogations,
+            p.contenu.strategie.is_some(),
+        )?;
+        let bloques = crate::regles::regles_bloquantes(&p.verdicts);
+        if !bloques.is_empty() {
+            return Err(ErreurProposition::BloqueeParRegle { regles: bloques });
         }
         p.statut = StatutProposition::EnDeploiement;
         p = enregistrer_proposition(
