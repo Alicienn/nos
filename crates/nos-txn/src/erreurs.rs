@@ -166,6 +166,21 @@ pub enum ErreurTxn {
     #[error("configuration voulue refusée : {0}")]
     ValidationRefusee(RapportValidation),
 
+    /// Le plan réel viole une règle de sécurité ; aucun message n'a été envoyé.
+    #[error("plan bloqué par les règles de sécurité : {}", .regles.join(", "))]
+    PlanBloque {
+        /// Identifiants des règles bloquantes (sans valeur de configuration).
+        regles: Vec<String>,
+    },
+
+    /// Le contrôle de sécurité n'a pas pu évaluer le plan.
+    #[error("évaluation des règles impossible : {0}")]
+    Regles(#[source] ErreurRegle),
+
+    /// Le journal d'audit a refusé le commit ; aucun commit de configuration n'est écrit.
+    #[error("audit du commit impossible : {0}")]
+    Audit(#[source] Box<ErreurAudit>),
+
     /// Erreur de `nos-data` **avant tout contact avec l'équipement** (pas de `From` : après le point
     /// d'effet, voir `ApplicationNonVerifiee`) : schémas différents (`SchemaDifferent`), édition inapplicable
     /// (`appliquer_edition`), encodage impossible de `edit-config` (`AttributInvalide`, car
@@ -526,6 +541,12 @@ impl std::fmt::Debug for ErreurTxn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ErreurTxn::ValidationRefusee(r) => f.debug_tuple("ValidationRefusee").field(r).finish(),
+            ErreurTxn::PlanBloque { regles } => f
+                .debug_struct("PlanBloque")
+                .field("regles", regles)
+                .finish(),
+            ErreurTxn::Regles(e) => f.debug_tuple("Regles").field(e).finish(),
+            ErreurTxn::Audit(e) => f.debug_tuple("Audit").field(e).finish(),
             ErreurTxn::Donnees(e) => f.debug_tuple("Donnees").field(e).finish(),
             ErreurTxn::EmpreinteDifferente { attendue, calculee } => f
                 .debug_struct("EmpreinteDifferente")
@@ -786,6 +807,8 @@ impl ErreurTxn {
     pub fn effet_sur_equipement(&self) -> EffetSurEquipement {
         match self {
             ErreurTxn::ValidationRefusee(_)
+            | ErreurTxn::PlanBloque { .. }
+            | ErreurTxn::Regles(_)
             | ErreurTxn::Donnees(_)
             | ErreurTxn::EmpreinteDifferente { .. }
             | ErreurTxn::PlanPerime { .. }
@@ -816,7 +839,8 @@ impl ErreurTxn {
             ErreurTxn::EchecEquipement { effet, .. } => *effet,
             ErreurTxn::VerificationEchouee { .. }
             | ErreurTxn::ApplicationNonVerifiee { .. }
-            | ErreurTxn::CopieNonEnregistree { .. } => EffetSurEquipement::Modifie,
+            | ErreurTxn::CopieNonEnregistree { .. }
+            | ErreurTxn::Audit(_) => EffetSurEquipement::Modifie,
         }
     }
 
@@ -1009,6 +1033,14 @@ pub enum ErreurVagues {
         /// Équipements dans un état inconnu, triés.
         equipements: Vec<IdEquipement>,
     },
+    /// Le plan inverse encodé dépasse le plafond contractuel ; aucun message réseau n'a été envoyé.
+    #[error("plan inverse trop grand ({taille_octets} octets, maximum {maximum})")]
+    PlanInverseTropGrand {
+        /// Taille totale calculée sans allocation de copie.
+        taille_octets: usize,
+        /// Plafond par vague.
+        maximum: usize,
+    },
     /// L'état du déploiement n'a pas pu être persisté ; rien n'est envoyé pour cette étape.
     #[error("persistance de l'état du déploiement impossible : {0}")]
     Persistance(#[source] Box<ErreurStockage>),
@@ -1073,6 +1105,14 @@ pub enum ErreurProposition {
         /// État actuel.
         actuel: String,
     },
+    /// L'empreinte présentée par le réviseur diffère du plan courant ; aucune approbation n'est créée.
+    #[error("empreinte du plan montré différente de l'empreinte courante")]
+    EmpreinteVueDifferente {
+        /// Empreinte que le réviseur a vue et confirmée.
+        vue: EmpreintePlan,
+        /// Empreinte du plan actuellement conservé.
+        courante: EmpreintePlan,
+    },
     /// Règle des quatre yeux.
     #[error("l'auteur d'une proposition ne peut pas l'approuver")]
     AutoApprobationInterdite,
@@ -1118,6 +1158,13 @@ pub enum ErreurProposition {
         /// Chemin relatif.
         chemin: String,
     },
+    /// Un fichier de service existe sur la branche, mais le format de proposition J7 ne porte
+    /// que des modifications par équipement.
+    #[error("fichier de service non pris en charge par les propositions : {chemin}")]
+    ServiceNonPrisEnCharge {
+        /// Chemin relatif du fichier ; aucune valeur de configuration.
+        chemin: String,
+    },
     /// Écritures concurrentes répétées pendant le déploiement ; la proposition reste approuvée.
     #[error("déploiement abandonné : la configuration change sans cesse (réessayer)")]
     Concurrence,
@@ -1143,6 +1190,14 @@ pub enum ErreurProposition {
         champ: String,
         /// Règle non respectée.
         raison: String,
+    },
+    /// Limite de pagination invalide ; vérifiée avant toute réservation/allocation.
+    #[error("limite dépassée pour {champ} (maximum {maximum})")]
+    LimiteDepassee {
+        /// Collection concernée.
+        champ: String,
+        /// Maximum contractuel.
+        maximum: usize,
     },
 }
 

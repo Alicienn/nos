@@ -11,7 +11,8 @@
 //!
 //! `Rejetee`, `Deployee`, `Echouee` et `Perimee` sont finales. L'auteur ne peut jamais approuver
 //! sa proposition (quatre yeux). L'approbation porte sur l'**empreinte de contenu** du plan
-//! ([`empreinte_contenu`], sans `version_base`) : au déploiement, le plan est recalculé sous les
+//! ([`empreinte_contenu`], sans `version_base`) que le réviseur fournit depuis le plan montré ; une
+//! empreinte différente de celle qui est courante est refusée. Au déploiement, le plan est recalculé sous les
 //! verrous ; s'il diffère, la proposition devient `Perimee` et rien n'est envoyé
 //! (`BRIEF-SIG-1`). Chaque transition est écrite avec son entrée d'audit dans un seul commit.
 //!
@@ -51,6 +52,8 @@ pub const TITRE_MAX: usize = 256;
 pub const COMMENTAIRE_MAX: usize = 16 * 1024;
 /// Nombre maximal de commentaires par proposition.
 pub const COMMENTAIRES_MAX: usize = 10_000;
+/// Nombre maximal de propositions rendues par page.
+pub const PROPOSITIONS_PAGE_MAX: usize = 1000;
 /// Nombre maximal d'essais de déploiement quand la base bouge entre recalcul et verrous.
 pub const ESSAIS_DEPLOIEMENT: usize = 3;
 
@@ -187,7 +190,8 @@ pub struct CommentairePlan {
     /// Vrai si un recalcul a changé l'empreinte du plan auquel cette ligne se référait.
     /// Les commentaires généraux (`ligne == None`) ne deviennent pas obsolètes.
     pub obsolete: bool,
-    /// Texte.
+    /// Texte masqué avec les mêmes règles que l'audit avant persistance, audit ou restitution.
+    /// Le texte clair n'est jamais conservé.
     pub texte: String,
 }
 
@@ -328,12 +332,14 @@ impl WorkflowProposition {
         unimplemented!("WP720")
     }
 
-    /// Crée un brouillon depuis une branche locale du dépôt d'export (fichiers décodés avec le
-    /// schéma de chaque équipement).
+    /// Crée un brouillon depuis une branche locale du dépôt d'export. `.nos-export` est validé puis
+    /// ignoré. Les fichiers d'équipement sont décodés avec leur schéma ; les fichiers de service
+    /// sont refusés avec `ServiceNonPrisEnCharge`, car `ContenuProposition` ne les représente pas.
     ///
     /// # Erreurs
     ///
-    /// `FichierHorsArborescence`, `Git`, `PlanInvalide`, `TexteInvalide`, `Audit`, `Stockage`.
+    /// `FichierHorsArborescence`, `ServiceNonPrisEnCharge`, `Git`, `PlanInvalide`, `TexteInvalide`,
+    /// `Audit`, `Stockage`.
     pub fn creer_depuis_branche(
         &self,
         _export: &ExportGit,
@@ -355,14 +361,18 @@ impl WorkflowProposition {
         unimplemented!("WP720")
     }
 
-    /// Liste les propositions (triées par identifiant), filtrées par état.
+    /// Page de propositions triées par identifiant, filtrées par état. `apres` est un curseur
+    /// exclusif ; `limite` est comprise entre 1 et [`PROPOSITIONS_PAGE_MAX`]. Le plafond est
+    /// vérifié avant réservation ou construction du résultat.
     ///
     /// # Erreurs
     ///
-    /// `Stockage`.
+    /// `Stockage`, `LimiteDepassee` si la limite est hors bornes.
     pub fn lister(
         &self,
         _statut: Option<StatutProposition>,
+        _apres: Option<IdentifiantProposition>,
+        _limite: usize,
     ) -> Result<Vec<Proposition>, ErreurProposition> {
         unimplemented!("WP720")
     }
@@ -395,6 +405,9 @@ impl WorkflowProposition {
     }
 
     /// Ajoute un commentaire (sur la proposition ou une ligne du plan) ; `PlanCalcule` → `EnRevue`.
+    /// Après validation des bornes, masque d'abord le texte avec
+    /// [`nos_store::audit::masquer_texte`] et les règles de
+    /// `self.audit.config().masquage`. Seul le texte masqué est persisté, audité et restitué.
     ///
     /// # Erreurs
     ///
@@ -423,17 +436,19 @@ impl WorkflowProposition {
         unimplemented!("WP720")
     }
 
-    /// Approuve : état `PlanCalcule` ou `EnRevue`, validateur ≠ auteur, droit [`DROIT_VALIDATION`],
-    /// aucun `Bloque` non dérogé.
+    /// Approuve le plan dont le réviseur a vu `empreinte_vue` : état `PlanCalcule` ou `EnRevue`,
+    /// empreinte égale à l'empreinte courante (`EmpreinteVueDifferente` sinon), validateur ≠ auteur,
+    /// droit [`DROIT_VALIDATION`], aucun `Bloque` non dérogé.
     ///
     /// # Erreurs
     ///
     /// `Absente`, `EtatInvalide`, `AutoApprobationInterdite`, `DroitsInsuffisants`,
-    /// `BloqueeParRegle`, `Audit`, `Stockage`.
+    /// `BloqueeParRegle`, `EmpreinteVueDifferente`, `Audit`, `Stockage`.
     pub fn valider(
         &self,
         _id: IdentifiantProposition,
         _validateur: IdentiteActeur,
+        _empreinte_vue: EmpreintePlan,
     ) -> Result<Proposition, ErreurProposition> {
         unimplemented!("WP720")
     }

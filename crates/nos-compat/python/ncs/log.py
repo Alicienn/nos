@@ -7,6 +7,9 @@ Contrat de WP602 ; corps ecrits par WP615. Les noms marques `squelette` levent
 `NotImplementedError` avec un message se terminant par `non pris en charge par NOS`.
 """
 
+import datetime as _datetime
+import sys as _sys
+
 from ncs import _pont
 
 __all__ = ["Log", "init_logging", "reopen_logs", "set_log_level"]
@@ -23,56 +26,79 @@ class Log(object):
     """
 
     def __init__(self, logobject, add_timestamp=False):
-        raise NotImplementedError("WP615")
+        self._logobject = logobject
+        self._add_timestamp = bool(add_timestamp)
+
+    def _emit(self, level, args):
+        message = "".join(str(arg) for arg in args)
+        if self._add_timestamp:
+            message = _datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z ") + message
+        method = getattr(self._logobject, level, None)
+        if method is not None:
+            method(message)
+        elif level == "debug":
+            return
+        else:
+            fallback = getattr(self._logobject, "error", None) or getattr(self._logobject, "critical", None)
+            if fallback is not None:
+                fallback(message)
 
     def debug(self, *args):
         """Journalise au niveau debug.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.debug`.
         """
-        raise NotImplementedError("WP615")
+        self._emit("debug", args)
 
     def info(self, *args):
         """Journalise au niveau info.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.info`.
         """
-        raise NotImplementedError("WP615")
+        self._emit("info", args)
 
     def warning(self, *args):
         """Journalise au niveau avertissement.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.warning`.
         """
-        raise NotImplementedError("WP615")
+        self._emit("warning", args)
 
     def error(self, *args):
         """Journalise au niveau erreur.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.error`.
         """
-        raise NotImplementedError("WP615")
+        self._emit("error", args)
 
     def critical(self, *args):
         """Journalise au niveau critique.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.critical`.
         """
-        raise NotImplementedError("WP615")
+        self._emit("critical", args)
 
     def fatal(self, *args):
         """Synonyme de `critical`.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-03. Voir fiche `ncs.log`, methode `Log.fatal`.
         """
-        raise NotImplementedError("WP615")
+        self.critical(*args)
 
     def exception(self, *args):
         """Journalise un message avec l'exception en cours.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-03. Voir fiche `ncs.log`, methode `Log.exception`.
         """
-        raise NotImplementedError("WP615")
+        message = "".join(str(arg) for arg in args)
+        exception = _sys.exc_info()[1]
+        if exception is not None:
+            message = (message + " " if message else "") + str(exception)
+        method = getattr(self._logobject, "exception", None)
+        if method is not None:
+            method(message)
+        else:
+            self._emit("error", (message,))
 
 
 def init_logging(vmid, log_file, log_level):
