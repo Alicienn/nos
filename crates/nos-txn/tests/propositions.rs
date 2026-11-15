@@ -23,7 +23,7 @@ use nos_txn::propositions::{
     ContenuProposition, IdentifiantProposition, RapportDeploiement, StatutProposition,
     WorkflowProposition,
 };
-use nos_txn::regles::{ControleDroits, JeuRegles};
+use nos_txn::regles::{ControleDroits, DefinitionRegle, Gravite, JeuRegles};
 use nos_txn::transaction::{ContexteTransaction, FournisseurEquipement, Horloge};
 use nos_txn::verrous::GestionnaireVerrous;
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
@@ -196,7 +196,10 @@ fn calculer(
         "SHA256:empreinte-laboratoire",
     )
     .attendu("équipement de laboratoire")
-    .avec_capacites(vec!["urn:ietf:params:netconf:base:1.0".to_owned()]);
+    .avec_capacites(vec![
+        "urn:ietf:params:netconf:base:1.0".to_owned(),
+        "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+    ]);
     Inventaire::sur(&banc.magasin)
         .ajouter(
             equipement,
@@ -226,8 +229,11 @@ fn calculer(
          modules:\n  source: get-schema\n  depart: [\"wp720t-lab\"]\n\
          datastore_cible: running\nfiltres_lecture:\n  - '<systeme xmlns=\"urn:exemple:wp720t:lab\"/>'\n";
     let profil = ProfilEquipement::depuis_yaml(profil_yaml).attendu("profil de laboratoire");
-    let capacites = Capacites::depuis_uris(&["urn:ietf:params:netconf:base:1.0".to_owned()])
-        .attendu("capacités de laboratoire");
+    let capacites = Capacites::depuis_uris(&[
+        "urn:ietf:params:netconf:base:1.0".to_owned(),
+        "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+    ])
+    .attendu("capacités de laboratoire");
     let fournisseur = FournisseurCalcul {
         schemas: Arc::clone(&banc.schemas),
         reglages: profil
@@ -503,7 +509,28 @@ async fn test_prop_deployer_via_vagues() {
 #[test]
 // exigence: BRIEF-PRUD-2
 fn test_prop_bloquee_par_regle() {
-    let banc = banc(true);
+    let mut banc = banc(true);
+    // Correction de l'orchestrateur (2026-11-15) : les règles standard ne visent pas le module de
+    // laboratoire ; une règle bloquante sur `systeme` rend le plan réellement contraire à une règle.
+    banc.workflow.regles = Arc::new(
+        JeuRegles::compiler(vec![DefinitionRegle {
+            nom: "systeme-protege".into(),
+            description: "le conteneur systeme du laboratoire est protégé".into(),
+            gravite: Gravite::Bloque,
+            genre: "toucher".into(),
+            motif: Some("/**/systeme/**".into()),
+            operations: vec![
+                "creation".into(),
+                "modification".into(),
+                "suppression".into(),
+            ],
+            valeurs: Vec::new(),
+            seuil: None,
+            droit_exemption: None,
+            droit_derogation: None,
+        }])
+        .attendu("règle bloquante de laboratoire"),
+    );
     let proposition = creer_en_revue(&banc, "auteur-lab", "configuration-k");
     let empreinte = proposition
         .empreinte_contenu
