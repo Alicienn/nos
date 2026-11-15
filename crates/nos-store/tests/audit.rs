@@ -553,12 +553,21 @@ fn test_audit_pages_et_utilisateurs_bornes() {
         "une page au-dessus de 1 000 doit être refusée typiquement"
     );
 
+    // Correction de l'orchestrateur (2026-11-15) : signature du contrat WP701 (3e passe), paginée par curseur.
     let utilisateurs = j
-        .utilisateurs()
+        .utilisateurs(None, 1_000)
         .unwrap_or_else(|erreur| panic!("utilisateurs : {erreur:?}"));
     assert_eq!(
         utilisateurs.into_iter().collect::<Vec<_>>(),
         vec!["alice".to_owned(), "zoe".to_owned()],
         "les utilisateurs doivent être distincts et ordonnés de façon déterministe"
+    );
+    let suite = j
+        .utilisateurs(Some("alice"), 1_000)
+        .unwrap_or_else(|erreur| panic!("utilisateurs après alice : {erreur:?}"));
+    assert_eq!(
+        suite,
+        vec!["zoe".to_owned()],
+        "le curseur reprend strictement après l'utilisateur donné"
     );
 }
