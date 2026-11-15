@@ -319,25 +319,35 @@ async fn rr_abdiquer_declenche_nouvelle_election() -> TestResult {
     Ok(())
 }
 
-async fn rattrapage(nombre: u64) -> TestResult {
+/// Propose `nombre` écritures sur le premier nœud et rend vrai si tous les nœuds finissent dans le même état.
+async fn rattrapage(nombre: u64) -> Result<bool, Box<dyn std::error::Error>> {
     let b = banc(3).await?;
     for i in 0..nombre {
         tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(i)?)).await??;
     }
-    assert!(meme_etat(&b)?);
-    Ok(())
+    Ok(meme_etat(&b)?)
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-17
 async fn rr_rattrapage_par_instantane_noeud_en_retard() -> TestResult {
-    rattrapage(12_000).await
+    let identiques = rattrapage(12_000).await?;
+    assert!(
+        identiques,
+        "le nœud en retard doit rattraper par instantané"
+    );
+    Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-17
 async fn rr_rattrapage_par_instantane_cent_mille_entrees_machine() -> TestResult {
-    rattrapage(100_000).await
+    let identiques = rattrapage(100_000).await?;
+    assert!(
+        identiques,
+        "après 100 000 entrées, tous les nœuds ont le même état"
+    );
+    Ok(())
 }
 
 #[tokio::test]
