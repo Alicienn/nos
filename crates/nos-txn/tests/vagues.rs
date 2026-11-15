@@ -82,8 +82,15 @@ mod tests {
     #[test]
     fn test_vagues_messages_confirmed_commit() {
         // Le délai configuré est la valeur que l'exécuteur doit transmettre à <confirm-timeout>.
+        // Correction de l'orchestrateur (2026-11-15) : 47 s doit dépasser la fenêtre d'observation,
+        // de sonde, d'application et de reprise ; les délais par défaut (330 s) la dépassent.
         let options = OptionsVagues {
             delai_confirmation: Duration::from_secs(47),
+            delai_observation: Duration::from_secs(5),
+            delai_sante: Duration::from_secs(5),
+            delai_application_max: Duration::from_secs(10),
+            delai_reprise_max: Duration::from_secs(10),
+            delai_confirmation_rpc_max: Duration::from_secs(10),
             ..OptionsVagues::default()
         };
         assert!(options.verifier(1).is_ok());
