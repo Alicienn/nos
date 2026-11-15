@@ -657,8 +657,11 @@ pub fn erreur_nord_commande_j7(erreur: ErreurCommandeJ7) -> ErreurNord {
 pub fn code_sortie_transaction(erreur: &ErreurTxn) -> CodeSortie {
     match erreur {
         ErreurTxn::ValidationRefusee(_)
+        | ErreurTxn::PlanBloque { .. }
+        | ErreurTxn::Regles(_)
         | ErreurTxn::ValidationRefuseeEquipement { .. }
         | ErreurTxn::Donnees(_) => CodeSortie::ValidationRefusee,
+        ErreurTxn::Audit(_) => CodeSortie::Stockage,
         ErreurTxn::EmpreinteDifferente { .. }
         | ErreurTxn::PlanPerime { .. }
         | ErreurTxn::TransactionInachevee { .. } => CodeSortie::PlanPerime,
