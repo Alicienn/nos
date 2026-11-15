@@ -1,4 +1,5 @@
-//! Erreurs typées de `nos-txn` (contrat de WP106).
+//! Erreurs typées de `nos-txn` (contrat de WP106 ; en J7, `ErreurRegle`, `ErreurVagues` et
+//! `ErreurProposition` ajoutées par WP701).
 //!
 //! Toute fonction faillible de M4 rend une [`ErreurTxn`]. Chaque variante dit **quel équipement**,
 //! **quelle étape** et **pourquoi**, et [`ErreurTxn::effet_sur_equipement`] dit **ce que
@@ -49,7 +50,7 @@ use nos_data::chemin::CheminDonnees;
 use nos_data::diff::Difference;
 use nos_data::erreurs::{ErreurDonnees, RapportValidation};
 use nos_devices::erreurs::ErreurEquipement;
-use nos_store::erreurs::ErreurStockage;
+use nos_store::erreurs::{ErreurAudit, ErreurGit, ErreurStockage};
 use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
 use thiserror::Error;
 
@@ -164,6 +165,21 @@ pub enum ErreurTxn {
     /// Le rapport donne tous les chemins fautifs.
     #[error("configuration voulue refusée : {0}")]
     ValidationRefusee(RapportValidation),
+
+    /// Le plan réel viole une règle de sécurité ; aucun message n'a été envoyé.
+    #[error("plan bloqué par les règles de sécurité : {}", .regles.join(", "))]
+    PlanBloque {
+        /// Identifiants des règles bloquantes (sans valeur de configuration).
+        regles: Vec<String>,
+    },
+
+    /// Le contrôle de sécurité n'a pas pu évaluer le plan.
+    #[error("évaluation des règles impossible : {0}")]
+    Regles(#[source] ErreurRegle),
+
+    /// Le journal d'audit a refusé le commit ; aucun commit de configuration n'est écrit.
+    #[error("audit du commit impossible : {0}")]
+    Audit(#[source] Box<ErreurAudit>),
 
     /// Erreur de `nos-data` **avant tout contact avec l'équipement** (pas de `From` : après le point
     /// d'effet, voir `ApplicationNonVerifiee`) : schémas différents (`SchemaDifferent`), édition inapplicable
@@ -525,6 +541,12 @@ impl std::fmt::Debug for ErreurTxn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ErreurTxn::ValidationRefusee(r) => f.debug_tuple("ValidationRefusee").field(r).finish(),
+            ErreurTxn::PlanBloque { regles } => f
+                .debug_struct("PlanBloque")
+                .field("regles", regles)
+                .finish(),
+            ErreurTxn::Regles(e) => f.debug_tuple("Regles").field(e).finish(),
+            ErreurTxn::Audit(e) => f.debug_tuple("Audit").field(e).finish(),
             ErreurTxn::Donnees(e) => f.debug_tuple("Donnees").field(e).finish(),
             ErreurTxn::EmpreinteDifferente { attendue, calculee } => f
                 .debug_struct("EmpreinteDifferente")
@@ -785,6 +807,8 @@ impl ErreurTxn {
     pub fn effet_sur_equipement(&self) -> EffetSurEquipement {
         match self {
             ErreurTxn::ValidationRefusee(_)
+            | ErreurTxn::PlanBloque { .. }
+            | ErreurTxn::Regles(_)
             | ErreurTxn::Donnees(_)
             | ErreurTxn::EmpreinteDifferente { .. }
             | ErreurTxn::PlanPerime { .. }
@@ -815,7 +839,8 @@ impl ErreurTxn {
             ErreurTxn::EchecEquipement { effet, .. } => *effet,
             ErreurTxn::VerificationEchouee { .. }
             | ErreurTxn::ApplicationNonVerifiee { .. }
-            | ErreurTxn::CopieNonEnregistree { .. } => EffetSurEquipement::Modifie,
+            | ErreurTxn::CopieNonEnregistree { .. }
+            | ErreurTxn::Audit(_) => EffetSurEquipement::Modifie,
         }
     }
 
@@ -871,6 +896,309 @@ impl ErreurTxn {
             _ => None,
         }
     }
+}
+
+/// Erreur du moteur de règles de sécurité (J7, contrat WP701 §4.6 ; corps WP717).
+///
+/// Aucun message ne contient une valeur de configuration (seulement des noms de règles et de
+/// chemins).
+///
+/// ```
+/// use nos_txn::erreurs::ErreurRegle;
+///
+/// let e = ErreurRegle::RegleDupliquee { regle: "aaa-protege".to_owned() };
+/// assert_eq!(e.to_string(), "règle aaa-protege définie deux fois");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ErreurRegle {
+    /// Motif ou définition invalide ; le jeu n'est pas chargé.
+    #[error("règle {regle} : expression invalide ({raison})")]
+    ExpressionInvalide {
+        /// Règle fautive.
+        regle: String,
+        /// Ce qui ne va pas.
+        raison: String,
+    },
+    /// Un équipement du plan n'a pas de contexte.
+    #[error("équipement {equipement} : contexte de règles absent")]
+    ContexteAbsent {
+        /// Équipement sans contexte.
+        equipement: IdEquipement,
+    },
+    /// Deux règles portent le même nom.
+    #[error("règle {regle} définie deux fois")]
+    RegleDupliquee {
+        /// Nom en double.
+        regle: String,
+    },
+    /// Règle citée (dérogation) mais absente du jeu.
+    #[error("règle {regle} inconnue")]
+    RegleInconnue {
+        /// Nom cité.
+        regle: String,
+    },
+    /// Justification de dérogation vide, trop longue ou avec un caractère interdit.
+    #[error("dérogation : justification absente ou invalide")]
+    JustificationAbsente,
+    /// L'auteur du plan tente de lever lui-même son blocage.
+    #[error("l'auteur du plan ne peut pas déroger à son propre blocage")]
+    AuteurPlanDerogationInterdite,
+    /// L'acteur n'a pas le droit demandé.
+    #[error("utilisateur {utilisateur} : droit {droit} absent")]
+    DroitsInsuffisants {
+        /// Utilisateur.
+        utilisateur: String,
+        /// Droit demandé.
+        droit: String,
+    },
+    /// Dérogation qui ne vise pas ce plan (empreinte) ou incohérente.
+    #[error("dérogation à {regle} invalide : {raison}")]
+    DerogationInvalide {
+        /// Règle visée.
+        regle: String,
+        /// Ce qui ne va pas.
+        raison: String,
+    },
+    /// Trop de règles dans le jeu.
+    #[error("{nombre} règles : au plus {max}")]
+    TropDeRegles {
+        /// Nombre donné.
+        nombre: usize,
+        /// Maximum.
+        max: usize,
+    },
+}
+
+/// Erreur d'un déploiement par vagues (J7, contrat WP701 §5.5 ; corps WP718).
+///
+/// Ne dérive que `Debug` (elle porte des erreurs de M3 et M4).
+///
+/// ```
+/// use nos_txn::erreurs::ErreurVagues;
+///
+/// let e = ErreurVagues::Annule { vague: 2 };
+/// assert_eq!(e.to_string(), "déploiement annulé pendant la vague 2");
+/// ```
+#[derive(Debug, Error)]
+pub enum ErreurVagues {
+    /// Stratégie ou option hors bornes ; rien n'est envoyé.
+    #[error("stratégie de vagues invalide : {champ} : {raison}")]
+    StrategieInvalide {
+        /// Champ fautif.
+        champ: String,
+        /// Règle non respectée.
+        raison: String,
+    },
+    /// Équipement d'un groupe absent de la cible.
+    #[error("équipement {equipement} : absent de la cible du déploiement")]
+    CibleInconnue {
+        /// Équipement inconnu.
+        equipement: IdEquipement,
+    },
+    /// L'application d'une vague échoue (après retour selon la politique).
+    #[error("vague {vague} : application impossible : {source}")]
+    Application {
+        /// Numéro de vague.
+        vague: usize,
+        /// Erreur de M4.
+        #[source]
+        source: Box<ErreurTxn>,
+    },
+    /// Contrôle de santé négatif ; le retour a réussi.
+    #[error(
+        "vague {vague} : contrôle de santé négatif ({}) ; retour effectué",
+        texte_equipements(.equipements)
+    )]
+    SanteEchec {
+        /// Numéro de vague.
+        vague: usize,
+        /// Équipements malades, triés.
+        equipements: Vec<IdEquipement>,
+    },
+    /// Le retour d'une vague a échoué sur M4.
+    #[error("vague {vague} : retour arrière impossible : {source}")]
+    RetourArriere {
+        /// Numéro de vague.
+        vague: usize,
+        /// Erreur de M4.
+        #[source]
+        source: Box<ErreurTxn>,
+    },
+    /// Erreur critique : des équipements n'ont pas pu être ramenés à l'état initial.
+    #[error(
+        "ALERTE : retour arrière échoué sur {} ; intervention requise",
+        texte_equipements(.equipements)
+    )]
+    RetourEchoue {
+        /// Équipements dans un état inconnu, triés.
+        equipements: Vec<IdEquipement>,
+    },
+    /// Le plan inverse encodé dépasse le plafond contractuel ; aucun message réseau n'a été envoyé.
+    #[error("plan inverse trop grand ({taille_octets} octets, maximum {maximum})")]
+    PlanInverseTropGrand {
+        /// Taille totale calculée sans allocation de copie.
+        taille_octets: usize,
+        /// Plafond par vague.
+        maximum: usize,
+    },
+    /// L'état du déploiement n'a pas pu être persisté ; rien n'est envoyé pour cette étape.
+    #[error("persistance de l'état du déploiement impossible : {0}")]
+    Persistance(#[source] Box<ErreurStockage>),
+    /// Une règle de sécurité bloque le plan d'une vague.
+    #[error("vague {vague} : plan bloqué par les règles {}", .regles.join(", "))]
+    Regle {
+        /// Numéro de vague.
+        vague: usize,
+        /// Règles en cause.
+        regles: Vec<String>,
+    },
+    /// L'opérateur a annulé le déploiement.
+    #[error("déploiement annulé pendant la vague {vague}")]
+    Annule {
+        /// Vague en cours.
+        vague: usize,
+    },
+    /// Le moteur de règles a échoué (contexte absent…).
+    #[error("règles : {0}")]
+    Regles(#[source] ErreurRegle),
+    /// L'audit n'a pas pu être écrit (échec fermé).
+    #[error("audit impossible : {0}")]
+    Audit(#[source] Box<ErreurAudit>),
+    /// Le rejeu du plan inverse après arrêt n'a restauré qu'une partie des équipements.
+    #[error("reprise partielle du déploiement ; état à examiner pour {} équipements", .equipements.len())]
+    ReprisePartielle {
+        /// Équipements qui n'ont pas été restaurés avec certitude.
+        equipements: Vec<IdEquipement>,
+    },
+}
+
+/// Erreur du parcours de propositions (J7, contrat WP701 §6.3 ; corps WP720).
+///
+/// ```
+/// use nos_txn::erreurs::ErreurProposition;
+///
+/// let e = ErreurProposition::AutoApprobationInterdite;
+/// assert_eq!(e.to_string(), "l'auteur d'une proposition ne peut pas l'approuver");
+/// ```
+#[derive(Debug, Error)]
+pub enum ErreurProposition {
+    /// Contenu vide ou incohérent.
+    #[error("proposition invalide : {raison}")]
+    PlanInvalide {
+        /// Ce qui ne va pas.
+        raison: String,
+    },
+    /// Aucun acteur identifié.
+    #[error("acteur absent")]
+    ActeurAbsent,
+    /// Proposition inconnue.
+    #[error("proposition {id} introuvable")]
+    Absente {
+        /// Identifiant cherché.
+        id: String,
+    },
+    /// Transition interdite depuis l'état actuel.
+    #[error("transition interdite : état attendu {attendu}, état actuel {actuel}")]
+    EtatInvalide {
+        /// État(s) attendu(s), en clair.
+        attendu: String,
+        /// État actuel.
+        actuel: String,
+    },
+    /// L'empreinte présentée par le réviseur diffère du plan courant ; aucune approbation n'est créée.
+    #[error("empreinte du plan montré différente de l'empreinte courante")]
+    EmpreinteVueDifferente {
+        /// Empreinte que le réviseur a vue et confirmée.
+        vue: EmpreintePlan,
+        /// Empreinte du plan actuellement conservé.
+        courante: EmpreintePlan,
+    },
+    /// Règle des quatre yeux.
+    #[error("l'auteur d'une proposition ne peut pas l'approuver")]
+    AutoApprobationInterdite,
+    /// Droit NACM absent.
+    #[error("utilisateur {utilisateur} : droit {droit} absent")]
+    DroitsInsuffisants {
+        /// Utilisateur.
+        utilisateur: String,
+        /// Droit demandé.
+        droit: String,
+    },
+    /// Déploiement d'une proposition non approuvée.
+    #[error("proposition non approuvée (état {actuel})")]
+    NonApprouvee {
+        /// État actuel.
+        actuel: String,
+    },
+    /// L'application a échoué.
+    #[error("déploiement impossible : {0}")]
+    Application(#[source] Box<ErreurTxn>),
+    /// Le plan recalculé diffère du plan approuvé ; la proposition est périmée.
+    #[error(
+        "plan changé depuis l'approbation (approuvé {approuvee}, recalculé {recalculee}) : proposition périmée"
+    )]
+    PlanChange {
+        /// Empreinte de contenu approuvée.
+        approuvee: EmpreintePlan,
+        /// Empreinte de contenu recalculée.
+        recalculee: EmpreintePlan,
+    },
+    /// Un verdict `Bloque` non dérogé interdit l'approbation.
+    #[error("bloquée par les règles {}", .regles.join(", "))]
+    BloqueeParRegle {
+        /// Règles en cause.
+        regles: Vec<String>,
+    },
+    /// Commentaire sur une ligne qui n'existe pas dans le plan.
+    #[error("ligne de plan inconnue")]
+    LigneInconnue,
+    /// Fichier d'une branche hors de `equipements/` et `services/`.
+    #[error("fichier hors arborescence : {chemin}")]
+    FichierHorsArborescence {
+        /// Chemin relatif.
+        chemin: String,
+    },
+    /// Un fichier de service existe sur la branche, mais le format de proposition J7 ne porte
+    /// que des modifications par équipement.
+    #[error("fichier de service non pris en charge par les propositions : {chemin}")]
+    ServiceNonPrisEnCharge {
+        /// Chemin relatif du fichier ; aucune valeur de configuration.
+        chemin: String,
+    },
+    /// Écritures concurrentes répétées pendant le déploiement ; la proposition reste approuvée.
+    #[error("déploiement abandonné : la configuration change sans cesse (réessayer)")]
+    Concurrence,
+    /// Le moteur de règles a échoué.
+    #[error("règles : {0}")]
+    Regles(#[source] ErreurRegle),
+    /// L'audit n'a pas pu être écrit (échec fermé).
+    #[error("audit impossible : {0}")]
+    Audit(#[source] Box<ErreurAudit>),
+    /// Erreur du magasin.
+    #[error("stockage : {0}")]
+    Stockage(#[source] Box<ErreurStockage>),
+    /// Erreur du dépôt Git.
+    #[error("Git : {0}")]
+    Git(#[source] ErreurGit),
+    /// Erreur du déploiement par vagues.
+    #[error("vagues : {0}")]
+    Vagues(#[source] Box<ErreurVagues>),
+    /// Texte refusé (titre, commentaire, motif).
+    #[error("{champ} invalide : {raison}")]
+    TexteInvalide {
+        /// Champ.
+        champ: String,
+        /// Règle non respectée.
+        raison: String,
+    },
+    /// Limite de pagination invalide ; vérifiée avant toute réservation/allocation.
+    #[error("limite dépassée pour {champ} (maximum {maximum})")]
+    LimiteDepassee {
+        /// Collection concernée.
+        champ: String,
+        /// Maximum contractuel.
+        maximum: usize,
+    },
 }
 
 #[cfg(test)]

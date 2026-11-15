@@ -84,7 +84,13 @@ def check_python_changes(target: Path, base: str, head: str, changed: Sequence[s
             continue
         new = git_show(target, head, rel)
         if new is not None:
-            errors.extend(check_python_source(new, str(target / rel)))
+            trouves = check_python_source(new, str(target / rel))
+            # NOS (2026-11-15) : sous tests/, des fichiers Python qui ne sont pas des tests (paquets d'exemple
+            # des scénarios, dont certains volontairement invalides, ex. j6-syntaxe) ; une erreur de syntaxe n'est
+            # bloquante que pour un vrai fichier de test (test_*.py, *_test.py).
+            if not re.match(r"^(test_.*|.*_test)\.py$", PurePosixPath(rel).name.lower()):
+                trouves = [e for e in trouves if not e.startswith("Failed to parse Python test file")]
+            errors.extend(trouves)
         if forbid_test_removal:
             before.update(test_names(git_show(target, base, rel)))
             after.update(test_names(new))
