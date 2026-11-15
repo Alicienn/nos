@@ -37,7 +37,6 @@
 //! assert_eq!(CLE_ANNEXE_TETE, "audit/tete");
 //! ```
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -64,6 +63,9 @@ pub const TAILLE_EVENEMENT_MAX: usize = 1024 * 1024;
 
 /// Nombre maximal d'entrées par page de [`JournalAudit::lister`] (défaut de [`ConfigAudit`]).
 pub const PAGE_MAX: usize = 1000;
+
+/// Plafond absolu pour les pages d'audit et d'utilisateurs.
+pub const PAGE_ABSOLU_MAX: usize = 1000;
 
 /// Nombre maximal d'événements dans un lot.
 pub const LOT_MAX: usize = 10_000;
@@ -1253,10 +1255,13 @@ const _: fn() = || {
 
 impl JournalAudit {
     /// Ouvre le journal rangé dans `magasin` (tête absente : journal vide). Ne modifie rien.
+    /// Refuse `config.page_max` hors de `[1, PAGE_ABSOLU_MAX]` par `FiltreInvalide` avant toute
+    /// allocation dépendant de la configuration.
     ///
     /// # Erreurs
     ///
-    /// `Ouverture` (lecture refusée), `FormatInvalide` (tête illisible).
+    /// `Ouverture` (lecture refusée), `FormatInvalide` (tête illisible), `FiltreInvalide` (page
+    /// configurée hors bornes).
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -1266,6 +1271,11 @@ impl JournalAudit {
     /// # Ok(()) }
     /// ```
     pub fn ouvrir(magasin: Arc<Magasin>, config: ConfigAudit) -> Result<JournalAudit, ErreurAudit> {
+        if !(1..=PAGE_ABSOLU_MAX).contains(&config.page_max) {
+            return Err(ErreurAudit::FiltreInvalide {
+                raison: "page maximale configurée hors bornes".to_owned(),
+            });
+        }
         let octets = magasin
             .lire_annexe(CLE_ANNEXE_TETE)
             .map_err(|e| ErreurAudit::Ouverture {
@@ -1877,29 +1887,45 @@ impl JournalAudit {
         Ok(nombre)
     }
 
-    /// Ensemble des utilisateurs présents dans le journal (aide aux commandes nord).
+    /// Page d'utilisateurs distincts présents dans le journal, triés lexicalement.
+    ///
+    /// `apres` est un curseur exclusif. `limite` doit être dans `[1, PAGE_ABSOLU_MAX]` ;
+    /// cette vérification précède la construction de la page.
     ///
     /// # Erreurs
     ///
-    /// `Lecture`.
+    /// `Lecture`, `FiltreInvalide`.
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::JournalAudit) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let _u = j.utilisateurs()?;
+    /// let _u = j.utilisateurs(None, 100)?;
     /// # Ok(()) }
     /// ```
-    pub fn utilisateurs(&self) -> Result<BTreeSet<String>, ErreurAudit> {
+    pub fn utilisateurs(
+        &self,
+        apres: Option<&str>,
+        limite: usize,
+    ) -> Result<Vec<String>, ErreurAudit> {
+        if !(1..=PAGE_ABSOLU_MAX).contains(&limite) {
+            return Err(ErreurAudit::FiltreInvalide {
+                raison: "limite d'utilisateurs hors bornes".to_owned(),
+            });
+        }
         let keys = self
             ._magasin
             .cles_annexes("audit/entree/")
             .map_err(erreur_lecture)?;
-        let mut out = BTreeSet::new();
+        let mut utilisateurs = std::collections::BTreeSet::new();
         for k in keys {
             if let Some(raw) = self._magasin.lire_annexe(&k).map_err(erreur_lecture)? {
-                out.insert(decoder_entree(&raw)?.evenement.acteur.utilisateur);
+                utilisateurs.insert(decoder_entree(&raw)?.evenement.acteur.utilisateur);
             }
         }
-        Ok(out)
+        Ok(utilisateurs
+            .into_iter()
+            .filter(|utilisateur| apres.is_none_or(|curseur| utilisateur.as_str() > curseur))
+            .take(limite)
+            .collect())
     }
 }
 
@@ -1956,5 +1982,71 @@ mod tests {
         index.extend_from_slice(&100u32.to_le_bytes());
         index.extend_from_slice(b"trop court");
         assert!(decoder_index(Some(index)).is_err());
+    }
+
+    #[test]
+    fn utilisateurs_page_par_curseur_et_refuse_limites_invalides()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let magasin = Arc::new(Magasin::en_memoire()?);
+        let journal = JournalAudit::ouvrir(magasin, ConfigAudit::default())?;
+        for utilisateur in ["alice", "zoe", "alice"] {
+            let acteur = IdentiteActeur::nouvelle(utilisateur, PorteEntree::Cli)?;
+            let evenement =
+                EvenementAudit::nouveau(Horodatage(1), acteur, GenreEvenement::Connexion);
+            journal.enregistrer(&evenement)?;
+        }
+
+        let premiere = journal.utilisateurs(None, 1);
+        assert!(premiere.is_ok(), "première page valide");
+        assert_eq!(premiere.unwrap_or_default(), vec!["alice"]);
+        let suite = journal.utilisateurs(Some("alice"), PAGE_ABSOLU_MAX);
+        assert!(suite.is_ok(), "suite valide");
+        assert_eq!(suite.unwrap_or_default(), vec!["zoe"]);
+        assert!(matches!(
+            journal.utilisateurs(None, 0),
+            Err(ErreurAudit::FiltreInvalide { .. })
+        ));
+        assert!(matches!(
+            journal.utilisateurs(None, PAGE_ABSOLU_MAX + 1),
+            Err(ErreurAudit::FiltreInvalide { .. })
+        ));
+        let configuration = ConfigAudit {
+            page_max: PAGE_ABSOLU_MAX + 1,
+            ..ConfigAudit::default()
+        };
+        let magasin_invalide = Arc::new(Magasin::en_memoire()?);
+        assert!(matches!(
+            JournalAudit::ouvrir(magasin_invalide, configuration),
+            Err(ErreurAudit::FiltreInvalide { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn mesure_release_page_audit_sur_100000_entrees() -> Result<(), Box<dyn std::error::Error>> {
+        let magasin = Arc::new(Magasin::en_memoire()?);
+        let journal = JournalAudit::ouvrir(magasin, ConfigAudit::default())?;
+        for lot in 0..10 {
+            let evenements = (0..10_000)
+                .map(|i| {
+                    Ok(EvenementAudit::nouveau(
+                        Horodatage(lot * 10_000 + i),
+                        IdentiteActeur::nouvelle("robot", PorteEntree::Interne)?,
+                        GenreEvenement::Action,
+                    ))
+                })
+                .collect::<Result<Vec<_>, ErreurAudit>>()?;
+            journal.enregistrer_lot(&evenements)?;
+        }
+
+        let mut filtre = FiltreAudit::page(100);
+        filtre.utilisateur = Some("robot".to_owned());
+        let debut = std::time::Instant::now();
+        let page = journal.lister(&filtre)?;
+        let duree = debut.elapsed();
+        println!("PERF audit page utilisateur=robot entrées=100000 page=100 durée={duree:?}");
+        assert_eq!(page.len(), 100);
+        assert!(duree < std::time::Duration::from_millis(200));
+        Ok(())
     }
 }
