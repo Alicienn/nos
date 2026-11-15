@@ -46,6 +46,64 @@ struct MesuresJ5 {
     durees: std::collections::BTreeMap<(String, String), std::collections::VecDeque<f64>>,
 }
 
+#[derive(Default)]
+struct MesuresJ6 {
+    relances: std::collections::BTreeMap<String, u64>,
+    rappels: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
+    paquets: std::collections::BTreeMap<(String, String), i64>,
+}
+
+fn mesures_j6() -> &'static Mutex<MesuresJ6> {
+    static MESURES: OnceLock<Mutex<MesuresJ6>> = OnceLock::new();
+    MESURES.get_or_init(|| Mutex::new(MesuresJ6::default()))
+}
+
+/// Ajoute une relance de VM Python sans enregistrer de jeton ni de chemin.
+pub fn observer_relance_python(vm: &str) {
+    let vm = etiquette_profil(vm);
+    let mut mesures = mesures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let compteur = mesures.relances.entry(vm).or_default();
+    *compteur = compteur.saturating_add(1);
+}
+
+/// Synchronise le compteur de relances Python avec la valeur du superviseur.
+pub fn observer_relances_python(vm: &str, nombre: u64) {
+    let vm = etiquette_profil(vm);
+    let mut mesures = mesures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    mesures.relances.insert(vm, nombre);
+}
+
+/// Enregistre la durée d'un rappel Python par point de service.
+pub fn observer_rappel_python(point: &str, duree: std::time::Duration) {
+    let point = etiquette_profil(point);
+    let mut mesures = mesures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ajouter_echantillon(
+        mesures.rappels.entry(point).or_default(),
+        duree.as_secs_f64(),
+    );
+}
+
+/// Met à jour l'état d'un paquet avec une étiquette d'état contrôlée.
+pub fn observer_paquet_etat(paquet: &str, etat: &str) {
+    let paquet = etiquette_profil(paquet);
+    let etat = match etat {
+        "actif" => "actif",
+        "erreur" => "erreur",
+        _ => "autre",
+    }
+    .to_owned();
+    let mut mesures = mesures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *mesures.paquets.entry((paquet, etat)).or_default() = 1;
+}
+
 const FENETRE_ECHANTILLONS: usize = 4096;
 
 fn ajouter_echantillon(echantillons: &mut std::collections::VecDeque<f64>, valeur: f64) {
@@ -402,6 +460,46 @@ fn registre_metriques(
     registre.register(Box::new(erreurs_j5))?;
     registre.register(Box::new(durees_j5))?;
     drop(mesures_j5);
+    let mesures_j6 = mesures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let relances_python = IntCounterVec::new(
+        Opts::new("nos_python_vm_relances_total", "Relances des VM Python"),
+        &["vm"],
+    )?;
+    relances_python.with_label_values(&["aucune"]);
+    for (vm, compte) in &mesures_j6.relances {
+        relances_python.with_label_values(&[vm]).inc_by(*compte);
+    }
+    let durees_rappel = HistogramVec::new(
+        HistogramOpts::new(
+            "nos_python_rappel_duree_secondes",
+            "Durée des rappels Python par point de service",
+        ),
+        &["point"],
+    )?;
+    durees_rappel.with_label_values(&["aucun"]);
+    for (point, durees) in &mesures_j6.rappels {
+        for duree in durees {
+            durees_rappel.with_label_values(&[point]).observe(*duree);
+        }
+    }
+    let etat_paquets = GaugeVec::new(
+        Opts::new("nos_paquets_etat", "État des paquets chargés"),
+        &["paquet", "etat"],
+    )?;
+    etat_paquets
+        .with_label_values(&["aucun", "inconnu"])
+        .set(0.0);
+    for ((paquet, etat), valeur) in &mesures_j6.paquets {
+        etat_paquets
+            .with_label_values(&[paquet, etat])
+            .set(*valeur as f64);
+    }
+    registre.register(Box::new(relances_python))?;
+    registre.register(Box::new(durees_rappel))?;
+    registre.register(Box::new(etat_paquets))?;
+    drop(mesures_j6);
     let mesures_j4 = mesures_j4()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -594,6 +692,25 @@ pub async fn servir_metriques(adresse: SocketAddr) -> Result<tokio::task::JoinHa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn metriques_j6_existent_et_assainissent_les_etiquettes() {
+        observer_relance_python("vm\nsecret");
+        observer_rappel_python("point-1", std::time::Duration::from_millis(5));
+        observer_paquet_etat("paquet-1", "actif");
+        let registre = registre_metriques(&std::collections::BTreeMap::new())
+            .expect("registre Prometheus construit");
+        let mut contenu = Vec::new();
+        TextEncoder::new()
+            .encode(&registre.gather(), &mut contenu)
+            .expect("métriques encodées");
+        let texte = String::from_utf8(contenu).expect("métriques UTF-8");
+        assert!(texte.contains("nos_python_vm_relances_total"));
+        assert!(texte.contains("nos_python_rappel_duree_secondes"));
+        assert!(texte.contains("nos_paquets_etat"));
+        assert!(!texte.contains("vm\nsecret"));
+    }
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 

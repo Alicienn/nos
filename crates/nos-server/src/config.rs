@@ -30,6 +30,57 @@ pub struct ConfigurationJ4 {
     pub admettre_profils_communautaires: bool,
     /// Niveaux de support actuellement inscrits dans le registre.
     pub niveaux_support_profils: std::collections::BTreeMap<String, String>,
+    /// Chargement des paquets NSO et réglages du pont Python J6.
+    pub compat: Option<CompatJ6>,
+}
+
+/// Réglages du chargeur J6 et des processus Python séparés.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompatJ6 {
+    /// Dossiers et archives lus dans l'ordre donné.
+    pub chemins_paquets: Vec<PathBuf>,
+    /// Dossier privé utilisé pour les archives et sockets du pont.
+    pub repertoire_etat: PathBuf,
+    /// Version de NCS exposée aux paquets.
+    pub version_ncs_emulee: String,
+    /// Associations `espace:nom` vers des profils existants.
+    pub ned_id_profils: std::collections::BTreeMap<String, String>,
+    /// Programme Python.
+    pub commande: String,
+    /// Délais du pont en secondes.
+    pub delais_s: DelaisPythonJ6,
+    /// Limite mémoire par VM en Mio (minimum 512).
+    pub limite_memoire_mio: u64,
+    /// Nombre de rappels simultanés par VM.
+    pub rappels_simultanes: u32,
+    /// Politique de relance.
+    pub relance: RelancePythonJ6,
+}
+
+/// Délais configurables du protocole Python.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelaisPythonJ6 {
+    /// Délai de connexion.
+    pub connexion: u64,
+    /// Délai d'ouverture d'une session.
+    pub nouvelle_session: u64,
+    /// Délai d'une requête.
+    pub requete: u64,
+    /// Délai d'une action.
+    pub action: u64,
+    /// Délai d'arrêt.
+    pub arret: u64,
+}
+
+/// Réglages de relance des VM Python.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelancePythonJ6 {
+    /// Première attente.
+    pub initiale_s: u64,
+    /// Attente maximale.
+    pub plafond_s: u64,
+    /// Nombre d'échecs avant arrêt des relances.
+    pub echecs_avant_en_echec: u32,
 }
 
 /// Réglages TLS du point HTTPS commun à RESTCONF et JSON-RPC.
@@ -115,8 +166,90 @@ struct DocumentJ4 {
     profils: Option<PathBuf>,
     #[serde(default)]
     registre_profils: Option<PathBuf>,
+    #[serde(default)]
+    compat: Option<CompatYaml>,
     #[serde(default = "admettre_communautaires_defaut")]
     admettre_profils_communautaires: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompatYaml {
+    chemins_paquets: Vec<PathBuf>,
+    repertoire_etat: PathBuf,
+    version_ncs_emulee: String,
+    #[serde(default)]
+    ned_id_profils: std::collections::BTreeMap<String, String>,
+    #[serde(default = "python_defaut")]
+    python: PythonYaml,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PythonYaml {
+    #[serde(default = "python_defaut_commande")]
+    commande: String,
+    #[serde(default)]
+    delais_s: DelaisYaml,
+    #[serde(default = "memoire_defaut")]
+    limite_memoire_mio: u64,
+    #[serde(default = "rappels_defaut")]
+    rappels_simultanes: u32,
+    #[serde(default)]
+    relance: RelanceYaml,
+}
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DelaisYaml {
+    connexion: u64,
+    nouvelle_session: u64,
+    requete: u64,
+    action: u64,
+    arret: u64,
+}
+impl Default for DelaisYaml {
+    fn default() -> Self {
+        Self {
+            connexion: 10,
+            nouvelle_session: 30,
+            requete: 120,
+            action: 240,
+            arret: 1,
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RelanceYaml {
+    initiale_s: u64,
+    plafond_s: u64,
+    echecs_avant_en_echec: u32,
+}
+impl Default for RelanceYaml {
+    fn default() -> Self {
+        Self {
+            initiale_s: 1,
+            plafond_s: 60,
+            echecs_avant_en_echec: 5,
+        }
+    }
+}
+fn python_defaut() -> PythonYaml {
+    PythonYaml {
+        commande: python_defaut_commande(),
+        delais_s: DelaisYaml::default(),
+        limite_memoire_mio: memoire_defaut(),
+        rappels_simultanes: rappels_defaut(),
+        relance: RelanceYaml::default(),
+    }
+}
+fn python_defaut_commande() -> String {
+    "python3".to_owned()
+}
+fn memoire_defaut() -> u64 {
+    1024
+}
+fn rappels_defaut() -> u32 {
+    8
 }
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -413,6 +546,54 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
             "admission des profils communautaires activée ; leur niveau de support reste visible"
         );
     }
+    let compat = brut.compat.map(|c| -> Result<CompatJ6> {
+        if c.chemins_paquets.is_empty() {
+            bail!("compat.chemins_paquets doit contenir au moins un chemin");
+        }
+        for chemin in &c.chemins_paquets {
+            if !chemin.exists() {
+                bail!("compat.chemins_paquets : chemin introuvable {}", chemin.display());
+            }
+            let metadonnees = std::fs::symlink_metadata(chemin)
+                .with_context(|| format!("lecture du chemin de paquet {}", chemin.display()))?;
+            if !(metadonnees.is_dir() || metadonnees.is_file()) {
+                bail!("compat.chemins_paquets : type de fichier interdit {}", chemin.display());
+            }
+        }
+        let version_ok = !c.version_ncs_emulee.is_empty()
+            && c.version_ncs_emulee.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if !version_ok { bail!("compat.version_ncs_emulee doit être une version numérique séparée par des points"); }
+        if c.repertoire_etat.as_os_str().is_empty() { bail!("compat.repertoire_etat ne peut pas être vide"); }
+        for (ned, profil) in &c.ned_id_profils {
+            if !ned.contains(':') || ned.len() > 256 { bail!("compat.ned_id_profils contient une identité NED invalide"); }
+            if profil.is_empty() || !base.profils.join(profil).is_dir() {
+                bail!("compat.ned_id_profils référence un profil inconnu : {profil}");
+            }
+        }
+        let d = &c.python.delais_s;
+        if [d.connexion, d.nouvelle_session, d.requete, d.action, d.arret].contains(&0) {
+            bail!("compat.python.delais_s : chaque délai doit être supérieur à zéro");
+        }
+        if c.python.limite_memoire_mio < 512 || c.python.rappels_simultanes == 0
+            || c.python.relance.initiale_s == 0 || c.python.relance.plafond_s == 0
+            || c.python.relance.echecs_avant_en_echec == 0 {
+            bail!("compat.python : mémoire, rappels et relance hors bornes");
+        }
+        if c.python.commande.is_empty() || c.python.commande.len() > 256 || c.python.commande.contains('\0') {
+            bail!("compat.python.commande est vide ou invalide");
+        }
+        Ok(CompatJ6 {
+            chemins_paquets: c.chemins_paquets,
+            repertoire_etat: c.repertoire_etat,
+            version_ncs_emulee: c.version_ncs_emulee,
+            ned_id_profils: c.ned_id_profils,
+            commande: c.python.commande,
+            delais_s: DelaisPythonJ6 { connexion: d.connexion, nouvelle_session: d.nouvelle_session, requete: d.requete, action: d.action, arret: d.arret },
+            limite_memoire_mio: c.python.limite_memoire_mio,
+            rappels_simultanes: c.python.rappels_simultanes,
+            relance: RelancePythonJ6 { initiale_s: c.python.relance.initiale_s, plafond_s: c.python.relance.plafond_s, echecs_avant_en_echec: c.python.relance.echecs_avant_en_echec },
+        })
+    }).transpose()?;
     base.cache_schemas = brut
         .cache_schemas
         .or_else(|| env::var_os("NOS_CACHE_SCHEMAS").map(PathBuf::from))
@@ -433,6 +614,7 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
         metriques_j4,
         admettre_profils_communautaires: brut.admettre_profils_communautaires,
         niveaux_support_profils,
+        compat,
     })
 }
 
@@ -709,8 +891,9 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     configuration.paquets = paquets_cli.or_else(|| env::var_os("NOS_PAQUETS").map(PathBuf::from));
     configuration.substitut = substitut_cli.or_else(|| {
         env::var_os("NOS_SUBSTITUT").map(PathBuf::from).or_else(|| {
-            let chemin = PathBuf::from("exemples/l3vpn-j3/substitut.yaml");
-            (configuration.paquets.is_some() && chemin.is_file()).then_some(chemin)
+            (configuration.paquets.is_some())
+                .then(trouver_substitut_exemple)
+                .flatten()
         })
     });
     if let Some(dossier) = configuration.paquets.as_deref() {
@@ -798,10 +981,16 @@ where
         metriques,
         metriques_fichier,
         paquets: None,
-        substitut: PathBuf::from("exemples/l3vpn-j3/substitut.yaml")
-            .is_file()
-            .then(|| PathBuf::from("exemples/l3vpn-j3/substitut.yaml")),
+        substitut: trouver_substitut_exemple(),
     })
+}
+
+fn trouver_substitut_exemple() -> Option<PathBuf> {
+    std::fs::read_dir("exemples")
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entree| entree.path().join("substitut.yaml"))
+        .find(|chemin| chemin.is_file())
 }
 
 fn otlp_endpoint(valeur: Option<std::ffi::OsString>) -> Result<Option<String>> {
@@ -920,6 +1109,21 @@ pub fn verifier_cache_hors_depot(chemin: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // exigence: NSO-PYAPI-DELAI-01
+    #[test]
+    fn compat_deserialise_les_defauts_documentes_et_refuse_les_clés_inconnues() {
+        let document: CompatYaml = yaml_serde::from_str(
+            "chemins_paquets: [/tmp/paquets]\nrepertoire_etat: /tmp/etat\nversion_ncs_emulee: '6.1.21'\n",
+        ).expect("compat minimal valide");
+        assert_eq!(document.python.delais_s.requete, 120);
+        assert_eq!(document.python.limite_memoire_mio, 1024);
+        assert_eq!(document.python.relance.echecs_avant_en_echec, 5);
+        let invalide = yaml_serde::from_str::<CompatYaml>(
+            "chemins_paquets: [/tmp/paquets]\nrepertoire_etat: /tmp/etat\nversion_ncs_emulee: '6.1.21'\necoute_tcp: 4000\n",
+        );
+        assert!(invalide.is_err());
+    }
     use nos_north::commandes::OptionsGlobales;
     use std::collections::HashMap;
 

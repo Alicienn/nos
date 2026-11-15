@@ -61,6 +61,100 @@ use nos_yang::contexte::{ConstructeurContexte, ContexteYang, EmpreinteSchema};
 use serde::Deserialize;
 use tracing::Instrument as _;
 
+struct AdaptateurTraceRappel(Arc<dyn nos_services::servicepoint::RappelServiceExterne>);
+
+impl nos_services::servicepoint::RappelServiceExterne for AdaptateurTraceRappel {
+    fn creer(
+        &self,
+        mut contexte: nos_services::servicepoint::ContexteRappel,
+    ) -> nos_services::servicepoint::FuturRappel<
+        '_,
+        Result<
+            nos_services::servicepoint::ResultatRappel,
+            nos_services::servicepoint::ErreurRappelExterne,
+        >,
+    > {
+        if contexte.traceparent.is_none() {
+            contexte.traceparent = traceparent_courant();
+        }
+        let point = contexte.point.clone();
+        let rappel = Arc::clone(&self.0);
+        Box::pin(async move {
+            let debut = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python", point = %point);
+            let resultat = rappel.creer(contexte).instrument(span).await;
+            crate::observabilite::observer_rappel_python(&point, debut.elapsed());
+            resultat
+        })
+    }
+
+    fn pre_modification(
+        &self,
+        mut contexte: nos_services::servicepoint::ContexteModification,
+    ) -> nos_services::servicepoint::FuturRappel<
+        '_,
+        Result<(), nos_services::servicepoint::ErreurRappelExterne>,
+    > {
+        if contexte.traceparent.is_none() {
+            contexte.traceparent = traceparent_courant();
+        }
+        let point = contexte.point.clone();
+        let rappel = Arc::clone(&self.0);
+        Box::pin(async move {
+            let debut = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python_pre_modification", point = %point);
+            let resultat = rappel.pre_modification(contexte).instrument(span).await;
+            crate::observabilite::observer_rappel_python(&point, debut.elapsed());
+            resultat
+        })
+    }
+
+    fn post_modification(
+        &self,
+        mut contexte: nos_services::servicepoint::ContexteModification,
+    ) -> nos_services::servicepoint::FuturRappel<
+        '_,
+        Result<(), nos_services::servicepoint::ErreurRappelExterne>,
+    > {
+        if contexte.traceparent.is_none() {
+            contexte.traceparent = traceparent_courant();
+        }
+        let point = contexte.point.clone();
+        let rappel = Arc::clone(&self.0);
+        Box::pin(async move {
+            let debut = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python_post_modification", point = %point);
+            let resultat = rappel.post_modification(contexte).instrument(span).await;
+            crate::observabilite::observer_rappel_python(&point, debut.elapsed());
+            resultat
+        })
+    }
+
+    fn capacites(&self) -> nos_services::servicepoint::CapacitesRappel {
+        self.0.capacites()
+    }
+
+    fn dependances(&self) -> Vec<String> {
+        self.0.dependances()
+    }
+}
+
+fn traceparent_courant() -> Option<String> {
+    use opentelemetry::trace::TraceContextExt as _;
+    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+    let contexte = tracing::Span::current().context();
+    let span = contexte.span();
+    let contexte_span = span.span_context();
+    contexte_span.is_valid().then(|| {
+        format!(
+            "00-{}-{}-{:02x}",
+            contexte_span.trace_id(),
+            contexte_span.span_id(),
+            contexte_span.trace_flags().to_u8()
+        )
+    })
+}
+
 use crate::config::Configuration;
 
 /// Façade J4 vers l'assemblage J1-J3. Elle conserve le même magasin, inventaire, moteur de
@@ -1367,6 +1461,8 @@ pub struct Serveur {
     paquets: Vec<EtatPaquet>,
     schemas_services: Arc<SchemaServices>,
     memoire_services: Mutex<Option<MemoireService>>,
+    chargeur_j6: Mutex<Option<Arc<nos_compat::chargeur::Chargeur>>>,
+    pont_j6: Mutex<Option<Arc<nos_compat::python_pont::PontPython>>>,
 }
 
 #[derive(Default)]
@@ -1415,6 +1511,29 @@ impl FournisseurSchemasService for SchemaServices {
 }
 
 impl Serveur {
+    /// Attache un chargeur de paquets pour les commandes exécutées hors démon.
+    pub fn attacher_chargeur_j6(&self, chargeur: Arc<nos_compat::chargeur::Chargeur>) {
+        *self
+            .chargeur_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(chargeur);
+    }
+
+    /// Enregistre un rappel externe fourni par le pont Python J6 dans le registre de services.
+    pub fn enregistrer_rappel_externe(
+        &self,
+        point: &str,
+        rappel: Arc<dyn nos_services::servicepoint::RappelServiceExterne>,
+    ) -> Result<()> {
+        let rappel: Arc<dyn nos_services::servicepoint::RappelServiceExterne> =
+            Arc::new(AdaptateurTraceRappel(rappel));
+        self.registre_services
+            .enregistrer_rappel_externe(point, rappel)
+            .map_err(|erreur| {
+                anyhow::anyhow!("enregistrement du point de service {point}: {erreur}")
+            })
+    }
+
     /// Ouvre le magasin NOS dans le répertoire de données configuré.
     ///
     /// Entrée : `configuration`, les chemins résolus du serveur.
@@ -1525,6 +1644,8 @@ impl Serveur {
             paquets,
             schemas_services,
             memoire_services: Mutex::new(None),
+            chargeur_j6: Mutex::new(None),
+            pont_j6: Mutex::new(None),
         })
     }
 
@@ -2169,6 +2290,51 @@ impl Serveur {
             }
         }
         Ok(comptes)
+    }
+
+    fn instances_par_paquet(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>, nos_services::erreurs::ErreurService>
+    {
+        let proprietaires: BTreeMap<(String, String), String> = self
+            .schemas_services
+            .par_paquet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .flat_map(|(paquet, schema)| {
+                schema
+                    .points_de_service()
+                    .into_iter()
+                    .map(|(_, noeud)| {
+                        (
+                            (noeud.module().to_owned(), noeud.nom().to_owned()),
+                            paquet.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let memoire = self.memoire_service()?;
+        let mut resultats = BTreeMap::<String, Vec<String>>::new();
+        for instance in memoire.instances() {
+            let Ok(chemin) = instance.chemin() else {
+                continue;
+            };
+            let Some(etape) = chemin.etapes().first() else {
+                continue;
+            };
+            let Some(module) = etape.module.as_deref() else {
+                continue;
+            };
+            if let Some(paquet) = proprietaires.get(&(module.to_owned(), etape.nom.clone())) {
+                resultats
+                    .entry(paquet.clone())
+                    .or_default()
+                    .push(instance.texte().to_owned());
+            }
+        }
+        Ok(resultats)
     }
 
     fn charger_donnees_service(
@@ -3761,6 +3927,207 @@ impl nos_north::commandes::MoteurUtilisateurs for Serveur {
     }
 }
 
+impl nos_north::commandes::MoteurPaquets for Serveur {
+    fn lister_paquets(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<nos_north::commandes::ResumePaquet>, ErreurNord>,
+    > + Send {
+        let chargeur = self
+            .chargeur_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        std::future::ready(
+            chargeur
+                .map(|chargeur| {
+                    chargeur
+                        .etat()
+                        .into_iter()
+                        .map(|paquet| nos_north::commandes::ResumePaquet {
+                            nom: paquet.nom,
+                            version: paquet.version,
+                            actif: paquet.statut == nos_compat::chargeur::StatutPaquet::Actif,
+                            erreur: paquet.erreur.map(|erreur| erreur.to_string()),
+                            avertissements: paquet.avertissements,
+                            composants: paquet
+                                .composants
+                                .into_iter()
+                                .map(|composant| nos_north::commandes::ResumeComposant {
+                                    nom: composant.nom,
+                                    genre: composant.genre.etiquette().to_owned(),
+                                    classe: composant.classe,
+                                    statut: composant.statut.texte().to_owned(),
+                                })
+                                .collect(),
+                        })
+                        .collect()
+                })
+                .ok_or_else(|| ErreurNord::Paquets {
+                    raison: "serveur non démarré".to_owned(),
+                }),
+        )
+    }
+
+    fn recharger_paquets(
+        &self,
+        forcer: bool,
+    ) -> impl std::future::Future<Output = Result<nos_north::commandes::RapportPaquets, ErreurNord>> + Send
+    {
+        let chargeur = self
+            .chargeur_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let demon_actif = self
+            .pont_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        let instances_par_paquet = if demon_actif {
+            self.instances_par_paquet()
+                .map_err(|erreur| ErreurNord::Paquets {
+                    raison: format!(
+                        "lecture des instances de service avant rechargement : {erreur}"
+                    ),
+                })
+        } else {
+            Ok(BTreeMap::new())
+        };
+        async move {
+            if !demon_actif {
+                return Err(ErreurNord::Paquets {
+                    raison: "serveur non démarré".to_owned(),
+                });
+            }
+            let chargeur = chargeur.ok_or_else(|| ErreurNord::Paquets {
+                raison: "serveur non démarré".to_owned(),
+            })?;
+            let instances_par_paquet = instances_par_paquet?;
+            let rapport = chargeur
+                .recharger(&nos_compat::chargeur::OptionsRechargement {
+                    forcer,
+                    instances_par_paquet,
+                })
+                .await
+                .map_err(|erreur| ErreurNord::Paquets {
+                    raison: erreur.to_string(),
+                })?;
+            let pont = self
+                .pont_j6
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .ok_or_else(|| ErreurNord::Paquets {
+                    raison: "serveur non démarré".to_owned(),
+                })?;
+            let vm_modifiees: BTreeSet<String> = rapport
+                .vm_a_arreter
+                .iter()
+                .chain(&rapport.vm_a_relancer)
+                .cloned()
+                .collect();
+            for point in pont
+                .points_enregistres()
+                .into_iter()
+                .filter(|p| vm_modifiees.contains(p.vm.nom()))
+            {
+                let _ = self.registre_services.retirer_rappel_externe(&point.point);
+            }
+            for vm in rapport.vm_a_arreter.iter().chain(&rapport.vm_a_relancer) {
+                let id = nos_compat::python_pont::IdVm::nouveau(vm);
+                pont.arreter_vm(&id)
+                    .await
+                    .map_err(|erreur| ErreurNord::Paquets {
+                        raison: erreur.to_string(),
+                    })?;
+            }
+            let vms_a_lancer: BTreeSet<String> = rapport
+                .vm_a_lancer
+                .iter()
+                .chain(&rapport.vm_a_relancer)
+                .cloned()
+                .collect();
+            for definition in chargeur
+                .definitions_vm()
+                .into_iter()
+                .filter(|d| vms_a_lancer.contains(&d.nom))
+            {
+                pont.lancer_vm(definition)
+                    .await
+                    .map_err(|erreur| ErreurNord::Paquets {
+                        raison: erreur.to_string(),
+                    })?;
+            }
+            for point in pont.points_enregistres() {
+                if vms_a_lancer.contains(point.vm.nom()) {
+                    let rappel: Arc<dyn nos_services::servicepoint::RappelServiceExterne> =
+                        Arc::new(AdaptateurTraceRappel(pont.rappel_pour(&point.point)));
+                    self.registre_services
+                        .remplacer_rappel_externe(&point.point, rappel)
+                        .map_err(|erreur| ErreurNord::Paquets {
+                            raison: erreur.to_string(),
+                        })?;
+                }
+            }
+            Ok(nos_north::commandes::RapportPaquets {
+                resultats: rapport
+                    .resultats
+                    .into_iter()
+                    .map(|r| nos_north::commandes::ResultatRechargementPaquet {
+                        nom: r.nom,
+                        ok: r.ok,
+                        erreur: r.erreur.map(|erreur| erreur.to_string()),
+                    })
+                    .collect(),
+                ajoutes: u32::try_from(rapport.ajoutes.len()).unwrap_or(u32::MAX),
+                retires: u32::try_from(rapport.retires.len()).unwrap_or(u32::MAX),
+                modifies: u32::try_from(rapport.modifies.len()).unwrap_or(u32::MAX),
+                avertissements: rapport.avertissements,
+            })
+        }
+    }
+
+    fn etat_vms(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<nos_north::commandes::ResumeVm>, ErreurNord>> + Send
+    {
+        let pont = self
+            .pont_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        std::future::ready(
+            pont.map(|pont| {
+                pont.etat_vms()
+                    .into_iter()
+                    .map(|vm| nos_north::commandes::ResumeVm {
+                        nom: vm.id.nom().to_owned(),
+                        statut: vm.statut.texte().to_owned(),
+                        relances: vm.relances,
+                        paquets: vm.paquets,
+                        derniere_erreur: vm
+                            .derniere_erreur
+                            .map(|e| format!("{} ({})", e.classe, e.message)),
+                        composants: vm
+                            .composants
+                            .into_iter()
+                            .map(|c| nos_north::commandes::ResumeComposantVm {
+                                paquet: c.paquet,
+                                classe: c.classe,
+                                statut: c.statut.texte().to_owned(),
+                            })
+                            .collect(),
+                    })
+                    .collect()
+            })
+            .ok_or_else(|| ErreurNord::Paquets {
+                raison: "serveur non démarré".to_owned(),
+            }),
+        )
+    }
+}
+
 fn ecrire_atomique(chemin: &Path, octets: &[u8]) {
     static COMPTEUR_TMP: AtomicU64 = AtomicU64::new(0);
     let n = COMPTEUR_TMP.fetch_add(1, Ordering::Relaxed);
@@ -4477,6 +4844,19 @@ pub fn maintenant() -> Horodatage {
 }
 
 impl Serveur {
+    /// Attache le chargeur J6 et son superviseur Python à ce serveur.
+    pub fn attacher_j6(
+        &self,
+        chargeur: Arc<nos_compat::chargeur::Chargeur>,
+        pont: Arc<nos_compat::python_pont::PontPython>,
+    ) {
+        *self
+            .chargeur_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(chargeur);
+        *self.pont_j6.lock().unwrap_or_else(PoisonError::into_inner) = Some(pont);
+    }
+
     async fn annuler_transaction_avec_message(
         &self,
         id: Option<nos_txn::suivi::IdTransaction>,
@@ -4597,8 +4977,13 @@ mod tests {
     // exigence: NSO-PKG-STRUCTURE-02
     #[test]
     fn accepte_le_substitut_exemple_et_refuse_schema_invalide() {
-        let exemple = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../exemples/l3vpn-j3/substitut.yaml");
+        let repertoire_exemples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../exemples");
+        let exemple = std::fs::read_dir(repertoire_exemples)
+            .expect("répertoire d'exemples disponible")
+            .filter_map(std::result::Result::ok)
+            .map(|entree| entree.path().join("substitut.yaml"))
+            .find(|chemin| chemin.is_file())
+            .expect("substitut de service d'exemple disponible");
         let substitut = valider_substitut(&exemple).expect("substitut d'exemple valide");
         assert_eq!(substitut.version, 1);
 
