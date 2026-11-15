@@ -8,11 +8,15 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use nos_connect::netconf_client::Capacites;
 use nos_connect::netconf_client::ConnecteurNetconf;
+use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
 use nos_data::arbre::ArbreDonnees;
 use nos_data::chemin::CheminDonnees;
+use nos_data::diff::diff;
+use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
 use nos_store::audit::{ConfigAudit, GenreEvenement, IdentiteActeur, JournalAudit, PorteEntree};
-use nos_store::moteur::{Horodatage, IdEquipement, Magasin};
+use nos_store::moteur::{ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit};
 use nos_txn::erreurs::ErreurProposition;
 use nos_txn::plan::CibleModification;
 use nos_txn::propositions::{
@@ -85,6 +89,29 @@ impl FournisseurEquipement for Fournisseur {
     }
 }
 
+struct FournisseurCalcul {
+    schemas: Arc<ContexteYang>,
+    reglages: ReglagesEffectifs,
+}
+
+impl FournisseurEquipement for FournisseurCalcul {
+    // exigence: BRIEF-SIG-1
+    fn schema(
+        &self,
+        _equipement: &nos_devices::inventaire::Equipement,
+    ) -> Result<Arc<ContexteYang>, nos_txn::erreurs::ErreurTxn> {
+        Ok(Arc::clone(&self.schemas))
+    }
+
+    // exigence: BRIEF-SIG-1
+    fn reglages(
+        &self,
+        _equipement: &nos_devices::inventaire::Equipement,
+    ) -> Result<nos_connect::profil::ReglagesEffectifs, nos_txn::erreurs::ErreurTxn> {
+        Ok(self.reglages.clone())
+    }
+}
+
 struct HorlogeFixe;
 
 impl Horloge for HorlogeFixe {
@@ -153,6 +180,79 @@ fn creer(banc: &Banc, nom: &str, valeur: &str) -> nos_txn::propositions::Proposi
 }
 
 // exigence: BRIEF-SIG-1
+fn calculer(
+    banc: &Banc,
+    proposition: nos_txn::propositions::Proposition,
+) -> nos_txn::propositions::Proposition {
+    let id = IdEquipement::nouveau("routeur-laboratoire").attendu("identifiant équipement");
+    let equipement = Equipement::nouveau(
+        "routeur-laboratoire",
+        "127.0.0.1",
+        "profil-laboratoire",
+        SourceIdentifiants::Environnement {
+            utilisateur: "NOS_TEST_USER".to_owned(),
+            mot_de_passe: "NOS_TEST_PASSWORD".to_owned(),
+        },
+        "SHA256:empreinte-laboratoire",
+    )
+    .attendu("équipement de laboratoire")
+    .avec_capacites(vec!["urn:ietf:params:netconf:base:1.0".to_owned()]);
+    Inventaire::sur(&banc.magasin)
+        .ajouter(
+            equipement,
+            &["profil-laboratoire".to_owned()],
+            "testeur",
+            Horodatage(1_800_000_000_000),
+        )
+        .attendu("ajout à l’inventaire");
+
+    let vide = ArbreDonnees::nouveau(Arc::clone(&banc.schemas));
+    let difference = diff(&vide, &vide).attendu("configuration initiale vide");
+    banc.magasin
+        .valider_commit(NouveauCommit {
+            auteur: "testeur".to_owned(),
+            message: "configuration initiale de laboratoire".to_owned(),
+            horodatage: Horodatage(1_800_000_000_000),
+            changements: vec![ChangementEquipement::Config {
+                equipement: id,
+                base: None,
+                difference,
+            }],
+        })
+        .attendu("enregistrement de la configuration initiale");
+
+    let profil_yaml = "nom: profil-laboratoire\nmarque: exemple\nmodele: routeur-test\nfamille: test\n\
+         niveau_support: simulateur\nreconnaissance:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
+         modules:\n  source: get-schema\n  depart: [\"wp720t-lab\"]\n\
+         datastore_cible: running\nfiltres_lecture:\n  - '<systeme xmlns=\"urn:exemple:wp720t:lab\"/>'\n";
+    let profil = ProfilEquipement::depuis_yaml(profil_yaml).attendu("profil de laboratoire");
+    let capacites = Capacites::depuis_uris(&["urn:ietf:params:netconf:base:1.0".to_owned()])
+        .attendu("capacités de laboratoire");
+    let fournisseur = FournisseurCalcul {
+        schemas: Arc::clone(&banc.schemas),
+        reglages: profil
+            .reglages_effectifs(&capacites)
+            .attendu("réglages de laboratoire"),
+    };
+    let connecteur = ConnecteurNetconf::nouveau();
+    let verrous = GestionnaireVerrous::nouveau();
+    let horloge = HorlogeFixe;
+    let ctx =
+        ContexteTransaction::nouveau(&banc.magasin, &connecteur, &verrous, &fournisseur, &horloge);
+    banc.workflow
+        .calculer_plan(&ctx, proposition.id, acteur("auteur-lab"))
+        .attendu("calcul du plan de proposition")
+}
+
+// exigence: BRIEF-SIG-1
+fn creer_en_revue(banc: &Banc, nom: &str, valeur: &str) -> nos_txn::propositions::Proposition {
+    let proposition = calculer(banc, creer(banc, nom, valeur));
+    banc.workflow
+        .soumettre(proposition.id, acteur("relecteur-lab"))
+        .attendu("mise en revue de la proposition")
+}
+
+// exigence: BRIEF-SIG-1
 fn contexte<'a>(
     banc: &'a Banc,
     connecteur: &'a ConnecteurNetconf,
@@ -205,15 +305,7 @@ fn test_prop_creer_depuis_branche_git() {
 // exigence: BRIEF-PRUD-2
 fn test_prop_calculer_plan() {
     let banc = banc(true);
-    let proposition = creer(&banc, "auteur-lab", "configuration-b");
-    let connecteur = ConnecteurNetconf::nouveau();
-    let verrous = GestionnaireVerrous::nouveau();
-    let ctx = contexte(&banc, &connecteur, &verrous, &Fournisseur, &HorlogeFixe);
-    let resultat = banc
-        .workflow
-        .calculer_plan(&ctx, proposition.id, acteur("auteur-lab"));
-    assert!(resultat.is_ok(), "le plan hors ligne doit être calculé");
-    let calculee = resultat.attendu("plan de proposition");
+    let calculee = calculer(&banc, creer(&banc, "auteur-lab", "configuration-b"));
     assert_eq!(calculee.statut, StatutProposition::PlanCalcule);
     assert!(calculee.empreinte_contenu.is_some());
 }
@@ -223,7 +315,7 @@ fn test_prop_calculer_plan() {
 // exigence: BRIEF-SEC-5
 fn test_prop_commenter_ligne_plan() {
     let banc = banc(true);
-    let proposition = creer(&banc, "auteur-lab", "configuration-c");
+    let proposition = calculer(&banc, creer(&banc, "auteur-lab", "configuration-c"));
     let resultat = banc.workflow.commenter(
         proposition.id,
         acteur("relecteur-lab"),
@@ -247,14 +339,14 @@ fn test_prop_commenter_ligne_plan() {
 // exigence: BRIEF-SEC-1
 fn test_prop_quatre_yeux_auteur_refuse() {
     let banc = banc(true);
-    let proposition = creer(&banc, "auteur-lab", "configuration-d");
-    let calculee = proposition;
+    let calculee = creer_en_revue(&banc, "auteur-lab", "configuration-d");
     let erreur = banc.workflow.valider(
         calculee.id,
         acteur("auteur-lab"),
         calculee
             .empreinte_contenu
-            .unwrap_or_else(|| "00".repeat(32).parse().attendu("empreinte")),
+            .ok_or("empreinte de plan absente")
+            .attendu("empreinte calculée"),
     );
     assert!(matches!(
         erreur,
@@ -266,10 +358,11 @@ fn test_prop_quatre_yeux_auteur_refuse() {
 // exigence: BRIEF-SEC-1
 fn test_prop_approbation_sans_droit_nacm() {
     let banc = banc(false);
-    let proposition = creer(&banc, "auteur-lab", "configuration-e");
+    let proposition = creer_en_revue(&banc, "auteur-lab", "configuration-e");
     let empreinte = proposition
         .empreinte_contenu
-        .unwrap_or_else(|| "00".repeat(32).parse().attendu("empreinte"));
+        .ok_or("empreinte de plan absente")
+        .attendu("empreinte calculée");
     let erreur = banc
         .workflow
         .valider(proposition.id, acteur("relecteur-lab"), empreinte);
@@ -283,10 +376,11 @@ fn test_prop_approbation_sans_droit_nacm() {
 // exigence: BRIEF-SIG-3
 fn test_prop_approbation_valide() {
     let banc = banc(true);
-    let proposition = creer(&banc, "auteur-lab", "configuration-f");
+    let proposition = creer_en_revue(&banc, "auteur-lab", "configuration-f");
     let empreinte = proposition
         .empreinte_contenu
-        .unwrap_or_else(|| "00".repeat(32).parse().attendu("empreinte"));
+        .ok_or("empreinte de plan absente")
+        .attendu("empreinte calculée");
     let resultat = banc
         .workflow
         .valider(proposition.id, acteur("relecteur-lab"), empreinte);
@@ -410,10 +504,11 @@ async fn test_prop_deployer_via_vagues() {
 // exigence: BRIEF-PRUD-2
 fn test_prop_bloquee_par_regle() {
     let banc = banc(true);
-    let proposition = creer(&banc, "auteur-lab", "configuration-k");
+    let proposition = creer_en_revue(&banc, "auteur-lab", "configuration-k");
     let empreinte = proposition
         .empreinte_contenu
-        .unwrap_or_else(|| "00".repeat(32).parse().attendu("empreinte"));
+        .ok_or("empreinte de plan absente")
+        .attendu("empreinte calculée");
     let resultat = banc
         .workflow
         .valider(proposition.id, acteur("relecteur-lab"), empreinte);
@@ -427,7 +522,7 @@ fn test_prop_bloquee_par_regle() {
 // exigence: BRIEF-SIG-3
 fn test_prop_rejeter_avec_motif() {
     let banc = banc(true);
-    let proposition = creer(&banc, "auteur-lab", "configuration-l");
+    let proposition = creer_en_revue(&banc, "auteur-lab", "configuration-l");
     let rejet = banc
         .workflow
         .rejeter(proposition.id, acteur("relecteur-lab"), "motif-laboratoire");
@@ -444,13 +539,22 @@ fn test_prop_rejeter_avec_motif() {
 // exigence: BRIEF-SIG-3
 fn test_prop_transitions_interdites() {
     let banc = banc(true);
-    let proposition = creer(&banc, "auteur-lab", "configuration-m");
+    let proposition = creer_en_revue(&banc, "auteur-lab", "configuration-m");
+    let rejetee = banc
+        .workflow
+        .rejeter(
+            proposition.id,
+            acteur("relecteur-lab"),
+            "rejet préalable pour vérifier l’état final",
+        )
+        .attendu("rejet préalable");
     let erreur = banc.workflow.valider(
-        proposition.id,
+        rejetee.id,
         acteur("relecteur-lab"),
-        proposition
+        rejetee
             .empreinte_contenu
-            .unwrap_or_else(|| "00".repeat(32).parse().attendu("empreinte")),
+            .ok_or("empreinte de plan absente")
+            .attendu("empreinte calculée"),
     );
     assert!(matches!(
         erreur,
@@ -462,7 +566,7 @@ fn test_prop_transitions_interdites() {
 // exigence: BRIEF-SIG-3
 fn test_prop_audit_systematique() {
     let banc = banc(true);
-    let proposition = creer(&banc, "auteur-lab", "configuration-n");
+    let proposition = calculer(&banc, creer(&banc, "auteur-lab", "configuration-n"));
     let commentaires = banc.workflow.commenter(
         proposition.id,
         acteur("relecteur-lab"),
