@@ -1594,9 +1594,22 @@ impl Simulateur {
         let comportements = &config.comportements;
         let latence =
             (comportements.latence != Latence::default()).then_some(comportements.latence);
+        let notifications_actives = config.capacites_supplementaires.iter().any(|c| {
+            c == crate::sim_notifications::CAP_NOTIFICATION
+                || c == crate::sim_notifications::CAP_INTERLEAVE
+                || c.contains("ietf-subscribed-notifications")
+                || c.contains("ietf-yang-push")
+        });
         let ctx = Arc::new(Contexte {
             nom: config.nom.clone(),
             processeur: ProcesseurNetconf::nouveau(Arc::clone(&magasin), &config),
+            notifications: crate::sim_notifications::SimNotifications::nouveau(
+                crate::sim_notifications::ConfigNotificationsSimulees::par_defaut(),
+            )
+            .map_err(|e| ErreurSimulateur::Configuration {
+                raison: e.to_string(),
+            })?,
+            notifications_actives,
             delai_hello: config.delai_hello,
             taille_max: config.taille_max_message,
             journaliser: config.journaliser,
@@ -1657,6 +1670,10 @@ impl fmt::Debug for PoigneeSimulateur {
 }
 
 impl PoigneeSimulateur {
+    /// Retourne le moteur partagé des notifications et des abonnements simulés.
+    pub fn notifications(&self) -> crate::sim_notifications::SimNotifications {
+        self.ctx.notifications.clone()
+    }
     /// Nom du simulateur.
     ///
     /// ```no_run
@@ -2000,6 +2017,8 @@ pub enum ErreurSimulateur {
 struct Contexte {
     nom: String,
     processeur: ProcesseurNetconf,
+    notifications: crate::sim_notifications::SimNotifications,
+    notifications_actives: bool,
     delai_hello: Duration,
     taille_max: usize,
     journaliser: bool,
@@ -2325,6 +2344,7 @@ struct GardeSession {
 impl Drop for GardeSession {
     fn drop(&mut self) {
         self.ctx.processeur.oublier_session(self.id);
+        self.ctx.notifications.fermer_session(self.id);
         verrou(&self.ctx.sessions).remove(&self.id);
     }
 }
@@ -2431,6 +2451,7 @@ async fn dialoguer(
     tuer: &Notify,
     arret: &mut watch::Receiver<bool>,
 ) -> Option<Fin> {
+    let mut notifications = ctx.notifications.ouvrir_session(id);
     let mut decodeur = DecodeurTrames::nouveau(VersionBase::V1_0, ctx.taille_max);
     let hello = ctx.processeur.hello_serveur(id);
     if !ctx.envoyer(canal, id, VersionBase::V1_0, &hello).await {
@@ -2480,12 +2501,16 @@ async fn dialoguer(
                 Err(_) => return Some(Fin::Normale),
             }
         }
-        match liaison.prochain().await {
-            Evenement::Fin => return Some(Fin::Normale),
-            Evenement::Octets(octets) => match decodeur.pousser_brut(&octets, usize::MAX) {
-                Ok(messages) => en_attente = messages,
-                Err(_) => return Some(Fin::Normale),
+        tokio::select! {
+            evenement = liaison.prochain() => match evenement {
+                Evenement::Fin => return Some(Fin::Normale),
+                Evenement::Octets(octets) => match decodeur.pousser_brut(&octets, usize::MAX) {
+                    Ok(messages) => en_attente = messages,
+                    Err(_) => return Some(Fin::Normale),
+                },
             },
+            message = notifications.recv() => if let Some(message) = message
+                && !ctx.envoyer(liaison.canal, id, version, &message).await { return Some(Fin::Normale); }
         }
     }
 }
@@ -2553,7 +2578,8 @@ async fn traiter_rpc(
     }
     let mut reponse = match imposee {
         Some(erreur) => ctx.processeur.reponse_erreur(&xml, erreur),
-        None => ctx.processeur.traiter(id, &xml),
+        None => traiter_rpc_notifications(ctx, id, &xml)
+            .unwrap_or_else(|| ctx.processeur.traiter(id, &xml)),
     };
     let etape = ctx
         .pannes
@@ -2615,6 +2641,31 @@ async fn traiter_rpc(
     } else {
         Suite::Continuer
     }
+}
+
+fn traiter_rpc_notifications(ctx: &Contexte, id: u32, xml: &str) -> Option<ReponseProcesseur> {
+    if !ctx.notifications_actives {
+        return None;
+    }
+    let rpc = NoeudXml::analyser(xml).ok()?;
+    let capacites = ctx.processeur.capacites_annoncees();
+    let interleave = capacites
+        .iter()
+        .any(|c| c == crate::sim_notifications::CAP_INTERLEAVE);
+    let contenu = ctx
+        .notifications
+        .traiter_rpc(id, &rpc, interleave, ctx.debut.elapsed())?;
+    let mut racine = NoeudXml::element(Some(NS_NETCONF_BASE), "rpc-reply");
+    racine.attributs = rpc.attributs;
+    match contenu {
+        Ok(corps) => racine.enfants.push(corps),
+        Err(erreur) => racine.enfants.push(erreur.vers_xml()),
+    }
+    Some(ReponseProcesseur {
+        xml: Some(racine.serialiser()),
+        fermer: false,
+        tuer_session: None,
+    })
 }
 
 #[cfg(test)]
