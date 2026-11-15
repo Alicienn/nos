@@ -9,6 +9,12 @@ Contrat de WP602 ; corps ecrits par WP615. Les noms marques `squelette` levent
 """
 
 import threading as _threading
+import concurrent.futures as _futures
+import importlib as _importlib
+import os as _os
+import queue as _queue
+import traceback as _traceback
+import time as _time
 
 from ncs import _pont
 
@@ -20,6 +26,62 @@ __all__ = [
     "get_device",
     "get_ned_id",
 ]
+
+_JOURNAL_LEVELS = {"debug": 0, "info": 1, "warning": 2, "error": 3, "critical": 4}
+_JOURNAL_MIN = 1
+_MAX_COMPONENTS = 256
+_MAX_NAME = 512
+_VM_SERVICES = {}
+
+
+def _journal(message, niveau, composant):
+    """Envoie une ligne au serveur ; le jeton reste dans le client prive."""
+    if _JOURNAL_LEVELS[niveau] < _JOURNAL_MIN:
+        return
+    from ncs._proto import pont_python_pb2 as _pb
+    client = _pont.client()
+    levels = {"debug": _pb.NIVEAU_DEBUG, "info": _pb.NIVEAU_INFO,
+              "warning": _pb.NIVEAU_AVERTISSEMENT, "error": _pb.NIVEAU_ERREUR,
+              "critical": _pb.NIVEAU_CRITIQUE}
+    client.appeler("Journal", _pb.JournalDemande(
+        contexte=client.contexte(), niveau=levels[niveau], composant=str(composant) or "application",
+        message=str(message)))
+
+
+class _JournalApplication:
+    """Adaptateur de journal associé à un composant ou à un rappel."""
+
+    def __init__(self, nom):
+        self._nom = nom or "application"
+
+    def _ecrire(self, niveau, args):
+        _journal("".join(str(arg) for arg in args), niveau, self._nom)
+
+    def debug(self, *args): self._ecrire("debug", args)
+    def info(self, *args): self._ecrire("info", args)
+    def warning(self, *args): self._ecrire("warning", args)
+    def error(self, *args): self._ecrire("error", args)
+    def critical(self, *args): self._ecrire("critical", args)
+    def exception(self, *args):
+        import sys
+        exc = sys.exc_info()[1]
+        self._ecrire("error", (*args, " " + str(exc) if exc is not None else ""))
+
+
+def _service_callback(kind):
+    def decorate(fn):
+        setattr(fn, "_ncs_callback", kind)
+        return fn
+    return decorate
+
+
+def _safe_class_name(name):
+    if not isinstance(name, str) or len(name) > _MAX_NAME:
+        raise ValueError("nom de classe de composant invalide ou trop long")
+    pieces = name.split(".")
+    if len(pieces) < 2 or any(not p.isidentifier() for p in pieces):
+        raise ValueError("nom de classe de composant invalide")
+    return pieces
 
 
 def _demarrer_vm():
@@ -41,7 +103,184 @@ def _demarrer_vm():
 
     Statut : J6 (WP615). Exigence : NSO-PYAPI-VM-04, NSO-PYAPI-VM-07, NSO-PYAPI-VM-06. Voir fiche `ncs.application`, classe `Application`.
     """
-    raise NotImplementedError("WP615")
+    from ncs._proto import pont_python_pb2 as _pb
+    from ncs import log as _log
+    from ncs.maapi import Maapi, Transaction
+    from ncs.maagic import get_node, get_root
+
+    client = _pont.client()
+    vm = _os.environ.get(_pont.VARIABLE_VM, "")
+    _pont.lire_jeton()
+    hello = client.appeler("Bonjour", _pb.BonjourDemande(version_protocole=1, vm=vm))
+    if hello.modele_rappel_demande == _pb.MODELE_RAPPEL_MULTIPROCESSING:
+        _journal("callpoint-model multiprocessing exécuté en fils d'exécution", "warning", "ncs.application")
+    if len(hello.composants) > _MAX_COMPONENTS:
+        raise ValueError("Bonjour : trop de composants à démarrer")
+
+    _VM_SERVICES.clear()
+    services = _VM_SERVICES
+    actifs = []
+    erreur_setup = None
+    for description in hello.composants:
+        try:
+            pieces = _safe_class_name(description.classe)
+            module = _importlib.import_module(".".join(pieces[:-1]))
+            classe = getattr(module, pieces[-1])
+            instance = classe()
+            if not isinstance(instance, Application):
+                raise TypeError("la classe annoncée ne dérive pas de Application")
+            instance._vm_component = description.composant
+            instance.log = _log.Log(_JournalApplication(description.composant))
+            try:
+                instance.setup()
+            except BaseException as exc:
+                try:
+                    instance.teardown()
+                finally:
+                    _etat_composant(client, _pb, description, _pb.STATUT_COMPOSANT_EN_ECHEC, exc)
+                continue
+            actifs.append((description, instance))
+            _etat_composant(client, _pb, description, _pb.STATUT_COMPOSANT_DEMARRE)
+        except BaseException as exc:
+            erreur_setup = exc
+            _etat_composant(client, _pb, description, _pb.STATUT_COMPOSANT_EN_ECHEC, exc)
+
+    sortants = _queue.Queue()
+    arret_flux = object()
+    parent_arrete = _threading.Event()
+    flux_reference = []
+
+    def parent_perdu():
+        parent_arrete.set()
+        if flux_reference:
+            flux_reference[0].cancel()
+
+    surveillance_parent = _pont.surveiller_parent(hello.periode_surveillance_parent_ms, parent_perdu)
+    def messages_vm():
+        yield _pb.MessageVm(ouverture=_pb.OuvertureFlux(vm=vm))
+        while True:
+            message = sortants.get()
+            if message is arret_flux:
+                return
+            yield message
+
+    pool = _futures.ThreadPoolExecutor(max_workers=max(1, min(int(hello.rappels_simultanes_max or 8), 64)),
+                                       thread_name_prefix="ncs-rappel")
+    rappels_en_cours = []
+    fermer = _threading.Event()
+    services_lock = _threading.RLock()
+
+    def traiter(message):
+        request = message.create if message.WhichOneof("corps") == "create" else message.modification
+        try:
+            point = request.point
+            with services_lock:
+                service = services.get(point)
+            if service is None:
+                raise KeyError("aucun service enregistré pour le point %s" % point)
+            context = request.contexte
+            _pont.poser_traceparent(context.traceparent or None)
+            transaction = Transaction(service._maapi_owner, th=context.transaction)
+            service._current_trans = transaction
+            service._current_maapi = transaction.maapi
+            service.log = _log.Log(_JournalApplication(service._servicepoint))
+            root = get_root(transaction, shared=True)
+            proprietes = [(p.nom, p.valeur) for p in request.proprietes]
+            kind = message.WhichOneof("corps")
+            if kind == "create":
+                node = get_node(transaction, request.chemin_service, shared=True)
+                callback = getattr(service, "_ncs_create", None)
+                if callback is None:
+                    raise NotImplementedError("cb_create absent pour %s" % point)
+                result = callback(context, root, node, proprietes)
+            else:
+                is_pre = request.phase == _pb.PHASE_PRE_MODIFICATION
+                callback = getattr(service, "_ncs_pre" if is_pre else "_ncs_post", None)
+                if callback is None:
+                    result = None
+                else:
+                    op = { _pb.OPERATION_CREATION: 0, _pb.OPERATION_MODIFICATION: 1,
+                           _pb.OPERATION_SUPPRESSION: 2}.get(request.operation, 0)
+                    result = callback(context, op, request.chemin_service, root, proprietes)
+            if result is not None:
+                proprietes = result
+            success = _pb.SuccesRappel()
+            for name, value in proprietes:
+                success.proprietes.add(nom=str(name), valeur=str(value))
+            reply = _pb.ReponseRappel(id_demande=message.id_demande, succes=success)
+        except BaseException as exc:
+            reply = _pb.ReponseRappel(id_demande=message.id_demande,
+                erreur=_pb.ErreurPont(code=_pb.CODE_ERREUR_EXCEPTION,
+                    classe=exc.__class__.__module__ + "." + exc.__class__.__qualname__,
+                    message=str(exc), trace=_traceback.format_exc()))
+        finally:
+            _pont.poser_traceparent(None)
+            if 'service' in locals():
+                service._current_trans = None
+                service._current_maapi = None
+        sortants.put(_pb.MessageVm(reponse=reply))
+
+    try:
+        stream = client.ouvrir_rappels(messages_vm())
+        flux_reference.append(stream)
+        for message in stream:
+            kind = message.WhichOneof("corps")
+            if kind == "arret":
+                fermer.set()
+                break
+            if kind in ("create", "modification"):
+                rappels_en_cours.append(pool.submit(traiter, message))
+    except BaseException as exc:
+        erreur_setup = exc
+    finally:
+        fermer.set()
+        if parent_arrete.is_set() and flux_reference:
+            flux_reference[0].cancel()
+        _futures.wait(rappels_en_cours, timeout=max(0, min(hello.delai_arret_ms, 30000)) / 1000.0)
+        pool.shutdown(wait=False, cancel_futures=True)
+        _stop_services(services)
+        _teardown_components(actifs, hello.delai_arret_ms)
+        sortants.put(arret_flux)
+        surveillance_parent.set()
+    return None
+
+
+def _etat_composant(client, pb, description, statut, exception=None):
+    erreur = None
+    if exception is not None:
+        erreur = pb.ErreurPont(code=pb.CODE_ERREUR_EXCEPTION,
+            classe=exception.__class__.__module__ + "." + exception.__class__.__qualname__,
+            message=str(exception), trace="".join(_traceback.format_exception(type(exception), exception,
+                                                              exception.__traceback__)))
+    client.appeler("EtatComposant", pb.EtatComposantDemande(
+        contexte=client.contexte(), paquet=description.paquet, composant=description.composant,
+        classe=description.classe, statut=statut, derniere_erreur=erreur))
+
+
+def _stop_services(services):
+    deja = set()
+    for service in services.values():
+        if id(service) not in deja:
+            deja.add(id(service))
+            try:
+                service.stop()
+            except BaseException:
+                pass
+
+
+def _teardown_components(components, timeout_ms):
+    deadline = _time.monotonic() + max(0, min(timeout_ms, 30000)) / 1000.0
+    for _, component in reversed(components):
+        worker = _threading.Thread(target=_quiet_teardown, args=(component,), daemon=True)
+        worker.start()
+        worker.join(max(0.0, deadline - _time.monotonic()))
+
+
+def _quiet_teardown(component):
+    try:
+        component.teardown()
+    except BaseException:
+        pass
 
 
 class Application(_threading.Thread):
@@ -60,7 +299,10 @@ class Application(_threading.Thread):
     log = None
 
     def __init__(self, *args, **kwds):
-        raise NotImplementedError("WP615")
+        super().__init__(*args, **kwds)
+        self.log = __import__("ncs.log", fromlist=["Log"]).Log(_JournalApplication(self.__class__.__name__))
+        self._services = {}
+        self._vm_component = self.__class__.__name__
 
     def setup(self):
         """A surcharger : enregistre les rappels (`register_service`) et fait l'initialisation.
@@ -87,49 +329,69 @@ class Application(_threading.Thread):
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-04, NSO-PYAPI-APPLICATION-09. Voir fiche `ncs.application`, methode `Application.register_service`.
         """
-        raise NotImplementedError("WP615")
+        if not isinstance(servicepoint, str) or not servicepoint or len(servicepoint) > 512:
+            raise ValueError("register_service : point de service invalide")
+        if not isinstance(service_cls, type) or not issubclass(service_cls, Service):
+            raise TypeError("register_service : service_cls doit dériver de Service")
+        instance = service_cls(self, servicepoint, _JournalApplication(servicepoint), init_args)
+        instance._maapi_owner = __import__("ncs.maapi", fromlist=["Maapi"]).Maapi()
+        if init_args is not None:
+            instance.init(init_args)
+        instance.start()
+        instance._ncs_create = _callback(instance, "create")
+        instance._ncs_pre = _callback(instance, "pre_modification")
+        instance._ncs_post = _callback(instance, "post_modification")
+        from ncs._proto import pont_python_pb2 as _pb
+        client = _pont.client()
+        client.appeler("EnregistrerPoint", _pb.EnregistrerPointDemande(
+            contexte=client.contexte(), point=servicepoint,
+            classe=service_cls.__module__ + "." + service_cls.__qualname__,
+            pre_modification=instance._ncs_pre is not None,
+            post_modification=instance._ncs_post is not None))
+        self._services[servicepoint] = instance
+        _VM_SERVICES[servicepoint] = instance
 
     def debug(self, line):
         """Journalise une ligne de niveau debug (via `self.log`).
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.debug`.
         """
-        raise NotImplementedError("WP615")
+        self.log.debug(line)
 
     def info(self, line):
         """Journalise une ligne de niveau info.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.info`.
         """
-        raise NotImplementedError("WP615")
+        self.log.info(line)
 
     def warning(self, line):
         """Journalise une ligne de niveau avertissement.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.warning`.
         """
-        raise NotImplementedError("WP615")
+        self.log.warning(line)
 
     def error(self, line):
         """Journalise une ligne de niveau erreur.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.error`.
         """
-        raise NotImplementedError("WP615")
+        self.log.error(line)
 
     def critical(self, line):
         """Journalise une ligne de niveau critique.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.critical`.
         """
-        raise NotImplementedError("WP615")
+        self.log.critical(line)
 
     def exception(self, line):
         """Journalise une ligne avec l'exception en cours.
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.exception`.
         """
-        raise NotImplementedError("WP615")
+        self.log.exception(line)
 
     def register_nano_service(self, servicepoint, componenttype, state, nano_service_cls, init_args=None):
         """Enregistrer un nano-service.
@@ -232,7 +494,12 @@ class Service(object):
     """
 
     def __init__(self, daemon, servicepoint, log=None, init_args=None):
-        raise NotImplementedError("WP615")
+        self.daemon = daemon
+        self.servicepoint = servicepoint
+        self._servicepoint = servicepoint or "service"
+        self.log = __import__("ncs.log", fromlist=["Log"]).Log(log or _JournalApplication(self._servicepoint))
+        self._current_trans = None
+        self._current_maapi = None
 
     @staticmethod
     def create(fn):
@@ -243,7 +510,7 @@ class Service(object):
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-01, NSO-PYAPI-CBCREATE-02. Voir fiche `ncs.application`, methode `Service.create`.
         """
-        raise NotImplementedError("WP615")
+        return _service_callback("create")(fn)
 
     @staticmethod
     def pre_modification(fn):
@@ -251,7 +518,7 @@ class Service(object):
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-03. Voir fiche `ncs.application`, methode `Service.pre_modification`.
         """
-        raise NotImplementedError("WP615")
+        return _service_callback("pre_modification")(fn)
 
     @staticmethod
     def post_modification(fn):
@@ -259,7 +526,7 @@ class Service(object):
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-03. Voir fiche `ncs.application`, methode `Service.post_modification`.
         """
-        raise NotImplementedError("WP615")
+        return _service_callback("post_modification")(fn)
 
     def init(self, init_args):
         """A surcharger : recoit les `init_args` de `register_service`. La version de base ne fait rien.
@@ -285,7 +552,7 @@ class Service(object):
 
         Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-05. Voir fiche `ncs.application`, classe `Service`.
         """
-        raise NotImplementedError("WP615")
+        return self._current_maapi
 
 
 class NanoService(object):
@@ -387,7 +654,17 @@ def get_device(node, name):
 
     Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-08. Voir fiche `ncs.application`, fonction `get_device`.
     """
-    raise NotImplementedError("WP615")
+    from ncs.maagic import Node, get_node, get_root
+    from ncs.maapi import Transaction
+
+    if isinstance(node, Node):
+        _invalidate_schema_generation(node._backend)
+        root = get_root(node._backend)
+        return root.devices.device[name]
+    if isinstance(node, Transaction):
+        _invalidate_schema_generation(node)
+        return get_node(node, "/ncs:devices/device{%s}" % str(name))
+    raise TypeError("get_device : node doit être une racine maagic ou une transaction")
 
 
 def get_ned_id(device):
@@ -395,4 +672,39 @@ def get_ned_id(device):
 
     Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-08. Voir fiche `ncs.application`, fonction `get_ned_id`.
     """
-    raise NotImplementedError("WP615")
+    from ncs.maagic import Node
+
+    if not isinstance(device, Node):
+        raise TypeError("get_ned_id : device doit être un noeud maagic")
+    paths = ("device-type/cli/ned-id", "device-type/netconf/ned-id",
+             "device-type/generic/ned-id", "device-type/snmp/ned-id")
+    for path in paths:
+        try:
+            value = device
+            for part in path.split("/"):
+                value = getattr(value, part.replace("-", "_"))
+            if value is not None and str(value):
+                return str(value)
+        except (AttributeError, KeyError):
+            continue
+    return None
+
+
+def _invalidate_schema_generation(backend):
+    """Isole les caches de schéma lorsqu'un appel passe d'un client à l'autre."""
+    maapi = backend.maapi if hasattr(backend, "th") else backend
+    client = getattr(maapi, "_client", None)
+    if client is None:
+        return
+    generation = max(getattr(maapi, "_schema_generation", 0),
+                     getattr(client, "_schema_generation", 0)) + 1
+    maapi._schema_generation = generation
+    client._schema_generation = generation
+
+
+def _callback(service, kind):
+    for name in dir(type(service)):
+        value = getattr(type(service), name, None)
+        if getattr(value, "_ncs_callback", None) == kind:
+            return getattr(service, name)
+    return None
