@@ -1053,4 +1053,54 @@ mod tests {
     fn echappe_les_caracteres_xml() {
         assert_eq!(xml_escape("a<&"), "a&lt;&amp;");
     }
+
+    #[tokio::test]
+    async fn corps_json_tronques_rendent_400_avec_erreur_restconf() {
+        for corps in [
+            b"[".as_slice(),
+            b"{".as_slice(),
+            b"{\"a\":".as_slice(),
+            b"[1,".as_slice(),
+        ] {
+            let (contexte, _) = contexte();
+            let reponse = traiter(
+                &contexte,
+                &requete(
+                    "/restconf/operations/ex-presence:lancer",
+                    MethodeHttp::Post,
+                    corps,
+                    "application/yang-data+json",
+                ),
+            )
+            .await;
+            assert_eq!(reponse.statut, 400);
+            assert!(serde_json::from_slice::<serde_json::Value>(&reponse.corps).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn corps_operation_reellement_trop_grand_rend_413() {
+        let (contexte, _) = contexte();
+        let limites = LimitesPortes {
+            taille_message_max: 4,
+            ..LimitesPortes::default()
+        };
+        let contexte = ContextePortes::nouveau(
+            Arc::clone(&contexte.coeur),
+            Arc::clone(&contexte.authentificateur),
+            limites,
+        );
+        let reponse = traiter(
+            &contexte,
+            &requete(
+                "/restconf/operations/ex-presence:lancer",
+                MethodeHttp::Post,
+                br#"{"ex-presence:input":{}}"#,
+                "application/yang-data+json",
+            ),
+        )
+        .await;
+        assert_eq!(reponse.statut, 413);
+        assert!(serde_json::from_slice::<serde_json::Value>(&reponse.corps).is_ok());
+    }
 }

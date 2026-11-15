@@ -14,9 +14,20 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use yaml_serde::{Mapping, Value};
 
+use crate::client_netconf::{
+    ClientNetconf, OptionsEdition, ParametresConnexion, PolitiqueCleHote, Secret,
+};
 use crate::sim_comportements::GenerateurConfig;
 use crate::sim_flotte::{ConfigFlotte, Flotte, memoire_residente_octets};
-use crate::sim_netconf::{Authentification, ConfigSimulateur, ProcesseurNetconf};
+use crate::sim_gnmi::{
+    CheminControle, ClientControleGnmi, ConfigSimulateurGnmi, DemandeGet, DemandeSet,
+    ElementControle, FixtureTls, MiseAJourControle, OptionsFixtureTls, ParametresControleGnmi,
+    SimulateurGnmi, TypeDonneesControle, ValeurControle, VerificationTlsControle,
+};
+use crate::sim_netconf::{
+    Authentification, ConfigSimulateur, ProcesseurNetconf, Simulateur, VersionBase,
+};
+use crate::sim_store::Datastore;
 use crate::sim_store::MagasinSimule;
 
 /// Seuil de recul qui bloque la fusion : plus de 5 % de moins bien (`BRIEF-PERF-10`).
@@ -809,6 +820,8 @@ enum Genre {
     MemoireFlotte { nombre: usize, lignes: usize },
     GetConfig { lignes: usize },
     EditConfig { lignes: usize },
+    AllerRetourGnmi { lignes: usize },
+    AllerRetourNetconf { lignes: usize },
 }
 
 impl Genre {
@@ -861,12 +874,33 @@ fn preparer_mesure(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
         "traitement_edit_config" => Genre::EditConfig {
             lignes: parametre(d, "lignes")?,
         },
+        "aller_retour_gnmi" => Genre::AllerRetourGnmi {
+            lignes: lignes_transport(d)?,
+        },
+        "aller_retour_netconf" => Genre::AllerRetourNetconf {
+            lignes: lignes_transport(d)?,
+        },
         autre => return Err(echec(d, format!("type de mesure « {autre} » inconnu"))),
     };
     if d.repetitions == 0 {
         return Err(echec(d, "« repetitions » doit valoir au moins 1"));
     }
     Ok(genre)
+}
+
+/// Les mesures de transport gardent leur charge assez petite pour une exécution locale prévisible.
+const LIGNES_TRANSPORT_MAX: usize = 1_000;
+const DELAI_TRANSPORT: Duration = Duration::from_secs(10);
+
+fn lignes_transport(d: &DefinitionMesure) -> Result<usize, ErreurBench> {
+    let lignes = parametre(d, "lignes")?;
+    if lignes == 0 || lignes > LIGNES_TRANSPORT_MAX {
+        return Err(echec(
+            d,
+            format!("« lignes » doit être compris entre 1 et {LIGNES_TRANSPORT_MAX}"),
+        ));
+    }
+    Ok(lignes)
 }
 
 fn en_millisecondes(duree: Duration) -> f64 {
@@ -988,7 +1022,231 @@ async fn mesurer_une_fois(d: &DefinitionMesure, genre: Genre) -> Result<f64, Err
             }
             Ok(en_millisecondes(debut.elapsed()) / f64::from(LOT_TRAITEMENT))
         }
+        Genre::AllerRetourGnmi { lignes } => mesurer_transport_gnmi(d, lignes).await,
+        Genre::AllerRetourNetconf { lignes } => mesurer_transport_netconf(d, lignes).await,
     }
+}
+
+fn xml_charge(lignes: usize) -> String {
+    let mut xml = format!("<bench xmlns=\"{NS_SYNTHETIQUE}\">");
+    for ligne in 0..lignes {
+        xml.push_str(&format!("<leaf-{ligne:06}>{}</leaf-{ligne:06}>", ligne + 1));
+    }
+    xml.push_str("</bench>");
+    xml
+}
+
+fn chemins_gnmi(lignes: usize) -> Vec<CheminControle> {
+    (0..lignes)
+        .map(|ligne| CheminControle {
+            origine: None,
+            elements: vec![
+                ElementControle {
+                    nom: "bench".into(),
+                    cles: Default::default(),
+                },
+                ElementControle {
+                    nom: format!("leaf-{ligne:06}"),
+                    cles: Default::default(),
+                },
+            ],
+        })
+        .collect()
+}
+
+async fn mesurer_transport_gnmi(d: &DefinitionMesure, lignes: usize) -> Result<f64, ErreurBench> {
+    let fixture = FixtureTls::generer(&OptionsFixtureTls::par_defaut())
+        .map_err(|e| echec(d, format!("fixture TLS de test : {e}")))?;
+    let config = ConfigSimulateurGnmi::nouvelle("banc-gnmi", fixture.identite_serveur());
+    let simulateur = SimulateurGnmi::demarrer(config)
+        .await
+        .map_err(|e| echec(d, format!("démarrage du simulateur gNMI : {e}")))?;
+    let adresse = simulateur.adresse();
+    let mut parametres = ParametresControleGnmi::nouveau(
+        simulateur.adresse(),
+        "localhost",
+        VerificationTlsControle::Autorite(fixture.autorite_pem.clone()),
+    );
+    parametres.delai = DELAI_TRANSPORT;
+    let client = ClientControleGnmi::connecter(parametres)
+        .await
+        .map_err(|e| echec(d, format!("connexion gNMI : {e}")));
+    let resultat = match client {
+        Ok(client) => {
+            let chemins = chemins_gnmi(lignes);
+            let demande_set = DemandeSet {
+                mises_a_jour: chemins
+                    .iter()
+                    .enumerate()
+                    .map(|(ligne, chemin)| MiseAJourControle {
+                        chemin: chemin.clone(),
+                        valeur: ValeurControle::Texte((ligne + 1).to_string()),
+                    })
+                    .collect(),
+                ..DemandeSet::default()
+            };
+            let demande_get = DemandeGet {
+                chemins,
+                type_donnees: TypeDonneesControle::Config,
+                ..DemandeGet::default()
+            };
+            let debut = Instant::now();
+            let operation = async {
+                let reponse_set =
+                    tokio::time::timeout(DELAI_TRANSPORT, client.ecrire(&demande_set))
+                        .await
+                        .map_err(|_| "délai Set gNMI dépassé".to_string())?
+                        .map_err(|e| format!("Set gNMI : {e}"))?;
+                if reponse_set.resultats.len() != lignes {
+                    return Err("Set gNMI : nombre de résultats inattendu".to_string());
+                }
+                let reponse_get = tokio::time::timeout(DELAI_TRANSPORT, client.lire(&demande_get))
+                    .await
+                    .map_err(|_| "délai Get gNMI dépassé".to_string())?
+                    .map_err(|e| format!("Get gNMI : {e}"))?;
+                let recus: usize = reponse_get
+                    .notifications
+                    .iter()
+                    .map(|notification| notification.mises_a_jour.len())
+                    .sum();
+                if recus != lignes {
+                    return Err("Get gNMI : nombre de feuilles relues inattendu".to_string());
+                }
+                for (ligne, mise_a_jour) in reponse_get
+                    .notifications
+                    .iter()
+                    .flat_map(|notification| &notification.mises_a_jour)
+                    .enumerate()
+                {
+                    let valeur = mise_a_jour
+                        .valeur
+                        .vers_json()
+                        .map_err(|e| format!("valeur relue gNMI invalide : {e}"))?;
+                    if valeur != serde_json::Value::String((ligne + 1).to_string()) {
+                        return Err("Get gNMI : valeur relue différente de la valeur écrite".into());
+                    }
+                }
+                Ok::<(), String>(())
+            }
+            .await;
+            let duree = en_millisecondes(debut.elapsed());
+            client.fermer().await;
+            operation.map(|()| duree).map_err(|raison| echec(d, raison))
+        }
+        Err(erreur) => Err(erreur),
+    };
+    simulateur.arreter().await;
+    match tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::net::TcpStream::connect(adresse),
+    )
+    .await
+    {
+        Ok(Err(_)) => {}
+        Ok(Ok(_)) => {
+            return Err(echec(
+                d,
+                "le simulateur gNMI est resté accessible après l'arrêt",
+            ));
+        }
+        Err(_) => return Err(echec(d, "délai de vérification d'arrêt gNMI dépassé")),
+    }
+    resultat
+}
+
+async fn mesurer_transport_netconf(
+    d: &DefinitionMesure,
+    lignes: usize,
+) -> Result<f64, ErreurBench> {
+    let mut config = ConfigSimulateur::nouvelle(
+        "banc-netconf",
+        Authentification::MotDePasse {
+            utilisateur: "banc".into(),
+            mot_de_passe: "banc-local".into(),
+        },
+    );
+    config.journaliser = false;
+    let simulateur = Simulateur::demarrer(config)
+        .await
+        .map_err(|e| echec(d, format!("démarrage du simulateur NETCONF : {e}")))?;
+    let adresse = simulateur.adresse();
+    let session = ClientNetconf::connecter(ParametresConnexion {
+        hote: simulateur.adresse().ip().to_string(),
+        port: simulateur.adresse().port(),
+        utilisateur: "banc".into(),
+        secret: Secret::MotDePasse("banc-local".into()),
+        cle_hote: PolitiqueCleHote::Empreinte(simulateur.empreinte_cle_hote()),
+        delai: DELAI_TRANSPORT,
+        versions: vec![VersionBase::V1_0, VersionBase::V1_1],
+    })
+    .await
+    .map_err(|e| echec(d, format!("connexion NETCONF : {e}")));
+    let resultat = match session {
+        Ok(mut session) => {
+            let config = xml_charge(lignes);
+            let debut = Instant::now();
+            let operation = async {
+                let edit = tokio::time::timeout(
+                    DELAI_TRANSPORT,
+                    session.edit_config(Datastore::Candidate, &config, OptionsEdition::default()),
+                )
+                .await
+                .map_err(|_| "délai edit-config NETCONF dépassé".to_string())?
+                .map_err(|e| format!("edit-config NETCONF : {e}"))?;
+                if !edit.ok {
+                    return Err("edit-config NETCONF refusé".to_string());
+                }
+                let commit = tokio::time::timeout(DELAI_TRANSPORT, session.commit())
+                    .await
+                    .map_err(|_| "délai commit NETCONF dépassé".to_string())?
+                    .map_err(|e| format!("commit NETCONF : {e}"))?;
+                if !commit.ok {
+                    return Err("commit NETCONF refusé".to_string());
+                }
+                let lecture = tokio::time::timeout(
+                    DELAI_TRANSPORT,
+                    session.get_config(Datastore::Running, None),
+                )
+                .await
+                .map_err(|_| "délai get-config NETCONF dépassé".to_string())?
+                .map_err(|e| format!("get-config NETCONF : {e}"))?;
+                if !lecture.ok || lecture.donnees.is_none() {
+                    return Err("get-config NETCONF sans données".to_string());
+                }
+                for ligne in 0..lignes {
+                    let valeur = format!("<leaf-{ligne:06}>{}</leaf-{ligne:06}>", ligne + 1);
+                    if !lecture.brut.contains(&valeur) {
+                        return Err(
+                            "get-config NETCONF : valeur relue absente ou différente".into()
+                        );
+                    }
+                }
+                Ok::<(), String>(())
+            }
+            .await;
+            let duree = en_millisecondes(debut.elapsed());
+            drop(session);
+            operation.map(|()| duree).map_err(|raison| echec(d, raison))
+        }
+        Err(erreur) => Err(erreur),
+    };
+    simulateur.arreter().await;
+    match tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::net::TcpStream::connect(adresse),
+    )
+    .await
+    {
+        Ok(Err(_)) => {}
+        Ok(Ok(_)) => {
+            return Err(echec(
+                d,
+                "le simulateur NETCONF est resté accessible après l'arrêt",
+            ));
+        }
+        Err(_) => return Err(echec(d, "délai de vérification d'arrêt NETCONF dépassé")),
+    }
+    resultat
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1596,7 +1854,48 @@ mod tests {
         assert_eq!(flotte.unite(), "Kio");
         assert_eq!(Genre::GetConfig { lignes: 1 }.unite(), "ms");
         assert_eq!(Genre::EditConfig { lignes: 1 }.unite(), "ms");
+        assert_eq!(Genre::AllerRetourGnmi { lignes: 1 }.unite(), "ms");
+        assert_eq!(Genre::AllerRetourNetconf { lignes: 1 }.unite(), "ms");
         assert!((en_millisecondes(Duration::from_millis(1500)) - 1500.0).abs() < 1e-6);
+    }
+
+    fn definition_transport(type_mesure: &str, lignes: u64) -> DefinitionMesure {
+        DefinitionMesure {
+            id: format!("test-{type_mesure}"),
+            type_mesure: type_mesure.into(),
+            parametres: BTreeMap::from([("lignes".into(), lignes)]),
+            repetitions: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn aller_retour_gnmi_mesure_le_transport_et_arrete_le_simulateur() -> Res {
+        let d = definition_transport("aller_retour_gnmi", 2);
+        let resultat = mesurer_une_fois(&d, preparer_mesure(&d)?).await?;
+        assert!(resultat > 0.0, "durée mesurée : {resultat}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aller_retour_netconf_mesure_le_transport_et_arrete_le_simulateur() -> Res {
+        let d = definition_transport("aller_retour_netconf", 2);
+        let resultat = mesurer_une_fois(&d, preparer_mesure(&d)?).await?;
+        assert!(resultat > 0.0, "durée mesurée : {resultat}");
+        Ok(())
+    }
+
+    #[test]
+    fn mesure_transport_refuse_un_nombre_de_lignes_hors_bornes() -> Res {
+        for type_mesure in ["aller_retour_gnmi", "aller_retour_netconf"] {
+            let d = definition_transport(type_mesure, (LIGNES_TRANSPORT_MAX as u64) + 1);
+            match preparer_mesure(&d) {
+                Err(ErreurBench::Execution { raison, .. }) => {
+                    assert!(raison.contains("entre 1 et 1000"), "{raison}");
+                }
+                autre => return Err(format!("refus clair attendu, obtenu {autre:?}").into()),
+            }
+        }
+        Ok(())
     }
 
     // exigence: BRIEF-SIG-5
