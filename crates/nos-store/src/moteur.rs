@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::str::FromStr;
@@ -389,6 +390,52 @@ pub struct NouveauCommit {
     pub horodatage: Horodatage,
     /// Les changements, appliqués dans l'ordre.
     pub changements: Vec<ChangementEquipement>,
+}
+
+/// Opération sur l'espace auxiliaire atomique avec un commit appliqué.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationAux {
+    /// Espace logique (par exemple `file` ou `migration`).
+    pub espace: String,
+    /// Clé UTF-8 dans cet espace.
+    pub cle: String,
+    /// Octets à écrire, ou `None` pour supprimer la clé.
+    pub valeur: Option<Vec<u8>>,
+    /// Version à comparer avant modification, ou `None` sans comparaison.
+    pub version_attendue: Option<u64>,
+}
+
+/// Commit et opérations auxiliaires proposés ensemble au journal Raft.
+#[derive(Debug, Clone)]
+pub struct EcritureRepliquee {
+    /// Commit métier à appliquer.
+    pub commit: NouveauCommit,
+    /// Modifications atomiques des espaces auxiliaires.
+    pub auxiliaires: Vec<OperationAux>,
+}
+
+/// Valeur auxiliaire et version de sa dernière modification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValeurAux {
+    /// Octets persistés.
+    pub octets: Vec<u8>,
+    /// Version incrémentée à chaque modification.
+    pub version: u64,
+}
+
+/// Résultat idempotent de l'application d'un index Raft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultatApplication {
+    /// L'entrée a avancé le journal local.
+    Appliquee,
+    /// L'entrée avait déjà été appliquée et n'a rien modifié.
+    DejaApplicable,
+}
+
+/// Passerelle synchrone utilisée par le magasin pour proposer une écriture à Raft.
+pub trait PasserelleEcriture: Send + Sync + Debug {
+    /// Propose une écriture et rend son numéro après majorité et application locale.
+    fn proposer(&self, ecriture: EcritureRepliquee) -> Result<NumeroCommit, ErreurStockage>;
 }
 
 #[derive(Debug)]
@@ -822,6 +869,68 @@ impl Magasin {
     /// ```
     pub fn options(&self) -> &OptionsMagasin {
         &self.options
+    }
+
+    /// Branche une passerelle de réplication; un second branchement est refusé.
+    pub fn brancher_replication(
+        &self,
+        passerelle: Arc<dyn PasserelleEcriture>,
+    ) -> Result<(), ErreurStockage> {
+        let _ = passerelle;
+        unimplemented!("WP810")
+    }
+
+    /// Retire la passerelle de réplication du magasin.
+    pub fn debrancher_replication(&self) {
+        unimplemented!("WP810")
+    }
+
+    /// Valide un commit métier et ses écritures auxiliaires en une seule entrée Raft.
+    pub fn valider_commit_avec_aux(
+        &self,
+        commit: NouveauCommit,
+        auxiliaires: Vec<OperationAux>,
+    ) -> Result<NumeroCommit, ErreurStockage> {
+        let _ = (commit, auxiliaires);
+        unimplemented!("WP810")
+    }
+
+    /// Lit une valeur auxiliaire versionnée.
+    pub fn lire_aux(&self, espace: &str, cle: &str) -> Result<Option<ValeurAux>, ErreurStockage> {
+        let _ = (espace, cle);
+        unimplemented!("WP810")
+    }
+
+    /// Liste les valeurs dont la clé commence par le préfixe, dans l'ordre des clés.
+    pub fn lister_aux(
+        &self,
+        espace: &str,
+        prefixe: &str,
+        limite: Option<usize>,
+    ) -> Result<Vec<(String, ValeurAux)>, ErreurStockage> {
+        let _ = (espace, prefixe, limite);
+        unimplemented!("WP810")
+    }
+
+    /// Applique une entrée répliquée au numéro de commit fourni, de façon idempotente.
+    pub fn appliquer_entree_repliquee(
+        &self,
+        numero: NumeroCommit,
+        ecriture: &EcritureRepliquee,
+    ) -> Result<ResultatApplication, ErreurStockage> {
+        let _ = (numero, ecriture);
+        unimplemented!("WP810")
+    }
+
+    /// Active ou désactive le refus des écritures locales.
+    pub fn definir_lecture_seule(&self, actif: bool) {
+        let _ = actif;
+        unimplemented!("WP810")
+    }
+
+    /// Indique si le magasin refuse les écritures locales.
+    pub fn est_en_lecture_seule(&self) -> bool {
+        unimplemented!("WP810")
     }
 
     /// Config courante de l'équipement, ou `None` s'il n'en a pas (équipement inconnu, sans config,

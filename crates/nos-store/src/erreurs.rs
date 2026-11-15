@@ -29,6 +29,7 @@ use nos_data::erreurs::ErreurDonnees;
 use nos_yang::contexte::EmpreinteSchema;
 use thiserror::Error;
 
+use crate::migration::ProblemeMigration;
 use crate::moteur::{Horodatage, IdEquipement, NumeroCommit};
 
 /// Écrit `aucune` quand il n'y a pas de version, le numéro sinon (aide de formatage des messages).
@@ -251,6 +252,96 @@ pub enum ErreurStockage {
         /// Ce qui ne va pas (longueur, caractère interdit).
         raison: String,
     },
+
+    /// Le nœud local n'est pas meneur; l'adresse connue est fournie si elle est disponible.
+    #[error("écriture refusée : ce nœud n'est pas meneur (meneur connu : {meneur_connu:?})")]
+    PasMeneur {
+        /// Adresse du meneur connue localement, si elle est disponible.
+        meneur_connu: Option<String>,
+    },
+    /// La majorité nécessaire à une décision Raft n'est pas joignable avant l'échéance.
+    #[error("quorum Raft perdu : la majorité n'a pas répondu dans le délai prévu")]
+    QuorumPerdu,
+    /// Le mandat local est plus ancien que celui annoncé par le pair.
+    #[error("mandat Raft obsolète : mandat local {terme_local}, mandat du pair {terme_pair}")]
+    TermeObsolete {
+        /// Mandat conservé localement.
+        terme_local: u64,
+        /// Mandat annoncé par le pair.
+        terme_pair: u64,
+    },
+    /// Un instantané reçu ne correspond pas au flux journalier attendu.
+    #[error("instantané Raft invalide : {raison}")]
+    InstantaneInvalide {
+        /// Vérification qui a échoué.
+        raison: String,
+    },
+    /// Un pair a été refusé avant son admission à la grappe.
+    #[error("pair {pair} refusé : {raison}")]
+    PairRefuse {
+        /// Adresse ou nom du pair refusé.
+        pair: String,
+        /// Raison du refus, sans données secrètes.
+        raison: String,
+    },
+    /// Les pairs ne partagent aucune version de protocole prise en charge.
+    #[error("versions de protocole incompatibles : locale {locale}, distante {distante}")]
+    VersionProtocole {
+        /// Version maximale locale annoncée.
+        locale: u16,
+        /// Version maximale annoncée par le pair.
+        distante: u16,
+    },
+    /// Une création de grappe a été demandée alors qu'un journal existe déjà.
+    #[error("une grappe existe déjà dans le journal Raft local")]
+    GrappeExistante,
+    /// Un démarrage a été demandé sans journal ni invitation d'un meneur.
+    #[error("aucune grappe Raft connue pour ce nœud")]
+    GrappeInconnue,
+    /// L'identifiant de nœud demandé ne figure pas parmi les membres connus.
+    #[error("nœud Raft inconnu : {id}")]
+    NoeudInconnu {
+        /// Identifiant qui ne figure pas parmi les membres connus.
+        id: u64,
+    },
+    /// L'opération d'adhésion ne respecte pas les règles de quorum ou d'état.
+    #[error("adhésion à la grappe refusée : {raison}")]
+    AdhesionRefusee {
+        /// Règle d'admission qui n'est pas satisfaite.
+        raison: String,
+    },
+    /// Une écriture a été refusée pendant la lecture seule administrée.
+    #[error("écriture refusée : le magasin est en lecture seule")]
+    LectureSeule,
+    /// La version auxiliaire courante ne correspond pas à la version attendue.
+    #[error(
+        "conflit auxiliaire dans {espace}/{cle} : version attendue {attendue:?}, trouvée {trouvee:?}"
+    )]
+    AuxConflit {
+        /// Espace de clés concerné.
+        espace: String,
+        /// Clé dont la version diffère.
+        cle: String,
+        /// Version demandée par l'appelant.
+        attendue: Option<u64>,
+        /// Version présente au moment de la comparaison.
+        trouvee: Option<u64>,
+    },
+    /// Le nouveau schéma ne permet pas la migration de toutes les configurations visées.
+    #[error("migration de schéma incompatible : {problemes:?}")]
+    MigrationIncompatible {
+        /// Problèmes de conversion qui bloquent le lancement.
+        problemes: Vec<ProblemeMigration>,
+    },
+    /// Une migration en cours a été interrompue par un échec de stockage.
+    #[error("migration interrompue pendant l'application d'un lot")]
+    MigrationInterrompue,
+    /// Une seconde migration a été lancée alors qu'une autre est active.
+    #[error("une migration est déjà en cours")]
+    MigrationEnCours,
+    /// Aucun état persistant de migration n'a été trouvé.
+    #[error("aucune migration persistante n'est connue")]
+    MigrationInconnue,
 }
 
 /// Erreur du journal d'audit (J7, contrat WP701 §2.7 ; corps : WP711).
