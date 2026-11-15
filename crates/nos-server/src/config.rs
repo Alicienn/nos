@@ -32,6 +32,27 @@ pub struct ConfigurationJ4 {
     pub niveaux_support_profils: std::collections::BTreeMap<String, String>,
     /// Chargement des paquets NSO et réglages du pont Python J6.
     pub compat: Option<CompatJ6>,
+    /// Réglages déclaratifs du jalon J7, conservés sous forme YAML après contrôle de taille.
+    pub j7: ConfigurationJ7,
+}
+
+/// Sections de démarrage J7 validées par le parseur YAML borné.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConfigurationJ7 {
+    /// Politique NACM et session locale de récupération.
+    pub nacm: Option<yaml_serde::Value>,
+    /// Politique du journal d'audit.
+    pub audit: Option<yaml_serde::Value>,
+    /// Seuils et déduplication des alarmes.
+    pub alarmes: Option<yaml_serde::Value>,
+    /// Mode de détection d'écarts en direct.
+    pub ecarts_direct: Option<yaml_serde::Value>,
+    /// Export asynchrone vers Git.
+    pub git: Option<yaml_serde::Value>,
+    /// Règles de sécurité de démarrage.
+    pub regles: Option<yaml_serde::Value>,
+    /// Politique par défaut des vagues.
+    pub vagues: Option<yaml_serde::Value>,
 }
 
 /// Réglages du chargeur J6 et des processus Python séparés.
@@ -170,6 +191,20 @@ struct DocumentJ4 {
     compat: Option<CompatYaml>,
     #[serde(default = "admettre_communautaires_defaut")]
     admettre_profils_communautaires: bool,
+    #[serde(default)]
+    nacm: Option<yaml_serde::Value>,
+    #[serde(default)]
+    audit: Option<yaml_serde::Value>,
+    #[serde(default)]
+    alarmes: Option<yaml_serde::Value>,
+    #[serde(default)]
+    ecarts_direct: Option<yaml_serde::Value>,
+    #[serde(default)]
+    git: Option<yaml_serde::Value>,
+    #[serde(default)]
+    regles: Option<yaml_serde::Value>,
+    #[serde(default)]
+    vagues: Option<yaml_serde::Value>,
 }
 
 #[derive(serde::Deserialize)]
@@ -615,6 +650,15 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
         admettre_profils_communautaires: brut.admettre_profils_communautaires,
         niveaux_support_profils,
         compat,
+        j7: ConfigurationJ7 {
+            nacm: brut.nacm,
+            audit: brut.audit,
+            alarmes: brut.alarmes,
+            ecarts_direct: brut.ecarts_direct,
+            git: brut.git,
+            regles: brut.regles,
+            vagues: brut.vagues,
+        },
     })
 }
 
@@ -1109,6 +1153,21 @@ pub fn verifier_cache_hors_depot(chemin: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_j7_accepte_et_conserve_les_sections_operationnelles() {
+        let document: DocumentJ4 = yaml_serde::from_str(
+            "version: 1\nnacm: {enable_nacm: true}\naudit: {page_max: 1000}\nalarmes: {historique_max: 50}\necarts_direct: {source_preferee: yang-push}\ngit: {branche: main}\nregles: {actives: true}\nvagues: {strategie: canari}\n",
+        )
+        .expect("sections J7 valides");
+        assert!(document.nacm.is_some());
+        assert!(document.audit.is_some());
+        assert!(document.alarmes.is_some());
+        assert!(document.ecarts_direct.is_some());
+        assert!(document.git.is_some());
+        assert!(document.regles.is_some());
+        assert!(document.vagues.is_some());
+    }
 
     // exigence: NSO-PYAPI-DELAI-01
     #[test]
