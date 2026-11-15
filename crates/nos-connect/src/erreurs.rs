@@ -1000,3 +1000,275 @@ impl ErreurRpc {
             .map(|i| i.contenu.as_str())
     }
 }
+
+// ------------------------------------------------------------------------------------------------
+// Ajouts de J7 (contrat WP702) : notifications (RFC 5277) et abonnements (RFC 8639, RFC 8641, gNMI).
+// `ErreurConnexion` ci-dessus est inchangée ; deux énumérations nouvelles, à la fin du fichier.
+// ------------------------------------------------------------------------------------------------
+
+/// Erreur de la réception des notifications NETCONF (RFC 5277) et du répartiteur local
+/// `FluxNotifications` (module `notifications`, contrat WP702 § 3).
+///
+/// Règles communes :
+///
+/// - aucun texte d'équipement n'entre dans une variante sans passer par [`borner_message`] ;
+/// - aucune variante ne contient le contenu d'une notification (il peut porter de la
+///   configuration) : seulement sa taille, son nom d'élément ou une raison courte ;
+/// - une erreur de transport ou une `<rpc-error>` de l'équipement reste une [`ErreurConnexion`]
+///   complète dans [`ErreurNotification::Connexion`] (on teste sa nature avec
+///   [`ErreurConnexion::cause`]).
+///
+/// L'énumération n'est pas `#[non_exhaustive]` : toute variante ajoutée est une modification de
+/// contrat relue par un humain.
+///
+/// ```
+/// use nos_connect::erreurs::ErreurNotification;
+///
+/// let e = ErreurNotification::DemandeInvalide { raison: "stopTime sans startTime".to_owned() };
+/// assert!(e.to_string().contains("stopTime"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ErreurNotification {
+    /// Limites de taille ou de mémoire nulles, incohérentes ou supérieures au plafond du contrat.
+    #[error("limites de notifications invalides")]
+    LimitesInvalides,
+
+    /// L'équipement n'annonce pas la capacité exigée (`notification`, `interleave`) ; rien n'a été
+    /// envoyé (on ne s'abonne jamais à l'aveugle).
+    #[error("capacité de notification absente : {capacite}")]
+    CapaciteAbsente {
+        /// Nom court de la capacité (`notification`, `interleave`).
+        capacite: String,
+    },
+
+    /// Flux inconnu : de l'équipement (absent de `/netconf/streams`) ou du répartiteur local.
+    #[error("flux de notifications inconnu : {flux}")]
+    FluxInconnu {
+        /// Nom du flux demandé (borné).
+        flux: String,
+    },
+
+    /// Le contrôle d'accès du répartiteur local refuse l'abonnement à ce flux.
+    #[error("accès refusé au flux {flux} : {raison}")]
+    AccesRefuse {
+        /// Nom du flux.
+        flux: String,
+        /// Raison courte, sans secret.
+        raison: String,
+    },
+
+    /// Une borne réglée est atteinte (nombre d'abonnés, d'abonnements, de flux).
+    #[error("limite atteinte : {quoi} (au plus {limite})")]
+    LimiteAtteinte {
+        /// Ce qui est compté (`abonnés`, `flux`...).
+        quoi: String,
+        /// Valeur de la borne.
+        limite: usize,
+    },
+
+    /// Tous les abonnés d'un flux ont leur file pleine : la notification n'a été remise à
+    /// personne (elle reste dans l'historique de rejeu). La publication ne bloque jamais.
+    #[error("files pleines : notification remise à aucun abonné du flux {flux}")]
+    TamponPlein {
+        /// Nom du flux.
+        flux: String,
+    },
+
+    /// Une notification à publier n'est pas encodable en XML valide (RFC 5277 §3.2.2).
+    #[error("encodage de notification impossible : {raison}")]
+    Encodage {
+        /// Raison courte.
+        raison: String,
+    },
+
+    /// Rejeu demandé (`startTime`) alors que le flux ne le permet pas, ou date antérieure à
+    /// l'historique gardé par le répartiteur local.
+    #[error("rejeu non disponible pour le flux {flux}")]
+    RejeuNonDisponible {
+        /// Nom du flux.
+        flux: String,
+    },
+
+    /// Identifiant d'abonnement local inconnu (jamais donné, ou déjà fermé).
+    #[error("abonnement local inconnu : {id}")]
+    AbonnementInconnu {
+        /// Identifiant local.
+        id: u64,
+    },
+
+    /// Demande refusée **localement, sans rien envoyer** : `stopTime` sans `startTime`
+    /// (RFC 5277 §2.1.1), `stopTime` avant `startTime`, nom de flux vide ou trop long.
+    #[error("demande d'abonnement invalide : {raison}")]
+    DemandeInvalide {
+        /// Raison précise.
+        raison: String,
+    },
+
+    /// Notification reçue malformée : XML mal formé, élément racine qui n'est pas
+    /// `<notification>` de l'espace de noms RFC 5277, `<eventTime>` absent ou invalide, aucun
+    /// contenu, profondeur dépassée. La notification est rejetée, la session continue.
+    #[error("{equipement} : notification invalide : {raison}")]
+    NotificationInvalide {
+        /// Nom de l'équipement.
+        equipement: String,
+        /// Raison courte, bornée ; jamais le contenu reçu.
+        raison: String,
+    },
+
+    /// Le lecteur de transport a dépassé `LimitesNotifications::taille_notification_max` pendant
+    /// l'accumulation par morceaux, avant de conserver une trame complète. Le surplus n'est pas
+    /// accumulé ; si le cadrage ne peut pas reprendre proprement, la session est fermée.
+    #[error("{equipement} : notification trop grande (limite {limite} octets)")]
+    NotificationTropGrande {
+        /// Nom de l'équipement.
+        equipement: String,
+        /// Borne réglée, en octets.
+        limite: usize,
+    },
+
+    /// Date-heure RFC 3339 (`eventTime`, `startTime`, `stopTime`) illisible.
+    #[error("date-heure invalide : « {texte} »")]
+    DateInvalide {
+        /// Texte reçu, nettoyé et borné à 64 caractères.
+        texte: String,
+    },
+
+    /// La session de notifications est fermée (fermeture demandée, coupure non reprise, ou
+    /// récepteur arrêté).
+    #[error("session de notifications fermée")]
+    SessionFermee,
+
+    /// Erreur de transport, de `<hello>` ou `<rpc-error>` rendue par l'équipement (par exemple
+    /// `resource-denied` pour un second `<create-subscription>` sans `:interleave`), conservée
+    /// telle quelle.
+    #[error("notifications : {0}")]
+    Connexion(#[from] ErreurConnexion),
+}
+
+/// Erreur des abonnements dynamiques (RFC 8639, YANG-Push RFC 8641, gNMI `Subscribe`), module
+/// `abonnements` (contrat WP702 § 4).
+///
+/// Mêmes règles que [`ErreurNotification`] : textes bornés, aucun contenu de configuration,
+/// erreur de transport gardée entière.
+///
+/// ```
+/// use nos_connect::erreurs::ErreurAbonnement;
+///
+/// let e = ErreurAbonnement::CapaciteAbsente { capacite: "ietf-yang-push".to_owned() };
+/// assert!(e.to_string().contains("ietf-yang-push"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ErreurAbonnement {
+    /// Limites de message ou budgets mémoire invalides, incohérents ou hors contrat.
+    #[error("limites d'abonnement invalides")]
+    LimitesInvalides,
+
+    /// Paramètre de souscription hors domaine admis (période nulle ou supérieure à 24 h).
+    #[error("paramètres d'abonnement invalides")]
+    DemandeInvalide,
+
+    /// Filtre de sélection refusé localement (XPath vide ou trop long, sous-arbre mal formé,
+    /// chemin gNMI avec joker interdit, datastore non permis) ; rien n'a été envoyé.
+    #[error("filtre d'abonnement invalide : {raison}")]
+    FiltreInvalide {
+        /// Raison précise.
+        raison: String,
+    },
+
+    /// Un consommateur local tente de supprimer ou de modifier un abonnement qu'il n'a pas créé
+    /// (`SessionId` différent), ou l'équipement refuse pour droits (`access-denied`).
+    #[error("accès refusé à l'abonnement : {raison}")]
+    AccesRefuse {
+        /// Raison courte.
+        raison: String,
+    },
+
+    /// L'équipement n'annonce pas ce qu'il faut (`ietf-subscribed-notifications`,
+    /// `ietf-yang-push`, `:interleave`, `ON_CHANGE` gNMI) ; rien n'a été envoyé. Signal de **repli**
+    /// pour `nos-devices` (sondage périodique).
+    #[error("capacité d'abonnement absente : {capacite}")]
+    CapaciteAbsente {
+        /// Nom de la capacité ou du module manquant.
+        capacite: String,
+    },
+
+    /// Identifiant d'abonnement local inconnu (jamais donné, ou terminé).
+    #[error("abonnement inconnu : {id}")]
+    AbonnementInconnu {
+        /// Identifiant local.
+        id: u64,
+    },
+
+    /// Modification refusée : changement du type de déclencheur, abonnement gNMI (qui ne se
+    /// modifie pas, `gNMI-spec-3.5.1.1-MUST-2`), abonnement terminé, modification vide.
+    #[error("modification d'abonnement invalide : {raison}")]
+    ModificationInvalide {
+        /// Raison précise.
+        raison: String,
+    },
+
+    /// Les files des consommateurs locaux sont toutes pleines : le changement n'a été remis à
+    /// personne (politique de débordement du contrat § 2.4) ; rien n'est bloqué.
+    #[error("files pleines : changement remis à aucun consommateur")]
+    TamponPlein,
+
+    /// Une borne réglée est atteinte (nombre d'abonnements, éditions par patch...).
+    #[error("limite atteinte : {quoi} (au plus {limite})")]
+    LimiteAtteinte {
+        /// Ce qui est compté.
+        quoi: String,
+        /// Valeur de la borne.
+        limite: usize,
+    },
+
+    /// Refus protocolaire terminal d'un abonnement (RPC NETCONF ou statut gRPC `Subscribe`) ;
+    /// `indices` porte les suggestions lues dans `<error-info>`. gNMI `INVALID_ARGUMENT` pour un
+    /// chemin syntaxiquement invalide est converti en `FiltreInvalide`; un chemin inexistant en
+    /// `STREAM` ne termine pas le RPC et ne produit pas de mise à jour. `PERMISSION_DENIED` devient
+    /// `AccesRefuse`. Un abonnement refusé n'est pas conservé ; un flux terminal n'est jamais réutilisé.
+    #[error("abonnement refusé par l'équipement : {motif}")]
+    Rejete {
+        /// Identité de la raison (`ietf-subscribed-notifications:...`, `ietf-yang-push:...`) ou
+        /// nom du code gRPC ; bornée.
+        motif: String,
+        /// Indices de l'équipement pour une nouvelle demande.
+        indices: IndicesRejet,
+    },
+
+    /// Mise à jour YANG-Push, patch YANG ou message `SubscribeResponse` illisible ou hors bornes.
+    /// L'abonnement passe en resynchronisation ; la session continue.
+    #[error("mise à jour d'abonnement invalide : {raison}")]
+    MiseAJourInvalide {
+        /// Raison courte ; jamais le contenu reçu.
+        raison: String,
+    },
+
+    /// Erreur de la couche notifications (session dédiée, réception).
+    #[error("abonnement : {0}")]
+    Notification(#[from] ErreurNotification),
+
+    /// Erreur de transport ou `<rpc-error>` sans indices exploitables.
+    #[error("abonnement : {0}")]
+    Connexion(#[from] ErreurConnexion),
+}
+
+/// Indices rendus par l'équipement qui refuse un abonnement (RFC 8639 §2.4.2 et RFC 8641 §3.8 :
+/// `establish-subscription-stream-error-info`, `establish-subscription-datastore-error-info`).
+/// Tous les champs sont facultatifs ; un champ inconnu est ignoré.
+///
+/// ```
+/// use nos_connect::erreurs::IndicesRejet;
+/// let i = IndicesRejet::default();
+/// assert!(i.periode_min_cs.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndicesRejet {
+    /// Période minimale acceptée, en centisecondes (`period-hint`).
+    pub periode_min_cs: Option<u32>,
+    /// Période d'amortissement minimale acceptée, en centisecondes (`dampening-period-hint`).
+    pub amortissement_min_cs: Option<u32>,
+    /// Filtre suggéré (`filter-failure-hint`), borné à 512 caractères.
+    pub filtre_suggere: Option<String>,
+    /// Date de début de rejeu révisée proposée, texte RFC 3339 (`replay-start-time-hint`).
+    pub debut_rejeu_suggere: Option<String>,
+}

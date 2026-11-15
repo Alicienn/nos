@@ -1134,6 +1134,13 @@ pub enum ErreurProposition {
         /// Chemin relatif.
         chemin: String,
     },
+    /// Un fichier de service existe sur la branche, mais le format de proposition J7 ne porte
+    /// que des modifications par équipement.
+    #[error("fichier de service non pris en charge par les propositions : {chemin}")]
+    ServiceNonPrisEnCharge {
+        /// Chemin relatif du fichier ; aucune valeur de configuration.
+        chemin: String,
+    },
     /// Écritures concurrentes répétées pendant le déploiement ; la proposition reste approuvée.
     #[error("déploiement abandonné : la configuration change sans cesse (réessayer)")]
     Concurrence,
@@ -1159,6 +1166,14 @@ pub enum ErreurProposition {
         champ: String,
         /// Règle non respectée.
         raison: String,
+    },
+    /// Limite de pagination invalide ; vérifiée avant toute réservation/allocation.
+    #[error("limite dépassée pour {champ} (maximum {maximum})")]
+    LimiteDepassee {
+        /// Collection concernée.
+        champ: String,
+        /// Maximum contractuel.
+        maximum: usize,
     },
 }
 
