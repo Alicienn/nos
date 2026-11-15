@@ -85,7 +85,7 @@ pub fn encoder_sse(evenement: &EvenementNord) -> Result<String, ErreurEvenementR
     let mut sortie = String::with_capacity(taille_sortie);
     for ligne in contenu.split('\n') {
         sortie.push_str("data: ");
-        sortie.push_str(ligne.strip_suffix('\r').unwrap_or(ligne));
+        sortie.push_str(ligne);
         sortie.push('\n');
     }
     sortie.push('\n');
@@ -94,7 +94,14 @@ pub fn encoder_sse(evenement: &EvenementNord) -> Result<String, ErreurEvenementR
 
 #[cfg(test)]
 mod tests {
-    use super::{ErreurEvenementRestconf, EtatServeur, decouvrir_flux};
+    use super::{
+        ErreurEvenementRestconf, EtatServeur, TAILLE_SSE_MAX, decouvrir_flux, encoder_sse,
+        est_chemin_flux, reponse_flux_indisponible,
+    };
+    use crate::notifications::{
+        DateHeureNord, EncodageNotificationNord, EvenementNord, FluxEvenementsNord,
+        NotificationNord,
+    };
 
     #[test]
     fn la_decouverte_refuse_une_session_non_autorisee() {
@@ -106,5 +113,76 @@ mod tests {
             decouvrir_flux(&etat),
             Err(ErreurEvenementRestconf::Nacm)
         ));
+    }
+
+    // exigence: RFC8040-4.8.7-MUST-1
+    #[test]
+    fn la_decouverte_refuse_un_service_indisponible() {
+        let etat = EtatServeur {
+            evenements_disponibles: false,
+            session_autorisee: true,
+        };
+        assert!(matches!(
+            decouvrir_flux(&etat),
+            Err(ErreurEvenementRestconf::Indisponible)
+        ));
+    }
+
+    // exigence: RFC8040-6.4-MUST-1
+    #[test]
+    fn chemin_flux_borne_le_nom_et_refuse_les_chemins_vides() {
+        assert!(!est_chemin_flux("/restconf/streams/"));
+        assert!(!est_chemin_flux(&format!(
+            "/restconf/streams/{}",
+            "x".repeat(257)
+        )));
+        assert!(est_chemin_flux(&format!(
+            "/restconf/streams/{}",
+            "x".repeat(256)
+        )));
+    }
+
+    // exigence: RFC8040-6.4-MUST-1
+    #[test]
+    fn encodage_sse_refuse_les_octets_invalides_et_une_sortie_trop_grande() {
+        let evenement = |contenu: Vec<u8>| EvenementNord {
+            id: 1,
+            flux: FluxEvenementsNord::Netconf,
+            heure: DateHeureNord(1),
+            notification: NotificationNord {
+                flux: "NETCONF".to_owned(),
+                module: "test".to_owned(),
+                heure_evenement: DateHeureNord(1),
+                espace_noms: None,
+                nom: "event".to_owned(),
+                contenu,
+                encodage: EncodageNotificationNord::Xml,
+            },
+        };
+        assert_eq!(
+            encoder_sse(&evenement(vec![0xff])),
+            Err(ErreurEvenementRestconf::Encodage)
+        );
+        assert!(matches!(
+            encoder_sse(&evenement(vec![b'x'; TAILLE_SSE_MAX])),
+            Err(ErreurEvenementRestconf::TailleDepassee { .. })
+        ));
+    }
+
+    // exigence: RFC8040-4.8.7-MUST-2
+    #[test]
+    fn reponse_temporaire_annonce_le_type_sse_et_le_cache() {
+        let reponse = reponse_flux_indisponible();
+        assert_eq!(
+            reponse.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            reponse
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
     }
 }
