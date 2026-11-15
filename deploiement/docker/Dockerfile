@@ -2,7 +2,7 @@
 FROM rust:1.99.1-bookworm AS construction
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cmake clang pkg-config libssl-dev \
+    && apt-get install -y --no-install-recommends cmake clang pkg-config libssl-dev protobuf-compiler libprotobuf-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
