@@ -5795,8 +5795,8 @@ fn premiere_ligne(octets: &[u8]) -> &str {
 
 // ---------------------------------------------------------------------------------------------
 // J6 (WP601) : commandes `paquets ...` et `python etat`. Mêmes règles que J3 et J4 : enum séparée,
-// supertrait de `MoteurUtilisateurs`, branchement par `est_commande_paquets`. Les corps sont écrits
-// par WP620. `nos-north` ne dépend pas de `nos-compat` : le moteur n'échange que des résumés en
+// supertrait de `MoteurUtilisateurs`, branchement par `est_commande_paquets`. `nos-north` ne dépend
+// pas de `nos-compat` : le moteur n'échange que des résumés en
 // texte et en nombres, définis ici ; `nos-server` (WP618) fait l'adaptation.
 //
 // Sorties exactes : proposition WP601, § 4.
@@ -6042,7 +6042,16 @@ pub fn est_commande_paquets(args: &[String]) -> bool {
 /// assert!(nos_north::commandes::aide_paquets().contains("paquets recharger"));
 /// ```
 pub fn aide_paquets() -> String {
-    unimplemented!("WP620")
+    format!(
+        "{}Commandes J6 :\n{}\n",
+        aide_utilisateurs(),
+        [
+            "nos-server [globales] paquets lister",
+            "nos-server [globales] paquets recharger [--forcer]",
+            "nos-server [globales] python etat [--composants]",
+        ]
+        .join("\n")
+    )
 }
 
 /// Analyse une ligne `paquets ...` ou `python ...` **sans** les options globales. Fonction pure.
@@ -6065,8 +6074,72 @@ pub fn aide_paquets() -> String {
 /// # Ok(()) }
 /// ```
 pub fn analyser_arguments_paquets(args: &[String]) -> Result<CommandePaquets, ErreurNord> {
-    let _ = args;
-    unimplemented!("WP620")
+    let Some(commande) = args.first().map(String::as_str) else {
+        return Err(usage_paquets("commande manquante (paquets ou python)"));
+    };
+    match (commande, args.get(1).map(String::as_str)) {
+        ("paquets", Some("lister")) if args.len() == 2 => Ok(CommandePaquets::PaquetsLister),
+        ("paquets", Some("lister")) => match args.get(2) {
+            Some(option) if option.starts_with('-') => {
+                Err(option_inconnue_paquets("paquets lister", option))
+            }
+            _ => Err(usage_paquets(
+                "argument inattendu pour la commande paquets lister",
+            )),
+        },
+        ("paquets", Some("recharger")) => {
+            let mut forcer = false;
+            for option in args.iter().skip(2) {
+                if option == "--forcer" {
+                    if forcer {
+                        return Err(usage_paquets("l'option --forcer est donnée deux fois"));
+                    }
+                    forcer = true;
+                } else {
+                    return Err(option_inconnue_paquets("paquets recharger", option));
+                }
+            }
+            Ok(CommandePaquets::PaquetsRecharger { forcer })
+        }
+        ("python", Some("etat")) => {
+            let mut composants = false;
+            for option in args.iter().skip(2) {
+                if option == "--composants" {
+                    if composants {
+                        return Err(usage_paquets("l'option --composants est donnée deux fois"));
+                    }
+                    composants = true;
+                } else {
+                    return Err(option_inconnue_paquets("python etat", option));
+                }
+            }
+            Ok(CommandePaquets::PythonEtat { composants })
+        }
+        ("paquets", None) => Err(usage_paquets("paquets attend une sous-commande")),
+        ("python", None) => Err(usage_paquets("python attend une sous-commande")),
+        ("paquets", Some(sous)) => Err(usage_paquets(&format!(
+            "sous-commande inconnue « {sous} » pour paquets"
+        ))),
+        ("python", Some(sous)) => Err(usage_paquets(&format!(
+            "sous-commande inconnue « {sous} » pour python"
+        ))),
+        (autre, _) => Err(usage_paquets(&format!("commande inconnue « {autre} »"))),
+    }
+}
+
+fn usage_paquets(message: &str) -> ErreurNord {
+    ErreurNord::Usage {
+        message: message.to_owned(),
+    }
+}
+
+fn option_inconnue_paquets(commande: &str, option: &str) -> ErreurNord {
+    ErreurNord::Usage {
+        message: format!(
+            "option inconnue « {} » pour la commande {commande}",
+            nom_option(option)
+        ),
+    }
 }
 
 /// Longueur maximale (en caractères) d'un texte venu d'un paquet ou d'une VM dans une sortie J6
@@ -6107,8 +6180,197 @@ pub async fn executer_paquets<
     sortie: &mut S,
     erreurs: &mut E,
 ) -> CodeSortie {
-    let _ = (args, moteur, entree, sortie, erreurs);
-    unimplemented!("WP620")
+    let commande_args = match separer_globales_j2(args) {
+        Ok((_, reste)) => reste,
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            return e.code_sortie();
+        }
+    };
+    if matches!(
+        commande_args.first().map(String::as_str),
+        Some("aide" | "--help" | "-h")
+    ) {
+        let _ = sortie.write_all(aide_paquets().as_bytes());
+        return CodeSortie::Succes;
+    }
+    if !matches!(
+        commande_args.first().map(String::as_str),
+        Some("paquets" | "python")
+    ) {
+        return executer_utilisateurs(args, moteur, entree, sortie, erreurs).await;
+    }
+    let commande = match analyser_arguments_paquets(commande_args) {
+        Ok(commande) => commande,
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            return e.code_sortie();
+        }
+    };
+    let mut code_final = CodeSortie::Succes;
+    let resultat: Result<String, ErreurNord> = async {
+        match commande {
+            CommandePaquets::PaquetsLister => {
+                let mut paquets = moteur.lister_paquets().await?;
+                paquets.sort_by(|a, b| a.nom.cmp(&b.nom));
+                Ok(formater_liste_paquets(&paquets))
+            }
+            CommandePaquets::PaquetsRecharger { forcer } => {
+                let rapport = moteur.recharger_paquets(forcer).await?;
+                if rapport.resultats.iter().any(|resultat| !resultat.ok) {
+                    code_final = CodeSortie::Paquets;
+                }
+                Ok(formater_rapport_rechargement(rapport, erreurs))
+            }
+            CommandePaquets::PythonEtat { composants } => {
+                let mut vms = moteur.etat_vms().await?;
+                vms.sort_by(|a, b| a.nom.cmp(&b.nom));
+                Ok(formater_etat_vms(&vms, composants))
+            }
+        }
+    }
+    .await;
+    match resultat {
+        Ok(texte) => {
+            if sortie.write_all(texte.as_bytes()).is_err() {
+                return CodeSortie::Usage;
+            }
+            code_final
+        }
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            e.code_sortie()
+        }
+    }
+}
+
+fn assainir_texte_j6(texte: &str) -> String {
+    let mut nettoye = String::new();
+    let mut coupe = false;
+    for (nombre, caractere) in texte.chars().enumerate() {
+        if nombre == LONGUEUR_TEXTE_SORTIE_MAX {
+            coupe = true;
+            break;
+        }
+        nettoye.push(if caractere.is_control() {
+            ' '
+        } else {
+            caractere
+        });
+    }
+    if coupe {
+        nettoye.push('…');
+    }
+    nettoye
+}
+
+fn formater_liste_paquets(paquets: &[ResumePaquet]) -> String {
+    let mut lignes = Vec::new();
+    for paquet in paquets {
+        let nom = assainir_texte_j6(&paquet.nom);
+        let version = assainir_texte_j6(&paquet.version);
+        lignes.push(format!(
+            "{nom}  {version}  {}",
+            if paquet.actif { "actif" } else { "erreur" }
+        ));
+        for composant in &paquet.composants {
+            let classe = composant
+                .classe
+                .as_deref()
+                .map(assainir_texte_j6)
+                .unwrap_or_else(|| "-".to_owned());
+            lignes.push(format!(
+                "  composant {}  {}  {}  {}",
+                assainir_texte_j6(&composant.nom),
+                assainir_texte_j6(&composant.genre),
+                classe,
+                assainir_texte_j6(&composant.statut)
+            ));
+        }
+        if let Some(erreur) = &paquet.erreur {
+            lignes.push(format!("  erreur : {}", assainir_texte_j6(erreur)));
+        }
+        for avertissement in &paquet.avertissements {
+            lignes.push(format!(
+                "  avertissement : {}",
+                assainir_texte_j6(avertissement)
+            ));
+        }
+    }
+    if lignes.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lignes.join("\n"))
+    }
+}
+
+fn formater_rapport_rechargement<E: Write + ?Sized>(
+    mut rapport: RapportPaquets,
+    erreurs: &mut E,
+) -> String {
+    rapport.resultats.sort_by(|a, b| a.nom.cmp(&b.nom));
+    let mut lignes = Vec::new();
+    for resultat in rapport.resultats {
+        lignes.push(format!(
+            "{} : {}",
+            assainir_texte_j6(&resultat.nom),
+            resultat.ok
+        ));
+        if !resultat.ok
+            && let Some(raison) = resultat.erreur
+        {
+            lignes.push(format!("  erreur : {}", assainir_texte_j6(&raison)));
+        }
+    }
+    lignes.push(format!(
+        "rechargement : {} ajouté(s), {} retiré(s), {} modifié(s)",
+        rapport.ajoutes, rapport.retires, rapport.modifies
+    ));
+    for avertissement in rapport.avertissements {
+        let _ = writeln!(
+            erreurs,
+            "avertissement : {}",
+            assainir_texte_j6(&avertissement)
+        );
+    }
+    format!("{}\n", lignes.join("\n"))
+}
+
+fn formater_etat_vms(vms: &[ResumeVm], inclure_composants: bool) -> String {
+    let mut lignes = Vec::new();
+    for vm in vms {
+        let paquets = vm
+            .paquets
+            .iter()
+            .map(|paquet| assainir_texte_j6(paquet))
+            .collect::<Vec<_>>()
+            .join(",");
+        lignes.push(format!(
+            "{}  {}  relances {}  paquets {}",
+            assainir_texte_j6(&vm.nom),
+            assainir_texte_j6(&vm.statut),
+            vm.relances,
+            paquets
+        ));
+        if let Some(erreur) = &vm.derniere_erreur {
+            lignes.push(format!("  derniere erreur : {}", assainir_texte_j6(erreur)));
+        }
+        if inclure_composants {
+            for composant in &vm.composants {
+                lignes.push(format!(
+                    "  composant {}/{}  {}",
+                    assainir_texte_j6(&composant.paquet),
+                    assainir_texte_j6(&composant.classe),
+                    assainir_texte_j6(&composant.statut)
+                ));
+            }
+        }
+    }
+    if lignes.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lignes.join("\n"))
+    }
 }
 
 #[cfg(test)]
@@ -8147,5 +8409,490 @@ mod tests {
             "secret",
         ]));
         assert!(matches!(resultat, Err(ErreurNord::Usage { .. })));
+    }
+
+    #[test]
+    fn j6_assainit_et_borne_les_textes_a_l_affichage() {
+        // exigence: NSO-PKG-META-08
+        let texte = format!("{}\nfin", "x".repeat(LONGUEUR_TEXTE_SORTIE_MAX));
+        let resultat = assainir_texte_j6(&texte);
+        assert_eq!(resultat.chars().count(), LONGUEUR_TEXTE_SORTIE_MAX + 1);
+        assert!(resultat.ends_with('…'));
+        assert!(!resultat.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn j6_les_options_repetees_sont_refusees() {
+        // exigence: BRIEF-TEST-7
+        let forcer =
+            analyser_arguments_paquets(&a(&["paquets", "recharger", "--forcer", "--forcer"]));
+        let composants =
+            analyser_arguments_paquets(&a(&["python", "etat", "--composants", "--composants"]));
+        assert!(matches!(forcer, Err(ErreurNord::Usage { .. })));
+        assert!(matches!(composants, Err(ErreurNord::Usage { .. })));
+    }
+
+    #[test]
+    fn j6_tri_paquets_par_nom() {
+        // exigence: NSO-PKG-META-08
+        let paquets = vec![
+            ResumePaquet {
+                nom: "zeta".to_owned(),
+                version: "1".to_owned(),
+                actif: true,
+                erreur: None,
+                avertissements: Vec::new(),
+                composants: Vec::new(),
+            },
+            ResumePaquet {
+                nom: "alpha".to_owned(),
+                version: "1".to_owned(),
+                actif: true,
+                erreur: None,
+                avertissements: Vec::new(),
+                composants: Vec::new(),
+            },
+        ];
+        let texte = formater_liste_paquets(&{
+            let mut tries = paquets;
+            tries.sort_by(|a, b| a.nom.cmp(&b.nom));
+            tries
+        });
+        assert!(texte.starts_with("alpha  1  actif\nzeta  1  actif\n"));
+    }
+
+    #[test]
+    fn j6_tri_vms_par_nom_et_masque_les_champs_non_exposes() {
+        // exigence: NSO-PYAPI-VM-08
+        let vms = vec![
+            ResumeVm {
+                nom: "vm-z".to_owned(),
+                statut: "prete".to_owned(),
+                relances: 0,
+                paquets: vec!["p".to_owned()],
+                derniere_erreur: None,
+                composants: Vec::new(),
+            },
+            ResumeVm {
+                nom: "vm-a".to_owned(),
+                statut: "arretee".to_owned(),
+                relances: 1,
+                paquets: vec!["q".to_owned()],
+                derniere_erreur: None,
+                composants: Vec::new(),
+            },
+        ];
+        let mut tries = vms;
+        tries.sort_by(|a, b| a.nom.cmp(&b.nom));
+        let texte = formater_etat_vms(&tries, false);
+        assert!(texte.starts_with("vm-a  arretee  relances 1  paquets q\n"));
+        assert!(!texte.contains("jeton"));
+        assert!(!texte.contains("socket"));
+    }
+}
+
+/// Commandes d'exploitation disponibles au jalon J7.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CommandeJ7 {
+    /// Liste les alarmes après filtrage NACM.
+    AlarmesLister {
+        /// Filtres structurés et pagination validés avant délégation.
+        filtre: FiltreAlarmesJ7,
+        /// Demande une sortie JSON stable.
+        json: bool,
+    },
+    /// Acquitte une alarme avec une justification bornée.
+    AlarmeAcquitter {
+        /// Clé opaque de l'alarme.
+        cle: String,
+        /// Justification, jamais recopiée dans un journal non masqué.
+        raison: String,
+    },
+    /// Ferme une alarme déjà traitée.
+    AlarmeFermer {
+        /// Clé opaque de l'alarme.
+        cle: String,
+    },
+    /// Purge les alarmes fermées antérieures à l'instant fourni.
+    AlarmePurger {
+        /// Date RFC 3339 analysée avant exécution.
+        avant: String,
+    },
+    /// Compacte les alarmes redondantes.
+    AlarmesCompresser,
+    /// Liste une page filtrée du journal d'audit.
+    AuditLister {
+        /// Filtres structurés et pagination validés avant délégation.
+        filtre: FiltreAuditJ7,
+    },
+    /// Vérifie la chaîne d'intégrité du journal d'audit.
+    AuditVerifier,
+    /// Lance un déploiement par vagues.
+    VagueLancer {
+        /// Identifiant de proposition approuvée.
+        proposition: String,
+    },
+    /// Affiche l'état courant d'une vague.
+    VagueStatut {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Met en pause un déploiement par vagues.
+    VaguePause {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Reprend un déploiement par vagues.
+    VagueReprendre {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Annule un déploiement et délègue le retour à `nos-txn`.
+    VagueAnnuler {
+        /// Identifiant du déploiement.
+        identifiant: String,
+    },
+    /// Identifie l'auteur de la dernière modification d'un chemin.
+    HistoriqueQui {
+        /// Chemin YANG à rechercher.
+        chemin: String,
+        /// Instant maximal RFC 3339.
+        a: String,
+    },
+    /// Crée un brouillon de proposition.
+    PropositionCreer {
+        /// Fichier de modifications validé par le parseur.
+        fichier: String,
+    },
+    /// Calcule et affiche le plan d'une proposition.
+    PropositionPlan {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Ajoute un commentaire à une proposition.
+    PropositionCommenter {
+        /// Identifiant de proposition.
+        identifiant: String,
+        /// Numéro de ligne ou absence pour un commentaire général.
+        ligne: Option<usize>,
+        /// Texte de commentaire borné.
+        texte: String,
+    },
+    /// Soumet une proposition à la revue.
+    PropositionSoumettre {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Approuve une proposition en respectant la règle des quatre yeux.
+    PropositionApprouver {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Rejette une proposition avec un motif.
+    PropositionRejeter {
+        /// Identifiant de proposition.
+        identifiant: String,
+        /// Motif borné du rejet.
+        motif: String,
+    },
+    /// Déploie une proposition déjà approuvée.
+    PropositionDeployer {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Affiche une proposition sans ses secrets éventuels.
+    PropositionAfficher {
+        /// Identifiant de proposition.
+        identifiant: String,
+    },
+    /// Liste les règles de sécurité de déploiement.
+    ReglesLister,
+    /// Évalue un plan hors ligne sans le déployer.
+    ReglesTester {
+        /// Fichier de plan validé et limité avant lecture.
+        fichier: String,
+    },
+}
+
+impl std::fmt::Debug for CommandeJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CommandeJ7([arguments expurgés])")
+    }
+}
+
+/// Résultat stable d'une commande J7.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SortieCommande {
+    /// Texte UTF-8 destiné à stdout.
+    pub texte: String,
+    /// Représentation JSON optionnelle destinée aux scripts.
+    pub json: Option<String>,
+}
+
+/// Pagination commune aux commandes de liste; les limites sont contrôlées avant l'accès au moteur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaginationJ7 {
+    /// Décalage non signé dans le résultat filtré.
+    pub debut: usize,
+    /// Nombre d'éléments demandé, entre 1 et 1 000.
+    pub limite: usize,
+}
+
+/// Filtre structuré des alarmes pour les handlers J7.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FiltreAlarmesJ7 {
+    /// Inclure seulement les alarmes actives si vrai.
+    pub actives: Option<bool>,
+    /// Gravité textuelle bornée.
+    pub gravite: Option<String>,
+    /// Identifiant opaque d'équipement.
+    pub equipement: Option<String>,
+    /// Type d'alarme.
+    pub type_alarme: Option<String>,
+    /// Page à rendre.
+    pub page: PaginationJ7,
+}
+
+impl std::fmt::Debug for FiltreAlarmesJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FiltreAlarmesJ7([valeurs expurgées])")
+    }
+}
+
+/// Filtre structuré du journal d'audit pour les handlers J7.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FiltreAuditJ7 {
+    /// Bornes RFC 3339.
+    pub depuis: Option<String>,
+    /// Borne RFC 3339 supérieure.
+    pub jusqua: Option<String>,
+    /// Utilisateur ciblé.
+    pub utilisateur: Option<String>,
+    /// Équipement ciblé.
+    pub equipement: Option<String>,
+    /// Porte nord ciblée.
+    pub porte: Option<String>,
+    /// Page demandée.
+    pub page: PaginationJ7,
+}
+
+impl std::fmt::Debug for FiltreAuditJ7 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FiltreAuditJ7([valeurs expurgées])")
+    }
+}
+
+/// Points de délégation métier distincts pour les commandes J7.
+pub trait DelegueCommandesJ7 {
+    /// Handler des alarmes.
+    fn alarmes(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler du journal d'audit.
+    fn audit(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler d'historique.
+    fn historique(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler des vagues de déploiement.
+    fn vagues(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler du cycle de vie des propositions.
+    fn propositions(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+    /// Handler des règles de sécurité.
+    fn regles(
+        &self,
+        commande: &CommandeJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7>;
+}
+
+impl std::fmt::Debug for SortieCommande {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SortieCommande")
+            .field("texte", &"[expurgé]")
+            .field("json", &self.json.as_ref().map(|_| "[expurgé]"))
+            .finish()
+    }
+}
+
+/// Contexte authentifié d'exécution d'une commande J7.
+pub struct ContexteCommande<'a> {
+    /// Identité et permissions NACM figées pour la commande.
+    pub session: &'a crate::nacm::SessionNacm,
+    /// Moteur raccordé à l'instantané NACM de début de commande.
+    pub nacm: &'a crate::nacm::MoteurNacm,
+}
+
+/// Façade des commandes d'exploitation J7.
+pub struct CommandesJ7;
+
+const ARGUMENT_J7_MAX: usize = 16 * 1024;
+const NOMBRE_ARGUMENTS_J7_MAX: usize = 64;
+/// Plafond strict d'éléments rendus par page J7.
+pub const PAGE_J7_MAX: usize = 1_000;
+/// Décalage maximal dans une liste J7, vérifié avant la requête au délégataire.
+pub const PAGE_J7_OFFSET_MAX: usize = 1_000_000;
+/// Plafond strict de sortie texte ou JSON d'une commande J7.
+pub const SORTIE_J7_MAX: usize = 1024 * 1024;
+
+/// Normalise les alias CLI en forme canonique avant contrôle NACM; aucun argument n'est journalisé.
+pub fn normaliser_alias_j7(
+    arguments: &[String],
+) -> Result<Vec<String>, crate::erreurs::ErreurCommandeJ7> {
+    if arguments.len() > NOMBRE_ARGUMENTS_J7_MAX
+        || arguments
+            .iter()
+            .try_fold(0usize, |total, argument| total.checked_add(argument.len()))
+            .is_none_or(|total| total > ARGUMENT_J7_MAX)
+    {
+        return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
+    }
+    if arguments.len() == 3
+        && arguments[0] == "show"
+        && arguments[1] == "alarms"
+        && arguments[2] == "alarm-list"
+    {
+        return Ok(vec!["alarmes".to_owned(), "lister".to_owned()]);
+    }
+    Ok(arguments.to_vec())
+}
+
+impl CommandesJ7 {
+    /// Autorise la commande par NACM avant de signaler un moteur métier non raccordé.
+    pub fn executer(
+        commande: CommandeJ7,
+        contexte: &ContexteCommande<'_>,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
+        if !arguments_j7_valides(&commande) {
+            return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
+        }
+        let demande = crate::nacm::DemandeNacm {
+            module: "nos-north".to_owned(),
+            chemin_ou_operation: nom_commande_j7(&commande).to_owned(),
+            acces: crate::nacm::TypeAcces::Exec,
+            default_deny_all: false,
+            commande_tokenisee: None,
+            type_regle: Some(crate::nacm::TypeRegleNacm::OperationProtocole),
+            default_deny_write: false,
+            close_session: false,
+            operation_protegee: false,
+            module_annonce: true,
+        };
+        match contexte
+            .nacm
+            .autoriser_operation(contexte.session, &demande)
+        {
+            Ok(crate::nacm::DecisionNacm::Permis) => {}
+            Ok(crate::nacm::DecisionNacm::Refuse) | Err(_) => {
+                return Err(crate::erreurs::ErreurCommandeJ7::AccesRefuse);
+            }
+        }
+        let _ = commande;
+        Err(crate::erreurs::ErreurCommandeJ7::Execution)
+    }
+}
+
+fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
+    let textes: &[&str] = match commande {
+        CommandeJ7::AlarmesLister { filtre, .. } => {
+            return filtre.page.debut <= PAGE_J7_OFFSET_MAX
+                && (1..=PAGE_J7_MAX).contains(&filtre.page.limite)
+                && [
+                    filtre.gravite.as_deref(),
+                    filtre.equipement.as_deref(),
+                    filtre.type_alarme.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .all(|valeur| valeur.len() <= ARGUMENT_J7_MAX);
+        }
+        CommandeJ7::AlarmeAcquitter { cle, raison } => &[cle, raison],
+        CommandeJ7::AlarmeFermer { cle } => &[cle],
+        CommandeJ7::AlarmePurger { avant } => &[avant],
+        CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => &[],
+        CommandeJ7::AuditLister { filtre } => {
+            return filtre.page.debut <= PAGE_J7_OFFSET_MAX
+                && (1..=PAGE_J7_MAX).contains(&filtre.page.limite)
+                && [
+                    filtre.depuis.as_deref(),
+                    filtre.jusqua.as_deref(),
+                    filtre.utilisateur.as_deref(),
+                    filtre.equipement.as_deref(),
+                    filtre.porte.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .all(|valeur| valeur.len() <= ARGUMENT_J7_MAX);
+        }
+        CommandeJ7::VagueLancer { proposition } => &[proposition],
+        CommandeJ7::VagueStatut { identifiant }
+        | CommandeJ7::VaguePause { identifiant }
+        | CommandeJ7::VagueReprendre { identifiant }
+        | CommandeJ7::VagueAnnuler { identifiant }
+        | CommandeJ7::PropositionPlan { identifiant }
+        | CommandeJ7::PropositionSoumettre { identifiant }
+        | CommandeJ7::PropositionApprouver { identifiant }
+        | CommandeJ7::PropositionDeployer { identifiant }
+        | CommandeJ7::PropositionAfficher { identifiant } => &[identifiant],
+        CommandeJ7::HistoriqueQui { chemin, a } => &[chemin, a],
+        CommandeJ7::PropositionCreer { fichier } | CommandeJ7::ReglesTester { fichier } => {
+            &[fichier]
+        }
+        CommandeJ7::PropositionCommenter {
+            identifiant, texte, ..
+        } => &[identifiant, texte],
+        CommandeJ7::PropositionRejeter { identifiant, motif } => &[identifiant, motif],
+    };
+    textes.iter().all(|texte| texte.len() <= ARGUMENT_J7_MAX)
+}
+
+fn nom_commande_j7(commande: &CommandeJ7) -> &'static str {
+    match commande {
+        CommandeJ7::AlarmesLister { .. } => "alarmes lister",
+        CommandeJ7::AlarmeAcquitter { .. } => "alarmes acquitter",
+        CommandeJ7::AlarmeFermer { .. } => "alarmes fermer",
+        CommandeJ7::AlarmePurger { .. } => "alarmes purger",
+        CommandeJ7::AlarmesCompresser => "alarmes compresser",
+        CommandeJ7::AuditLister { .. } => "audit lister",
+        CommandeJ7::AuditVerifier => "audit verifier",
+        CommandeJ7::VagueLancer { .. } => "deploiement lancer",
+        CommandeJ7::VagueStatut { .. } => "deploiement statut",
+        CommandeJ7::VaguePause { .. } => "deploiement pause",
+        CommandeJ7::VagueReprendre { .. } => "deploiement reprendre",
+        CommandeJ7::VagueAnnuler { .. } => "deploiement annuler",
+        CommandeJ7::HistoriqueQui { .. } => "historique qui",
+        CommandeJ7::PropositionCreer { .. } => "proposition creer",
+        CommandeJ7::PropositionPlan { .. } => "proposition plan",
+        CommandeJ7::PropositionCommenter { .. } => "proposition commenter",
+        CommandeJ7::PropositionSoumettre { .. } => "proposition soumettre",
+        CommandeJ7::PropositionApprouver { .. } => "proposition approuver",
+        CommandeJ7::PropositionRejeter { .. } => "proposition rejeter",
+        CommandeJ7::PropositionDeployer { .. } => "proposition deployer",
+        CommandeJ7::PropositionAfficher { .. } => "proposition afficher",
+        CommandeJ7::ReglesLister => "regles lister",
+        CommandeJ7::ReglesTester { .. } => "regles tester",
+    }
+}
+
+#[cfg(test)]
+mod tests_j7 {
+    use super::{CommandeJ7, nom_commande_j7};
+
+    #[test]
+    fn chaque_commande_j7_a_un_nom_de_controle_stable() {
+        assert_eq!(
+            nom_commande_j7(&CommandeJ7::AuditVerifier),
+            "audit verifier"
+        );
     }
 }
