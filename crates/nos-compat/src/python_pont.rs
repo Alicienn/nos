@@ -697,6 +697,8 @@ struct Interne {
 struct VmInterne {
     definition: DefinitionVm,
     etat: Mutex<EtatVm>,
+    arretee_volontairement: AtomicBool,
+    cycle_processus: tokio::sync::Mutex<()>,
     jeton: Mutex<String>,
     socket: PathBuf,
     enfant: Mutex<Option<Child>>,
@@ -925,6 +927,8 @@ impl PontPython {
                 derniere_erreur: None,
                 composants: Vec::new(),
             }),
+            arretee_volontairement: AtomicBool::new(false),
+            cycle_processus: tokio::sync::Mutex::new(()),
             jeton: Mutex::new(jeton()),
             socket: socket.clone(),
             enfant: Mutex::new(None),
@@ -988,7 +992,10 @@ impl PontPython {
             .ok_or_else(|| ErreurCompat::VmInconnue {
                 vm: id.nom().to_owned(),
             })?;
-        // Avant tout : sans cela le superviseur verrait la sortie volontaire et relancerait la VM.
+        // Publier l'arrêt avant d'attendre un cycle de relance ou de tuer le processus : une tâche
+        // de fond déjà réveillée doit pouvoir abandonner son travail sans remettre la VM en marche.
+        vm.arretee_volontairement.store(true, Ordering::SeqCst);
+        let _cycle = vm.cycle_processus.lock().await;
         lock(&vm.etat).statut = StatutVm::Arretee;
         let sortie = { lock(&vm.sorties).clone() };
         if let Some(tx) = sortie {
@@ -1020,6 +1027,8 @@ impl PontPython {
         }
         let vms: Vec<_> = lock(&self.inner.vms).values().cloned().collect();
         for vm in vms {
+            vm.arretee_volontairement.store(true, Ordering::SeqCst);
+            let _cycle = vm.cycle_processus.lock().await;
             arreter_processus(&self.inner, &vm, Duration::ZERO).await;
             lock(&vm.etat).statut = StatutVm::Arretee;
         }
@@ -1116,6 +1125,7 @@ impl Drop for PontPython {
         }
         let vms: Vec<_> = lock(&self.inner.vms).values().cloned().collect();
         for vm in vms {
+            vm.arretee_volontairement.store(true, Ordering::SeqCst);
             let child = lock(&vm.enfant).take();
             if let Some(mut child) = child {
                 tuer_groupe(child.id());
@@ -1406,7 +1416,7 @@ async fn demarrer_processus(i: &Arc<Interne>, vm: &Arc<VmInterne>) -> Result<(),
         tuer_groupe(child_pid);
         arreter_processus(i, vm, Duration::ZERO).await;
         // Le démarrage a échoué : la VM n'est plus prête (Bonjour a pu réussir sans flux Rappels).
-        lock(&vm.etat).statut = StatutVm::Demarrage;
+        definir_statut_si_active(vm, StatutVm::Demarrage);
         Err(ErreurCompat::VmDemarrage {
             vm: name,
             raison: format!(
@@ -1599,7 +1609,10 @@ fn lancer_superviseur(i: Arc<Interne>, vm: Arc<VmInterne>) {
             i.config.echecs_avant_en_echec,
         );
         loop {
-            if i.arrete.load(Ordering::SeqCst) || lock(&vm.etat).statut == StatutVm::Arretee {
+            if i.arrete.load(Ordering::SeqCst)
+                || vm.arretee_volontairement.load(Ordering::SeqCst)
+                || lock(&vm.etat).statut == StatutVm::Arretee
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
@@ -1613,6 +1626,9 @@ fn lancer_superviseur(i: Arc<Interne>, vm: Arc<VmInterne>) {
                     None => None,
                 }
             };
+            if i.arrete.load(Ordering::SeqCst) || vm.arretee_volontairement.load(Ordering::SeqCst) {
+                break;
+            }
             if let Some(status) = sortie {
                 use std::os::unix::process::ExitStatusExt;
                 echecs = echecs.saturating_add(1);
@@ -1648,17 +1664,25 @@ fn lancer_superviseur(i: Arc<Interne>, vm: Arc<VmInterne>) {
                     });
                 }
                 if echecs >= politique.echecs_max() {
-                    lock(&vm.etat).statut = StatutVm::EnEchec;
+                    definir_statut_si_active(&vm, StatutVm::EnEchec);
                     break;
                 }
-                lock(&vm.etat).statut = StatutVm::Demarrage;
+                if !definir_statut_si_active(&vm, StatutVm::Demarrage) {
+                    break;
+                }
                 let attente = politique.attente_relance(echecs);
                 let _ = &nom;
                 tokio::time::sleep(attente).await;
+                let _cycle = vm.cycle_processus.lock().await;
+                if i.arrete.load(Ordering::SeqCst)
+                    || vm.arretee_volontairement.load(Ordering::SeqCst)
+                {
+                    break;
+                }
                 lock(&vm.sorties).take();
                 let nouveau_jeton = jeton();
                 if nouveau_jeton.is_empty() {
-                    lock(&vm.etat).statut = StatutVm::EnEchec;
+                    definir_statut_si_active(&vm, StatutVm::EnEchec);
                     break;
                 }
                 *lock(&vm.jeton) = nouveau_jeton;
@@ -1685,10 +1709,16 @@ fn lancer_superviseur(i: Arc<Interne>, vm: Arc<VmInterne>) {
             } else if lock(&vm.enfant).is_none() && lock(&vm.etat).statut == StatutVm::Demarrage {
                 echecs = echecs.saturating_add(1);
                 if echecs >= politique.echecs_max() {
-                    lock(&vm.etat).statut = StatutVm::EnEchec;
+                    definir_statut_si_active(&vm, StatutVm::EnEchec);
                     break;
                 }
                 tokio::time::sleep(politique.attente_relance(echecs)).await;
+                let _cycle = vm.cycle_processus.lock().await;
+                if i.arrete.load(Ordering::SeqCst)
+                    || vm.arretee_volontairement.load(Ordering::SeqCst)
+                {
+                    break;
+                }
                 *lock(&vm.jeton) = jeton();
                 {
                     let mut etat = lock(&vm.etat);
@@ -1713,6 +1743,15 @@ fn lancer_superviseur(i: Arc<Interne>, vm: Arc<VmInterne>) {
             }
         }
     });
+}
+
+fn definir_statut_si_active(vm: &VmInterne, statut: StatutVm) -> bool {
+    let mut etat = lock(&vm.etat);
+    if vm.arretee_volontairement.load(Ordering::SeqCst) {
+        return false;
+    }
+    etat.statut = statut;
+    true
 }
 
 struct PontGrpc {
@@ -1870,6 +1909,10 @@ impl proto::serveur_server::Serveur for PontGrpc {
             }));
         }
         let mut etat = lock(&self.vm.etat);
+        if self.vm.arretee_volontairement.load(Ordering::SeqCst) || etat.statut == StatutVm::Arretee
+        {
+            return Err(Status::failed_precondition("VM arrêtée"));
+        }
         if etat.statut == StatutVm::Prete {
             return Err(Status::already_exists("Bonjour déjà reçu"));
         }
@@ -2763,6 +2806,82 @@ mod tests {
         let s = Superviseur::nouveau(Duration::from_millis(300), Duration::from_secs(2), 5);
         assert_eq!(s.attente_relance(3), Duration::from_millis(1200));
         assert_eq!(s.attente_relance(8), Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn bonjour_tardif_ne_ressuscite_pas_une_vm_arretee() {
+        let definition = DefinitionVm {
+            nom: "vm-course".into(),
+            paquets: vec!["paquet".into()],
+            python_path: Vec::new(),
+            modele_rappel: ModeleRappel::Threading,
+            composants: Vec::new(),
+            commande: None,
+        };
+        let jeton = "a".repeat(64);
+        let vm = Arc::new(VmInterne {
+            definition: definition.clone(),
+            etat: Mutex::new(EtatVm {
+                id: IdVm::nouveau(&definition.nom),
+                paquets: definition.paquets.clone(),
+                statut: StatutVm::Demarrage,
+                relances: 0,
+                derniere_erreur: None,
+                composants: Vec::new(),
+            }),
+            arretee_volontairement: AtomicBool::new(false),
+            cycle_processus: tokio::sync::Mutex::new(()),
+            jeton: Mutex::new(jeton.clone()),
+            socket: std::env::temp_dir().join("nos622-vm-course.sock"),
+            enfant: Mutex::new(None),
+            sorties: Mutex::new(None),
+            attente: Mutex::new(BTreeMap::new()),
+            acces: Mutex::new(BTreeMap::new()),
+            echeances: Mutex::new(BTreeMap::new()),
+            semaphore: Semaphore::new(8),
+            version_refusee: Mutex::new(None),
+            cause_mort: Mutex::new(None),
+            limiteur_journal: Arc::new(Mutex::new(LimiteurJournal {
+                debut: std::time::Instant::now(),
+                lignes: 0,
+                lignes_jetées: 0,
+            })),
+        });
+        let mut vms = BTreeMap::new();
+        vms.insert(definition.nom.clone(), vm.clone());
+        let inner = Arc::new(Interne {
+            config: ConfigPont::default(),
+            arrete: AtomicBool::new(false),
+            vms: Mutex::new(vms),
+            points: Mutex::new(BTreeMap::new()),
+            compteurs: Mutex::new(CompteursPont::default()),
+            prochain: AtomicU64::new(0),
+            repertoire: std::env::temp_dir(),
+        });
+        let pont = PontPython {
+            inner: inner.clone(),
+        };
+        let id = IdVm::nouveau(&definition.nom);
+        let arret = pont.arreter_vm(&id).await;
+        assert!(arret.is_ok(), "arrêt volontaire réussi : {arret:?}");
+
+        let service = PontGrpc {
+            inner,
+            vm: vm.clone(),
+        };
+        let mut requete = Request::new(proto::BonjourDemande {
+            vm: definition.nom,
+            version_protocole: VERSION_PROTOCOLE,
+            paquets: Vec::new(),
+        });
+        let valeur_jeton = tonic::metadata::MetadataValue::try_from(jeton.as_str());
+        assert!(valeur_jeton.is_ok(), "métadonnée de jeton valide");
+        if let Ok(valeur) = valeur_jeton {
+            requete.metadata_mut().insert(METADONNEE_JETON, valeur);
+        }
+        let bonjour = proto::serveur_server::Serveur::bonjour(&service, requete).await;
+        assert!(matches!(bonjour, Err(status) if status.code() == tonic::Code::FailedPrecondition));
+        assert_eq!(lock(&vm.etat).statut, StatutVm::Arretee);
     }
     #[test]
     fn comparaison_jeton_tient_compte_de_la_longueur() {
