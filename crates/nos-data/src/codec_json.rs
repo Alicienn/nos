@@ -328,15 +328,17 @@ impl<'a> AnalyseurJson<'a> {
         parent_depth: usize,
         parents: &mut Vec<String>,
     ) -> Result<JsonValeur<'a>, ParseJsonError> {
+        self.ws();
+        let Some(&b) = self.bytes.get(self.pos) else {
+            return Err(ParseJsonError::Malforme(
+                self.pos,
+                "valeur attendue".to_owned(),
+            ));
+        };
         if self.valeurs >= self.max_valeurs {
             return Err(ParseJsonError::TropDeValeurs);
         }
         self.valeurs += 1;
-        self.ws();
-        let b = *self
-            .bytes
-            .get(self.pos)
-            .ok_or_else(|| ParseJsonError::Malforme(self.pos, "valeur attendue".to_owned()))?;
         match b {
             b'{' | b'[' => {
                 let depth = parent_depth + 1;
@@ -4048,6 +4050,47 @@ mod tests {
                 &options
             ),
             Err(ErreurDonnees::ValeurInvalide { .. })
+        ));
+    }
+
+    #[test]
+    fn operations_json_tronquees_sont_des_erreurs_de_syntaxe() {
+        let schema = schema_ordre();
+        let operation = CheminDonnees::analyser("/ordre:op").expect("chemin de RPC valide");
+        for corps in [
+            b"[".as_slice(),
+            b"{".as_slice(),
+            b"{\"a\":".as_slice(),
+            b"[1,".as_slice(),
+        ] {
+            assert!(matches!(
+                decoder_operation_json(
+                    &schema,
+                    corps,
+                    &ContexteDecodageJson::EntreeOperation(operation.clone()),
+                    &OptionsDecodageJson::default(),
+                ),
+                Err(ErreurDonnees::JsonMalForme { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn operation_json_au_dela_de_la_limite_de_taille_est_refusee() {
+        let schema = schema_ordre();
+        let operation = CheminDonnees::analyser("/ordre:op").expect("chemin de RPC valide");
+        let options = OptionsDecodageJson {
+            taille_max: 2,
+            ..OptionsDecodageJson::default()
+        };
+        assert!(matches!(
+            decoder_operation_json(
+                &schema,
+                b"{} ",
+                &ContexteDecodageJson::EntreeOperation(operation),
+                &options,
+            ),
+            Err(ErreurDonnees::TailleExcessive { limite: 2 })
         ));
     }
 }
