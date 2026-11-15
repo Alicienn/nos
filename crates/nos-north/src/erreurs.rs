@@ -227,6 +227,10 @@ pub enum ErreurNord {
         /// Ce qui est refusé ou a échoué, en une phrase, sans secret.
         raison: String,
     },
+
+    /// Erreur normalisée d'une commande d'exploitation J7. Code déterminé par la variante J7.
+    #[error("{0}")]
+    CommandeJ7(ErreurCommandeJ7),
 }
 
 impl ErreurNord {
@@ -260,6 +264,7 @@ impl ErreurNord {
             ErreurNord::Modeles(_) => CodeSortie::Modeles,
             ErreurNord::Service(e) => code_sortie_service(e),
             ErreurNord::Paquets { .. } => CodeSortie::Paquets,
+            ErreurNord::CommandeJ7(e) => code_sortie_commande_j7(e),
         }
     }
 }
@@ -556,6 +561,20 @@ pub fn etiquette_de(erreur: &ErreurNord) -> (TypeErreur, EtiquetteErreur) {
         | ErreurNord::ConfigServeur { .. }
         | ErreurNord::Paquets { .. }
         | ErreurNord::Tls { .. } => (TypeErreur::Application, EtiquetteErreur::OperationFailed),
+        ErreurNord::CommandeJ7(ErreurCommandeJ7::AccesRefuse) => {
+            (TypeErreur::Protocol, EtiquetteErreur::AccessDenied)
+        }
+        ErreurNord::CommandeJ7(ErreurCommandeJ7::RessourceAbsente) => {
+            (TypeErreur::Application, EtiquetteErreur::DataMissing)
+        }
+        ErreurNord::CommandeJ7(ErreurCommandeJ7::CommandeInconnue)
+        | ErreurNord::CommandeJ7(ErreurCommandeJ7::ArgumentInvalide) => {
+            (TypeErreur::Application, EtiquetteErreur::InvalidValue)
+        }
+        ErreurNord::CommandeJ7(ErreurCommandeJ7::PannePersistante)
+        | ErreurNord::CommandeJ7(ErreurCommandeJ7::Execution) => {
+            (TypeErreur::Application, EtiquetteErreur::OperationFailed)
+        }
         ErreurNord::Donnees(e) => (
             TypeErreur::Application,
             EtiquetteErreur::depuis_texte(e.etiquette_netconf())
@@ -588,32 +607,7 @@ pub fn code_sortie_commande_j7(erreur: &ErreurCommandeJ7) -> CodeSortie {
 
 /// Convertit une erreur J7 en erreur de porte sans recopier la valeur fautive.
 pub fn erreur_nord_commande_j7(erreur: ErreurCommandeJ7) -> ErreurNord {
-    match erreur {
-        ErreurCommandeJ7::AccesRefuse => ErreurNord::Authentification {
-            raison: "accès refusé".to_owned(),
-        },
-        ErreurCommandeJ7::RessourceAbsente => ErreurNord::Protocole {
-            type_erreur: TypeErreur::Application,
-            etiquette: EtiquetteErreur::DataMissing,
-            chemin: None,
-            message: "ressource absente".to_owned(),
-            app_tag: None,
-            info: Vec::new(),
-        },
-        ErreurCommandeJ7::CommandeInconnue | ErreurCommandeJ7::ArgumentInvalide => {
-            ErreurNord::Usage {
-                message: "commande invalide".to_owned(),
-            }
-        }
-        ErreurCommandeJ7::PannePersistante | ErreurCommandeJ7::Execution => ErreurNord::Protocole {
-            type_erreur: TypeErreur::Application,
-            etiquette: EtiquetteErreur::OperationFailed,
-            chemin: None,
-            message: "opération impossible".to_owned(),
-            app_tag: None,
-            info: Vec::new(),
-        },
-    }
+    ErreurNord::CommandeJ7(erreur)
 }
 
 /// Code de sortie d'une [`ErreurTxn`] : la table complète des 30 variantes (17 de J1, §6 de la
@@ -934,4 +928,37 @@ pub enum ErreurCommandeJ7 {
     /// Autre échec métier sans détail sensible.
     #[error("exécution de commande J7 impossible")]
     Execution,
+}
+
+#[cfg(test)]
+mod tests_commandes_j7 {
+    use super::{
+        ErreurCommandeJ7, EtiquetteErreur, TypeErreur, code_sortie_commande_j7,
+        erreur_nord_commande_j7, etiquette_de,
+    };
+    use crate::commandes::CodeSortie;
+
+    #[test]
+    fn conversion_j7_garde_le_code_et_la_categorie_sans_detail_utilisateur() {
+        let erreur = erreur_nord_commande_j7(ErreurCommandeJ7::AccesRefuse);
+        assert_eq!(erreur.code_sortie(), CodeSortie::Usage);
+        assert_eq!(
+            etiquette_de(&erreur),
+            (TypeErreur::Protocol, EtiquetteErreur::AccessDenied)
+        );
+        assert_eq!(erreur.to_string(), "accès refusé");
+    }
+
+    #[test]
+    fn ressources_absentes_gardent_le_code_nord_attendu() {
+        let erreur = ErreurCommandeJ7::RessourceAbsente;
+        assert_eq!(
+            code_sortie_commande_j7(&erreur),
+            CodeSortie::EquipementInconnu
+        );
+        assert_eq!(
+            etiquette_de(&erreur_nord_commande_j7(erreur)),
+            (TypeErreur::Application, EtiquetteErreur::DataMissing)
+        );
+    }
 }

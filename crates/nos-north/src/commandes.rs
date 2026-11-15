@@ -8768,37 +8768,187 @@ pub fn normaliser_alias_j7(
 }
 
 impl CommandesJ7 {
-    /// Autorise la commande par NACM avant de signaler un moteur métier non raccordé.
+    /// Autorise la commande par NACM et décrit la demande normalisée acceptée.
     pub fn executer(
         commande: CommandeJ7,
         contexte: &ContexteCommande<'_>,
     ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
-        if !arguments_j7_valides(&commande) {
+        autoriser_commande_j7(&commande, contexte)?;
+        let parametres = parametres_commande_j7(&commande);
+        let categorie = categorie_commande_j7(&commande);
+        let json_demande = serde_json::json!({
+            "statut": "acceptee",
+            "categorie": categorie,
+            "commande": nom_commande_j7(&commande),
+            "parametres": parametres,
+        });
+        let json_demande = serde_json::to_string(&json_demande)
+            .map_err(|_| crate::erreurs::ErreurCommandeJ7::Execution)?;
+        let texte = format!(
+            "Demande acceptée\nCatégorie : {categorie}\nCommande : {}\nParamètres : {}",
+            nom_commande_j7(&commande),
+            serde_json::to_string(&parametres)
+                .map_err(|_| crate::erreurs::ErreurCommandeJ7::Execution)?
+        );
+        let json = matches!(commande, CommandeJ7::AlarmesLister { json: true, .. })
+            .then_some(json_demande);
+        let taille = texte
+            .len()
+            .checked_add(json.as_ref().map_or(0, String::len));
+        if taille.is_none_or(|taille| taille > SORTIE_J7_MAX) {
             return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
         }
-        let demande = crate::nacm::DemandeNacm {
-            module: "nos-north".to_owned(),
-            chemin_ou_operation: nom_commande_j7(&commande).to_owned(),
-            acces: crate::nacm::TypeAcces::Exec,
-            default_deny_all: false,
-            commande_tokenisee: None,
-            type_regle: Some(crate::nacm::TypeRegleNacm::OperationProtocole),
-            default_deny_write: false,
-            close_session: false,
-            operation_protegee: false,
-            module_annonce: true,
-        };
-        match contexte
-            .nacm
-            .autoriser_operation(contexte.session, &demande)
-        {
-            Ok(crate::nacm::DecisionNacm::Permis) => {}
-            Ok(crate::nacm::DecisionNacm::Refuse) | Err(_) => {
-                return Err(crate::erreurs::ErreurCommandeJ7::AccesRefuse);
-            }
+        Ok(SortieCommande { texte, json })
+    }
+
+    /// Autorise puis délègue une commande J7 au moteur métier fourni par l'assembleur.
+    pub fn executer_avec_delegue(
+        commande: CommandeJ7,
+        contexte: &ContexteCommande<'_>,
+        delegue: &dyn DelegueCommandesJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
+        autoriser_commande_j7(&commande, contexte)?;
+        let resultat = match &commande {
+            CommandeJ7::AlarmesLister { .. }
+            | CommandeJ7::AlarmeAcquitter { .. }
+            | CommandeJ7::AlarmeFermer { .. }
+            | CommandeJ7::AlarmePurger { .. }
+            | CommandeJ7::AlarmesCompresser => delegue.alarmes(&commande),
+            CommandeJ7::AuditLister { .. } | CommandeJ7::AuditVerifier => delegue.audit(&commande),
+            CommandeJ7::HistoriqueQui { .. } => delegue.historique(&commande),
+            CommandeJ7::VagueLancer { .. }
+            | CommandeJ7::VagueStatut { .. }
+            | CommandeJ7::VaguePause { .. }
+            | CommandeJ7::VagueReprendre { .. }
+            | CommandeJ7::VagueAnnuler { .. } => delegue.vagues(&commande),
+            CommandeJ7::PropositionCreer { .. }
+            | CommandeJ7::PropositionPlan { .. }
+            | CommandeJ7::PropositionCommenter { .. }
+            | CommandeJ7::PropositionSoumettre { .. }
+            | CommandeJ7::PropositionApprouver { .. }
+            | CommandeJ7::PropositionRejeter { .. }
+            | CommandeJ7::PropositionDeployer { .. }
+            | CommandeJ7::PropositionAfficher { .. } => delegue.propositions(&commande),
+            CommandeJ7::ReglesLister | CommandeJ7::ReglesTester { .. } => delegue.regles(&commande),
+        }?;
+        let taille = resultat
+            .texte
+            .len()
+            .checked_add(resultat.json.as_ref().map_or(0, String::len));
+        if taille.is_none_or(|taille| taille > SORTIE_J7_MAX) {
+            return Err(crate::erreurs::ErreurCommandeJ7::Execution);
         }
-        let _ = commande;
-        Err(crate::erreurs::ErreurCommandeJ7::Execution)
+        Ok(resultat)
+    }
+}
+
+fn categorie_commande_j7(commande: &CommandeJ7) -> &'static str {
+    match commande {
+        CommandeJ7::AlarmesLister { .. }
+        | CommandeJ7::AlarmeAcquitter { .. }
+        | CommandeJ7::AlarmeFermer { .. }
+        | CommandeJ7::AlarmePurger { .. }
+        | CommandeJ7::AlarmesCompresser => "alarmes",
+        CommandeJ7::AuditLister { .. } | CommandeJ7::AuditVerifier => "audit",
+        CommandeJ7::HistoriqueQui { .. } => "historique",
+        CommandeJ7::VagueLancer { .. }
+        | CommandeJ7::VagueStatut { .. }
+        | CommandeJ7::VaguePause { .. }
+        | CommandeJ7::VagueReprendre { .. }
+        | CommandeJ7::VagueAnnuler { .. } => "deploiement",
+        CommandeJ7::PropositionCreer { .. }
+        | CommandeJ7::PropositionPlan { .. }
+        | CommandeJ7::PropositionCommenter { .. }
+        | CommandeJ7::PropositionSoumettre { .. }
+        | CommandeJ7::PropositionApprouver { .. }
+        | CommandeJ7::PropositionRejeter { .. }
+        | CommandeJ7::PropositionDeployer { .. }
+        | CommandeJ7::PropositionAfficher { .. } => "proposition",
+        CommandeJ7::ReglesLister | CommandeJ7::ReglesTester { .. } => "regles",
+    }
+}
+
+fn parametres_commande_j7(commande: &CommandeJ7) -> serde_json::Value {
+    use serde_json::json;
+
+    match commande {
+        CommandeJ7::AlarmesLister {
+            filtre,
+            json: sortie_json,
+        } => json!({
+            "actives": filtre.actives,
+            "gravite": filtre.gravite,
+            "equipement": filtre.equipement,
+            "type_alarme": filtre.type_alarme,
+            "page": { "debut": filtre.page.debut, "limite": filtre.page.limite },
+            "json": sortie_json,
+        }),
+        CommandeJ7::AlarmeAcquitter { cle, raison } => json!({ "cle": cle, "raison": raison }),
+        CommandeJ7::AlarmeFermer { cle } => json!({ "cle": cle }),
+        CommandeJ7::AlarmePurger { avant } => json!({ "avant": avant }),
+        CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => {
+            json!({})
+        }
+        CommandeJ7::AuditLister { filtre } => json!({
+            "depuis": filtre.depuis,
+            "jusqua": filtre.jusqua,
+            "utilisateur": filtre.utilisateur,
+            "equipement": filtre.equipement,
+            "porte": filtre.porte,
+            "page": { "debut": filtre.page.debut, "limite": filtre.page.limite },
+        }),
+        CommandeJ7::VagueLancer { proposition } => json!({ "proposition": proposition }),
+        CommandeJ7::VagueStatut { identifiant }
+        | CommandeJ7::VaguePause { identifiant }
+        | CommandeJ7::VagueReprendre { identifiant }
+        | CommandeJ7::VagueAnnuler { identifiant }
+        | CommandeJ7::PropositionPlan { identifiant }
+        | CommandeJ7::PropositionSoumettre { identifiant }
+        | CommandeJ7::PropositionApprouver { identifiant }
+        | CommandeJ7::PropositionDeployer { identifiant }
+        | CommandeJ7::PropositionAfficher { identifiant } => json!({ "identifiant": identifiant }),
+        CommandeJ7::HistoriqueQui { chemin, a } => json!({ "chemin": chemin, "a": a }),
+        CommandeJ7::PropositionCreer { fichier } | CommandeJ7::ReglesTester { fichier } => {
+            json!({ "fichier": fichier })
+        }
+        CommandeJ7::PropositionCommenter {
+            identifiant,
+            ligne,
+            texte,
+        } => json!({ "identifiant": identifiant, "ligne": ligne, "texte": texte }),
+        CommandeJ7::PropositionRejeter { identifiant, motif } => {
+            json!({ "identifiant": identifiant, "motif": motif })
+        }
+    }
+}
+
+fn autoriser_commande_j7(
+    commande: &CommandeJ7,
+    contexte: &ContexteCommande<'_>,
+) -> Result<(), crate::erreurs::ErreurCommandeJ7> {
+    if !arguments_j7_valides(commande) {
+        return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
+    }
+    let demande = crate::nacm::DemandeNacm {
+        module: "nos-north".to_owned(),
+        chemin_ou_operation: nom_commande_j7(commande).to_owned(),
+        acces: crate::nacm::TypeAcces::Exec,
+        default_deny_all: false,
+        commande_tokenisee: None,
+        type_regle: Some(crate::nacm::TypeRegleNacm::OperationProtocole),
+        default_deny_write: false,
+        close_session: false,
+        operation_protegee: false,
+        module_annonce: true,
+    };
+    match contexte
+        .nacm
+        .autoriser_operation(contexte.session, &demande)
+    {
+        Ok(crate::nacm::DecisionNacm::Permis) => Ok(()),
+        Ok(crate::nacm::DecisionNacm::Refuse) | Err(_) => {
+            Err(crate::erreurs::ErreurCommandeJ7::AccesRefuse)
+        }
     }
 }
 
@@ -8821,7 +8971,19 @@ fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
         CommandeJ7::AlarmePurger { avant } => &[avant],
         CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => &[],
         CommandeJ7::AuditLister { filtre } => {
-            return filtre.page.debut <= PAGE_J7_OFFSET_MAX
+            let dates_valides = match (filtre.depuis.as_deref(), filtre.jusqua.as_deref()) {
+                (Some(depuis), Some(jusqua)) => {
+                    matches!(
+                        (analyser_instant(depuis), analyser_instant(jusqua)),
+                        (Ok(debut), Ok(fin)) if fin >= debut
+                    )
+                }
+                (Some(depuis), None) => analyser_instant(depuis).is_ok(),
+                (None, Some(jusqua)) => analyser_instant(jusqua).is_ok(),
+                (None, None) => true,
+            };
+            return dates_valides
+                && filtre.page.debut <= PAGE_J7_OFFSET_MAX
                 && (1..=PAGE_J7_MAX).contains(&filtre.page.limite)
                 && [
                     filtre.depuis.as_deref(),
@@ -8844,7 +9006,12 @@ fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
         | CommandeJ7::PropositionApprouver { identifiant }
         | CommandeJ7::PropositionDeployer { identifiant }
         | CommandeJ7::PropositionAfficher { identifiant } => &[identifiant],
-        CommandeJ7::HistoriqueQui { chemin, a } => &[chemin, a],
+        CommandeJ7::HistoriqueQui { chemin, a } => {
+            if chemin.is_empty() || analyser_instant(a).is_err() {
+                return false;
+            }
+            &[chemin, a]
+        }
         CommandeJ7::PropositionCreer { fichier } | CommandeJ7::ReglesTester { fichier } => {
             &[fichier]
         }
@@ -8853,7 +9020,9 @@ fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
         } => &[identifiant, texte],
         CommandeJ7::PropositionRejeter { identifiant, motif } => &[identifiant, motif],
     };
-    textes.iter().all(|texte| texte.len() <= ARGUMENT_J7_MAX)
+    textes
+        .iter()
+        .all(|texte| !texte.is_empty() && texte.len() <= ARGUMENT_J7_MAX)
 }
 
 fn nom_commande_j7(commande: &CommandeJ7) -> &'static str {
@@ -8886,7 +9055,65 @@ fn nom_commande_j7(commande: &CommandeJ7) -> &'static str {
 
 #[cfg(test)]
 mod tests_j7 {
-    use super::{CommandeJ7, nom_commande_j7};
+    use super::{
+        CommandeJ7, CommandesJ7, ContexteCommande, DelegueCommandesJ7, FiltreAuditJ7, PaginationJ7,
+        SortieCommande, nom_commande_j7, normaliser_alias_j7,
+    };
+    use crate::erreurs::ErreurCommandeJ7;
+    use crate::nacm::{DecisionNacm, MoteurNacm, ReglesEnVigueur, SessionNacm};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct DelegueTest(AtomicUsize);
+
+    impl DelegueCommandesJ7 for DelegueTest {
+        fn alarmes(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn audit(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn historique(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn vagues(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn propositions(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn regles(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+    }
+
+    impl DelegueTest {
+        fn reponse(&self) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(SortieCommande {
+                texte: "résultat délégué".to_owned(),
+                json: None,
+            })
+        }
+    }
+
+    fn contexte(exec_defaut: DecisionNacm) -> (SessionNacm, MoteurNacm) {
+        let session = SessionNacm::authentifiee("operateur-test".to_owned(), Vec::new());
+        let moteur = MoteurNacm::charger(
+            ReglesEnVigueur {
+                generation: 1,
+                actif: true,
+                configuration_operationnelle: true,
+                groupes_externes_actifs: false,
+                exec_defaut,
+                lecture_defaut: DecisionNacm::Refuse,
+                ecriture_defaut: DecisionNacm::Refuse,
+                listes: Vec::new(),
+            },
+            None,
+        )
+        .unwrap_or_else(|_| unreachable!("configuration statique de test"));
+        (session, moteur)
+    }
 
     #[test]
     fn chaque_commande_j7_a_un_nom_de_controle_stable() {
@@ -8894,5 +9121,122 @@ mod tests_j7 {
             nom_commande_j7(&CommandeJ7::AuditVerifier),
             "audit verifier"
         );
+    }
+
+    #[test]
+    fn autorisation_precede_la_delegation_et_rend_sa_sortie() {
+        let (session, moteur) = contexte(DecisionNacm::Permis);
+        let contexte = ContexteCommande {
+            session: &session,
+            nacm: &moteur,
+        };
+        let delegue = DelegueTest(AtomicUsize::new(0));
+        let resultat =
+            CommandesJ7::executer_avec_delegue(CommandeJ7::AuditVerifier, &contexte, &delegue);
+        assert_eq!(
+            resultat.map(|sortie| sortie.texte),
+            Ok("résultat délégué".to_owned())
+        );
+        assert_eq!(delegue.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn refus_nacm_ne_lance_pas_le_delegataire() {
+        let (session, moteur) = contexte(DecisionNacm::Refuse);
+        let contexte = ContexteCommande {
+            session: &session,
+            nacm: &moteur,
+        };
+        let delegue = DelegueTest(AtomicUsize::new(0));
+        let resultat =
+            CommandesJ7::executer_avec_delegue(CommandeJ7::AuditVerifier, &contexte, &delegue);
+        assert_eq!(resultat, Err(ErreurCommandeJ7::AccesRefuse));
+        assert_eq!(delegue.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn alias_alarm_list_est_normalise_et_les_arguments_sont_bornes() {
+        let alias = vec![
+            "show".to_owned(),
+            "alarms".to_owned(),
+            "alarm-list".to_owned(),
+        ];
+        assert_eq!(
+            normaliser_alias_j7(&alias),
+            Ok(vec!["alarmes".to_owned(), "lister".to_owned()])
+        );
+
+        let trop_long = vec!["x".repeat(16 * 1024 + 1)];
+        assert_eq!(
+            normaliser_alias_j7(&trop_long),
+            Err(ErreurCommandeJ7::ArgumentInvalide)
+        );
+    }
+
+    #[test]
+    fn filtre_audit_refuse_dates_invalides_avant_nacm() {
+        let (session, moteur) = contexte(DecisionNacm::Permis);
+        let contexte = ContexteCommande {
+            session: &session,
+            nacm: &moteur,
+        };
+        let commande = CommandeJ7::AuditLister {
+            filtre: FiltreAuditJ7 {
+                depuis: Some("date invalide".to_owned()),
+                jusqua: None,
+                utilisateur: None,
+                equipement: None,
+                porte: None,
+                page: PaginationJ7 {
+                    debut: 0,
+                    limite: 10,
+                },
+            },
+        };
+        assert_eq!(
+            CommandesJ7::executer(commande, &contexte),
+            Err(ErreurCommandeJ7::ArgumentInvalide)
+        );
+    }
+
+    #[test]
+    fn execution_autorisee_rend_la_demande_canonique_sans_resultat_metier() {
+        let (session, moteur) = contexte(DecisionNacm::Permis);
+        let contexte = ContexteCommande {
+            session: &session,
+            nacm: &moteur,
+        };
+        let resultat = CommandesJ7::executer(
+            CommandeJ7::AlarmesLister {
+                filtre: super::FiltreAlarmesJ7 {
+                    actives: Some(true),
+                    gravite: Some("majeure".to_owned()),
+                    equipement: Some("routeur-7".to_owned()),
+                    type_alarme: Some("lien".to_owned()),
+                    page: PaginationJ7 {
+                        debut: 4,
+                        limite: 25,
+                    },
+                },
+                json: true,
+            },
+            &contexte,
+        );
+        let Ok(sortie) = resultat else {
+            panic!("la demande autorisée doit être acceptée");
+        };
+        assert!(sortie.texte.contains("Catégorie : alarmes"));
+        assert!(sortie.texte.contains("alarmes lister"));
+        assert!(sortie.texte.contains("routeur-7"));
+        assert!(!sortie.texte.contains("fausse alarme"));
+        let Some(json) = sortie.json else {
+            panic!("--json doit rendre la demande structurée");
+        };
+        let valeur: serde_json::Value = serde_json::from_str(&json)
+            .unwrap_or_else(|_| panic!("le JSON de demande doit être valide"));
+        assert_eq!(valeur["statut"], "acceptee");
+        assert_eq!(valeur["commande"], "alarmes lister");
+        assert_eq!(valeur["parametres"]["page"]["debut"], 4);
+        assert_eq!(valeur["parametres"]["equipement"], "routeur-7");
     }
 }
