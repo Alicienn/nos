@@ -57,10 +57,33 @@ pub enum EntreeRepliquee {
     },
 }
 
+fn convertir_changements(
+    changements: Vec<crate::format::ChangementEnregistre>,
+) -> Vec<ChangementEquipement> {
+    changements
+        .into_iter()
+        .map(|c| match c {
+            crate::format::ChangementEnregistre::Fiche { equipement, fiche } => {
+                ChangementEquipement::Fiche { equipement, fiche }
+            }
+            crate::format::ChangementEnregistre::Config {
+                equipement,
+                base,
+                difference,
+                ..
+            } => ChangementEquipement::Config {
+                equipement,
+                base,
+                difference,
+            },
+        })
+        .collect()
+}
+
 /// Encode une entrée avec version, longueur et CRC-32 déterministes.
-pub fn encoder_entree_repliquee(_entree: &EntreeRepliquee) -> Result<Vec<u8>, ErreurStockage> {
+pub fn encoder_entree_repliquee(entree: &EntreeRepliquee) -> Result<Vec<u8>, ErreurStockage> {
     let mut corps = Vec::new();
-    match _entree {
+    match entree {
         EntreeRepliquee::Vide => corps.push(0),
         EntreeRepliquee::Adhesion { membres } => {
             if membres.len() > 5 {
@@ -77,6 +100,11 @@ pub fn encoder_entree_repliquee(_entree: &EntreeRepliquee) -> Result<Vec<u8>, Er
             }
         }
         EntreeRepliquee::Ecriture(e) => {
+            if e.audit.len() > crate::audit::LOT_MAX {
+                return Err(ErreurStockage::EspaceInsuffisant {
+                    message: "lot d'audit répliqué supérieur à LOT_MAX".to_owned(),
+                });
+            }
             corps.push(2);
             let entree = crate::format::EntreeJournal {
                 index: 1,
@@ -98,6 +126,22 @@ pub fn encoder_entree_repliquee(_entree: &EntreeRepliquee) -> Result<Vec<u8>, Er
                 ecrire_texte(&mut corps, &op.espace)?;
                 ecrire_texte(&mut corps, &op.cle)?;
                 ecrire_option_u64(&mut corps, op.version_attendue);
+            }
+            ecrire_u32(&mut corps, e.audit.len())?;
+            let mut total_audit = 0usize;
+            for entree_audit in &e.audit {
+                let brut = crate::moteur::encoder_entree_audit(entree_audit)?;
+                total_audit = total_audit.checked_add(brut.len()).ok_or_else(|| {
+                    ErreurStockage::EspaceInsuffisant {
+                        message: "taille totale de l'audit répliqué débordée".to_owned(),
+                    }
+                })?;
+                if total_audit > crate::audit::LOT_AUDIT_MAX_OCTETS {
+                    return Err(ErreurStockage::EspaceInsuffisant {
+                        message: "audit répliqué supérieur à LOT_AUDIT_MAX_OCTETS".to_owned(),
+                    });
+                }
+                ecrire_octets(&mut corps, &brut)?;
             }
         }
         EntreeRepliquee::ActivationProtocole(v) => {
@@ -212,34 +256,41 @@ pub fn decoder_entree_repliquee(
                     version_attendue: l.option_u64()?,
                 });
             }
+            if auxiliaires.len() != annexes.len() {
+                return Err(corrompu("nombre d'annexes auxiliaires incohérent"));
+            }
             for (op, annexe) in auxiliaires.iter_mut().zip(annexes) {
                 let Some((espace, cle)) = annexe.cle.split_once('/') else {
                     return Err(corrompu("clé auxiliaire invalide"));
                 };
-                op.espace = espace.to_owned();
-                op.cle = cle.to_owned();
+                if op.espace != espace || op.cle != cle {
+                    return Err(corrompu("clé auxiliaire incohérente avec l'annexe"));
+                }
                 op.valeur = annexe.octets;
             }
-            let changements = j
-                .commit
-                .changements
-                .into_iter()
-                .map(|c| match c {
-                    crate::format::ChangementEnregistre::Fiche { equipement, fiche } => {
-                        Ok(ChangementEquipement::Fiche { equipement, fiche })
-                    }
-                    crate::format::ChangementEnregistre::Config {
-                        equipement,
-                        base,
-                        difference,
-                        ..
-                    } => Ok(ChangementEquipement::Config {
-                        equipement,
-                        base,
-                        difference,
-                    }),
-                })
-                .collect::<Result<Vec<_>, ErreurStockage>>()?;
+            let nb_audit = l.u32()? as usize;
+            if nb_audit > crate::audit::LOT_MAX || nb_audit > l.restant() / 4 {
+                return Err(corrompu(
+                    "nombre d'entrées d'audit supérieur aux octets restants",
+                ));
+            }
+            let mut audit = Vec::with_capacity(nb_audit);
+            let mut total_audit = 0usize;
+            for _ in 0..nb_audit {
+                let brut = l.octets()?;
+                let entree_audit = crate::moteur::decoder_entree_audit(brut)?;
+                if crate::moteur::encoder_entree_audit(&entree_audit)? != brut {
+                    return Err(corrompu("encodage d'audit non canonique"));
+                }
+                total_audit = total_audit
+                    .checked_add(brut.len())
+                    .ok_or_else(|| corrompu("taille totale de l'audit débordée"))?;
+                if total_audit > crate::audit::LOT_AUDIT_MAX_OCTETS {
+                    return Err(corrompu("audit supérieur à LOT_AUDIT_MAX_OCTETS"));
+                }
+                audit.push(entree_audit);
+            }
+            let changements = convertir_changements(j.commit.changements);
             EntreeRepliquee::Ecriture(EcritureRepliquee {
                 commit: NouveauCommit {
                     auteur: j.commit.auteur,
@@ -248,7 +299,7 @@ pub fn decoder_entree_repliquee(
                     changements,
                 },
                 auxiliaires,
-                audit: Vec::new(),
+                audit,
             })
         }
         3 => EntreeRepliquee::ActivationProtocole(l.u16()?),
@@ -770,30 +821,21 @@ impl MachineEtats {
                 });
             }
         }
-        let (commit, auxiliaires) = match entree {
-            EntreeRepliquee::Ecriture(e) => (e.commit.clone(), e.auxiliaires.clone()),
-            autre => (
-                NouveauCommit {
+        let ecriture = match entree {
+            EntreeRepliquee::Ecriture(e) => e.clone(),
+            autre => EcritureRepliquee {
+                commit: NouveauCommit {
                     auteur: "raft".to_owned(),
                     message: format!("raft : {}", genre_entree(autre)),
                     horodatage: crate::moteur::Horodatage(0),
                     changements: Vec::new(),
                 },
-                Vec::new(),
-            ),
-        };
-        let readonly = self.magasin.est_en_lecture_seule();
-        self.magasin.definir_lecture_seule(false);
-        let resultat = self.magasin.appliquer_entree_repliquee(
-            NumeroCommit(numero),
-            &EcritureRepliquee {
-                commit,
-                auxiliaires,
+                auxiliaires: Vec::new(),
                 audit: Vec::new(),
             },
-        );
-        self.magasin.definir_lecture_seule(readonly);
-        resultat?;
+        };
+        self.magasin
+            .appliquer_entree_repliquee(NumeroCommit(numero), &ecriture)?;
         if let EntreeRepliquee::ActivationProtocole(v) = entree {
             let mut active = self.protocole.lock().unwrap_or_else(|p| p.into_inner());
             *active = *v;
@@ -803,11 +845,16 @@ impl MachineEtats {
         }
         Ok(ResultatApplication::Appliquee)
     }
-    /// Installe un flux complet seulement s'il prolonge le préfixe local.
+    /// Installe un flux complet seulement s'il prolonge le préfixe local, en une transaction atomique.
     pub fn installer_instantane(&self, flux: FluxInstantane) -> Result<(), ErreurStockage> {
         if flux.version_format != crate::format::VERSION_FORMAT {
             return Err(ErreurStockage::InstantaneInvalide {
                 raison: "version de format inconnue".to_owned(),
+            });
+        }
+        if flux.dernier_applique.0 < flux.decalage {
+            return Err(ErreurStockage::InstantaneInvalide {
+                raison: "décalage incohérent avec dernier_applique".to_owned(),
             });
         }
         let mut records = Vec::new();
@@ -860,6 +907,7 @@ impl MachineEtats {
                 raison: "index final incohérent".to_owned(),
             });
         }
+        let mut decodees = Vec::with_capacity(records.len());
         for (i, bytes) in records.iter().enumerate() {
             let (entree, annexes) =
                 crate::format::decoder_entree_avec_annexes(bytes, self.schemas.as_ref()).map_err(
@@ -872,11 +920,30 @@ impl MachineEtats {
                     raison: "trou dans les index du flux".to_owned(),
                 });
             }
-            if annexes.iter().any(|a| a.cle.split_once('/').is_none()) {
-                return Err(ErreurStockage::InstantaneInvalide {
-                    raison: "clé auxiliaire sans espace".to_owned(),
+            let mut auxiliaires = Vec::with_capacity(annexes.len());
+            for a in annexes {
+                let Some((espace, cle)) = a.cle.split_once('/') else {
+                    return Err(ErreurStockage::InstantaneInvalide {
+                        raison: "clé auxiliaire sans espace".to_owned(),
+                    });
+                };
+                auxiliaires.push(OperationAux {
+                    espace: espace.to_owned(),
+                    cle: cle.to_owned(),
+                    valeur: a.octets,
+                    version_attendue: None,
                 });
             }
+            decodees.push(EcritureRepliquee {
+                commit: NouveauCommit {
+                    auteur: entree.commit.auteur,
+                    message: entree.commit.message,
+                    horodatage: entree.commit.horodatage,
+                    changements: convertir_changements(entree.commit.changements),
+                },
+                auxiliaires,
+                audit: Vec::new(),
+            });
         }
         let local = self.magasin.lire_journal_brut()?;
         if local.len() > records.len()
@@ -889,56 +956,11 @@ impl MachineEtats {
                 raison: "le magasin local diverge du préfixe".to_owned(),
             });
         }
-        for (i, bytes) in records.iter().enumerate().skip(local.len()) {
-            let (entry, annexes) =
-                crate::format::decoder_entree_avec_annexes(bytes, self.schemas.as_ref()).map_err(
-                    |e| ErreurStockage::InstantaneInvalide {
-                        raison: e.to_string(),
-                    },
-                )?;
-            let changes = entry
-                .commit
-                .changements
-                .into_iter()
-                .map(|c| match c {
-                    crate::format::ChangementEnregistre::Fiche { equipement, fiche } => {
-                        Ok(ChangementEquipement::Fiche { equipement, fiche })
-                    }
-                    crate::format::ChangementEnregistre::Config {
-                        equipement,
-                        base,
-                        difference,
-                        ..
-                    } => Ok(ChangementEquipement::Config {
-                        equipement,
-                        base,
-                        difference,
-                    }),
-                })
-                .collect::<Result<Vec<_>, ErreurStockage>>()?;
-            let auxiliaires = annexes
-                .into_iter()
-                .filter_map(|a| {
-                    a.cle.split_once('/').map(|(espace, cle)| OperationAux {
-                        espace: espace.to_owned(),
-                        cle: cle.to_owned(),
-                        valeur: a.octets,
-                        version_attendue: None,
-                    })
-                })
-                .collect();
-            let e = EcritureRepliquee {
-                commit: NouveauCommit {
-                    auteur: entry.commit.auteur,
-                    message: entry.commit.message,
-                    horodatage: entry.commit.horodatage,
-                    changements: changes,
-                },
-                auxiliaires,
-                audit: Vec::new(),
-            };
-            self.magasin
-                .appliquer_entree_repliquee(NumeroCommit(i as u64 + 1), &e)?;
+        if local.len() < decodees.len() {
+            self.magasin.appliquer_lot_replique(
+                NumeroCommit(local.len() as u64 + 1),
+                &decodees[local.len()..],
+            )?;
         }
         Ok(())
     }
@@ -1141,6 +1163,316 @@ mod tests {
         assert!(matches!(
             decoder_entree_repliquee(&bool_invalide, &contexte()),
             Err(ErreurStockage::Corrompu { .. })
+        ));
+    }
+
+    fn creer_entree_audit(
+        index: u64,
+        precedente: crate::audit::Empreinte,
+        utilisateur: &str,
+        commit: Option<NumeroCommit>,
+    ) -> crate::audit::EntreeAudit {
+        let acteur = crate::audit::IdentiteActeur::nouvelle(
+            utilisateur,
+            crate::audit::PorteEntree::Restconf,
+        )
+        .expect("acteur")
+        .avec_adresse("192.0.2.10".parse().ok())
+        .avec_session("sess-9")
+        .expect("session");
+        let mut ev = crate::audit::EvenementAudit::nouveau(
+            crate::moteur::Horodatage(42),
+            acteur,
+            crate::audit::GenreEvenement::Commit,
+        );
+        ev.transaction = Some("tx-7".to_owned());
+        ev.trace = Some("0123456789abcdef0123456789abcdef".to_owned());
+        ev.commit = commit;
+        ev.chemins.push(crate::audit::CheminTouche {
+            equipement: Some(crate::moteur::IdEquipement::nouveau("pe1").expect("id")),
+            chemin: "/interfaces/interface[name='eth0']".to_owned(),
+            operation: crate::audit::OperationChemin::Modifier,
+            valeur: Some("up".to_owned()),
+        });
+        ev.resultat = crate::audit::Resultat::Succes;
+        ev.details.push("détail".to_owned());
+        let mut entree = crate::audit::EntreeAudit {
+            index,
+            evenement: ev,
+            empreinte_precedente: precedente,
+            empreinte: crate::audit::Empreinte::ZERO,
+        };
+        entree.empreinte = entree
+            .empreinte_attendue(&precedente)
+            .expect("empreinte audit");
+        entree
+    }
+
+    // exigence: BRIEF-SIG-1
+    #[test]
+    fn codec_entree_ecriture_avec_audit_et_limites() {
+        let schema = contexte();
+        let a1 = creer_entree_audit(
+            1,
+            crate::audit::Empreinte::ZERO,
+            "alice",
+            Some(NumeroCommit(1)),
+        );
+        let ecriture = EntreeRepliquee::Ecriture(EcritureRepliquee {
+            commit: NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: "audit+aux".to_owned(),
+                horodatage: crate::moteur::Horodatage(42),
+                changements: vec![ChangementEquipement::Fiche {
+                    equipement: crate::moteur::IdEquipement::nouveau("pe1").expect("id"),
+                    fiche: Some(b"ok".to_vec()),
+                }],
+            },
+            auxiliaires: vec![OperationAux {
+                espace: "file".to_owned(),
+                cle: "1".to_owned(),
+                valeur: Some(b"abc".to_vec()),
+                version_attendue: None,
+            }],
+            audit: vec![a1.clone()],
+        });
+        let octets = encoder_entree_repliquee(&ecriture).expect("encoder");
+        let decodee = decoder_entree_repliquee(&octets, &schema).expect("décoder");
+        assert!(matches!(&decodee, EntreeRepliquee::Ecriture(_)));
+        let EntreeRepliquee::Ecriture(e) = decodee else {
+            return;
+        };
+        assert_eq!(e.audit, vec![a1]);
+        assert_eq!(
+            encoder_entree_repliquee(&EntreeRepliquee::Ecriture(e)).expect("réencoder"),
+            octets
+        );
+
+        let octets_corrompus = &octets;
+        let crc_pos = octets_corrompus.len() - 4;
+        // Corrompt l'octet `porte` ou une longueur dans la section audit (juste avant l'octet final des empreintes),
+        // et ajoute des octets en trop après recalcul du CRC pour vérifier le rejet structurel.
+        let pos_fin_corps = crc_pos;
+        let mut corps_invalide = Vec::with_capacity(octets_corrompus.len() + 2);
+        corps_invalide.extend_from_slice(&octets_corrompus[..pos_fin_corps]);
+        corps_invalide.push(0xAA);
+        let nouvelle_taille = (corps_invalide.len() - 6) as u32;
+        corps_invalide[2..6].copy_from_slice(&nouvelle_taille.to_le_bytes());
+        let crc = crate::format::somme_controle(&corps_invalide);
+        corps_invalide.extend_from_slice(&crc.to_le_bytes());
+        assert!(matches!(
+            decoder_entree_repliquee(&corps_invalide, &schema),
+            Err(ErreurStockage::Corrompu { .. })
+        ));
+        // Remplace le nombre d'audits sur une écriture minimale sans allocation.
+        let vide = encoder_entree_repliquee(&EntreeRepliquee::Ecriture(EcritureRepliquee {
+            commit: NouveauCommit {
+                auteur: "a".to_owned(),
+                message: "m".to_owned(),
+                horodatage: crate::moteur::Horodatage(1),
+                changements: Vec::new(),
+            },
+            auxiliaires: Vec::new(),
+            audit: Vec::new(),
+        }))
+        .expect("encoder minimal");
+        let mut audit_enorme = vide;
+        let crc_pos = audit_enorme.len() - 4;
+        audit_enorme[crc_pos - 4..crc_pos].copy_from_slice(&u32::MAX.to_le_bytes());
+        let crc = crate::format::somme_controle(&audit_enorme[..crc_pos]);
+        audit_enorme[crc_pos..].copy_from_slice(&crc.to_le_bytes());
+        assert!(matches!(
+            decoder_entree_repliquee(&audit_enorme, &schema),
+            Err(ErreurStockage::Corrompu { .. })
+        ));
+    }
+
+    // exigence: NSO-HA-REPLICATION-01
+    #[test]
+    fn machine_applique_audit_atomiquement_et_refuse_chaine_cassee() {
+        let magasin = Arc::new(Magasin::en_memoire().expect("magasin"));
+        magasin.definir_lecture_seule(true);
+        let machine = MachineEtats::nouvelle(
+            Arc::clone(&magasin),
+            Arc::new(contexte()) as Arc<dyn FournisseurSchemas>,
+        );
+
+        let a1 = creer_entree_audit(
+            1,
+            crate::audit::Empreinte::ZERO,
+            "alice",
+            Some(NumeroCommit(1)),
+        );
+        let a2 = creer_entree_audit(2, a1.empreinte, "bob", Some(NumeroCommit(1)));
+        let valide = EntreeRepliquee::Ecriture(EcritureRepliquee {
+            commit: NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: "c1".to_owned(),
+                horodatage: crate::moteur::Horodatage(42),
+                changements: vec![ChangementEquipement::Fiche {
+                    equipement: crate::moteur::IdEquipement::nouveau("a1").expect("id"),
+                    fiche: Some(b"ok".to_vec()),
+                }],
+            },
+            auxiliaires: vec![OperationAux {
+                espace: "file".to_owned(),
+                cle: "k".to_owned(),
+                valeur: Some(vec![1]),
+                version_attendue: None,
+            }],
+            audit: vec![a1.clone(), a2.clone()],
+        });
+
+        assert_eq!(
+            machine.appliquer(0, &valide).expect("application 0"),
+            ResultatApplication::Appliquee
+        );
+        assert!(magasin.est_en_lecture_seule());
+        let journal_audit = crate::audit::JournalAudit::ouvrir(
+            Arc::clone(&magasin),
+            crate::audit::ConfigAudit::default(),
+        )
+        .expect("ouvrir audit");
+        let preuve = journal_audit.verifier_chaine(None).expect("verifier");
+        assert_eq!(preuve.dernier_index, 2);
+        assert_eq!(preuve.empreinte_tete, a2.empreinte);
+
+        let mauvais_chainage = creer_entree_audit(
+            3,
+            crate::audit::Empreinte::ZERO,
+            "bob",
+            Some(NumeroCommit(2)),
+        );
+        let invalide = EntreeRepliquee::Ecriture(EcritureRepliquee {
+            commit: NouveauCommit {
+                auteur: "bob".to_owned(),
+                message: "c2".to_owned(),
+                horodatage: crate::moteur::Horodatage(43),
+                changements: vec![ChangementEquipement::Fiche {
+                    equipement: crate::moteur::IdEquipement::nouveau("rollback-audit").expect("id"),
+                    fiche: Some(b"ko".to_vec()),
+                }],
+            },
+            auxiliaires: vec![OperationAux {
+                espace: "file".to_owned(),
+                cle: "k".to_owned(),
+                valeur: Some(vec![2]),
+                version_attendue: Some(1),
+            }],
+            audit: vec![mauvais_chainage],
+        });
+        assert!(matches!(
+            machine.appliquer(1, &invalide),
+            Err(ErreurStockage::Corrompu { .. })
+        ));
+        assert_eq!(
+            magasin.dernier_commit().expect("dernier"),
+            Some(NumeroCommit(1))
+        );
+        assert_eq!(
+            magasin
+                .lire_aux("file", "k")
+                .expect("aux")
+                .map(|v| v.octets),
+            Some(vec![1])
+        );
+        assert!(
+            magasin
+                .lire_fiche(&crate::moteur::IdEquipement::nouveau("rollback-audit").expect("id"))
+                .expect("fiche")
+                .is_none()
+        );
+    }
+
+    // exigence: NSO-HA-RAFT-17
+    #[test]
+    fn instantane_atomique_echec_au_milieu_ne_laisse_aucun_prefixe() {
+        let cible = Arc::new(Magasin::en_memoire().expect("cible"));
+        let schema = contexte();
+
+        let r1 = crate::format::encoder_entree_avec_annexes(
+            &crate::format::EntreeJournal {
+                index: 1,
+                terme: 0,
+                commit: crate::format::CommitEnregistre::depuis_commit(&NouveauCommit {
+                    auteur: "alice".to_owned(),
+                    message: "c1".to_owned(),
+                    horodatage: crate::moteur::Horodatage(1),
+                    changements: vec![ChangementEquipement::Fiche {
+                        equipement: crate::moteur::IdEquipement::nouveau("snap-ok").expect("id"),
+                        fiche: Some(b"v1".to_vec()),
+                    }],
+                }),
+            },
+            &[],
+        )
+        .expect("r1");
+        let r2 = crate::format::encoder_entree_avec_annexes(
+            &crate::format::EntreeJournal {
+                index: 2,
+                terme: 0,
+                commit: crate::format::CommitEnregistre::depuis_commit(&NouveauCommit {
+                    auteur: "alice".to_owned(),
+                    message: "c2".to_owned(),
+                    horodatage: crate::moteur::Horodatage(2),
+                    changements: vec![ChangementEquipement::Config {
+                        equipement: crate::moteur::IdEquipement::nouveau("inconnu").expect("id"),
+                        base: None,
+                        difference: nos_data::diff::Difference::vide(Arc::clone(&schema)),
+                    }],
+                }),
+            },
+            &[],
+        )
+        .expect("r2");
+
+        let mut morceau = Vec::new();
+        for rec in [&r1, &r2] {
+            morceau.extend_from_slice(&(rec.len() as u32).to_le_bytes());
+            morceau.extend_from_slice(rec);
+        }
+        let flux = FluxInstantane {
+            version_format: crate::format::VERSION_FORMAT,
+            decalage: 0,
+            dernier_applique: NumeroCommit(2),
+            morceaux: vec![morceau],
+        };
+
+        let resultat = MachineEtats::nouvelle(
+            Arc::clone(&cible),
+            Arc::new(schema) as Arc<dyn FournisseurSchemas>,
+        )
+        .installer_instantane(flux);
+        assert!(matches!(
+            resultat,
+            Err(ErreurStockage::EquipementInconnu { .. })
+        ));
+        assert_eq!(cible.dernier_commit().expect("dernier"), None);
+        assert!(cible.fiches().expect("fiches").is_empty());
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn instantane_decalage_incoherent_et_debordement_appliquer() {
+        let magasin = Arc::new(Magasin::en_memoire().expect("magasin"));
+        let machine = MachineEtats::nouvelle_avec_decalage(
+            Arc::clone(&magasin),
+            Arc::new(contexte()) as Arc<dyn FournisseurSchemas>,
+            5,
+        );
+        assert!(matches!(
+            machine.appliquer(u64::MAX, &EntreeRepliquee::Vide),
+            Err(ErreurStockage::Corrompu { .. })
+        ));
+        let flux_invalide = FluxInstantane {
+            version_format: crate::format::VERSION_FORMAT,
+            decalage: 5,
+            dernier_applique: NumeroCommit(2),
+            morceaux: Vec::new(),
+        };
+        assert!(matches!(
+            machine.installer_instantane(flux_invalide),
+            Err(ErreurStockage::InstantaneInvalide { .. })
         ));
     }
 }

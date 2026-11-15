@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fmt::Debug;
 use std::marker::PhantomData;
+use std::net::IpAddr;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +38,13 @@ use nos_data::arbre::ArbreDonnees;
 use nos_data::diff::Difference;
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
 use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
+use sha2::{Digest, Sha256};
 
+use crate::audit::{
+    CHEMINS_EVENEMENT_MAX, CLE_ANNEXE_ANCRE, CLE_ANNEXE_TETE, CheminTouche, DETAILS_EVENEMENT_MAX,
+    Empreinte, EntreeAudit, EvenementAudit, GenreEvenement, IdentiteActeur, LOT_AUDIT_MAX_OCTETS,
+    LOT_MAX, OperationChemin, PorteEntree, Resultat, TAILLE_EVENEMENT_MAX, cle_annexe_entree,
+};
 use crate::erreurs::ErreurStockage;
 use crate::format::{
     ChangementEnregistre, CommitEnregistre, EntreeJournal, FournisseurSchemas, VERSION_FORMAT,
@@ -1050,30 +1057,39 @@ impl Magasin {
         numero: NumeroCommit,
         ecriture: &EcritureRepliquee,
     ) -> Result<ResultatApplication, ErreurStockage> {
+        if numero.0 == 0 {
+            return Err(ErreurStockage::Moteur {
+                message: "trou dans les commits répliqués : attendu 1, reçu 0".to_owned(),
+            });
+        }
         let dernier = self.dernier_commit()?;
-        if dernier == Some(numero) {
+        if dernier.is_some_and(|d| d >= numero) {
             return Ok(ResultatApplication::DejaApplicable);
         }
-        let attendu = dernier.map_or(1, |n| n.0.saturating_add(1));
-        if numero.0 != attendu {
+        let mut tx = self.ecriture_interne(true)?;
+        if tx.numero > numero {
+            return Ok(ResultatApplication::DejaApplicable);
+        }
+        if tx.numero != numero {
             return Err(ErreurStockage::Moteur {
                 message: format!(
-                    "trou dans les commits répliqués : attendu {attendu}, reçu {}",
-                    numero.0
+                    "trou dans les commits répliqués : attendu {}, reçu {}",
+                    tx.numero.0, numero.0
                 ),
             });
         }
-        let mut tx = self.ecriture()?;
         for changement in ecriture.commit.changements.clone() {
             tx.ajouter(changement)?;
         }
         for operation in ecriture.auxiliaires.clone() {
             tx.ajouter_aux(operation)?;
         }
-        let ecrit = tx.valider(
+        tx.ajouter_audit(&ecriture.audit, &BTreeMap::new())?;
+        let ecrit = tx.valider_interne(
             ecriture.commit.auteur.clone(),
             ecriture.commit.message.clone(),
             ecriture.commit.horodatage,
+            false,
         )?;
         if ecrit != numero {
             return Err(ErreurStockage::Moteur {
@@ -1081,6 +1097,78 @@ impl Magasin {
             });
         }
         Ok(ResultatApplication::Appliquee)
+    }
+
+    /// Applique atomiquement un lot continu d'entrées répliquées en une seule transaction `redb`.
+    pub(crate) fn appliquer_lot_replique(
+        &self,
+        premier: NumeroCommit,
+        ecritures: &[EcritureRepliquee],
+    ) -> Result<(), ErreurStockage> {
+        if ecritures.is_empty() {
+            return Ok(());
+        }
+        if premier.0 == 0 {
+            return Err(ErreurStockage::InstantaneInvalide {
+                raison: "numéro de premier commit invalide (0)".to_owned(),
+            });
+        }
+        if self.a_rouvrir.load(Ordering::SeqCst) {
+            return Err(ErreurStockage::Moteur {
+                message: "magasin à rouvrir".to_owned(),
+            });
+        }
+        let _garde = self.verrou.acquerir()?;
+        let dernier = self.dernier_commit()?;
+        let attendu = dernier.map_or(1, |n| n.0.saturating_add(1));
+        if premier.0 != attendu {
+            return Err(ErreurStockage::Moteur {
+                message: format!(
+                    "trou dans les commits répliqués : attendu {attendu}, reçu {}",
+                    premier.0
+                ),
+            });
+        }
+
+        let mut overlay = OverlayLot {
+            fiches: BTreeMap::new(),
+            configs: BTreeMap::new(),
+            annexes: BTreeMap::new(),
+            annexes_versions: BTreeMap::new(),
+        };
+        let mut prepares = Vec::with_capacity(ecritures.len());
+        for (i, ecriture) in ecritures.iter().enumerate() {
+            let num = premier
+                .0
+                .checked_add(i as u64)
+                .map(NumeroCommit)
+                .ok_or_else(|| ErreurStockage::EspaceInsuffisant {
+                    message: "débordement du numéro de commit pendant l'installation".to_owned(),
+                })?;
+            let mut tx = TransactionEcriture::nouvelle_dans_lot(self, num);
+            for changement in ecriture.commit.changements.clone() {
+                tx.ajouter_avec_overlay(changement, Some(&overlay))?;
+            }
+            for operation in ecriture.auxiliaires.clone() {
+                tx.ajouter_aux_avec_overlay(operation, Some(&overlay))?;
+            }
+            tx.ajouter_audit(&ecriture.audit, &overlay.annexes)?;
+            let prepare = tx.preparer(
+                ecriture.commit.auteur.clone(),
+                ecriture.commit.message.clone(),
+                ecriture.commit.horodatage,
+            )?;
+            overlay.appliquer(&prepare);
+            prepares.push(prepare);
+        }
+
+        let write_tx = self.db.begin_write().map_err(|e| ErreurStockage::Moteur {
+            message: format!("impossible d'ouvrir la transaction d'écriture : {e}"),
+        })?;
+        for prepare in &prepares {
+            prepare.appliquer_dans_write_tx(self, &write_tx)?;
+        }
+        valider_write_tx(self, write_tx)
     }
 
     /// Active ou désactive le refus des écritures locales.
@@ -1195,7 +1283,14 @@ impl Magasin {
     /// # Ok(()) }
     /// ```
     pub fn ecriture(&self) -> Result<TransactionEcriture<'_>, ErreurStockage> {
-        if self.est_en_lecture_seule() {
+        self.ecriture_interne(false)
+    }
+
+    fn ecriture_interne(
+        &self,
+        ignorer_lecture_seule: bool,
+    ) -> Result<TransactionEcriture<'_>, ErreurStockage> {
+        if !ignorer_lecture_seule && self.est_en_lecture_seule() {
             return Err(ErreurStockage::LectureSeule);
         }
         if self.a_rouvrir.load(Ordering::SeqCst) {
@@ -1212,7 +1307,7 @@ impl Magasin {
 
         Ok(TransactionEcriture {
             magasin: self,
-            _garde: garde,
+            _garde: Some(garde),
             numero,
             changements: Vec::new(),
             fiches_modifiees: BTreeMap::new(),
@@ -1772,6 +1867,799 @@ impl Magasin {
     }
 }
 
+fn audit_corrompu(cle: String, raison: impl Into<String>) -> ErreurStockage {
+    ErreurStockage::Corrompu {
+        table: "annexes".to_owned(),
+        cle,
+        raison: raison.into(),
+    }
+}
+
+fn ecrire_chaine_audit(sortie: &mut Vec<u8>, valeur: &str) -> Result<(), ErreurStockage> {
+    let n = u32::try_from(valeur.len()).map_err(|_| ErreurStockage::EspaceInsuffisant {
+        message: "champ d'audit supérieur à u32::MAX".to_owned(),
+    })?;
+    sortie.extend_from_slice(&n.to_le_bytes());
+    sortie.extend_from_slice(valeur.as_bytes());
+    Ok(())
+}
+
+fn lire_octet_audit(b: &[u8], p: &mut usize) -> Result<u8, ErreurStockage> {
+    let x = *b
+        .get(*p)
+        .ok_or_else(|| audit_corrompu("audit".to_owned(), "entrée d'audit tronquée"))?;
+    *p += 1;
+    Ok(x)
+}
+
+fn lire_u32_audit(b: &[u8], p: &mut usize) -> Result<u32, ErreurStockage> {
+    let fin = p
+        .checked_add(4)
+        .ok_or_else(|| audit_corrompu("audit".to_owned(), "décalage d'audit invalide"))?;
+    let octets = b
+        .get(*p..fin)
+        .ok_or_else(|| audit_corrompu("audit".to_owned(), "entier u32 d'audit tronqué"))?;
+    *p = fin;
+    Ok(u32::from_le_bytes([
+        octets[0], octets[1], octets[2], octets[3],
+    ]))
+}
+
+fn lire_u64_audit(b: &[u8], p: &mut usize) -> Result<u64, ErreurStockage> {
+    let fin = p
+        .checked_add(8)
+        .ok_or_else(|| audit_corrompu("audit".to_owned(), "décalage d'audit invalide"))?;
+    let octets = b
+        .get(*p..fin)
+        .ok_or_else(|| audit_corrompu("audit".to_owned(), "entier u64 d'audit tronqué"))?;
+    *p = fin;
+    Ok(u64::from_le_bytes([
+        octets[0], octets[1], octets[2], octets[3], octets[4], octets[5], octets[6], octets[7],
+    ]))
+}
+
+fn lire_chaine_audit(b: &[u8], p: &mut usize, max: usize) -> Result<String, ErreurStockage> {
+    let n = lire_u32_audit(b, p)? as usize;
+    if n > max || n > b.len().saturating_sub(*p) {
+        return Err(audit_corrompu(
+            "audit".to_owned(),
+            "longueur de texte d'audit invalide ou tronquée",
+        ));
+    }
+    let fin = *p + n;
+    let texte = std::str::from_utf8(&b[*p..fin])
+        .map_err(|_| audit_corrompu("audit".to_owned(), "texte d'audit UTF-8 invalide"))?
+        .to_owned();
+    *p = fin;
+    Ok(texte)
+}
+
+fn lire_option_chaine_audit(
+    b: &[u8],
+    p: &mut usize,
+    max: usize,
+) -> Result<Option<String>, ErreurStockage> {
+    match lire_octet_audit(b, p)? {
+        0 => Ok(None),
+        1 => Ok(Some(lire_chaine_audit(b, p, max)?)),
+        _ => Err(audit_corrompu(
+            "audit".to_owned(),
+            "drapeau d'option d'audit invalide",
+        )),
+    }
+}
+
+fn valider_entree_audit(entree: &EntreeAudit) -> Result<(), ErreurStockage> {
+    let ev = &entree.evenement;
+    let cle = cle_annexe_entree(entree.index);
+    if ev.acteur.utilisateur.is_empty()
+        || ev.acteur.utilisateur.len() > 256
+        || ev.acteur.utilisateur.chars().any(char::is_control)
+    {
+        return Err(audit_corrompu(cle, "utilisateur d'audit invalide"));
+    }
+    if ev
+        .acteur
+        .session
+        .as_ref()
+        .is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control))
+    {
+        return Err(audit_corrompu(cle, "session d'audit invalide"));
+    }
+    if ev.transaction.as_ref().is_some_and(|t| t.len() > 128)
+        || ev.details.len() > DETAILS_EVENEMENT_MAX
+        || ev.chemins.len() > CHEMINS_EVENEMENT_MAX
+    {
+        return Err(audit_corrompu(cle, "limite de champs d'audit dépassée"));
+    }
+    if matches!(&ev.resultat, Resultat::Echec { cause } if cause.len() > 1024) {
+        return Err(audit_corrompu(cle, "cause d'échec d'audit trop longue"));
+    }
+    if ev
+        .trace
+        .as_ref()
+        .is_some_and(|t| t.len() != 32 || !t.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(audit_corrompu(cle, "identifiant de trace d'audit invalide"));
+    }
+    for c in &ev.chemins {
+        if c.chemin.len() > 4096 || c.valeur.as_ref().is_some_and(|v| v.len() > 16 * 1024) {
+            return Err(audit_corrompu(cle, "chemin ou valeur d'audit trop long"));
+        }
+    }
+    for d in &ev.details {
+        if d.len() > 1024 {
+            return Err(audit_corrompu(cle, "détail d'audit trop long"));
+        }
+    }
+    Ok(())
+}
+
+/// Encode une entrée d'audit selon le format exact de J7 (`audit.rs`).
+pub(crate) fn encoder_entree_audit(e: &EntreeAudit) -> Result<Vec<u8>, ErreurStockage> {
+    valider_entree_audit(e)?;
+    let mut b = Vec::new();
+    b.extend_from_slice(&e.index.to_le_bytes());
+    b.extend_from_slice(&e.evenement.horodatage.0.to_le_bytes());
+    ecrire_chaine_audit(&mut b, &e.evenement.acteur.utilisateur)?;
+    b.push(e.evenement.acteur.porte as u8);
+    match e.evenement.acteur.adresse_source {
+        Some(a) => {
+            b.push(1);
+            ecrire_chaine_audit(&mut b, &a.to_string())?;
+        }
+        None => b.push(0),
+    }
+    match &e.evenement.acteur.session {
+        Some(s) => {
+            b.push(1);
+            ecrire_chaine_audit(&mut b, s)?;
+        }
+        None => b.push(0),
+    }
+    b.push(e.evenement.genre as u8);
+    for option in [&e.evenement.transaction, &e.evenement.trace] {
+        match option {
+            Some(s) => {
+                b.push(1);
+                ecrire_chaine_audit(&mut b, s)?;
+            }
+            None => b.push(0),
+        }
+    }
+    match e.evenement.commit {
+        Some(c) => {
+            b.push(1);
+            b.extend_from_slice(&c.0.to_le_bytes());
+        }
+        None => b.push(0),
+    }
+    let nb_chemins = u32::try_from(e.evenement.chemins.len())
+        .map_err(|_| audit_corrompu(cle_annexe_entree(e.index), "trop de chemins dans l'audit"))?;
+    b.extend_from_slice(&nb_chemins.to_le_bytes());
+    for c in &e.evenement.chemins {
+        match &c.equipement {
+            Some(id) => {
+                b.push(1);
+                ecrire_chaine_audit(&mut b, id.as_str())?;
+            }
+            None => b.push(0),
+        }
+        ecrire_chaine_audit(&mut b, &c.chemin)?;
+        b.push(c.operation as u8);
+        match &c.valeur {
+            Some(v) => {
+                b.push(1);
+                ecrire_chaine_audit(&mut b, v)?;
+            }
+            None => b.push(0),
+        }
+    }
+    match &e.evenement.resultat {
+        Resultat::Succes => b.push(0),
+        Resultat::Echec { cause } => {
+            b.push(1);
+            ecrire_chaine_audit(&mut b, cause)?;
+        }
+    }
+    let nb_details = u32::try_from(e.evenement.details.len())
+        .map_err(|_| audit_corrompu(cle_annexe_entree(e.index), "trop de détails dans l'audit"))?;
+    b.extend_from_slice(&nb_details.to_le_bytes());
+    for d in &e.evenement.details {
+        ecrire_chaine_audit(&mut b, d)?;
+    }
+    b.extend_from_slice(e.empreinte_precedente.octets());
+    b.extend_from_slice(e.empreinte.octets());
+    if b.len() > TAILLE_EVENEMENT_MAX {
+        return Err(audit_corrompu(
+            cle_annexe_entree(e.index),
+            "événement d'audit supérieur à la taille maximale",
+        ));
+    }
+    Ok(b)
+}
+
+/// Décode et valide une entrée d'audit selon le format exact de J7 (`audit.rs`).
+pub(crate) fn decoder_entree_audit(b: &[u8]) -> Result<EntreeAudit, ErreurStockage> {
+    if b.len() > TAILLE_EVENEMENT_MAX {
+        return Err(audit_corrompu(
+            "audit".to_owned(),
+            "événement d'audit supérieur à la taille maximale",
+        ));
+    }
+    let mut p = 0usize;
+    let index = lire_u64_audit(b, &mut p)?;
+    let horodatage = Horodatage(lire_u64_audit(b, &mut p)?);
+    let utilisateur = lire_chaine_audit(b, &mut p, 256)?;
+    let porte = match lire_octet_audit(b, &mut p)? {
+        0 => PorteEntree::Netconf,
+        1 => PorteEntree::Restconf,
+        2 => PorteEntree::Cli,
+        3 => PorteEntree::JsonRpc,
+        4 => PorteEntree::Python,
+        5 => PorteEntree::Interne,
+        _ => return Err(audit_corrompu("audit".to_owned(), "porte d'audit inconnue")),
+    };
+    let adresse_source = match lire_octet_audit(b, &mut p)? {
+        0 => None,
+        1 => {
+            let s = lire_chaine_audit(b, &mut p, 64)?;
+            let ip: IpAddr = s
+                .parse()
+                .map_err(|_| audit_corrompu("audit".to_owned(), "adresse d'audit invalide"))?;
+            Some(ip)
+        }
+        _ => {
+            return Err(audit_corrompu(
+                "audit".to_owned(),
+                "drapeau adresse d'audit invalide",
+            ));
+        }
+    };
+    let session = lire_option_chaine_audit(b, &mut p, 128)?;
+    let genre = match lire_octet_audit(b, &mut p)? {
+        0 => GenreEvenement::Commit,
+        1 => GenreEvenement::Connexion,
+        2 => GenreEvenement::Deconnexion,
+        3 => GenreEvenement::EchecAuthentification,
+        4 => GenreEvenement::Action,
+        5 => GenreEvenement::Derogation,
+        6 => GenreEvenement::Proposition,
+        7 => GenreEvenement::Vague,
+        8 => GenreEvenement::RetourArriere,
+        9 => GenreEvenement::Purge,
+        _ => return Err(audit_corrompu("audit".to_owned(), "genre d'audit inconnu")),
+    };
+    let transaction = lire_option_chaine_audit(b, &mut p, 128)?;
+    let trace = lire_option_chaine_audit(b, &mut p, 32)?;
+    let commit = match lire_octet_audit(b, &mut p)? {
+        0 => None,
+        1 => Some(NumeroCommit(lire_u64_audit(b, &mut p)?)),
+        _ => {
+            return Err(audit_corrompu(
+                "audit".to_owned(),
+                "drapeau commit d'audit invalide",
+            ));
+        }
+    };
+    let n_chemins = lire_u32_audit(b, &mut p)? as usize;
+    if n_chemins > CHEMINS_EVENEMENT_MAX || n_chemins > b.len().saturating_sub(p) / 6 {
+        return Err(audit_corrompu(
+            "audit".to_owned(),
+            "nombre de chemins d'audit supérieur aux octets restants",
+        ));
+    }
+    let mut chemins = Vec::with_capacity(n_chemins);
+    for _ in 0..n_chemins {
+        let equipement = match lire_octet_audit(b, &mut p)? {
+            0 => None,
+            1 => {
+                let s = lire_chaine_audit(b, &mut p, 64)?;
+                Some(IdEquipement::nouveau(&s).map_err(|_| {
+                    audit_corrompu("audit".to_owned(), "équipement d'audit invalide")
+                })?)
+            }
+            _ => {
+                return Err(audit_corrompu(
+                    "audit".to_owned(),
+                    "drapeau équipement d'audit invalide",
+                ));
+            }
+        };
+        let chemin = lire_chaine_audit(b, &mut p, 4096)?;
+        let operation = match lire_octet_audit(b, &mut p)? {
+            0 => OperationChemin::Creer,
+            1 => OperationChemin::Modifier,
+            2 => OperationChemin::Supprimer,
+            3 => OperationChemin::Action,
+            _ => {
+                return Err(audit_corrompu(
+                    "audit".to_owned(),
+                    "opération d'audit inconnue",
+                ));
+            }
+        };
+        let valeur = lire_option_chaine_audit(b, &mut p, 16 * 1024)?;
+        chemins.push(CheminTouche {
+            equipement,
+            chemin,
+            operation,
+            valeur,
+        });
+    }
+    let resultat = match lire_octet_audit(b, &mut p)? {
+        0 => Resultat::Succes,
+        1 => Resultat::Echec {
+            cause: lire_chaine_audit(b, &mut p, 1024)?,
+        },
+        _ => {
+            return Err(audit_corrompu(
+                "audit".to_owned(),
+                "résultat d'audit inconnu",
+            ));
+        }
+    };
+    let n_details = lire_u32_audit(b, &mut p)? as usize;
+    if n_details > DETAILS_EVENEMENT_MAX || n_details > b.len().saturating_sub(p) / 4 {
+        return Err(audit_corrompu(
+            "audit".to_owned(),
+            "nombre de détails d'audit supérieur aux octets restants",
+        ));
+    }
+    let mut details = Vec::with_capacity(n_details);
+    for _ in 0..n_details {
+        details.push(lire_chaine_audit(b, &mut p, 1024)?);
+    }
+    let fin = p
+        .checked_add(64)
+        .ok_or_else(|| audit_corrompu("audit".to_owned(), "décalage empreintes invalide"))?;
+    let hashes = b
+        .get(p..fin)
+        .ok_or_else(|| audit_corrompu("audit".to_owned(), "empreintes d'audit tronquées"))?;
+    if fin != b.len() {
+        return Err(audit_corrompu(
+            "audit".to_owned(),
+            "octets surnuméraires dans l'entrée d'audit",
+        ));
+    }
+    let mut precedent = [0u8; 32];
+    precedent.copy_from_slice(&hashes[..32]);
+    let mut empreinte = [0u8; 32];
+    empreinte.copy_from_slice(&hashes[32..]);
+    let entree = EntreeAudit {
+        index,
+        evenement: EvenementAudit {
+            horodatage,
+            acteur: IdentiteActeur {
+                utilisateur,
+                porte,
+                adresse_source,
+                session,
+            },
+            genre,
+            transaction,
+            trace,
+            commit,
+            chemins,
+            resultat,
+            details,
+        },
+        empreinte_precedente: Empreinte::depuis_octets(precedent),
+        empreinte: Empreinte::depuis_octets(empreinte),
+    };
+    valider_entree_audit(&entree)?;
+    Ok(entree)
+}
+
+fn encoder_tete_audit(index: u64, empreinte: Empreinte, octets: u64) -> Vec<u8> {
+    let mut b = Vec::with_capacity(48);
+    b.extend_from_slice(&index.to_le_bytes());
+    b.extend_from_slice(empreinte.octets());
+    b.extend_from_slice(&octets.to_le_bytes());
+    b
+}
+
+fn decoder_tete_audit(b: &[u8]) -> Result<(u64, Empreinte, u64), ErreurStockage> {
+    if b.len() != 48 {
+        return Err(audit_corrompu(
+            CLE_ANNEXE_TETE.to_owned(),
+            "tête d'audit illisible",
+        ));
+    }
+    let mut p = 0usize;
+    let index = lire_u64_audit(b, &mut p)?;
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&b[8..40]);
+    p = 40;
+    let octets = lire_u64_audit(b, &mut p)?;
+    Ok((index, Empreinte::depuis_octets(hash), octets))
+}
+
+fn cle_index_utilisateur_audit(utilisateur: &str, index: u64) -> String {
+    let hash = Sha256::digest(utilisateur.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for octet in hash {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{octet:02x}");
+    }
+    format!(
+        "audit/index/utilisateur/{hex}/{:020}",
+        index.saturating_sub(1) / 16
+    )
+}
+
+fn decoder_index_audit(
+    cle: &str,
+    raw: Option<Vec<u8>>,
+) -> Result<Vec<(u64, Vec<u8>)>, ErreurStockage> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    if raw.len() > LOT_AUDIT_MAX_OCTETS {
+        return Err(audit_corrompu(
+            cle.to_owned(),
+            "index utilisateur d'audit trop volumineux",
+        ));
+    }
+    let mut p = 0usize;
+    let n = lire_u32_audit(&raw, &mut p)? as usize;
+    if n > 16 || n > raw.len().saturating_sub(p) / 12 {
+        return Err(audit_corrompu(
+            cle.to_owned(),
+            "nombre d'entrées d'index utilisateur invalide",
+        ));
+    }
+    let mut valeurs = Vec::with_capacity(n);
+    for _ in 0..n {
+        let index = lire_u64_audit(&raw, &mut p)?;
+        let len = lire_u32_audit(&raw, &mut p)? as usize;
+        if len > TAILLE_EVENEMENT_MAX.saturating_add(1024) || len > raw.len().saturating_sub(p) {
+            return Err(audit_corrompu(
+                cle.to_owned(),
+                "entrée d'index utilisateur tronquée ou trop longue",
+            ));
+        }
+        let fin = p + len;
+        valeurs.push((index, raw[p..fin].to_vec()));
+        p = fin;
+    }
+    if p != raw.len() {
+        return Err(audit_corrompu(
+            cle.to_owned(),
+            "octets surnuméraires dans l'index utilisateur d'audit",
+        ));
+    }
+    Ok(valeurs)
+}
+
+fn encoder_index_audit(cle: &str, valeurs: &[(u64, Vec<u8>)]) -> Result<Vec<u8>, ErreurStockage> {
+    let mut raw = Vec::new();
+    let n = u32::try_from(valeurs.len())
+        .map_err(|_| audit_corrompu(cle.to_owned(), "index utilisateur d'audit trop long"))?;
+    raw.extend_from_slice(&n.to_le_bytes());
+    for (index, bytes) in valeurs {
+        raw.extend_from_slice(&index.to_le_bytes());
+        let len = u32::try_from(bytes.len()).map_err(|_| {
+            audit_corrompu(
+                cle.to_owned(),
+                "entrée d'index utilisateur d'audit trop longue",
+            )
+        })?;
+        raw.extend_from_slice(&len.to_le_bytes());
+        raw.extend_from_slice(bytes);
+    }
+    if raw.len() > LOT_AUDIT_MAX_OCTETS {
+        return Err(ErreurStockage::EspaceInsuffisant {
+            message: "index utilisateur d'audit supérieur au plafond de lot".to_owned(),
+        });
+    }
+    Ok(raw)
+}
+
+struct OverlayLot {
+    fiches: BTreeMap<IdEquipement, Option<Vec<u8>>>,
+    configs: BTreeMap<IdEquipement, Option<ConfigStockee>>,
+    annexes: BTreeMap<String, Option<Vec<u8>>>,
+    annexes_versions: BTreeMap<String, Option<u64>>,
+}
+
+impl OverlayLot {
+    fn appliquer(&mut self, prepare: &CommitPrepare) {
+        for (eq, fiche) in &prepare.fiches_modifiees {
+            self.fiches.insert(eq.clone(), fiche.clone());
+        }
+        for (eq, config) in &prepare.configs_modifiees {
+            self.configs.insert(eq.clone(), config.clone());
+        }
+        for (cle, octets) in &prepare.annexes_modifiees {
+            self.annexes.insert(cle.clone(), octets.clone());
+            self.annexes_versions
+                .insert(cle.clone(), octets.as_ref().map(|_| prepare.numero.0));
+        }
+    }
+}
+
+struct CommitPrepare {
+    numero: NumeroCommit,
+    octets_entree: Vec<u8>,
+    fiches_modifiees: BTreeMap<IdEquipement, Option<Vec<u8>>>,
+    configs_modifiees: BTreeMap<IdEquipement, Option<ConfigStockee>>,
+    configs_retirees_puis_recreees: std::collections::BTreeSet<IdEquipement>,
+    annexes_modifiees: BTreeMap<String, Option<Vec<u8>>>,
+}
+
+impl CommitPrepare {
+    fn appliquer_dans_write_tx(
+        &self,
+        magasin: &Magasin,
+        write_tx: &redb::WriteTransaction,
+    ) -> Result<(), ErreurStockage> {
+        let convertir_erreur_insert = |e: redb::StorageError, operation: &str| -> ErreurStockage {
+            magasin.a_rouvrir.store(true, Ordering::SeqCst);
+            let msg = format!("{operation} : {e}");
+            if est_disque_plein_storage(&e) {
+                ErreurStockage::EspaceInsuffisant { message: msg }
+            } else {
+                ErreurStockage::Moteur { message: msg }
+            }
+        };
+
+        let convertir_erreur_table = |e: redb::TableError, operation: &str| -> ErreurStockage {
+            magasin.a_rouvrir.store(true, Ordering::SeqCst);
+            let msg = format!("{operation} : {e}");
+            if let redb::TableError::Storage(storage) = &e
+                && est_disque_plein_storage(storage)
+            {
+                return ErreurStockage::EspaceInsuffisant { message: msg };
+            }
+            ErreurStockage::Moteur { message: msg }
+        };
+
+        {
+            let mut table_journal = write_tx
+                .open_table(TABLE_JOURNAL)
+                .map_err(|e| convertir_erreur_table(e, "accès table journal"))?;
+            table_journal
+                .insert(self.numero.0, self.octets_entree.as_slice())
+                .map_err(|e| {
+                    convertir_erreur_insert(e, &format!("écriture journal {}", self.numero.0))
+                })?;
+        }
+
+        {
+            let mut table_fiches = write_tx
+                .open_table(TABLE_FICHES)
+                .map_err(|e| convertir_erreur_table(e, "accès table fiches"))?;
+            for (eq, fiche_opt) in &self.fiches_modifiees {
+                match fiche_opt {
+                    Some(octets) => {
+                        table_fiches
+                            .insert(eq.as_str(), octets.as_slice())
+                            .map_err(|e| {
+                                convertir_erreur_insert(e, &format!("insertion fiche {eq}"))
+                            })?;
+                    }
+                    None => {
+                        table_fiches.remove(eq.as_str()).map_err(|e| {
+                            convertir_erreur_insert(e, &format!("suppression fiche {eq}"))
+                        })?;
+                    }
+                }
+            }
+        }
+
+        let mut octets_configs_ecrites: HashMap<IdEquipement, Vec<u8>> = HashMap::new();
+        {
+            let mut table_configs = write_tx
+                .open_table(TABLE_CONFIGS)
+                .map_err(|e| convertir_erreur_table(e, "accès table configs"))?;
+            for (eq, config_opt) in &self.configs_modifiees {
+                match config_opt {
+                    Some(config) => {
+                        let octets = crate::format::encoder_config(
+                            config.version,
+                            config.empreinte_schema,
+                            &config.arbre,
+                        )?;
+                        table_configs
+                            .insert(eq.as_str(), octets.as_slice())
+                            .map_err(|e| {
+                                convertir_erreur_insert(e, &format!("insertion config {eq}"))
+                            })?;
+                        octets_configs_ecrites.insert(eq.clone(), octets);
+                    }
+                    None => {
+                        table_configs.remove(eq.as_str()).map_err(|e| {
+                            convertir_erreur_insert(e, &format!("suppression config {eq}"))
+                        })?;
+                    }
+                }
+            }
+        }
+
+        let mut equipements_touches = BTreeMap::new();
+        for eq in self.fiches_modifiees.keys() {
+            equipements_touches.insert(eq.clone(), ());
+        }
+        for eq in self.configs_modifiees.keys() {
+            equipements_touches.insert(eq.clone(), ());
+        }
+
+        let intervalle = magasin.options.intervalle_instantanes.max(1);
+
+        {
+            let mut table_versions = write_tx
+                .open_table(TABLE_VERSIONS)
+                .map_err(|e| convertir_erreur_table(e, "accès table versions"))?;
+
+            for eq in equipements_touches.keys() {
+                let range = table_versions
+                    .range((eq.as_str(), 0)..=(eq.as_str(), self.numero.0.saturating_sub(1)))
+                    .map_err(|e| {
+                        convertir_erreur_insert(e, &format!("parcours versions antérieures {eq}"))
+                    })?;
+
+                let mut zeros_consecutifs = 0u32;
+                let mut est_premier = true;
+                let mut avait_config = false;
+
+                for r in range.rev() {
+                    let (cle_guard, val) = r.map_err(|e| {
+                        convertir_erreur_insert(e, &format!("lecture version {eq}"))
+                    })?;
+                    let (_, num) = cle_guard.value();
+                    let octets = val.value();
+                    let balise = if octets.is_empty() {
+                        return Err(ErreurStockage::Corrompu {
+                            table: "versions".to_owned(),
+                            cle: format!("({eq}, {num})"),
+                            raison: "enregistrement de version vide".to_owned(),
+                        });
+                    } else {
+                        octets[0]
+                    };
+
+                    match balise {
+                        0 => {
+                            est_premier = false;
+                            zeros_consecutifs = zeros_consecutifs.saturating_add(1);
+                        }
+                        1 => {
+                            est_premier = false;
+                            avait_config = true;
+                            break;
+                        }
+                        2 => {
+                            est_premier = true;
+                            avait_config = false;
+                            break;
+                        }
+                        3 => {}
+                        inconnue => {
+                            return Err(ErreurStockage::Corrompu {
+                                table: "versions".to_owned(),
+                                cle: format!("({eq}, {num})"),
+                                raison: format!(
+                                    "balise inconnue {inconnue} dans la table versions"
+                                ),
+                            });
+                        }
+                    }
+                }
+
+                if zeros_consecutifs > 0 && !avait_config {
+                    avait_config = true;
+                }
+
+                if let Some(Some(_)) = self.configs_modifiees.get(eq) {
+                    let force_instantane = self.configs_retirees_puis_recreees.contains(eq);
+                    let est_instantane = force_instantane
+                        || est_premier
+                        || zeros_consecutifs >= intervalle.saturating_sub(1);
+
+                    let octets_cfg = octets_configs_ecrites
+                        .get(eq)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let mut donnee =
+                        Vec::with_capacity(1 + if est_instantane { octets_cfg.len() } else { 0 });
+                    if est_instantane {
+                        donnee.push(1u8);
+                        donnee.extend_from_slice(octets_cfg);
+                    } else {
+                        donnee.push(0u8);
+                    }
+
+                    table_versions
+                        .insert((eq.as_str(), self.numero.0), donnee.as_slice())
+                        .map_err(|e| {
+                            convertir_erreur_insert(e, &format!("insertion version {eq}"))
+                        })?;
+                } else if let Some(None) = self.configs_modifiees.get(eq) {
+                    let balise = if avait_config { 2u8 } else { 3u8 };
+                    table_versions
+                        .insert((eq.as_str(), self.numero.0), &[balise][..])
+                        .map_err(|e| {
+                            convertir_erreur_insert(e, &format!("insertion version retrait {eq}"))
+                        })?;
+                } else {
+                    table_versions
+                        .insert((eq.as_str(), self.numero.0), &[3u8][..])
+                        .map_err(|e| {
+                            convertir_erreur_insert(e, &format!("insertion version fiche {eq}"))
+                        })?;
+                }
+            }
+        }
+
+        if !self.annexes_modifiees.is_empty() {
+            let mut table_annexes = write_tx
+                .open_table(TABLE_ANNEXES)
+                .map_err(|e| convertir_erreur_table(e, "accès table annexes"))?;
+            let mut table_annexes_versions = write_tx
+                .open_table(TABLE_ANNEXES_VERSIONS)
+                .map_err(|e| convertir_erreur_table(e, "accès table annexes_versions"))?;
+            for (cle, octets) in &self.annexes_modifiees {
+                match octets {
+                    Some(valeur) => {
+                        table_annexes
+                            .insert(cle.as_str(), valeur.as_slice())
+                            .map_err(|e| {
+                                convertir_erreur_insert(e, &format!("écriture annexe {cle:?}"))
+                            })?;
+                        table_annexes_versions
+                            .insert(cle.as_str(), self.numero.0)
+                            .map_err(|e| {
+                                convertir_erreur_insert(e, &format!("indexation annexe {cle:?}"))
+                            })?;
+                    }
+                    None => {
+                        table_annexes.remove(cle.as_str()).map_err(|e| {
+                            convertir_erreur_insert(e, &format!("retrait annexe {cle:?}"))
+                        })?;
+                        table_annexes_versions.remove(cle.as_str()).map_err(|e| {
+                            convertir_erreur_insert(e, &format!("retrait index annexe {cle:?}"))
+                        })?;
+                    }
+                }
+            }
+        }
+
+        {
+            let mut table_meta = write_tx
+                .open_table(TABLE_META)
+                .map_err(|e| convertir_erreur_table(e, "accès table meta"))?;
+            table_meta
+                .insert("dernier_index", &self.numero.0.to_le_bytes()[..])
+                .map_err(|e| convertir_erreur_insert(e, "mise à jour dernier_index"))?;
+        }
+
+        Ok(())
+    }
+}
+
+fn valider_write_tx(
+    magasin: &Magasin,
+    write_tx: redb::WriteTransaction,
+) -> Result<(), ErreurStockage> {
+    match write_tx.commit() {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            magasin.a_rouvrir.store(true, Ordering::SeqCst);
+            let plein = match &e {
+                redb::CommitError::Storage(storage) => est_disque_plein_storage(storage),
+                _ => false,
+            };
+            let msg = e.to_string();
+            if plein {
+                Err(ErreurStockage::EspaceInsuffisant { message: msg })
+            } else {
+                Err(ErreurStockage::Moteur { message: msg })
+            }
+        }
+    }
+}
+
 /// Transaction d'écriture explicite : plusieurs appels, un seul commit, même garantie que
 /// [`Magasin::valider_commit`].
 ///
@@ -1793,7 +2681,7 @@ impl Magasin {
 #[derive(Debug)]
 pub struct TransactionEcriture<'a> {
     magasin: &'a Magasin,
-    _garde: GardeEcrivain<'a>,
+    _garde: Option<GardeEcrivain<'a>>,
     numero: NumeroCommit,
     changements: Vec<ChangementEnregistre>,
     fiches_modifiees: BTreeMap<IdEquipement, Option<Vec<u8>>>,
@@ -1807,14 +2695,44 @@ pub struct TransactionEcriture<'a> {
 }
 
 impl TransactionEcriture<'_> {
+    fn nouvelle_dans_lot(magasin: &Magasin, numero: NumeroCommit) -> TransactionEcriture<'_> {
+        TransactionEcriture {
+            magasin,
+            _garde: None,
+            numero,
+            changements: Vec::new(),
+            fiches_modifiees: BTreeMap::new(),
+            configs_modifiees: BTreeMap::new(),
+            fiches_initiales: HashMap::new(),
+            configs_retirees: std::collections::BTreeSet::new(),
+            configs_retirees_puis_recreees: std::collections::BTreeSet::new(),
+            annexes_modifiees: BTreeMap::new(),
+            annexes: Vec::new(),
+            numero_aux: Vec::new(),
+        }
+    }
+
     fn ajouter_aux(&mut self, operation: OperationAux) -> Result<(), ErreurStockage> {
+        self.ajouter_aux_avec_overlay(operation, None)
+    }
+
+    fn ajouter_aux_avec_overlay(
+        &mut self,
+        operation: OperationAux,
+        overlay: Option<&OverlayLot>,
+    ) -> Result<(), ErreurStockage> {
         valider_espace_aux(&operation.espace)?;
         valider_cle_aux(&operation.cle)?;
         let cle_complete = format!("{}/{}", operation.espace, operation.cle);
-        let trouvee = self
-            .magasin
-            .numero_commit_annexe(&cle_complete)?
-            .map(|n| n.0);
+        let trouvee = if let Some(modif) = self.annexes_modifiees.get(&cle_complete) {
+            modif.as_ref().map(|_| self.numero.0)
+        } else if let Some(v) = overlay.and_then(|o| o.annexes_versions.get(&cle_complete)) {
+            *v
+        } else {
+            self.magasin
+                .numero_commit_annexe(&cle_complete)?
+                .map(|n| n.0)
+        };
         if operation.version_attendue.is_some() && operation.version_attendue != trouvee {
             return Err(ErreurStockage::AuxConflit {
                 espace: operation.espace,
@@ -1823,13 +2741,142 @@ impl TransactionEcriture<'_> {
                 trouvee,
             });
         }
-        self.ajouter(ChangementEquipement::Annexe {
-            cle: cle_complete,
-            octets: operation.valeur.clone(),
-        })?;
+        self.ajouter_avec_overlay(
+            ChangementEquipement::Annexe {
+                cle: cle_complete,
+                octets: operation.valeur.clone(),
+            },
+            overlay,
+        )?;
         self.numero_aux.push(operation);
         Ok(())
     }
+
+    fn lire_annexe_courante(
+        &self,
+        cle: &str,
+        overlay: &BTreeMap<String, Option<Vec<u8>>>,
+    ) -> Result<Option<Vec<u8>>, ErreurStockage> {
+        if let Some(modif) = self.annexes_modifiees.get(cle) {
+            return Ok(modif.clone());
+        }
+        if let Some(modif) = overlay.get(cle) {
+            return Ok(modif.clone());
+        }
+        self.magasin.lire_annexe(cle)
+    }
+
+    fn ajouter_audit(
+        &mut self,
+        entrees: &[EntreeAudit],
+        overlay: &BTreeMap<String, Option<Vec<u8>>>,
+    ) -> Result<(), ErreurStockage> {
+        if entrees.is_empty() {
+            return Ok(());
+        }
+        if entrees.len() > LOT_MAX {
+            return Err(audit_corrompu(
+                CLE_ANNEXE_TETE.to_owned(),
+                "lot d'audit répliqué au-delà de LOT_MAX",
+            ));
+        }
+        let (mut index, mut precedent, mut octets) =
+            match self.lire_annexe_courante(CLE_ANNEXE_TETE, overlay)? {
+                Some(b) => decoder_tete_audit(&b)?,
+                None => match self.lire_annexe_courante(CLE_ANNEXE_ANCRE, overlay)? {
+                    Some(b) => {
+                        if b.len() != 48 {
+                            return Err(audit_corrompu(
+                                CLE_ANNEXE_ANCRE.to_owned(),
+                                "ancre d'audit illisible",
+                            ));
+                        }
+                        let mut p = 0usize;
+                        let i = lire_u64_audit(&b, &mut p)?;
+                        let mut h = [0u8; 32];
+                        h.copy_from_slice(&b[16..48]);
+                        (i, Empreinte::depuis_octets(h), 0)
+                    }
+                    None => (0, Empreinte::ZERO, 0),
+                },
+            };
+
+        let mut total_lot = 0usize;
+        let mut index_utilisateurs: BTreeMap<String, Vec<(u64, Vec<u8>)>> = BTreeMap::new();
+        for entree in entrees {
+            let attendu_idx = index.checked_add(1).ok_or_else(|| {
+                audit_corrompu(CLE_ANNEXE_TETE.to_owned(), "index d'audit épuisé")
+            })?;
+            let cle_entree = cle_annexe_entree(attendu_idx);
+            if entree.index != attendu_idx {
+                return Err(audit_corrompu(
+                    cle_entree,
+                    format!(
+                        "index d'audit incohérent : attendu {attendu_idx}, reçu {}",
+                        entree.index
+                    ),
+                ));
+            }
+            if entree.empreinte_precedente != precedent {
+                return Err(audit_corrompu(
+                    cle_entree,
+                    "empreinte précédente d'audit divergente",
+                ));
+            }
+            let attendue = entree
+                .empreinte_attendue(&precedent)
+                .map_err(|e| audit_corrompu(cle_entree.clone(), e.to_string()))?;
+            if entree.empreinte != attendue {
+                return Err(audit_corrompu(
+                    cle_entree,
+                    "empreinte d'entrée d'audit invalide",
+                ));
+            }
+            let raw = encoder_entree_audit(entree)?;
+            total_lot = total_lot.checked_add(raw.len()).ok_or_else(|| {
+                audit_corrompu(cle_entree.clone(), "taille de lot d'audit débordée")
+            })?;
+            if total_lot > LOT_AUDIT_MAX_OCTETS {
+                return Err(audit_corrompu(
+                    cle_entree,
+                    "lot d'audit supérieur à LOT_AUDIT_MAX_OCTETS",
+                ));
+            }
+            octets = octets.saturating_add(raw.len() as u64);
+            index = attendu_idx;
+            precedent = entree.empreinte;
+
+            let cle_index =
+                cle_index_utilisateur_audit(&entree.evenement.acteur.utilisateur, index);
+            if !index_utilisateurs.contains_key(&cle_index) {
+                let existant = decoder_index_audit(
+                    &cle_index,
+                    self.lire_annexe_courante(&cle_index, overlay)?,
+                )?;
+                index_utilisateurs.insert(cle_index.clone(), existant);
+            }
+            if let Some(indices) = index_utilisateurs.get_mut(&cle_index) {
+                indices.push((index, raw.clone()));
+            }
+            self.ajouter(ChangementEquipement::Annexe {
+                cle: cle_entree,
+                octets: Some(raw),
+            })?;
+        }
+        for (cle, indices) in index_utilisateurs {
+            let raw = encoder_index_audit(&cle, &indices)?;
+            self.ajouter(ChangementEquipement::Annexe {
+                cle,
+                octets: Some(raw),
+            })?;
+        }
+        self.ajouter(ChangementEquipement::Annexe {
+            cle: CLE_ANNEXE_TETE.to_owned(),
+            octets: Some(encoder_tete_audit(index, precedent, octets)),
+        })?;
+        Ok(())
+    }
+
     /// Numéro que prendra le commit s'il est validé (stable : un seul écrivain à la fois). C'est
     /// aussi la « version » que prend, dans cette transaction, une config écrite plus tôt par
     /// cette même transaction.
@@ -1856,6 +2903,14 @@ impl TransactionEcriture<'_> {
     /// # Ok(()) }
     /// ```
     pub fn ajouter(&mut self, changement: ChangementEquipement) -> Result<(), ErreurStockage> {
+        self.ajouter_avec_overlay(changement, None)
+    }
+
+    fn ajouter_avec_overlay(
+        &mut self,
+        changement: ChangementEquipement,
+        overlay: Option<&OverlayLot>,
+    ) -> Result<(), ErreurStockage> {
         match changement {
             ChangementEquipement::Annexe { cle, octets } => {
                 valider_cle_annexe(&cle)?;
@@ -1873,30 +2928,33 @@ impl TransactionEcriture<'_> {
                 if fiche.is_none() {
                     let avait_config = match self.configs_modifiees.get(&equipement) {
                         Some(c_opt) => c_opt.is_some(),
-                        None => {
-                            let rx = self.magasin.db.begin_read().map_err(|e| {
-                                ErreurStockage::Moteur {
-                                    message: format!(
-                                        "lecture vérification config {equipement} : {e}"
-                                    ),
-                                }
-                            })?;
-                            let table = rx.open_table(TABLE_CONFIGS).map_err(|e| {
-                                ErreurStockage::Corrompu {
-                                    table: "configs".to_owned(),
-                                    cle: equipement.to_string(),
-                                    raison: e.to_string(),
-                                }
-                            })?;
-                            table
-                                .get(equipement.as_str())
-                                .map_err(|e| ErreurStockage::Corrompu {
-                                    table: "configs".to_owned(),
-                                    cle: equipement.to_string(),
-                                    raison: e.to_string(),
-                                })?
-                                .is_some()
-                        }
+                        None => match overlay.and_then(|o| o.configs.get(&equipement)) {
+                            Some(c_opt) => c_opt.is_some(),
+                            None => {
+                                let rx = self.magasin.db.begin_read().map_err(|e| {
+                                    ErreurStockage::Moteur {
+                                        message: format!(
+                                            "lecture vérification config {equipement} : {e}"
+                                        ),
+                                    }
+                                })?;
+                                let table = rx.open_table(TABLE_CONFIGS).map_err(|e| {
+                                    ErreurStockage::Corrompu {
+                                        table: "configs".to_owned(),
+                                        cle: equipement.to_string(),
+                                        raison: e.to_string(),
+                                    }
+                                })?;
+                                table
+                                    .get(equipement.as_str())
+                                    .map_err(|e| ErreurStockage::Corrompu {
+                                        table: "configs".to_owned(),
+                                        cle: equipement.to_string(),
+                                        raison: e.to_string(),
+                                    })?
+                                    .is_some()
+                            }
+                        },
                     };
                     if avait_config {
                         self.configs_retirees.insert(equipement.clone());
@@ -1916,6 +2974,8 @@ impl TransactionEcriture<'_> {
             } => {
                 let a_fiche = if let Some(f_opt) = self.fiches_modifiees.get(&equipement) {
                     f_opt.is_some()
+                } else if let Some(f_opt) = overlay.and_then(|o| o.fiches.get(&equipement)) {
+                    f_opt.is_some()
                 } else {
                     if !self.fiches_initiales.contains_key(&equipement) {
                         let f = self.magasin.lire_fiche(&equipement)?;
@@ -1934,6 +2994,8 @@ impl TransactionEcriture<'_> {
                 }
 
                 let config_actuelle = if let Some(c_opt) = self.configs_modifiees.get(&equipement) {
+                    c_opt.clone()
+                } else if let Some(c_opt) = overlay.and_then(|o| o.configs.get(&equipement)) {
                     c_opt.clone()
                 } else {
                     self.magasin.lire_config(&equipement, difference.schema())?
@@ -2016,394 +3078,114 @@ impl TransactionEcriture<'_> {
         if self.magasin.est_en_lecture_seule() {
             return Err(ErreurStockage::LectureSeule);
         }
+        self.valider_interne(auteur, message, horodatage, true)
+    }
+
+    fn valider_interne(
+        mut self,
+        auteur: String,
+        message: String,
+        horodatage: Horodatage,
+        utiliser_passerelle: bool,
+    ) -> Result<NumeroCommit, ErreurStockage> {
+        if utiliser_passerelle {
+            let passerelle = self
+                .magasin
+                .passerelle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(passerelle) = passerelle {
+                if auteur.is_empty() {
+                    return Err(ErreurStockage::IdentifiantInvalide {
+                        valeur: auteur,
+                        raison: "l'auteur du commit ne peut pas être vide".to_owned(),
+                    });
+                }
+                let changements = self
+                    .changements
+                    .iter()
+                    .map(|c| match c {
+                        ChangementEnregistre::Fiche { equipement, fiche } => {
+                            ChangementEquipement::Fiche {
+                                equipement: equipement.clone(),
+                                fiche: fiche.clone(),
+                            }
+                        }
+                        ChangementEnregistre::Config {
+                            equipement,
+                            base,
+                            difference,
+                            ..
+                        } => ChangementEquipement::Config {
+                            equipement: equipement.clone(),
+                            base: *base,
+                            difference: difference.clone(),
+                        },
+                    })
+                    .collect();
+                let numero_aux = std::mem::take(&mut self.numero_aux);
+                // Libère le verrou d'écrivain avant d'attendre le quorum et l'application répliquée.
+                let _ = self._garde.take();
+                return passerelle.proposer(EcritureRepliquee {
+                    commit: NouveauCommit {
+                        auteur,
+                        message,
+                        horodatage,
+                        changements,
+                    },
+                    auxiliaires: numero_aux,
+                    audit: Vec::new(),
+                });
+            }
+        }
+
+        let garde = self._garde.take();
+        let magasin = self.magasin;
+        let prepare = self.preparer(auteur, message, horodatage)?;
+        let write_tx = magasin
+            .db
+            .begin_write()
+            .map_err(|e| ErreurStockage::Moteur {
+                message: format!("impossible d'ouvrir la transaction d'écriture : {e}"),
+            })?;
+        prepare.appliquer_dans_write_tx(magasin, &write_tx)?;
+        valider_write_tx(magasin, write_tx)?;
+        drop(garde);
+        Ok(prepare.numero)
+    }
+
+    fn preparer(
+        self,
+        auteur: String,
+        message: String,
+        horodatage: Horodatage,
+    ) -> Result<CommitPrepare, ErreurStockage> {
         if auteur.is_empty() {
             return Err(ErreurStockage::IdentifiantInvalide {
                 valeur: auteur,
                 raison: "l'auteur du commit ne peut pas être vide".to_owned(),
             });
         }
-
-        let passerelle = self
-            .magasin
-            .passerelle
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if let Some(passerelle) = passerelle {
-            let changements = self
-                .changements
-                .iter()
-                .map(|c| match c {
-                    ChangementEnregistre::Fiche { equipement, fiche } => {
-                        ChangementEquipement::Fiche {
-                            equipement: equipement.clone(),
-                            fiche: fiche.clone(),
-                        }
-                    }
-                    ChangementEnregistre::Config {
-                        equipement,
-                        base,
-                        difference,
-                        ..
-                    } => ChangementEquipement::Config {
-                        equipement: equipement.clone(),
-                        base: *base,
-                        difference: difference.clone(),
-                    },
-                })
-                .collect();
-            let numero = passerelle.proposer(EcritureRepliquee {
-                commit: NouveauCommit {
-                    auteur,
-                    message,
-                    horodatage,
-                    changements,
-                },
-                auxiliaires: self.numero_aux,
-                audit: Vec::new(),
-            })?;
-            return Ok(numero);
-        }
-
-        let commit = CommitEnregistre {
-            auteur,
-            message,
-            horodatage,
-            changements: self.changements,
-        };
-
         let entree = EntreeJournal {
             index: self.numero.0,
             terme: 0,
-            commit,
+            commit: CommitEnregistre {
+                auteur,
+                message,
+                horodatage,
+                changements: self.changements,
+            },
         };
-
         let octets_entree = crate::format::encoder_entree_avec_annexes(&entree, &self.annexes)?;
-
-        let write_tx = self
-            .magasin
-            .db
-            .begin_write()
-            .map_err(|e| ErreurStockage::Moteur {
-                message: format!("impossible d'ouvrir la transaction d'écriture : {e}"),
-            })?;
-
-        let convertir_erreur_insert =
-            |magasin: &Magasin, e: redb::StorageError, operation: &str| -> ErreurStockage {
-                magasin.a_rouvrir.store(true, Ordering::SeqCst);
-                let msg = format!("{operation} : {e}");
-                if est_disque_plein_storage(&e) {
-                    ErreurStockage::EspaceInsuffisant { message: msg }
-                } else {
-                    ErreurStockage::Moteur { message: msg }
-                }
-            };
-
-        let convertir_erreur_table =
-            |magasin: &Magasin, e: redb::TableError, operation: &str| -> ErreurStockage {
-                magasin.a_rouvrir.store(true, Ordering::SeqCst);
-                let msg = format!("{operation} : {e}");
-                if let redb::TableError::Storage(storage) = &e
-                    && est_disque_plein_storage(storage)
-                {
-                    return ErreurStockage::EspaceInsuffisant { message: msg };
-                }
-                ErreurStockage::Moteur { message: msg }
-            };
-
-        {
-            let mut table_journal = write_tx
-                .open_table(TABLE_JOURNAL)
-                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table journal"))?;
-            table_journal
-                .insert(self.numero.0, octets_entree.as_slice())
-                .map_err(|e| {
-                    convertir_erreur_insert(
-                        self.magasin,
-                        e,
-                        &format!("écriture journal {}", self.numero.0),
-                    )
-                })?;
-        }
-
-        {
-            let mut table_fiches = write_tx
-                .open_table(TABLE_FICHES)
-                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table fiches"))?;
-            for (eq, fiche_opt) in &self.fiches_modifiees {
-                match fiche_opt {
-                    Some(octets) => {
-                        table_fiches
-                            .insert(eq.as_str(), octets.as_slice())
-                            .map_err(|e| {
-                                convertir_erreur_insert(
-                                    self.magasin,
-                                    e,
-                                    &format!("insertion fiche {eq}"),
-                                )
-                            })?;
-                    }
-                    None => {
-                        table_fiches.remove(eq.as_str()).map_err(|e| {
-                            convertir_erreur_insert(
-                                self.magasin,
-                                e,
-                                &format!("suppression fiche {eq}"),
-                            )
-                        })?;
-                    }
-                }
-            }
-        }
-
-        let mut octets_configs_ecrites: HashMap<IdEquipement, Vec<u8>> = HashMap::new();
-        {
-            let mut table_configs = write_tx
-                .open_table(TABLE_CONFIGS)
-                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table configs"))?;
-            for (eq, config_opt) in &self.configs_modifiees {
-                match config_opt {
-                    Some(config) => {
-                        let octets = crate::format::encoder_config(
-                            config.version,
-                            config.empreinte_schema,
-                            &config.arbre,
-                        )?;
-                        table_configs
-                            .insert(eq.as_str(), octets.as_slice())
-                            .map_err(|e| {
-                                convertir_erreur_insert(
-                                    self.magasin,
-                                    e,
-                                    &format!("insertion config {eq}"),
-                                )
-                            })?;
-                        octets_configs_ecrites.insert(eq.clone(), octets);
-                    }
-                    None => {
-                        table_configs.remove(eq.as_str()).map_err(|e| {
-                            convertir_erreur_insert(
-                                self.magasin,
-                                e,
-                                &format!("suppression config {eq}"),
-                            )
-                        })?;
-                    }
-                }
-            }
-        }
-
-        let mut equipements_touches = BTreeMap::new();
-        for eq in self.fiches_modifiees.keys() {
-            equipements_touches.insert(eq.clone(), ());
-        }
-        for eq in self.configs_modifiees.keys() {
-            equipements_touches.insert(eq.clone(), ());
-        }
-
-        let intervalle = self.magasin.options.intervalle_instantanes.max(1);
-
-        {
-            let mut table_versions = write_tx
-                .open_table(TABLE_VERSIONS)
-                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table versions"))?;
-
-            for eq in equipements_touches.keys() {
-                let range = table_versions
-                    .range((eq.as_str(), 0)..=(eq.as_str(), self.numero.0.saturating_sub(1)))
-                    .map_err(|e| {
-                        convertir_erreur_insert(
-                            self.magasin,
-                            e,
-                            &format!("parcours versions antérieures {eq}"),
-                        )
-                    })?;
-
-                let mut zeros_consecutifs = 0u32;
-                let mut est_premier = true;
-                let mut avait_config = false;
-
-                for r in range.rev() {
-                    let (cle_guard, val) = r.map_err(|e| {
-                        convertir_erreur_insert(self.magasin, e, &format!("lecture version {eq}"))
-                    })?;
-                    let (_, num) = cle_guard.value();
-                    let octets = val.value();
-                    let balise = if octets.is_empty() {
-                        return Err(ErreurStockage::Corrompu {
-                            table: "versions".to_owned(),
-                            cle: format!("({}, {})", eq, num),
-                            raison: "enregistrement de version vide".to_owned(),
-                        });
-                    } else {
-                        octets[0]
-                    };
-
-                    match balise {
-                        0 => {
-                            est_premier = false;
-                            zeros_consecutifs = zeros_consecutifs.saturating_add(1);
-                        }
-                        1 => {
-                            est_premier = false;
-                            avait_config = true;
-                            break;
-                        }
-                        2 => {
-                            est_premier = true;
-                            avait_config = false;
-                            break;
-                        }
-                        3 => {
-                            // Fiche seule : ne compte pas
-                        }
-                        inconnue => {
-                            return Err(ErreurStockage::Corrompu {
-                                table: "versions".to_owned(),
-                                cle: format!("({}, {})", eq, num),
-                                raison: format!(
-                                    "balise inconnue {} dans la table versions",
-                                    inconnue
-                                ),
-                            });
-                        }
-                    }
-                }
-
-                if zeros_consecutifs > 0 && !avait_config {
-                    avait_config = true;
-                }
-
-                if let Some(Some(_)) = self.configs_modifiees.get(eq) {
-                    let force_instantane = self.configs_retirees_puis_recreees.contains(eq);
-                    let est_instantane = force_instantane
-                        || est_premier
-                        || zeros_consecutifs >= intervalle.saturating_sub(1);
-
-                    let octets_cfg = octets_configs_ecrites
-                        .get(eq)
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
-                    let mut donnee =
-                        Vec::with_capacity(1 + if est_instantane { octets_cfg.len() } else { 0 });
-                    if est_instantane {
-                        donnee.push(1u8);
-                        donnee.extend_from_slice(octets_cfg);
-                    } else {
-                        donnee.push(0u8);
-                    }
-
-                    table_versions
-                        .insert((eq.as_str(), self.numero.0), donnee.as_slice())
-                        .map_err(|e| {
-                            convertir_erreur_insert(
-                                self.magasin,
-                                e,
-                                &format!("insertion version {eq}"),
-                            )
-                        })?;
-                } else if let Some(None) = self.configs_modifiees.get(eq) {
-                    let balise = if avait_config { 2u8 } else { 3u8 };
-                    table_versions
-                        .insert((eq.as_str(), self.numero.0), &[balise][..])
-                        .map_err(|e| {
-                            convertir_erreur_insert(
-                                self.magasin,
-                                e,
-                                &format!("insertion version retrait {eq}"),
-                            )
-                        })?;
-                } else {
-                    table_versions
-                        .insert((eq.as_str(), self.numero.0), &[3u8][..])
-                        .map_err(|e| {
-                            convertir_erreur_insert(
-                                self.magasin,
-                                e,
-                                &format!("insertion version fiche {eq}"),
-                            )
-                        })?;
-                }
-            }
-        }
-
-        if !self.annexes_modifiees.is_empty() {
-            let mut table_annexes = write_tx
-                .open_table(TABLE_ANNEXES)
-                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table annexes"))?;
-            let mut table_annexes_versions =
-                write_tx.open_table(TABLE_ANNEXES_VERSIONS).map_err(|e| {
-                    convertir_erreur_table(self.magasin, e, "accès table annexes_versions")
-                })?;
-            for (cle, octets) in &self.annexes_modifiees {
-                match octets {
-                    Some(valeur) => {
-                        table_annexes
-                            .insert(cle.as_str(), valeur.as_slice())
-                            .map_err(|e| {
-                                convertir_erreur_insert(
-                                    self.magasin,
-                                    e,
-                                    &format!("écriture annexe {cle:?}"),
-                                )
-                            })?;
-                        table_annexes_versions
-                            .insert(cle.as_str(), self.numero.0)
-                            .map_err(|e| {
-                                convertir_erreur_insert(
-                                    self.magasin,
-                                    e,
-                                    &format!("indexation annexe {cle:?}"),
-                                )
-                            })?;
-                    }
-                    None => {
-                        table_annexes.remove(cle.as_str()).map_err(|e| {
-                            convertir_erreur_insert(
-                                self.magasin,
-                                e,
-                                &format!("retrait annexe {cle:?}"),
-                            )
-                        })?;
-                        table_annexes_versions.remove(cle.as_str()).map_err(|e| {
-                            convertir_erreur_insert(
-                                self.magasin,
-                                e,
-                                &format!("retrait index annexe {cle:?}"),
-                            )
-                        })?;
-                    }
-                }
-            }
-        }
-
-        {
-            let mut table_meta = write_tx
-                .open_table(TABLE_META)
-                .map_err(|e| convertir_erreur_table(self.magasin, e, "accès table meta"))?;
-            table_meta
-                .insert("dernier_index", &self.numero.0.to_le_bytes()[..])
-                .map_err(|e| {
-                    convertir_erreur_insert(self.magasin, e, "mise à jour dernier_index")
-                })?;
-        }
-
-        match write_tx.commit() {
-            Ok(()) => Ok(self.numero),
-            Err(e) => {
-                self.magasin.a_rouvrir.store(true, Ordering::SeqCst);
-                let plein = match &e {
-                    redb::CommitError::Storage(storage) => est_disque_plein_storage(storage),
-                    _ => false,
-                };
-                let msg = e.to_string();
-                if plein {
-                    Err(ErreurStockage::EspaceInsuffisant { message: msg })
-                } else {
-                    Err(ErreurStockage::Moteur { message: msg })
-                }
-            }
-        }
+        Ok(CommitPrepare {
+            numero: self.numero,
+            octets_entree,
+            fiches_modifiees: self.fiches_modifiees,
+            configs_modifiees: self.configs_modifiees,
+            configs_retirees_puis_recreees: self.configs_retirees_puis_recreees,
+            annexes_modifiees: self.annexes_modifiees,
+        })
     }
 
     /// Abandonne la transaction (équivaut à la laisser tomber).
@@ -4230,5 +5012,205 @@ mod tests {
         assert_eq!(durees_avec.len(), 2);
         drop(magasin);
         let _ = std::fs::remove_file(chemin);
+    }
+
+    #[derive(Debug)]
+    struct PasserelleCompteur {
+        appels: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PasserelleEcriture for PasserelleCompteur {
+        fn proposer(&self, _ecriture: EcritureRepliquee) -> Result<NumeroCommit, ErreurStockage> {
+            self.appels.fetch_add(1, Ordering::SeqCst);
+            Err(ErreurStockage::Moteur {
+                message: "passerelle ne doit pas être rappelée pendant l'application".to_owned(),
+            })
+        }
+    }
+
+    fn entree_audit_chainee(
+        index: u64,
+        precedente: Empreinte,
+        utilisateur: &str,
+        horodatage: Horodatage,
+    ) -> EntreeAudit {
+        let acteur =
+            IdentiteActeur::nouvelle(utilisateur, PorteEntree::Cli).expect("acteur valide");
+        let evenement = EvenementAudit::nouveau(horodatage, acteur, GenreEvenement::Commit);
+        let mut entree = EntreeAudit {
+            index,
+            evenement,
+            empreinte_precedente: precedente,
+            empreinte: Empreinte::ZERO,
+        };
+        entree.empreinte = entree
+            .empreinte_attendue(&precedente)
+            .expect("hachage audit");
+        entree
+    }
+
+    // exigence: BRIEF-TECH-8
+    #[test]
+    fn appliquer_entree_repliquee_ignore_passerelle_et_lecture_seule() {
+        let magasin = Magasin::en_memoire().expect("magasin memoire");
+        let passerelle = Arc::new(PasserelleCompteur {
+            appels: std::sync::atomic::AtomicUsize::new(0),
+        });
+        magasin
+            .brancher_replication(Arc::clone(&passerelle) as Arc<dyn PasserelleEcriture>)
+            .expect("brancher passerelle");
+        magasin.definir_lecture_seule(true);
+
+        let ecriture = EcritureRepliquee {
+            commit: NouveauCommit {
+                auteur: "raft".to_owned(),
+                message: "c1".to_owned(),
+                horodatage: Horodatage(10),
+                changements: vec![ChangementEquipement::Fiche {
+                    equipement: IdEquipement::nouveau("pe1").expect("id"),
+                    fiche: Some(b"ok".to_vec()),
+                }],
+            },
+            auxiliaires: vec![OperationAux {
+                espace: "file".to_owned(),
+                cle: "c1".to_owned(),
+                valeur: Some(vec![7]),
+                version_attendue: None,
+            }],
+            audit: vec![entree_audit_chainee(
+                1,
+                Empreinte::ZERO,
+                "alice",
+                Horodatage(10),
+            )],
+        };
+
+        assert_eq!(
+            magasin
+                .appliquer_entree_repliquee(NumeroCommit(1), &ecriture)
+                .expect("application directe"),
+            ResultatApplication::Appliquee
+        );
+        assert_eq!(passerelle.appels.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            magasin
+                .appliquer_entree_repliquee(NumeroCommit(1), &ecriture)
+                .expect("idempotence"),
+            ResultatApplication::DejaApplicable
+        );
+        assert!(matches!(
+            magasin.appliquer_entree_repliquee(NumeroCommit(0), &ecriture),
+            Err(ErreurStockage::Moteur { .. })
+        ));
+        assert!(matches!(
+            magasin.ecriture(),
+            Err(ErreurStockage::LectureSeule)
+        ));
+        assert_eq!(
+            magasin.dernier_commit().expect("dernier"),
+            Some(NumeroCommit(1))
+        );
+        assert_eq!(
+            magasin
+                .lire_aux("file", "c1")
+                .expect("aux")
+                .map(|v| v.octets),
+            Some(vec![7])
+        );
+    }
+
+    // exigence: BRIEF-SIG-1
+    #[test]
+    fn appliquer_entree_repliquee_audit_atomique_et_rollback_conflit() {
+        let magasin = Arc::new(Magasin::en_memoire().expect("magasin"));
+        magasin
+            .valider_commit_avec_aux(
+                NouveauCommit {
+                    auteur: "alice".to_owned(),
+                    message: "init".to_owned(),
+                    horodatage: Horodatage(1),
+                    changements: Vec::new(),
+                },
+                vec![OperationAux {
+                    espace: "file".to_owned(),
+                    cle: "ver".to_owned(),
+                    valeur: Some(vec![1]),
+                    version_attendue: None,
+                }],
+            )
+            .expect("commit 1");
+
+        let e1 = entree_audit_chainee(1, Empreinte::ZERO, "alice", Horodatage(2));
+        let conflit = EcritureRepliquee {
+            commit: NouveauCommit {
+                auteur: "alice".to_owned(),
+                message: "conflit".to_owned(),
+                horodatage: Horodatage(2),
+                changements: vec![ChangementEquipement::Fiche {
+                    equipement: IdEquipement::nouveau("rollback-eq").expect("id"),
+                    fiche: Some(b"non".to_vec()),
+                }],
+            },
+            auxiliaires: vec![OperationAux {
+                espace: "file".to_owned(),
+                cle: "ver".to_owned(),
+                valeur: Some(vec![2]),
+                version_attendue: Some(99),
+            }],
+            audit: vec![e1.clone()],
+        };
+
+        assert!(matches!(
+            magasin.appliquer_entree_repliquee(NumeroCommit(2), &conflit),
+            Err(ErreurStockage::AuxConflit { .. })
+        ));
+        assert_eq!(
+            magasin.dernier_commit().expect("dernier"),
+            Some(NumeroCommit(1))
+        );
+        assert!(
+            magasin
+                .lire_annexe(CLE_ANNEXE_TETE)
+                .expect("lire tete")
+                .is_none()
+        );
+        assert!(
+            magasin
+                .lire_fiche(&IdEquipement::nouveau("rollback-eq").expect("id"))
+                .expect("fiche")
+                .is_none()
+        );
+
+        let valide = EcritureRepliquee {
+            auxiliaires: vec![OperationAux {
+                espace: "file".to_owned(),
+                cle: "ver".to_owned(),
+                valeur: Some(vec![2]),
+                version_attendue: Some(1),
+            }],
+            ..conflit
+        };
+        assert_eq!(
+            magasin
+                .appliquer_entree_repliquee(NumeroCommit(2), &valide)
+                .expect("appliquer avec audit"),
+            ResultatApplication::Appliquee
+        );
+        let journal_audit = crate::audit::JournalAudit::ouvrir(
+            Arc::clone(&magasin),
+            crate::audit::ConfigAudit::default(),
+        )
+        .expect("ouvrir audit");
+        let preuve = journal_audit.verifier_chaine(None).expect("chaine valide");
+        assert_eq!(preuve.dernier_index, 1);
+        assert_eq!(preuve.empreinte_tete, e1.empreinte);
+        let par_user = journal_audit
+            .lister(&crate::audit::FiltreAudit {
+                utilisateur: Some("alice".to_owned()),
+                ..crate::audit::FiltreAudit::page(10)
+            })
+            .expect("lister par utilisateur");
+        assert_eq!(par_user.len(), 1);
+        assert_eq!(par_user[0].index, 1);
     }
 }
