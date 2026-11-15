@@ -1,4 +1,4 @@
-//! Erreurs typées de nos-north (contrat de WP107, portée J1 : erreurs de commande).
+//! Erreurs typées de nos-north : erreurs de commande des jalons J1 à J6.
 //!
 //! [`ErreurNord`] est l'erreur d'une commande de l'interface en ligne de commande simple. Chaque
 //! variante range, **sans conversion implicite** (aucun `From`), l'erreur d'un module (M1 à M6) ou une
@@ -23,6 +23,7 @@
 //! | **J3** `Service(..)` | [`code_sortie_service`] |
 //! | **J4** `Tls`, `Authentification`, `Protocole`, `Limite`, `NomUtilisateurInvalide` | 2 |
 //! | **J4** `UtilisateurInconnu`, `UtilisateurExistant` | 9 |
+//! | **J6** `Paquets` | 11 (`CodeSortie::Paquets`, premier code libre) |
 //!
 //! **Code de sortie partagé (J4).** Les variantes J4 n'ajoutent aucun `CodeSortie` : les valeurs 0 à 10
 //! sont publiées et des scripts les testent. `Tls`, `Authentification`, `Protocole`, `Limite` et
@@ -216,6 +217,16 @@ pub enum ErreurNord {
         /// Pourquoi, sans recopier de mot de passe.
         raison: String,
     },
+
+    /// **J6** (WP601) : erreur de paquets ou de VM Python : chargement, rechargement refusé (schéma
+    /// modifié, retrait d'un paquet qui a des instances sans `--forcer`), VM en échec, serveur non
+    /// démarré. `raison` est le texte de l'erreur de `nos-compat`, **sans** type de `nos-compat`
+    /// (`nos-north` n'en dépend pas) et sans jeton. Code 11 (`CodeSortie::Paquets`).
+    #[error("paquets : {raison}")]
+    Paquets {
+        /// Ce qui est refusé ou a échoué, en une phrase, sans secret.
+        raison: String,
+    },
 }
 
 impl ErreurNord {
@@ -248,6 +259,7 @@ impl ErreurNord {
             ErreurNord::Donnees(_) => CodeSortie::ValidationRefusee,
             ErreurNord::Modeles(_) => CodeSortie::Modeles,
             ErreurNord::Service(e) => code_sortie_service(e),
+            ErreurNord::Paquets { .. } => CodeSortie::Paquets,
         }
     }
 }
@@ -514,7 +526,7 @@ pub fn statut_http(etiquette: EtiquetteErreur, situation: SituationHttp) -> u16 
 /// `error-type` et `error-tag` d'une [`ErreurNord`] telle que les portes la présentent. Le corps est
 /// écrit par WP411 ; la table est dans la proposition WP402 (§ 8) : `Protocole` garde ses champs ;
 /// `Usage` donne `application` / `invalid-value` ; `Donnees` reprend `ErreurDonnees::etiquette_netconf` ;
-/// `Transaction`, `Equipement`, `Stockage`, `Service` donnent `application` / `operation-failed`
+/// `Transaction`, `Equipement`, `Stockage`, `Service`, `Paquets` (J6) donnent `application` / `operation-failed`
 /// (`lock-denied` pour un verrou refusé, `in-use` pour un conflit de transaction ou une confirmation en
 /// cours) ; `Limite` donne `protocol` / `too-big` ; `Authentification` donne `protocol` /
 /// `access-denied` ; `Tls` donne `transport` / `operation-failed`.
@@ -542,6 +554,7 @@ pub fn etiquette_de(erreur: &ErreurNord) -> (TypeErreur, EtiquetteErreur) {
         | ErreurNord::Service(_)
         | ErreurNord::Io { .. }
         | ErreurNord::ConfigServeur { .. }
+        | ErreurNord::Paquets { .. }
         | ErreurNord::Tls { .. } => (TypeErreur::Application, EtiquetteErreur::OperationFailed),
         ErreurNord::Donnees(e) => (
             TypeErreur::Application,
@@ -779,6 +792,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn j6_erreur_paquets_utilise_le_code_11_et_un_texte_sans_secret() {
+        // exigence: NSO-PKG-CHARGEMENT-03
+        let erreur = ErreurNord::Paquets {
+            raison: "rechargement refusé".to_owned(),
+        };
+        assert_eq!(erreur.code_sortie(), CodeSortie::Paquets);
+        assert_eq!(erreur.code_sortie().valeur(), 11);
+        assert_eq!(erreur.to_string(), "paquets : rechargement refusé");
+    }
+
+    #[test]
     fn code_transaction_j2_reste_stable() {
         let erreur = ErreurTxn::TransactionVide;
         assert_eq!(code_sortie_transaction(&erreur), CodeSortie::Usage);
@@ -837,7 +861,7 @@ pub enum ErreurFluxNord {
     /// Nom de flux absent du catalogue publié.
     #[error("flux d'événements inconnu")]
     FluxInconnu,
-    /// Le rejeu demandé a déjà été purgé.
+    /// Rejeu purgé; RFC 8639 refuse sans watermark avec `reason = replay-unsupported`.
     #[error("rejeu non disponible")]
     RejeuNonDisponible,
     /// L'abonnement ciblé n'existe plus.
@@ -858,6 +882,9 @@ pub enum ErreurFluxNord {
     /// Fenêtre temporelle ou forme de souscription invalide.
     #[error("demande de souscription invalide")]
     DemandeInvalide,
+    /// Gestionnaire de souscriptions non raccordé.
+    #[error("gestionnaire de souscriptions indisponible")]
+    Indisponible,
 }
 
 /// Erreurs de l'endpoint d'événements RESTCONF.

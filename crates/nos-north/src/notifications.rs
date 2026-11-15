@@ -13,12 +13,34 @@ pub const TAILLE_EVENEMENT_MAX: usize = 1024 * 1024;
 pub const TAILLE_NOTIFICATION_COMPLETE_MAX: usize = 1024 * 1024;
 /// Borne totale du tampon de rejeu, indépendante du nombre d'abonnés.
 pub const TAILLE_TAMPON_REJEU_MAX: usize = 64 * 1024 * 1024;
+/// Limite stricte de charge utile mise en attente par abonné, avant copie.
+pub const TAILLE_FILE_ABONNE_MAX: usize = 2 * 1024 * 1024;
+/// Budget strict agrégé de charge utile de toutes les files d'abonnés.
+pub const TAILLE_FILES_ABONNES_MAX: usize = 64 * 1024 * 1024;
 /// Borne maximale de tous les délais de souscription, en secondes.
 pub const DELAI_SOUSCRIPTION_MAX_SECONDES: u64 = 7 * 24 * 60 * 60;
 
 /// Instant UTC d'un événement nord, en nanosecondes depuis l'époque Unix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DateHeureNord(pub i64);
+
+/// Valide les charges des files avant copie/allocation et renvoie les nouveaux compteurs.
+pub fn verifier_budget_file_abonne(
+    octets_abonne: usize,
+    octets_globaux: usize,
+    taille_evenement: usize,
+) -> Result<(usize, usize), ErreurFluxNord> {
+    let nouvel_abonne = octets_abonne
+        .checked_add(taille_evenement)
+        .ok_or(ErreurFluxNord::TamponPlein)?;
+    let nouveau_global = octets_globaux
+        .checked_add(taille_evenement)
+        .ok_or(ErreurFluxNord::TamponPlein)?;
+    if nouvel_abonne > TAILLE_FILE_ABONNE_MAX || nouveau_global > TAILLE_FILES_ABONNES_MAX {
+        return Err(ErreurFluxNord::TamponPlein);
+    }
+    Ok((nouvel_abonne, nouveau_global))
+}
 
 /// Notification nord sérialisable sans dépendance directe à `nos-connect`.
 #[derive(Clone, PartialEq, Eq)]
@@ -72,9 +94,9 @@ pub struct DemandeSouscriptionNord {
     pub flux: FluxEvenementsNord,
     /// Filtre de contenu.
     pub filtre: FiltreNotificationNord,
-    /// Début inclusif du rejeu. `Last-Event-ID` est normalisé en son heure associée avant appel.
+    /// Curseur temporel fourni par `start-time` (RFC 8639) ou `startTime` (RFC 5277).
     pub depuis: Option<DateHeureNord>,
-    /// Fin inclusive du rejeu ou de la livraison.
+    /// Fin temporelle; RFC 8639 exclut les événements à cette borne.
     pub jusqua: Option<DateHeureNord>,
     /// Encodage de sortie.
     pub encodage: EncodageNotificationNord,
@@ -178,6 +200,15 @@ pub struct EvenementNord {
     pub notification: NotificationNord,
 }
 
+/// Résultat d'un rejeu, avec éventuelle révision du curseur RFC 8639.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultatRejeuNord {
+    /// Événements de la fenêtre protocolaire demandée.
+    pub evenements: Vec<EvenementNord>,
+    /// Borne effective annoncée dans `replay-start-time-revision` si le départ a été purgé.
+    pub replay_start_time_revision: Option<DateHeureNord>,
+}
+
 impl std::fmt::Debug for EvenementNord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EvenementNord")
@@ -241,6 +272,8 @@ pub struct TamponRejeuNord {
     capacite: usize,
     octets_max: usize,
     octets: usize,
+    /// Dernier instant purgé, utilisable comme watermark de révision RFC 8639.
+    age: Option<DateHeureNord>,
     evenements: VecDeque<EvenementNord>,
 }
 
@@ -258,6 +291,7 @@ impl TamponRejeuNord {
             capacite,
             octets_max,
             octets: 0,
+            age: None,
             evenements: VecDeque::new(),
         })
     }
@@ -279,6 +313,7 @@ impl TamponRejeuNord {
             || self.octets.saturating_add(taille) > self.octets_max
         {
             if let Some(ancien) = self.evenements.pop_front() {
+                self.age = Some(ancien.heure);
                 self.octets = self
                     .octets
                     .saturating_sub(ancien.notification.contenu.len());
@@ -291,7 +326,8 @@ impl TamponRejeuNord {
         Ok(())
     }
 
-    /// Renvoie les événements datés à partir de l'instant inclus.
+    /// Renvoie les événements à partir de l'instant inclus (RFC 5277 / RESTCONF SSE).
+    /// RFC 8639 doit utiliser `rejouer` pour ses bornes strictes.
     pub fn depuis(&self, depuis: DateHeureNord) -> Result<Vec<EvenementNord>, ErreurFluxNord> {
         if self.evenements.front().is_some_and(|e| depuis < e.heure) {
             return Err(ErreurFluxNord::RejeuNonDisponible);
@@ -302,6 +338,79 @@ impl TamponRejeuNord {
             .filter(|e| e.heure >= depuis)
             .cloned()
             .collect())
+    }
+
+    /// Sélectionne une fenêtre selon le protocole, avec bornes strictes RFC 8639.
+    pub fn fenetre(
+        &self,
+        protocole: ProtocoleSouscriptionNord,
+        depuis: Option<DateHeureNord>,
+        jusqua: Option<DateHeureNord>,
+    ) -> Result<Vec<EvenementNord>, ErreurFluxNord> {
+        Ok(self.rejouer(protocole, depuis, jusqua)?.evenements)
+    }
+
+    /// Rejoue une fenêtre et fournit la révision RFC 8639 si le départ demandé a été purgé.
+    pub fn rejouer(
+        &self,
+        protocole: ProtocoleSouscriptionNord,
+        depuis: Option<DateHeureNord>,
+        jusqua: Option<DateHeureNord>,
+    ) -> Result<ResultatRejeuNord, ErreurFluxNord> {
+        if let (Some(debut), Some(fin)) = (depuis, jusqua)
+            && fin <= debut
+        {
+            return Err(ErreurFluxNord::DemandeInvalide);
+        }
+        let mut revision = None;
+        let debut_effectif = if let Some(debut) = depuis {
+            if let Some(plus_ancien) = self.evenements.front() {
+                if debut < plus_ancien.heure {
+                    if protocole == ProtocoleSouscriptionNord::Netconf8639 {
+                        let Some(watermark) = self.age else {
+                            return Err(ErreurFluxNord::RejeuNonDisponible);
+                        };
+                        revision = Some(watermark);
+                        revision
+                    } else {
+                        return Err(ErreurFluxNord::RejeuNonDisponible);
+                    }
+                } else {
+                    Some(debut)
+                }
+            } else {
+                return Err(ErreurFluxNord::RejeuNonDisponible);
+            }
+        } else {
+            None
+        };
+        let strict = protocole == ProtocoleSouscriptionNord::Netconf8639;
+        let evenements = self
+            .evenements
+            .iter()
+            .filter(|evenement| {
+                let apres_debut = debut_effectif.is_none_or(|debut| {
+                    if strict {
+                        evenement.heure > debut
+                    } else {
+                        evenement.heure >= debut
+                    }
+                });
+                let avant_fin = jusqua.is_none_or(|fin| {
+                    if strict {
+                        evenement.heure < fin
+                    } else {
+                        evenement.heure <= fin
+                    }
+                });
+                apres_debut && avant_fin
+            })
+            .cloned()
+            .collect();
+        Ok(ResultatRejeuNord {
+            evenements,
+            replay_start_time_revision: revision,
+        })
     }
 
     /// Nombre d'événements actuellement conservés.
@@ -335,7 +444,7 @@ impl GestionnaireSouscriptionsNord {
         demande: DemandeSouscriptionNord,
     ) -> Result<(AbonnementNord, Receiver<EvenementLivraisonNord>), ErreurFluxNord> {
         let _ = (session, demande);
-        unimplemented!("WP703")
+        Err(ErreurFluxNord::Indisponible)
     }
 
     /// Publie un événement avec filtrage NACM individuel et bilan explicite, sans perte silencieuse.
@@ -347,7 +456,7 @@ impl GestionnaireSouscriptionsNord {
             return Err(ErreurFluxNord::TamponPlein);
         }
         let _ = evenement;
-        unimplemented!("WP703")
+        Err(ErreurFluxNord::Indisponible)
     }
 
     /// Supprime l'abonnement appartenant à la session authentifiée.
@@ -378,7 +487,7 @@ impl GestionnaireSouscriptionsNord {
         filtre: DemandeSouscriptionNord,
     ) -> Result<AbonnementNord, ErreurFluxNord> {
         let _ = (identifiant, session, filtre);
-        unimplemented!("WP716")
+        Err(ErreurFluxNord::Indisponible)
     }
 
     /// Termine une souscription; aucun événement ne suit le retour positif.
@@ -388,19 +497,41 @@ impl GestionnaireSouscriptionsNord {
         session: &SessionNord,
     ) -> Result<(), ErreurFluxNord> {
         let _ = (identifiant, session);
-        unimplemented!("WP716")
+        Err(ErreurFluxNord::Indisponible)
     }
 
     /// Résilie une souscription par action administrative avec marqueur d'état.
     pub fn tuer(&mut self, identifiant: IdentifiantAbonnement) -> Result<(), ErreurFluxNord> {
         let _ = identifiant;
-        unimplemented!("WP716")
+        Err(ErreurFluxNord::Indisponible)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ErreurFluxNord, TamponRejeuNord};
+    use super::{
+        DateHeureNord, EVENEMENTS_REJEU_MAX, EncodageNotificationNord, ErreurFluxNord,
+        EvenementNord, FluxEvenementsNord, NotificationNord, ProtocoleSouscriptionNord,
+        TAILLE_FILE_ABONNE_MAX, TAILLE_FILES_ABONNES_MAX, TAILLE_TAMPON_REJEU_MAX, TamponRejeuNord,
+        verifier_budget_file_abonne,
+    };
+
+    fn evenement(id: u64, heure: i64) -> EvenementNord {
+        EvenementNord {
+            id,
+            flux: FluxEvenementsNord::Netconf,
+            heure: DateHeureNord(heure),
+            notification: NotificationNord {
+                flux: "NETCONF".to_owned(),
+                module: "test".to_owned(),
+                heure_evenement: DateHeureNord(heure),
+                espace_noms: None,
+                nom: "event".to_owned(),
+                contenu: vec![b'x'],
+                encodage: EncodageNotificationNord::Xml,
+            },
+        }
+    }
 
     #[test]
     fn tampon_refuse_une_capacite_nulle() {
@@ -408,5 +539,93 @@ mod tests {
             TamponRejeuNord::nouveau(0, 32),
             Err(ErreurFluxNord::CapaciteAbsente)
         ));
+    }
+
+    #[test]
+    fn fenetre_rfc8639_exclut_exactement_ses_deux_bornes() {
+        let mut tampon = TamponRejeuNord::nouveau(4, 16).expect("la capacité du test est valide");
+        for id in 1..=3 {
+            tampon
+                .ajouter(evenement(id, id as i64))
+                .expect("l'événement tient dans le tampon");
+        }
+        let resultat = tampon
+            .rejouer(
+                ProtocoleSouscriptionNord::Netconf8639,
+                Some(DateHeureNord(1)),
+                Some(DateHeureNord(3)),
+            )
+            .expect("la fenêtre temporelle est valide");
+        assert_eq!(resultat.evenements.len(), 1);
+        assert_eq!(resultat.evenements[0].heure, DateHeureNord(2));
+        assert_eq!(resultat.replay_start_time_revision, None);
+    }
+
+    #[test]
+    fn rejeu_rfc8639_revise_un_depart_purge_et_repond_avec_watermark() {
+        let mut tampon = TamponRejeuNord::nouveau(2, 16).expect("la capacité du test est valide");
+        tampon.ajouter(evenement(1, 1)).expect("l'événement tient");
+        tampon.ajouter(evenement(2, 2)).expect("l'événement tient");
+        tampon.ajouter(evenement(3, 3)).expect("l'événement tient");
+        let resultat = tampon
+            .rejouer(
+                ProtocoleSouscriptionNord::Netconf8639,
+                Some(DateHeureNord(0)),
+                None,
+            )
+            .expect("un départ purgé est révisé si l'historique reste disponible");
+        assert_eq!(resultat.replay_start_time_revision, Some(DateHeureNord(1)));
+        assert_eq!(resultat.evenements.len(), 2);
+        assert_eq!(resultat.evenements[0].heure, DateHeureNord(2));
+        assert_eq!(resultat.evenements[1].heure, DateHeureNord(3));
+    }
+
+    #[test]
+    fn rejeu_rfc8639_sans_watermark_est_refuse_explicitement() {
+        let mut tampon = TamponRejeuNord::nouveau(2, 16).expect("la capacité du test est valide");
+        tampon.ajouter(evenement(1, 1)).expect("l'événement tient");
+        assert!(matches!(
+            tampon.rejouer(
+                ProtocoleSouscriptionNord::Netconf8639,
+                Some(DateHeureNord(0)),
+                None,
+            ),
+            Err(ErreurFluxNord::RejeuNonDisponible)
+        ));
+    }
+
+    #[test]
+    fn budget_abonne_est_refuse_avant_depassement_de_la_borne_octets() {
+        assert!(matches!(
+            verifier_budget_file_abonne(TAILLE_FILE_ABONNE_MAX, 0, 1),
+            Err(ErreurFluxNord::TamponPlein)
+        ));
+        assert!(matches!(
+            verifier_budget_file_abonne(0, TAILLE_FILES_ABONNES_MAX, 1),
+            Err(ErreurFluxNord::TamponPlein)
+        ));
+        assert_eq!(verifier_budget_file_abonne(10, 20, 30), Ok((40, 50)));
+    }
+
+    #[test]
+    fn mesure_rejeu_a_la_capacite_maximale() {
+        let mut tampon = TamponRejeuNord::nouveau(EVENEMENTS_REJEU_MAX, TAILLE_TAMPON_REJEU_MAX)
+            .expect("les plafonds du contrat sont valides");
+        for id in 1..=EVENEMENTS_REJEU_MAX as u64 {
+            tampon
+                .ajouter(evenement(id, id as i64))
+                .expect("chaque événement tient dans le tampon maximal");
+        }
+        let debut = std::time::Instant::now();
+        let resultat = tampon
+            .rejouer(
+                ProtocoleSouscriptionNord::RestconfSse,
+                Some(DateHeureNord(1)),
+                None,
+            )
+            .expect("le rejeu RESTCONF inclusif est disponible");
+        let duree = debut.elapsed();
+        assert_eq!(resultat.evenements.len(), EVENEMENTS_REJEU_MAX);
+        println!("rejeu-{}-evenements: {:?}", EVENEMENTS_REJEU_MAX, duree);
     }
 }
