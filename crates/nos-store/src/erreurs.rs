@@ -262,6 +262,8 @@ pub enum ErreurStockage {
 /// |---|---|
 /// | `Ouverture` | le magasin refuse la lecture de la tête à l'ouverture |
 /// | `FormatInvalide` | tête illisible, identité ou événement mal formé, événement trop grand, lot trop grand |
+/// | `LimiteDepassee` | taille totale encodée du lot supérieure au plafond, vérifiée avant écriture |
+/// | `LotVide` | `valider_commit_audite` reçoit zéro événement |
 /// | `Ecriture` | l'écriture du commit d'audit échoue (autre cause que la place) |
 /// | `DisquePlein` | disque plein, ou quota d'audit dépassé (rien n'est écrit) |
 /// | `Verrouille` | une écriture du magasin est déjà ouverte dans ce fil |
@@ -339,6 +341,17 @@ pub enum ErreurAudit {
         /// Explication en clair.
         raison: String,
     },
+    /// Une limite de taille encodée est dépassée ; la taille est vérifiée avant allocation/écriture.
+    #[error("limite d'audit dépassée pour {champ} (maximum {maximum} octets)")]
+    LimiteDepassee {
+        /// Donnée concernée, sans inclure son contenu.
+        champ: String,
+        /// Limite contractuelle en octets.
+        maximum: usize,
+    },
+    /// Un commit atomique doit contenir au moins un événement d'audit.
+    #[error("commit audité refusé : aucun événement d'audit")]
+    LotVide,
     /// Le commit audité est refusé par le magasin ; rien n'est écrit.
     #[error("commit audité refusé")]
     Stockage(ErreurStockage),
@@ -367,6 +380,12 @@ impl std::fmt::Debug for ErreurAudit {
                 .field("index", index)
                 .finish(),
             ErreurAudit::Encodage { .. } => f.write_str("Encodage { details: [EXPURGES] }"),
+            ErreurAudit::LimiteDepassee { champ, maximum } => f
+                .debug_struct("LimiteDepassee")
+                .field("champ", champ)
+                .field("maximum_octets", maximum)
+                .finish(),
+            ErreurAudit::LotVide => f.write_str("LotVide"),
             ErreurAudit::Stockage(_) => f.write_str("Stockage { details: [EXPURGES] }"),
         }
     }

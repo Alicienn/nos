@@ -75,6 +75,15 @@ pub const FICHIER_BRANCHE_MAX_OCTETS: usize = 16 * 1024 * 1024;
 /// Taille totale maximale d'une branche importée, contrôlée avant lecture complète.
 pub const BRANCHE_MAX_OCTETS: usize = 256 * 1024 * 1024;
 
+/// Nombre maximal de fichiers acceptés dans une préparation d'export.
+pub const FICHIERS_EXPORT_MAX: usize = 20_000;
+
+/// Taille maximale d'un fichier produit par une préparation d'export.
+pub const FICHIER_EXPORT_MAX_OCTETS: usize = 16 * 1024 * 1024;
+
+/// Taille totale maximale d'une préparation d'export.
+pub const EXPORT_MAX_OCTETS: usize = 256 * 1024 * 1024;
+
 /// Encode un composant de chemin : octets hors `[A-Za-z0-9._-]` écrits `%XX` (hexadécimal
 /// majuscule). Pure. Le refus de `.`, `..`, du vide et des composants trop longs est fait par
 /// [`DisposeFichiers::preparer`].
@@ -167,12 +176,15 @@ pub struct DisposeFichiers {
 }
 
 impl DisposeFichiers {
-    /// Calcule les fichiers : XML canonique, masquage, puis contrôle qu'aucune feuille sensible n'a
-    /// gardé sa valeur. Pure et déterministe.
+    /// Calcule les fichiers : vérifie les nombres et tailles prévisibles avant sérialisation ou
+    /// allocation, encode XML canonique, masque, puis contrôle qu'aucune feuille sensible n'a gardé
+    /// sa valeur. Au plus [`FICHIERS_EXPORT_MAX`] fichiers, [`FICHIER_EXPORT_MAX_OCTETS`] par
+    /// fichier et [`EXPORT_MAX_OCTETS`] au total. Pure et déterministe.
     ///
     /// # Erreurs
     ///
     /// `CheminInvalide` (composant vide, `.`, `..`, plus de [`COMPOSANT_MAX`] octets),
+    /// `LimiteDepassee` (plafond par nombre/fichier/total avant sérialisation ou allocation),
     /// `SecretDetecte`, `Encodage`.
     ///
     /// ```no_run
@@ -399,14 +411,17 @@ impl ExportGit {
         unimplemented!("WP719")
     }
 
-    /// Fichiers `equipements/` et `services/` d'une autre branche locale (propositions, WP720).
+    /// Fichiers `equipements/` et `services/` d'une autre branche locale (propositions, WP720),
+    /// ainsi que la métadonnée canonique `.nos-export` qui est validée et ignorée. Tout autre
+    /// fichier est refusé. Les bornes s'appliquent aux seuls fichiers de configuration.
     /// Refuse avant allocation si elle contient plus de [`FICHIERS_BRANCHE_MAX`] fichiers, si un
     /// fichier dépasse [`FICHIER_BRANCHE_MAX_OCTETS`] ou si le total dépasse
     /// [`BRANCHE_MAX_OCTETS`].
     ///
     /// # Erreurs
     ///
-    /// `BrancheAbsente`, `Lecture`, `CheminInvalide` (fichier hors de ces deux dossiers).
+    /// `BrancheAbsente`, `Lecture`, `CheminInvalide` (fichier hors des dossiers autorisés ou
+    /// métadonnée invalide), `LimiteDepassee`.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_store::git_export::ExportGit) -> Result<(), nos_store::erreurs::ErreurGit> {
