@@ -25,7 +25,6 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -43,11 +42,11 @@ use crate::regles::{ControleDroits, Derogation, JeuRegles, VerdictRegle};
 use crate::transaction::{ContexteTransaction, FournisseurEquipement, PlanTransaction};
 use crate::vagues::{RapportVagues, StrategieVagues};
 
-type CachePropositions = HashMap<(usize, IdentifiantProposition), Proposition>;
+type CachePropositions = BTreeMap<(usize, IdentifiantProposition), Proposition>;
 static CACHE_PROPOSITIONS: OnceLock<Mutex<CachePropositions>> = OnceLock::new();
 
 fn cache() -> &'static Mutex<CachePropositions> {
-    CACHE_PROPOSITIONS.get_or_init(|| Mutex::new(HashMap::new()))
+    CACHE_PROPOSITIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 fn cle_annexe(id: IdentifiantProposition) -> String {
@@ -129,6 +128,19 @@ fn etat_invalide(attendu: &str, actuel: StatutProposition) -> ErreurProposition 
 fn ligne_existe(plan: Option<&PlanTransaction>, ligne: &RefLigne) -> bool {
     plan.and_then(|p| p.plan_de(&ligne.equipement))
         .is_some_and(|e| ligne.indice < e.plan.difference.changements().len())
+}
+
+fn nom_fichier_equipement(chemin: &str) -> Result<&str, ErreurProposition> {
+    let Some(nom) = chemin
+        .strip_prefix("equipements/")
+        .and_then(|reste| reste.strip_suffix(".xml"))
+        .filter(|nom| !nom.is_empty() && !nom.contains('/'))
+    else {
+        return Err(ErreurProposition::FichierHorsArborescence {
+            chemin: chemin.to_owned(),
+        });
+    };
+    Ok(nom)
 }
 
 /// Droit NACM demandé pour approuver une proposition.
@@ -494,10 +506,10 @@ impl WorkflowProposition {
         &self,
         export: &ExportGit,
         branche: &str,
-        _schemas: &dyn FournisseurEquipement,
-        _auteur: IdentiteActeur,
-        _titre: &str,
-        _maintenant: Horodatage,
+        schemas: &dyn FournisseurEquipement,
+        auteur: IdentiteActeur,
+        titre: &str,
+        maintenant: Horodatage,
     ) -> Result<Proposition, ErreurProposition> {
         let fichiers = export
             .lire_branche(branche)
@@ -514,9 +526,76 @@ impl WorkflowProposition {
                 });
             }
         }
-        Err(ErreurProposition::PlanInvalide {
-            raison: "aucune modification d'équipement décodable".to_owned(),
-        })
+        let mut modifications = BTreeMap::new();
+        for (chemin, octets) in &fichiers.fichiers {
+            let nom = nom_fichier_equipement(chemin)?;
+            let equipement = IdEquipement::nouveau(nom).map_err(|_| {
+                ErreurProposition::FichierHorsArborescence {
+                    chemin: chemin.clone(),
+                }
+            })?;
+            let fiche = nos_devices::inventaire::Inventaire::sur(&self.magasin)
+                .obtenir(&equipement)
+                .map_err(|erreur| {
+                    ErreurProposition::Application(Box::new(crate::erreurs::ErreurTxn::Equipement(
+                        Box::new(erreur),
+                    )))
+                })?
+                .ok_or_else(|| ErreurProposition::PlanInvalide {
+                    raison: format!("équipement {nom} absent de l'inventaire"),
+                })?;
+            let schema = schemas
+                .schema(&fiche)
+                .map_err(|erreur| ErreurProposition::Application(Box::new(erreur)))?;
+            let arbre = nos_data::codec_xml::decoder_xml(
+                &schema,
+                octets,
+                &nos_data::codec_xml::OptionsDecodage::default(),
+            )
+            .map_err(|_| ErreurProposition::PlanInvalide {
+                raison: format!("configuration XML invalide pour {nom}"),
+            })?;
+            modifications.insert(equipement, CibleModification::Voulue(arbre));
+        }
+        for chemin in &fichiers.supprimes {
+            let nom = nom_fichier_equipement(chemin)?;
+            let equipement = IdEquipement::nouveau(nom).map_err(|_| {
+                ErreurProposition::FichierHorsArborescence {
+                    chemin: chemin.clone(),
+                }
+            })?;
+            let fiche = nos_devices::inventaire::Inventaire::sur(&self.magasin)
+                .obtenir(&equipement)
+                .map_err(|erreur| {
+                    ErreurProposition::Application(Box::new(crate::erreurs::ErreurTxn::Equipement(
+                        Box::new(erreur),
+                    )))
+                })?
+                .ok_or_else(|| ErreurProposition::PlanInvalide {
+                    raison: format!("équipement {nom} absent de l'inventaire"),
+                })?;
+            let schema = schemas
+                .schema(&fiche)
+                .map_err(|erreur| ErreurProposition::Application(Box::new(erreur)))?;
+            modifications.insert(
+                equipement,
+                CibleModification::Voulue(nos_data::arbre::ArbreDonnees::nouveau(schema)),
+            );
+        }
+        if modifications.is_empty() {
+            return Err(ErreurProposition::PlanInvalide {
+                raison: "aucune modification d'équipement décodable".to_owned(),
+            });
+        }
+        self.creer(
+            ContenuProposition {
+                modifications,
+                strategie: None,
+            },
+            auteur,
+            titre,
+            maintenant,
+        )
     }
 
     /// Lit une proposition.
@@ -549,17 +628,20 @@ impl WorkflowProposition {
         }
         let prefixe = Arc::as_ptr(&self.magasin) as usize;
         let verrou = cache().lock().map_err(|_| ErreurProposition::Concurrence)?;
-        let mut page: Vec<_> = verrou
-            .iter()
-            .filter(|((magasin, id), p)| {
-                *magasin == prefixe
-                    && apres.is_none_or(|c| *id > c)
-                    && statut.is_none_or(|s| p.statut == s)
-            })
-            .map(|(_, p)| p.clone())
-            .collect();
-        page.sort_by_key(|p| p.id);
-        page.truncate(limite);
+        let borne_basse = apres.map_or(
+            std::ops::Bound::Included((prefixe, IdentifiantProposition(0))),
+            |curseur| std::ops::Bound::Excluded((prefixe, curseur)),
+        );
+        let mut page = Vec::with_capacity(limite);
+        let borne_haute = std::ops::Bound::Included((prefixe, IdentifiantProposition(u64::MAX)));
+        for (_, proposition) in verrou.range((borne_basse, borne_haute)) {
+            if page.len() == limite {
+                break;
+            }
+            if proposition.statut == statut.unwrap_or(proposition.statut) {
+                page.push(proposition.clone());
+            }
+        }
         Ok(page)
     }
 
@@ -934,6 +1016,7 @@ mod tests {
     #[test]
     fn identifiant_proposition_format_strict_et_aller_retour() {
         let id = IdentifiantProposition::depuis_valeur(0x2a);
+        assert_eq!(id.valeur(), 0x2a);
         assert!(matches!(
             id.to_string().parse::<IdentifiantProposition>(),
             Ok(relue) if relue == id
@@ -948,6 +1031,38 @@ mod tests {
                 .parse::<IdentifiantProposition>()
                 .is_err()
         );
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn chemin_equipement_git_exige_un_fichier_xml_direct() {
+        assert!(matches!(
+            nom_fichier_equipement("equipements/routeur-1.xml"),
+            Ok("routeur-1")
+        ));
+        assert!(nom_fichier_equipement("equipements/sous/routeur.xml").is_err());
+        assert!(nom_fichier_equipement("equipements/.xml").is_err());
+        assert!(nom_fichier_equipement("autre/routeur.xml").is_err());
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn statuts_finaux_et_affichages_sont_exhaustifs() {
+        let statuts = [
+            (StatutProposition::Brouillon, "brouillon", false),
+            (StatutProposition::PlanCalcule, "plan-calcule", false),
+            (StatutProposition::EnRevue, "en-revue", false),
+            (StatutProposition::Approuvee, "approuvee", false),
+            (StatutProposition::Rejetee, "rejetee", true),
+            (StatutProposition::EnDeploiement, "en-deploiement", false),
+            (StatutProposition::Deployee, "deployee", true),
+            (StatutProposition::Echouee, "echouee", true),
+            (StatutProposition::Perimee, "perimee", true),
+        ];
+        for (statut, texte, final_) in statuts {
+            assert_eq!(statut.to_string(), texte);
+            assert_eq!(statut.est_final(), final_);
+        }
     }
 
     // exigence: BRIEF-SIG-3
