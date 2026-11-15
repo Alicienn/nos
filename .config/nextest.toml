@@ -10,7 +10,7 @@
 # 2026-11-15 (orchestrateur) : chargeur::tests::archive_limite_fichiers_chargee_et_mesuree (nos-compat) dure
 # ~414 s (10 000 fichiers extraits) et n'a jamais échoué ; il ralentissait chaque fusion. Exclu ici, lancé par
 # le profil banc (passe complète de fin de projet).
-default-filter = 'not (binary_id(/::banc_[^:]*$|^nos-store::bench\/stockage$/) | (package(nos-compat) & test(=chargeur::tests::archive_limite_fichiers_chargee_et_mesuree)))'
+default-filter = 'not (binary_id(/::banc_[^:]*$|^nos-store::bench\/stockage$/) | test(=chargeur::tests::archive_limite_fichiers_chargee_et_mesuree))'
 
 # Profil banc : lance tout, y compris les tests du banc.
 [profile.banc]
