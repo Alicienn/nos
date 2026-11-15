@@ -95,7 +95,7 @@
 //! | `1 div 0` | `Nombre(+infini)`, jamais une erreur |
 //! | `derived-from(n, 'x')` : aucun nœud de `n` n'est une `identityref` dérivée de `x` (RFC 7950 §10.4.1 : « any node ») | `false` |
 //! | `derived-from(n, 'x')` avec `n` ensemble vide | `false` |
-//! | `derived-from` dont l'identité (`'prefixe:nom'`, préfixe de la table, ou module où l'expression est écrite sans préfixe) est inconnue du schéma | `Type` |
+//! | `derived-from()` ou `derived-from-or-self()` dont l'identité (`'prefixe:nom'`, préfixe de la table, ou module où l'expression est écrite sans préfixe) est inconnue du schéma, y compris un préfixe calculé à l'évaluation | `Type` |
 //! | `derived-from-or-self(n, 'x')` avec `n` = `x` | `true` |
 //! | `deref(n)` : le premier nœud de `n` n'est ni `leafref` ni `instance-identifier` (RFC 7950 §10.3.1) | ensemble vide (pas une erreur) |
 //! | `deref(n)` : `leafref` | les nœuds désignés par le `path` qui ont la même valeur que le premier nœud |
@@ -2868,11 +2868,11 @@ fn identite_depuis_texte(
     p: &Prefixes,
 ) -> Result<Option<Identite>, ErreurXPath> {
     let (module, name) = if let Some((prefix, name)) = texte.split_once(':') {
-        let module = p
-            .module(prefix)
-            .ok_or_else(|| ErreurXPath::PrefixeInconnu {
-                prefixe: prefix.to_owned(),
-            })?;
+        let module = p.module(prefix).ok_or_else(|| {
+            xpath_type(&format!(
+                "préfixe d'identité inconnu à l'évaluation : « {prefix} »"
+            ))
+        })?;
         (module, name)
     } else {
         let Some(module) = p.module_courant() else {
@@ -2893,3 +2893,47 @@ const _: fn() = || {
     envoyable::<ValeurXPath>();
     envoyable::<ContexteXPath<'static>>();
 };
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+
+    use super::{ContexteXPath, Expression, Prefixes};
+    use crate::arbre::ArbreDonnees;
+    use crate::chemin::CheminDonnees;
+    use crate::erreurs::ErreurXPath;
+
+    #[test]
+    fn derived_from_prefixe_calcule_inconnu() {
+        let module = r#"
+            module ex-xp {
+              yang-version 1.1;
+              namespace "urn:example:xp";
+              prefix xp;
+              identity lien;
+              container interfaces { presence "activation"; }
+            }
+        "#;
+        let contexte_yang = ConstructeurContexte::nouveau()
+            .ajouter_module_texte(module, FormatSource::Yang)
+            .unwrap()
+            .compiler()
+            .unwrap();
+        let mut arbre = ArbreDonnees::nouveau(Arc::new(contexte_yang));
+        let chemin = CheminDonnees::analyser("/ex-xp:interfaces").unwrap();
+        arbre.creer(&chemin).unwrap();
+
+        let contexte = ContexteXPath::nouveau(&arbre, &CheminDonnees::racine());
+        let prefixes = Prefixes::nouveau()
+            .avec("xp", "ex-xp")
+            .avec_module_courant("ex-xp");
+        let expression = Expression::analyser("derived-from(/, name(//*))", &prefixes).unwrap();
+
+        assert!(matches!(
+            expression.evaluer(&contexte),
+            Err(ErreurXPath::Type { .. })
+        ));
+    }
+}

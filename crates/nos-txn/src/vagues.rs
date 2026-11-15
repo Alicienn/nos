@@ -281,8 +281,22 @@ impl std::fmt::Debug for ResultatSante {
     }
 }
 
-/// Futur rendu par une sonde.
-pub type FuturSante<'a> = Pin<Box<dyn Future<Output = ResultatSante> + Send + 'a>>;
+/// Erreur typée d'un contrôle de santé. Toutes les variantes comptent comme échec de santé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErreurSante {
+    /// Échec de transport réseau.
+    Transport,
+    /// Réponse ou protocole invalide.
+    Protocole,
+    /// La sonde n'a pas pu produire un résultat valide.
+    Sonde,
+    /// Le délai contractuel a expiré.
+    DelaiDepasse,
+}
+
+/// Futur rendu par une sonde ; une erreur typée n'est jamais assimilée à une santé valide.
+pub type FuturSante<'a> =
+    Pin<Box<dyn Future<Output = Result<ResultatSante, ErreurSante>> + Send + 'a>>;
 
 /// Sonde de santé fournie par l'appelant (ping, état BGP par XPath, sonde sur mesure…).
 pub trait ControleSante: Send + Sync {
@@ -445,8 +459,8 @@ pub struct RapportVagues {
     pub vagues_confirmees: Vec<usize>,
     /// Issue par équipement.
     pub equipements: BTreeMap<IdEquipement, IssueEquipement>,
-    /// Résultats des sondes, par vague puis équipement.
-    pub sante: BTreeMap<usize, BTreeMap<IdEquipement, ResultatSante>>,
+    /// Résultats ou erreurs des sondes, par vague puis équipement.
+    pub sante: BTreeMap<usize, BTreeMap<IdEquipement, Result<ResultatSante, ErreurSante>>>,
 }
 
 /// Rapport de [`DeploiementVagues::reprendre_apres_arret`].

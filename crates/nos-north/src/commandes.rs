@@ -5795,8 +5795,8 @@ fn premiere_ligne(octets: &[u8]) -> &str {
 
 // ---------------------------------------------------------------------------------------------
 // J6 (WP601) : commandes `paquets ...` et `python etat`. Mêmes règles que J3 et J4 : enum séparée,
-// supertrait de `MoteurUtilisateurs`, branchement par `est_commande_paquets`. Les corps sont écrits
-// par WP620. `nos-north` ne dépend pas de `nos-compat` : le moteur n'échange que des résumés en
+// supertrait de `MoteurUtilisateurs`, branchement par `est_commande_paquets`. `nos-north` ne dépend
+// pas de `nos-compat` : le moteur n'échange que des résumés en
 // texte et en nombres, définis ici ; `nos-server` (WP618) fait l'adaptation.
 //
 // Sorties exactes : proposition WP601, § 4.
@@ -6042,7 +6042,16 @@ pub fn est_commande_paquets(args: &[String]) -> bool {
 /// assert!(nos_north::commandes::aide_paquets().contains("paquets recharger"));
 /// ```
 pub fn aide_paquets() -> String {
-    unimplemented!("WP620")
+    format!(
+        "{}Commandes J6 :\n{}\n",
+        aide_utilisateurs(),
+        [
+            "nos-server [globales] paquets lister",
+            "nos-server [globales] paquets recharger [--forcer]",
+            "nos-server [globales] python etat [--composants]",
+        ]
+        .join("\n")
+    )
 }
 
 /// Analyse une ligne `paquets ...` ou `python ...` **sans** les options globales. Fonction pure.
@@ -6065,8 +6074,72 @@ pub fn aide_paquets() -> String {
 /// # Ok(()) }
 /// ```
 pub fn analyser_arguments_paquets(args: &[String]) -> Result<CommandePaquets, ErreurNord> {
-    let _ = args;
-    unimplemented!("WP620")
+    let Some(commande) = args.first().map(String::as_str) else {
+        return Err(usage_paquets("commande manquante (paquets ou python)"));
+    };
+    match (commande, args.get(1).map(String::as_str)) {
+        ("paquets", Some("lister")) if args.len() == 2 => Ok(CommandePaquets::PaquetsLister),
+        ("paquets", Some("lister")) => match args.get(2) {
+            Some(option) if option.starts_with('-') => {
+                Err(option_inconnue_paquets("paquets lister", option))
+            }
+            _ => Err(usage_paquets(
+                "argument inattendu pour la commande paquets lister",
+            )),
+        },
+        ("paquets", Some("recharger")) => {
+            let mut forcer = false;
+            for option in args.iter().skip(2) {
+                if option == "--forcer" {
+                    if forcer {
+                        return Err(usage_paquets("l'option --forcer est donnée deux fois"));
+                    }
+                    forcer = true;
+                } else {
+                    return Err(option_inconnue_paquets("paquets recharger", option));
+                }
+            }
+            Ok(CommandePaquets::PaquetsRecharger { forcer })
+        }
+        ("python", Some("etat")) => {
+            let mut composants = false;
+            for option in args.iter().skip(2) {
+                if option == "--composants" {
+                    if composants {
+                        return Err(usage_paquets("l'option --composants est donnée deux fois"));
+                    }
+                    composants = true;
+                } else {
+                    return Err(option_inconnue_paquets("python etat", option));
+                }
+            }
+            Ok(CommandePaquets::PythonEtat { composants })
+        }
+        ("paquets", None) => Err(usage_paquets("paquets attend une sous-commande")),
+        ("python", None) => Err(usage_paquets("python attend une sous-commande")),
+        ("paquets", Some(sous)) => Err(usage_paquets(&format!(
+            "sous-commande inconnue « {sous} » pour paquets"
+        ))),
+        ("python", Some(sous)) => Err(usage_paquets(&format!(
+            "sous-commande inconnue « {sous} » pour python"
+        ))),
+        (autre, _) => Err(usage_paquets(&format!("commande inconnue « {autre} »"))),
+    }
+}
+
+fn usage_paquets(message: &str) -> ErreurNord {
+    ErreurNord::Usage {
+        message: message.to_owned(),
+    }
+}
+
+fn option_inconnue_paquets(commande: &str, option: &str) -> ErreurNord {
+    ErreurNord::Usage {
+        message: format!(
+            "option inconnue « {} » pour la commande {commande}",
+            nom_option(option)
+        ),
+    }
 }
 
 /// Longueur maximale (en caractères) d'un texte venu d'un paquet ou d'une VM dans une sortie J6
@@ -6107,8 +6180,197 @@ pub async fn executer_paquets<
     sortie: &mut S,
     erreurs: &mut E,
 ) -> CodeSortie {
-    let _ = (args, moteur, entree, sortie, erreurs);
-    unimplemented!("WP620")
+    let commande_args = match separer_globales_j2(args) {
+        Ok((_, reste)) => reste,
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            return e.code_sortie();
+        }
+    };
+    if matches!(
+        commande_args.first().map(String::as_str),
+        Some("aide" | "--help" | "-h")
+    ) {
+        let _ = sortie.write_all(aide_paquets().as_bytes());
+        return CodeSortie::Succes;
+    }
+    if !matches!(
+        commande_args.first().map(String::as_str),
+        Some("paquets" | "python")
+    ) {
+        return executer_utilisateurs(args, moteur, entree, sortie, erreurs).await;
+    }
+    let commande = match analyser_arguments_paquets(commande_args) {
+        Ok(commande) => commande,
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            return e.code_sortie();
+        }
+    };
+    let mut code_final = CodeSortie::Succes;
+    let resultat: Result<String, ErreurNord> = async {
+        match commande {
+            CommandePaquets::PaquetsLister => {
+                let mut paquets = moteur.lister_paquets().await?;
+                paquets.sort_by(|a, b| a.nom.cmp(&b.nom));
+                Ok(formater_liste_paquets(&paquets))
+            }
+            CommandePaquets::PaquetsRecharger { forcer } => {
+                let rapport = moteur.recharger_paquets(forcer).await?;
+                if rapport.resultats.iter().any(|resultat| !resultat.ok) {
+                    code_final = CodeSortie::Paquets;
+                }
+                Ok(formater_rapport_rechargement(rapport, erreurs))
+            }
+            CommandePaquets::PythonEtat { composants } => {
+                let mut vms = moteur.etat_vms().await?;
+                vms.sort_by(|a, b| a.nom.cmp(&b.nom));
+                Ok(formater_etat_vms(&vms, composants))
+            }
+        }
+    }
+    .await;
+    match resultat {
+        Ok(texte) => {
+            if sortie.write_all(texte.as_bytes()).is_err() {
+                return CodeSortie::Usage;
+            }
+            code_final
+        }
+        Err(e) => {
+            ecrire_erreur_utilisateur(erreurs, &e);
+            e.code_sortie()
+        }
+    }
+}
+
+fn assainir_texte_j6(texte: &str) -> String {
+    let mut nettoye = String::new();
+    let mut coupe = false;
+    for (nombre, caractere) in texte.chars().enumerate() {
+        if nombre == LONGUEUR_TEXTE_SORTIE_MAX {
+            coupe = true;
+            break;
+        }
+        nettoye.push(if caractere.is_control() {
+            ' '
+        } else {
+            caractere
+        });
+    }
+    if coupe {
+        nettoye.push('…');
+    }
+    nettoye
+}
+
+fn formater_liste_paquets(paquets: &[ResumePaquet]) -> String {
+    let mut lignes = Vec::new();
+    for paquet in paquets {
+        let nom = assainir_texte_j6(&paquet.nom);
+        let version = assainir_texte_j6(&paquet.version);
+        lignes.push(format!(
+            "{nom}  {version}  {}",
+            if paquet.actif { "actif" } else { "erreur" }
+        ));
+        for composant in &paquet.composants {
+            let classe = composant
+                .classe
+                .as_deref()
+                .map(assainir_texte_j6)
+                .unwrap_or_else(|| "-".to_owned());
+            lignes.push(format!(
+                "  composant {}  {}  {}  {}",
+                assainir_texte_j6(&composant.nom),
+                assainir_texte_j6(&composant.genre),
+                classe,
+                assainir_texte_j6(&composant.statut)
+            ));
+        }
+        if let Some(erreur) = &paquet.erreur {
+            lignes.push(format!("  erreur : {}", assainir_texte_j6(erreur)));
+        }
+        for avertissement in &paquet.avertissements {
+            lignes.push(format!(
+                "  avertissement : {}",
+                assainir_texte_j6(avertissement)
+            ));
+        }
+    }
+    if lignes.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lignes.join("\n"))
+    }
+}
+
+fn formater_rapport_rechargement<E: Write + ?Sized>(
+    mut rapport: RapportPaquets,
+    erreurs: &mut E,
+) -> String {
+    rapport.resultats.sort_by(|a, b| a.nom.cmp(&b.nom));
+    let mut lignes = Vec::new();
+    for resultat in rapport.resultats {
+        lignes.push(format!(
+            "{} : {}",
+            assainir_texte_j6(&resultat.nom),
+            resultat.ok
+        ));
+        if !resultat.ok
+            && let Some(raison) = resultat.erreur
+        {
+            lignes.push(format!("  erreur : {}", assainir_texte_j6(&raison)));
+        }
+    }
+    lignes.push(format!(
+        "rechargement : {} ajouté(s), {} retiré(s), {} modifié(s)",
+        rapport.ajoutes, rapport.retires, rapport.modifies
+    ));
+    for avertissement in rapport.avertissements {
+        let _ = writeln!(
+            erreurs,
+            "avertissement : {}",
+            assainir_texte_j6(&avertissement)
+        );
+    }
+    format!("{}\n", lignes.join("\n"))
+}
+
+fn formater_etat_vms(vms: &[ResumeVm], inclure_composants: bool) -> String {
+    let mut lignes = Vec::new();
+    for vm in vms {
+        let paquets = vm
+            .paquets
+            .iter()
+            .map(|paquet| assainir_texte_j6(paquet))
+            .collect::<Vec<_>>()
+            .join(",");
+        lignes.push(format!(
+            "{}  {}  relances {}  paquets {}",
+            assainir_texte_j6(&vm.nom),
+            assainir_texte_j6(&vm.statut),
+            vm.relances,
+            paquets
+        ));
+        if let Some(erreur) = &vm.derniere_erreur {
+            lignes.push(format!("  derniere erreur : {}", assainir_texte_j6(erreur)));
+        }
+        if inclure_composants {
+            for composant in &vm.composants {
+                lignes.push(format!(
+                    "  composant {}/{}  {}",
+                    assainir_texte_j6(&composant.paquet),
+                    assainir_texte_j6(&composant.classe),
+                    assainir_texte_j6(&composant.statut)
+                ));
+            }
+        }
+    }
+    if lignes.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lignes.join("\n"))
+    }
 }
 
 #[cfg(test)]
@@ -8147,6 +8409,85 @@ mod tests {
             "secret",
         ]));
         assert!(matches!(resultat, Err(ErreurNord::Usage { .. })));
+    }
+
+    #[test]
+    fn j6_assainit_et_borne_les_textes_a_l_affichage() {
+        // exigence: NSO-PKG-META-08
+        let texte = format!("{}\nfin", "x".repeat(LONGUEUR_TEXTE_SORTIE_MAX));
+        let resultat = assainir_texte_j6(&texte);
+        assert_eq!(resultat.chars().count(), LONGUEUR_TEXTE_SORTIE_MAX + 1);
+        assert!(resultat.ends_with('…'));
+        assert!(!resultat.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn j6_les_options_repetees_sont_refusees() {
+        // exigence: BRIEF-TEST-7
+        let forcer =
+            analyser_arguments_paquets(&a(&["paquets", "recharger", "--forcer", "--forcer"]));
+        let composants =
+            analyser_arguments_paquets(&a(&["python", "etat", "--composants", "--composants"]));
+        assert!(matches!(forcer, Err(ErreurNord::Usage { .. })));
+        assert!(matches!(composants, Err(ErreurNord::Usage { .. })));
+    }
+
+    #[test]
+    fn j6_tri_paquets_par_nom() {
+        // exigence: NSO-PKG-META-08
+        let paquets = vec![
+            ResumePaquet {
+                nom: "zeta".to_owned(),
+                version: "1".to_owned(),
+                actif: true,
+                erreur: None,
+                avertissements: Vec::new(),
+                composants: Vec::new(),
+            },
+            ResumePaquet {
+                nom: "alpha".to_owned(),
+                version: "1".to_owned(),
+                actif: true,
+                erreur: None,
+                avertissements: Vec::new(),
+                composants: Vec::new(),
+            },
+        ];
+        let texte = formater_liste_paquets(&{
+            let mut tries = paquets;
+            tries.sort_by(|a, b| a.nom.cmp(&b.nom));
+            tries
+        });
+        assert!(texte.starts_with("alpha  1  actif\nzeta  1  actif\n"));
+    }
+
+    #[test]
+    fn j6_tri_vms_par_nom_et_masque_les_champs_non_exposes() {
+        // exigence: NSO-PYAPI-VM-08
+        let vms = vec![
+            ResumeVm {
+                nom: "vm-z".to_owned(),
+                statut: "prete".to_owned(),
+                relances: 0,
+                paquets: vec!["p".to_owned()],
+                derniere_erreur: None,
+                composants: Vec::new(),
+            },
+            ResumeVm {
+                nom: "vm-a".to_owned(),
+                statut: "arretee".to_owned(),
+                relances: 1,
+                paquets: vec!["q".to_owned()],
+                derniere_erreur: None,
+                composants: Vec::new(),
+            },
+        ];
+        let mut tries = vms;
+        tries.sort_by(|a, b| a.nom.cmp(&b.nom));
+        let texte = formater_etat_vms(&tries, false);
+        assert!(texte.starts_with("vm-a  arretee  relances 1  paquets q\n"));
+        assert!(!texte.contains("jeton"));
+        assert!(!texte.contains("socket"));
     }
 }
 
