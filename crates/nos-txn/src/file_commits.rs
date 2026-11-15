@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
 
-use crate::erreurs::ErreurTxn;
+use crate::erreurs::ErreurFileCommits;
 use crate::plan::EmpreintePlan;
 use crate::suivi::IdTransaction;
 use crate::transaction::{ContexteTransaction, PlanTransaction};
@@ -275,7 +275,7 @@ impl FileCommits {
         _magasin: Arc<Magasin>,
         _reglages: ReglagesFile,
         _signal: Arc<dyn SignalAlarmeFile>,
-    ) -> Result<FileCommits, ErreurTxn> {
+    ) -> Result<FileCommits, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
@@ -285,7 +285,7 @@ impl FileCommits {
         _ctx: &ContexteTransaction<'_, C>,
         _plan: PlanTransaction,
         _options: OptionsFile,
-    ) -> Result<IdElement, ErreurTxn> {
+    ) -> Result<IdElement, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
@@ -295,52 +295,52 @@ impl FileCommits {
     }
 
     /// Liste les éléments dans l'ordre de leur identifiant.
-    pub fn lister(&self, _filtre: FiltreFile) -> Result<Vec<ResumeElement>, ErreurTxn> {
+    pub fn lister(&self, _filtre: FiltreFile) -> Result<Vec<ResumeElement>, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Lit le contenu d'un élément, ou `None` si son identifiant est inconnu.
-    pub fn detail(&self, _id: IdElement) -> Result<Option<ElementFile>, ErreurTxn> {
+    pub fn detail(&self, _id: IdElement) -> Result<Option<ElementFile>, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Liste les éléments terminés du plus récent au plus ancien.
-    pub fn termines(&self, _limite: usize) -> Result<Vec<ElementTermine>, ErreurTxn> {
+    pub fn termines(&self, _limite: usize) -> Result<Vec<ElementTermine>, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Verrouille un élément qui n'est pas en cours d'envoi.
-    pub fn verrouiller(&self, _id: IdElement) -> Result<(), ErreurTxn> {
+    pub fn verrouiller(&self, _id: IdElement) -> Result<(), ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Retire le verrou d'un élément.
-    pub fn deverrouiller(&self, _id: IdElement) -> Result<(), ErreurTxn> {
+    pub fn deverrouiller(&self, _id: IdElement) -> Result<(), ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Supprime un élément qui n'est pas en cours et réévalue ses successeurs.
-    pub fn supprimer(&self, _id: IdElement) -> Result<(), ErreurTxn> {
+    pub fn supprimer(&self, _id: IdElement) -> Result<(), ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Retire les équipements demandés des éléments admissibles et rend leur nombre.
-    pub fn purger(&self, _equipements: &[IdEquipement]) -> Result<usize, ErreurTxn> {
+    pub fn purger(&self, _equipements: &[IdEquipement]) -> Result<usize, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Supprime les éléments qui ne sont pas en cours et rend leur nombre.
-    pub fn vider(&self) -> Result<usize, ErreurTxn> {
+    pub fn vider(&self) -> Result<usize, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Relance les équipements en échec d'un élément verrouillé.
-    pub fn reessayer(&self, _id: IdElement) -> Result<(), ErreurTxn> {
+    pub fn reessayer(&self, _id: IdElement) -> Result<(), ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Change le mode d'atomicité d'un élément qui n'est pas en cours.
-    pub fn definir_atomique(&self, _id: IdElement, _mode: Mode) -> Result<(), ErreurTxn> {
+    pub fn definir_atomique(&self, _id: IdElement, _mode: Mode) -> Result<(), ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
@@ -349,7 +349,7 @@ impl FileCommits {
         &self,
         _equipements: &[IdEquipement],
         _bloquant: bool,
-    ) -> Result<IdElement, ErreurTxn> {
+    ) -> Result<IdElement, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
@@ -358,7 +358,7 @@ impl FileCommits {
         &self,
         _id: IdElement,
         _delai: Option<Duration>,
-    ) -> Result<ResultatAttente, ErreurTxn> {
+    ) -> Result<ResultatAttente, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
@@ -366,12 +366,12 @@ impl FileCommits {
     pub async fn attendre_vide(
         &self,
         _delai: Option<Duration>,
-    ) -> Result<ResultatAttente, ErreurTxn> {
+    ) -> Result<ResultatAttente, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
     /// Dépose un nouvel élément qui inverse l'effet d'un élément terminé.
-    pub fn retour_arriere_termine(&self, _id: IdElement) -> Result<IdElement, ErreurTxn> {
+    pub fn retour_arriere_termine(&self, _id: IdElement) -> Result<IdElement, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
@@ -379,7 +379,7 @@ impl FileCommits {
     pub fn demarrer<C: nos_connect::netconf_client::Connecteur>(
         &self,
         _ctx: Arc<ContexteTransaction<'_, C>>,
-    ) -> Result<PoigneeFile, ErreurTxn> {
+    ) -> Result<PoigneeFile, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 
@@ -387,7 +387,7 @@ impl FileCommits {
     pub async fn reprendre<C: nos_connect::netconf_client::Connecteur>(
         &self,
         _ctx: &ContexteTransaction<'_, C>,
-    ) -> Result<RapportRepriseFile, ErreurTxn> {
+    ) -> Result<RapportRepriseFile, ErreurFileCommits> {
         unimplemented!("WP814")
     }
 }

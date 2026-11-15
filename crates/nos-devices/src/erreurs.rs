@@ -7,7 +7,8 @@
 //! d'environnement sont cités ([`ErreurEquipement::IdentifiantsAbsents`]).
 //!
 //! L'énumération n'est volontairement pas `#[non_exhaustive]` : toute variante ajoutée plus tard
-//! (WP215, WP714, WP813) est une modification de contrat relue par un humain. Elle ne dérive que
+//! (WP215, WP714) est une modification de contrat relue par un humain. Les erreurs d'ordonnancement
+//! de flotte J8 sont dans [`ErreurFlotte`] pour préserver les consommateurs existants. Elle ne dérive que
 //! `Debug` : `ErreurConnexion` (WP104) ne dérive pas `Eq` partout et `ErreurStockage` (WP103) ne
 //! dérive que `Debug`. Les appelants reconnaissent les variantes avec `matches!`.
 //!
@@ -237,37 +238,41 @@ pub enum ErreurEquipement {
         /// Règle non respectée.
         raison: String,
     },
+}
 
-    /// Un équipement seul exige plus de mémoire que le budget total autorisé.
+/// Erreurs d'ordonnancement propres à la flotte J8. Elles restent distinctes de
+/// [`ErreurEquipement`] pour préserver les `match` exhaustifs des consommateurs de M5.
+#[derive(Debug, Error)]
+pub enum ErreurFlotte {
+    /// Erreur d'inventaire ou d'équipement existante, conservée sous son type M5.
+    #[error("équipement : {0}")]
+    Equipement(#[source] Box<ErreurEquipement>),
+    /// Un équipement demande plus de mémoire que le budget total.
     #[error("équipement {equipement} : besoin mémoire {besoin} octets, budget {budget} octets")]
     BudgetDepasse {
         /// Équipement qui ne peut pas être traité.
         equipement: IdEquipement,
-        /// Mémoire estimée avant la lecture.
+        /// Besoin estimé avant lecture.
         besoin: u64,
-        /// Plafond configuré.
+        /// Budget maximal configuré.
         budget: u64,
     },
-
-    /// La flotte ne peut pas accepter une tâche avec les budgets disponibles.
+    /// Aucun budget de ressource ne permet d'admettre une tâche.
     #[error("flotte occupée : aucun budget de ressource disponible")]
     FlotteOccupee,
-
     /// Le suivi demandé ne correspond à aucune tâche connue.
     #[error("flotte : tâche inconnue")]
     TacheInconnue,
-
-    /// La sélection demandée est vide ou contient une valeur refusée.
+    /// La sélection est vide ou contient une valeur refusée.
     #[error("sélection d'équipements invalide : {raison}")]
     SelectionInvalide {
         /// Cause précise du refus.
         raison: String,
     },
-
-    /// L'inventaire dépasse la borne avant sa mise en mémoire.
+    /// L'inventaire dépasse la borne avant allocation.
     #[error("inventaire trop grand : {nombre} équipements, maximum {maximum}")]
     InventaireTropGrand {
-        /// Nombre observé ou estimé dans le stockage.
+        /// Nombre observé ou estimé.
         nombre: usize,
         /// Nombre maximal accepté.
         maximum: usize,

@@ -15,7 +15,7 @@ use nos_store::moteur::{Horodatage, IdEquipement, Magasin};
 use nos_yang::contexte::ContexteYang;
 
 use crate::ecarts::EtatSynchro;
-use crate::erreurs::ErreurEquipement;
+use crate::erreurs::{ErreurEquipement, ErreurFlotte};
 use crate::inventaire::{Equipement, Inventaire};
 
 /// Budget partagé de mémoire, de connexions et de tâches concurrentes.
@@ -191,7 +191,7 @@ pub struct SuiviTache;
 
 impl SuiviTache {
     /// Attend la fin et rend le rapport agrégé.
-    pub async fn attendre(self) -> Result<RapportFlotte, ErreurEquipement> {
+    pub async fn attendre(self) -> Result<RapportFlotte, ErreurFlotte> {
         unimplemented!("WP813")
     }
 
@@ -234,7 +234,7 @@ impl<'m, C: Connecteur> Flotte<'m, C> {
     }
 
     /// Charge l'inventaire en mémoire avec un coût fixe par équipement, sans connexion.
-    pub async fn charger_inventaire(&self) -> Result<usize, ErreurEquipement> {
+    pub async fn charger_inventaire(&self) -> Result<usize, ErreurFlotte> {
         unimplemented!("WP813")
     }
 
@@ -244,7 +244,7 @@ impl<'m, C: Connecteur> Flotte<'m, C> {
         _tache: Tache,
         _selection: SelectionEquipements,
         _recepteur: Option<Arc<dyn RecepteurResultats>>,
-    ) -> Result<SuiviTache, ErreurEquipement> {
+    ) -> Result<SuiviTache, ErreurFlotte> {
         unimplemented!("WP813")
     }
 
