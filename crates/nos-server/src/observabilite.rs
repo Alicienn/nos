@@ -39,6 +39,13 @@ struct MesuresJ4 {
     durees: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
 }
 
+#[derive(Default)]
+struct MesuresJ5 {
+    transactions: std::collections::BTreeMap<(String, String, String), u64>,
+    erreurs: std::collections::BTreeMap<(String, String), u64>,
+    durees: std::collections::BTreeMap<(String, String), std::collections::VecDeque<f64>>,
+}
+
 const FENETRE_ECHANTILLONS: usize = 4096;
 
 fn ajouter_echantillon(echantillons: &mut std::collections::VecDeque<f64>, valeur: f64) {
@@ -56,6 +63,74 @@ fn mesures_j2() -> &'static Mutex<MesuresJ2> {
 fn mesures_j4() -> &'static Mutex<MesuresJ4> {
     static MESURES: OnceLock<Mutex<MesuresJ4>> = OnceLock::new();
     MESURES.get_or_init(|| Mutex::new(MesuresJ4::default()))
+}
+
+fn mesures_j5() -> &'static Mutex<MesuresJ5> {
+    static MESURES: OnceLock<Mutex<MesuresJ5>> = OnceLock::new();
+    MESURES.get_or_init(|| Mutex::new(MesuresJ5::default()))
+}
+
+fn etiquette_transport(transport: &str) -> &'static str {
+    match transport {
+        "netconf" => "netconf",
+        "gnmi" => "gnmi",
+        "cli" => "cli",
+        _ => "autre",
+    }
+}
+
+fn etiquette_profil(profil: &str) -> String {
+    if profil.len() <= 128
+        && profil
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    {
+        profil.to_owned()
+    } else {
+        "autre".to_owned()
+    }
+}
+
+/// Enregistre le résultat et la durée d'une transaction d'équipement par profil et transport.
+pub fn observer_transaction_j5(
+    profil: &str,
+    transport: &str,
+    succes: bool,
+    erreur_reseau: bool,
+    duree: std::time::Duration,
+) {
+    let profil = etiquette_profil(profil);
+    let transport = etiquette_transport(transport).to_owned();
+    let resultat = if succes { "succes" } else { "erreur" }.to_owned();
+    let mut mesures = mesures_j5()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let compte = mesures
+        .transactions
+        .entry((transport.clone(), profil.clone(), resultat))
+        .or_default();
+    *compte = compte.saturating_add(1);
+    if erreur_reseau {
+        let compte = mesures
+            .erreurs
+            .entry((transport.clone(), profil.clone()))
+            .or_default();
+        *compte = compte.saturating_add(1);
+    }
+    ajouter_echantillon(
+        mesures.durees.entry((transport, profil)).or_default(),
+        duree.as_secs_f64(),
+    );
+}
+
+/// Crée un span de transaction J5 sans exposer le contenu de configuration ni d'identifiants.
+pub fn span_transaction_j5(transaction_id: &str, profil: &str, transport: &str) -> tracing::Span {
+    tracing::info_span!(
+        "transaction_equipement",
+        transaction_id = %transaction_id.chars().take(128).collect::<String>(),
+        profil = %etiquette_profil(profil),
+        transport = etiquette_transport(transport)
+    )
 }
 
 /// Crée un span par requête sans y placer de corps ni d'identifiant d'authentification.
@@ -282,6 +357,51 @@ fn registre_metriques(
     instances_par_point: &std::collections::BTreeMap<String, f64>,
 ) -> Result<Registry> {
     let registre = Registry::new();
+    let mesures_j5 = mesures_j5()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let transactions_j5 = IntCounterVec::new(
+        Opts::new(
+            "nos_equipement_transactions_total",
+            "Transactions par équipement J5, profil et transport",
+        ),
+        &["transport", "profil", "resultat"],
+    )?;
+    let erreurs_j5 = IntCounterVec::new(
+        Opts::new(
+            "nos_equipement_erreurs_reseau_total",
+            "Erreurs réseau par profil et transport J5",
+        ),
+        &["transport", "profil"],
+    )?;
+    let durees_j5 = HistogramVec::new(
+        HistogramOpts::new(
+            "nos_equipement_reponse_duree_secondes",
+            "Durée des transactions par profil et transport J5",
+        ),
+        &["transport", "profil"],
+    )?;
+    for ((transport, profil, resultat), compte) in &mesures_j5.transactions {
+        transactions_j5
+            .with_label_values(&[transport, profil, resultat])
+            .inc_by(*compte);
+    }
+    for ((transport, profil), compte) in &mesures_j5.erreurs {
+        erreurs_j5
+            .with_label_values(&[transport, profil])
+            .inc_by(*compte);
+    }
+    for ((transport, profil), echantillons) in &mesures_j5.durees {
+        for duree in echantillons {
+            durees_j5
+                .with_label_values(&[transport, profil])
+                .observe(*duree);
+        }
+    }
+    registre.register(Box::new(transactions_j5))?;
+    registre.register(Box::new(erreurs_j5))?;
+    registre.register(Box::new(durees_j5))?;
+    drop(mesures_j5);
     let mesures_j4 = mesures_j4()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -741,5 +861,43 @@ mod tests {
             span.metadata().map(|meta| meta.name()),
             Some("requete_nord")
         );
+    }
+
+    #[test]
+    fn mesures_j5_exposent_les_transactions_par_transport_et_profil() {
+        let profil = format!("profil-j5-{}", std::process::id());
+        observer_transaction_j5(
+            &profil,
+            "gnmi",
+            false,
+            true,
+            std::time::Duration::from_millis(7),
+        );
+        let registre = registre_metriques(&std::collections::BTreeMap::new())
+            .expect("registre de métriques créé");
+        let mut sortie = Vec::new();
+        TextEncoder::new()
+            .encode(&registre.gather(), &mut sortie)
+            .expect("métriques encodées");
+        let texte = String::from_utf8(sortie).expect("sortie UTF-8");
+
+        assert!(texte.contains(&format!(
+            "nos_equipement_transactions_total{{profil=\"{profil}\",resultat=\"erreur\",transport=\"gnmi\"}} 1"
+        )));
+        assert!(texte.contains(&format!(
+            "nos_equipement_erreurs_reseau_total{{profil=\"{profil}\",transport=\"gnmi\"}} 1"
+        )));
+        assert!(texte.contains(&format!(
+            "nos_equipement_reponse_duree_secondes_count{{profil=\"{profil}\",transport=\"gnmi\"}} 1"
+        )));
+    }
+
+    #[test]
+    fn etiquettes_j5_bornent_les_transports_et_profils() {
+        assert_eq!(etiquette_transport("gnmi"), "gnmi");
+        assert_eq!(etiquette_transport("autre-secret"), "autre");
+        assert_eq!(etiquette_profil("juniper-junos"), "juniper-junos");
+        assert_eq!(etiquette_profil("profil avec espaces"), "autre");
+        assert_eq!(etiquette_profil(&"x".repeat(129)), "autre");
     }
 }
