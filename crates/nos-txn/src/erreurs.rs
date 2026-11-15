@@ -1009,6 +1009,14 @@ pub enum ErreurVagues {
         /// Équipements dans un état inconnu, triés.
         equipements: Vec<IdEquipement>,
     },
+    /// Le plan inverse encodé dépasse le plafond contractuel ; aucun message réseau n'a été envoyé.
+    #[error("plan inverse trop grand ({taille_octets} octets, maximum {maximum})")]
+    PlanInverseTropGrand {
+        /// Taille totale calculée sans allocation de copie.
+        taille_octets: usize,
+        /// Plafond par vague.
+        maximum: usize,
+    },
     /// L'état du déploiement n'a pas pu être persisté ; rien n'est envoyé pour cette étape.
     #[error("persistance de l'état du déploiement impossible : {0}")]
     Persistance(#[source] Box<ErreurStockage>),
@@ -1072,6 +1080,14 @@ pub enum ErreurProposition {
         attendu: String,
         /// État actuel.
         actuel: String,
+    },
+    /// L'empreinte présentée par le réviseur diffère du plan courant ; aucune approbation n'est créée.
+    #[error("empreinte du plan montré différente de l'empreinte courante")]
+    EmpreinteVueDifferente {
+        /// Empreinte que le réviseur a vue et confirmée.
+        vue: EmpreintePlan,
+        /// Empreinte du plan actuellement conservé.
+        courante: EmpreintePlan,
     },
     /// Règle des quatre yeux.
     #[error("l'auteur d'une proposition ne peut pas l'approuver")]
