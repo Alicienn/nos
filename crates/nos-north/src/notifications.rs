@@ -1,8 +1,9 @@
 //! Flux de notifications nord, rejeu borné et abonnements isolés (WP703).
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, RwLock};
 
 pub use crate::erreurs::ErreurFluxNord;
 
@@ -425,20 +426,29 @@ pub struct GestionnaireSouscriptionsNord {
     prochain: u64,
     abonnements: Vec<AbonneInterne>,
     tampon: Mutex<TamponRejeuNord>,
-    octets_reserves: usize,
-    moteur_nacm: Result<crate::nacm::MoteurNacm, crate::nacm::ErreurNacm>,
+    octets_reserves: AtomicUsize,
+    moteur_nacm: Option<Arc<RwLock<crate::nacm::MoteurNacm>>>,
 }
 
 #[derive(Debug)]
 struct AbonneInterne {
     abonnement: AbonnementNord,
     session: SessionNord,
-    emetteur: SyncSender<EvenementLivraisonNord>,
+    emetteur: Mutex<Option<SyncSender<EvenementLivraisonNord>>>,
     reserve: usize,
 }
 
 impl Default for GestionnaireSouscriptionsNord {
     fn default() -> Self {
+        match moteur_nacm_defaut() {
+            Ok(moteur) => Self::avec_moteur_nacm(Arc::new(RwLock::new(moteur))),
+            Err(_) => Self::nouveau(None),
+        }
+    }
+}
+
+impl GestionnaireSouscriptionsNord {
+    fn nouveau(moteur_nacm: Option<Arc<RwLock<crate::nacm::MoteurNacm>>>) -> Self {
         Self {
             prochain: 0,
             abonnements: Vec::new(),
@@ -449,13 +459,16 @@ impl Default for GestionnaireSouscriptionsNord {
                 age: None,
                 evenements: VecDeque::new(),
             }),
-            octets_reserves: 0,
-            moteur_nacm: moteur_nacm_defaut(),
+            octets_reserves: AtomicUsize::new(0),
+            moteur_nacm,
         }
     }
-}
 
-impl GestionnaireSouscriptionsNord {
+    /// Construit le gestionnaire avec le moteur NACM partagé avec le rechargement des règles.
+    pub(crate) fn avec_moteur_nacm(moteur: Arc<RwLock<crate::nacm::MoteurNacm>>) -> Self {
+        Self::nouveau(Some(moteur))
+    }
+
     /// Prochain identifiant monotone, ou `None` si l'espace d'identifiants est épuisé.
     pub fn prochain_identifiant(&self) -> Option<IdentifiantAbonnement> {
         self.prochain.checked_add(1).map(IdentifiantAbonnement)
@@ -468,6 +481,18 @@ impl GestionnaireSouscriptionsNord {
         demande: DemandeSouscriptionNord,
     ) -> Result<(AbonnementNord, Receiver<EvenementLivraisonNord>), ErreurFluxNord> {
         verifier_demande(&session, &demande)?;
+        let mut index = 0;
+        while index < self.abonnements.len() {
+            let termine = self.abonnements[index]
+                .emetteur
+                .lock()
+                .is_ok_and(|emetteur| emetteur.is_none());
+            if termine {
+                self.abonnements.remove(index);
+            } else {
+                index += 1;
+            }
+        }
         if self.abonnements.iter().any(|a| {
             a.session.identifiant == session.identifiant
                 && demande.protocole == ProtocoleSouscriptionNord::Netconf5277
@@ -482,6 +507,7 @@ impl GestionnaireSouscriptionsNord {
             .ok_or(ErreurFluxNord::TamponPlein)?;
         let reserve_totale = self
             .octets_reserves
+            .load(Ordering::Acquire)
             .checked_add(reserve_unitaire)
             .ok_or(ErreurFluxNord::TamponPlein)?;
         if reserve_totale > TAILLE_FILES_ABONNES_MAX {
@@ -527,11 +553,12 @@ impl GestionnaireSouscriptionsNord {
             }
         }
         self.prochain = identifiant;
-        self.octets_reserves = reserve_totale;
+        self.octets_reserves
+            .store(reserve_totale, Ordering::Release);
         self.abonnements.push(AbonneInterne {
             abonnement: abonnement.clone(),
             session,
-            emetteur,
+            emetteur: Mutex::new(Some(emetteur)),
             reserve: reserve_unitaire,
         });
         Ok((abonnement, recepteur))
@@ -550,7 +577,10 @@ impl GestionnaireSouscriptionsNord {
             .lock()
             .map_err(|_| ErreurFluxNord::Indisponible)?
             .ajouter(evenement.clone())?;
-        let Ok(moteur) = &self.moteur_nacm else {
+        let Some(moteur) = &self.moteur_nacm else {
+            return Err(ErreurFluxNord::AccesRefuse);
+        };
+        let Ok(moteur) = moteur.read() else {
             return Err(ErreurFluxNord::AccesRefuse);
         };
         let mut bilan = ResultatPublicationNord::default();
@@ -567,13 +597,32 @@ impl GestionnaireSouscriptionsNord {
                 Ok(crate::nacm::DecisionNacm::Permis)
             ) {
                 bilan.terminees = bilan.terminees.saturating_add(1);
+                if let Ok(mut canal) = abonne.emetteur.lock()
+                    && let Some(emetteur) = canal.take()
+                {
+                    let _ = emetteur.try_send(EvenementLivraisonNord::EtatChangement(
+                        EtatSouscriptionNord::Terminee,
+                    ));
+                    self.octets_reserves
+                        .fetch_sub(abonne.reserve, Ordering::AcqRel);
+                }
                 continue;
             }
             let livraison = EvenementLivraisonNord::Notification(evenement.clone());
-            match abonne.emetteur.try_send(livraison) {
+            let Ok(mut canal) = abonne.emetteur.lock() else {
+                bilan.terminees = bilan.terminees.saturating_add(1);
+                continue;
+            };
+            let Some(emetteur) = canal.as_ref() else {
+                continue;
+            };
+            match emetteur.try_send(livraison) {
                 Ok(()) => bilan.mises_en_file = bilan.mises_en_file.saturating_add(1),
                 Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
                     bilan.terminees = bilan.terminees.saturating_add(1);
+                    canal.take();
+                    self.octets_reserves
+                        .fetch_sub(abonne.reserve, Ordering::AcqRel);
                 }
             }
         }
@@ -597,7 +646,12 @@ impl GestionnaireSouscriptionsNord {
             return Err(ErreurFluxNord::AccesRefuse);
         }
         let abonne = self.abonnements.remove(index);
-        self.octets_reserves = self.octets_reserves.saturating_sub(abonne.reserve);
+        if let Ok(mut emetteur) = abonne.emetteur.lock()
+            && emetteur.take().is_some()
+        {
+            self.octets_reserves
+                .fetch_sub(abonne.reserve, Ordering::AcqRel);
+        }
         Ok(())
     }
 
@@ -623,7 +677,13 @@ impl GestionnaireSouscriptionsNord {
             return Err(ErreurFluxNord::DemandeInvalide);
         }
         let evenement = EvenementLivraisonNord::EtatChangement(EtatSouscriptionNord::Modifiee);
-        if abonne.emetteur.try_send(evenement).is_err() {
+        if abonne
+            .emetteur
+            .lock()
+            .ok()
+            .and_then(|emetteur| emetteur.as_ref()?.try_send(evenement).ok())
+            .is_none()
+        {
             return Err(ErreurFluxNord::TamponPlein);
         }
         abonne.abonnement.filtre = filtre;
@@ -649,12 +709,15 @@ impl GestionnaireSouscriptionsNord {
             return Err(ErreurFluxNord::AbonnementInconnu);
         };
         let abonne = self.abonnements.remove(index);
-        let _ = abonne
-            .emetteur
-            .try_send(EvenementLivraisonNord::EtatChangement(
+        if let Ok(mut emetteur) = abonne.emetteur.lock()
+            && let Some(emetteur) = emetteur.take()
+        {
+            let _ = emetteur.try_send(EvenementLivraisonNord::EtatChangement(
                 EtatSouscriptionNord::Terminee,
             ));
-        self.octets_reserves = self.octets_reserves.saturating_sub(abonne.reserve);
+            self.octets_reserves
+                .fetch_sub(abonne.reserve, Ordering::AcqRel);
+        }
         Ok(())
     }
 }
@@ -749,8 +812,9 @@ mod tests {
         DateHeureNord, EVENEMENTS_REJEU_MAX, EncodageNotificationNord, ErreurFluxNord,
         EvenementNord, FluxEvenementsNord, GestionnaireSouscriptionsNord, NotificationNord,
         ProtocoleSouscriptionNord, TAILLE_FILE_ABONNE_MAX, TAILLE_FILES_ABONNES_MAX,
-        TAILLE_TAMPON_REJEU_MAX, TamponRejeuNord, verifier_budget_file_abonne,
+        TAILLE_TAMPON_REJEU_MAX, TamponRejeuNord, moteur_nacm_defaut, verifier_budget_file_abonne,
     };
+    use std::sync::{Arc, RwLock};
 
     fn evenement(id: u64, heure: i64) -> EvenementNord {
         EvenementNord {
@@ -905,7 +969,9 @@ mod tests {
     // exigence: RFC8341-3.4.5-MUST-3
     #[test]
     fn publication_livre_levenement_sur_la_file_de_labonne() {
-        let mut gestionnaire = GestionnaireSouscriptionsNord::default();
+        let moteur = moteur_nacm_defaut().expect("la configuration par défaut est valide");
+        let mut gestionnaire =
+            GestionnaireSouscriptionsNord::avec_moteur_nacm(Arc::new(RwLock::new(moteur)));
         let session = super::SessionNord {
             identifiant: "session-locale-test".to_owned(),
             nacm: crate::nacm::SessionNacm::authentifiee("operateur-test".to_owned(), Vec::new()),
@@ -1064,6 +1130,56 @@ mod tests {
         assert_eq!(
             gestionnaire.publier(mauvais_flux),
             Err(ErreurFluxNord::FluxInconnu)
+        );
+    }
+
+    // exigence: RFC8341-3.4.5-MUST-3
+    #[test]
+    fn retrait_du_droit_nacm_termine_labonnement_avant_la_notification_suivante() {
+        let moteur_initial = moteur_nacm_defaut().expect("le moteur de départ est valide");
+        let moteur_partage = Arc::new(RwLock::new(moteur_initial));
+        let mut gestionnaire =
+            GestionnaireSouscriptionsNord::avec_moteur_nacm(Arc::clone(&moteur_partage));
+        let (_, recepteur) = gestionnaire
+            .abonner(
+                session_test(),
+                demande_test(ProtocoleSouscriptionNord::Netconf8639),
+            )
+            .expect("la souscription est valide");
+        assert!(gestionnaire.publier(evenement(1, 1)).is_ok());
+        assert!(matches!(
+            recepteur.try_recv(),
+            Ok(super::EvenementLivraisonNord::Notification(_))
+        ));
+
+        let moteur_refus = crate::nacm::MoteurNacm::charger(
+            crate::nacm::ReglesEnVigueur {
+                generation: 2,
+                actif: true,
+                configuration_operationnelle: true,
+                groupes_externes_actifs: false,
+                exec_defaut: crate::nacm::DecisionNacm::Refuse,
+                lecture_defaut: crate::nacm::DecisionNacm::Refuse,
+                ecriture_defaut: crate::nacm::DecisionNacm::Refuse,
+                listes: Vec::new(),
+            },
+            None,
+        )
+        .expect("le moteur mis à jour est valide");
+        if let Ok(mut moteur) = moteur_partage.write() {
+            *moteur = moteur_refus;
+        }
+        let resultat = gestionnaire.publier(evenement(2, 2));
+        assert!(resultat.is_ok_and(|bilan| bilan.terminees == 1));
+        assert_eq!(
+            recepteur.try_recv(),
+            Ok(super::EvenementLivraisonNord::EtatChangement(
+                super::EtatSouscriptionNord::Terminee
+            ))
+        );
+        assert_eq!(
+            recepteur.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
         );
     }
 }
