@@ -514,7 +514,7 @@ async fn test_notif_deconnexion_session() {
     let _ = tokio::time::timeout(Duration::from_secs(15), pair_script).await;
 }
 
-// exigence: WP702-2.3, NSO-DEVICE-NOTIF-03
+// exigence: NSO-DEVICE-NOTIF-03
 #[tokio::test]
 async fn test_notif_reconnexion_et_reprise() {
     let reglages = ReglagesReconnexion::par_defaut();
