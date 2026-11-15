@@ -26,6 +26,61 @@ pub struct ConfigurationJ4 {
     pub duree_cache_s: u64,
     /// Configuration facultative de l'exporteur Prometheus.
     pub metriques_j4: Option<MetriquesJ4>,
+    /// Autorise les profils marqués communautaires dans le registre chargé au démarrage.
+    pub admettre_profils_communautaires: bool,
+    /// Niveaux de support actuellement inscrits dans le registre.
+    pub niveaux_support_profils: std::collections::BTreeMap<String, String>,
+    /// Chargement des paquets NSO et réglages du pont Python J6.
+    pub compat: Option<CompatJ6>,
+}
+
+/// Réglages du chargeur J6 et des processus Python séparés.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompatJ6 {
+    /// Dossiers et archives lus dans l'ordre donné.
+    pub chemins_paquets: Vec<PathBuf>,
+    /// Dossier privé utilisé pour les archives et sockets du pont.
+    pub repertoire_etat: PathBuf,
+    /// Version de NCS exposée aux paquets.
+    pub version_ncs_emulee: String,
+    /// Associations `espace:nom` vers des profils existants.
+    pub ned_id_profils: std::collections::BTreeMap<String, String>,
+    /// Programme Python.
+    pub commande: String,
+    /// Délais du pont en secondes.
+    pub delais_s: DelaisPythonJ6,
+    /// Limite mémoire par VM en Mio (minimum 512).
+    pub limite_memoire_mio: u64,
+    /// Nombre de rappels simultanés par VM.
+    pub rappels_simultanes: u32,
+    /// Politique de relance.
+    pub relance: RelancePythonJ6,
+}
+
+/// Délais configurables du protocole Python.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelaisPythonJ6 {
+    /// Délai de connexion.
+    pub connexion: u64,
+    /// Délai d'ouverture d'une session.
+    pub nouvelle_session: u64,
+    /// Délai d'une requête.
+    pub requete: u64,
+    /// Délai d'une action.
+    pub action: u64,
+    /// Délai d'arrêt.
+    pub arret: u64,
+}
+
+/// Réglages de relance des VM Python.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelancePythonJ6 {
+    /// Première attente.
+    pub initiale_s: u64,
+    /// Attente maximale.
+    pub plafond_s: u64,
+    /// Nombre d'échecs avant arrêt des relances.
+    pub echecs_avant_en_echec: u32,
 }
 
 /// Réglages TLS du point HTTPS commun à RESTCONF et JSON-RPC.
@@ -109,6 +164,92 @@ struct DocumentJ4 {
     cache_schemas: Option<PathBuf>,
     #[serde(default)]
     profils: Option<PathBuf>,
+    #[serde(default)]
+    registre_profils: Option<PathBuf>,
+    #[serde(default)]
+    compat: Option<CompatYaml>,
+    #[serde(default = "admettre_communautaires_defaut")]
+    admettre_profils_communautaires: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompatYaml {
+    chemins_paquets: Vec<PathBuf>,
+    repertoire_etat: PathBuf,
+    version_ncs_emulee: String,
+    #[serde(default)]
+    ned_id_profils: std::collections::BTreeMap<String, String>,
+    #[serde(default = "python_defaut")]
+    python: PythonYaml,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PythonYaml {
+    #[serde(default = "python_defaut_commande")]
+    commande: String,
+    #[serde(default)]
+    delais_s: DelaisYaml,
+    #[serde(default = "memoire_defaut")]
+    limite_memoire_mio: u64,
+    #[serde(default = "rappels_defaut")]
+    rappels_simultanes: u32,
+    #[serde(default)]
+    relance: RelanceYaml,
+}
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DelaisYaml {
+    connexion: u64,
+    nouvelle_session: u64,
+    requete: u64,
+    action: u64,
+    arret: u64,
+}
+impl Default for DelaisYaml {
+    fn default() -> Self {
+        Self {
+            connexion: 10,
+            nouvelle_session: 30,
+            requete: 120,
+            action: 240,
+            arret: 1,
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RelanceYaml {
+    initiale_s: u64,
+    plafond_s: u64,
+    echecs_avant_en_echec: u32,
+}
+impl Default for RelanceYaml {
+    fn default() -> Self {
+        Self {
+            initiale_s: 1,
+            plafond_s: 60,
+            echecs_avant_en_echec: 5,
+        }
+    }
+}
+fn python_defaut() -> PythonYaml {
+    PythonYaml {
+        commande: python_defaut_commande(),
+        delais_s: DelaisYaml::default(),
+        limite_memoire_mio: memoire_defaut(),
+        rappels_simultanes: rappels_defaut(),
+        relance: RelanceYaml::default(),
+    }
+}
+fn python_defaut_commande() -> String {
+    "python3".to_owned()
+}
+fn memoire_defaut() -> u64 {
+    1024
+}
+fn rappels_defaut() -> u32 {
+    8
 }
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -233,6 +374,9 @@ fn inactivite_jsonrpc_defaut() -> u64 {
 }
 fn certificat_client_defaut() -> String {
     "non".to_owned()
+}
+fn admettre_communautaires_defaut() -> bool {
+    true
 }
 
 /// Lit une configuration YAML J4 bornée, développe `${VARIABLE}` et refuse les clés inconnues.
@@ -388,6 +532,68 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
         .profils
         .or_else(|| env::var_os("NOS_PROFILS").map(PathBuf::from))
         .unwrap_or(base.profils);
+    let registre_profils_explicite = brut.registre_profils.is_some();
+    let registre_profils = brut
+        .registre_profils
+        .unwrap_or_else(|| base.profils.join("registre.yaml"));
+    let niveaux_support_profils = if registre_profils_explicite || registre_profils.is_file() {
+        charger_niveaux_registre_profils(&registre_profils)?
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    if brut.admettre_profils_communautaires {
+        tracing::warn!(
+            "admission des profils communautaires activée ; leur niveau de support reste visible"
+        );
+    }
+    let compat = brut.compat.map(|c| -> Result<CompatJ6> {
+        if c.chemins_paquets.is_empty() {
+            bail!("compat.chemins_paquets doit contenir au moins un chemin");
+        }
+        for chemin in &c.chemins_paquets {
+            if !chemin.exists() {
+                bail!("compat.chemins_paquets : chemin introuvable {}", chemin.display());
+            }
+            let metadonnees = std::fs::symlink_metadata(chemin)
+                .with_context(|| format!("lecture du chemin de paquet {}", chemin.display()))?;
+            if !(metadonnees.is_dir() || metadonnees.is_file()) {
+                bail!("compat.chemins_paquets : type de fichier interdit {}", chemin.display());
+            }
+        }
+        let version_ok = !c.version_ncs_emulee.is_empty()
+            && c.version_ncs_emulee.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if !version_ok { bail!("compat.version_ncs_emulee doit être une version numérique séparée par des points"); }
+        if c.repertoire_etat.as_os_str().is_empty() { bail!("compat.repertoire_etat ne peut pas être vide"); }
+        for (ned, profil) in &c.ned_id_profils {
+            if !ned.contains(':') || ned.len() > 256 { bail!("compat.ned_id_profils contient une identité NED invalide"); }
+            if profil.is_empty() || !base.profils.join(profil).is_dir() {
+                bail!("compat.ned_id_profils référence un profil inconnu : {profil}");
+            }
+        }
+        let d = &c.python.delais_s;
+        if [d.connexion, d.nouvelle_session, d.requete, d.action, d.arret].contains(&0) {
+            bail!("compat.python.delais_s : chaque délai doit être supérieur à zéro");
+        }
+        if c.python.limite_memoire_mio < 512 || c.python.rappels_simultanes == 0
+            || c.python.relance.initiale_s == 0 || c.python.relance.plafond_s == 0
+            || c.python.relance.echecs_avant_en_echec == 0 {
+            bail!("compat.python : mémoire, rappels et relance hors bornes");
+        }
+        if c.python.commande.is_empty() || c.python.commande.len() > 256 || c.python.commande.contains('\0') {
+            bail!("compat.python.commande est vide ou invalide");
+        }
+        Ok(CompatJ6 {
+            chemins_paquets: c.chemins_paquets,
+            repertoire_etat: c.repertoire_etat,
+            version_ncs_emulee: c.version_ncs_emulee,
+            ned_id_profils: c.ned_id_profils,
+            commande: c.python.commande,
+            delais_s: DelaisPythonJ6 { connexion: d.connexion, nouvelle_session: d.nouvelle_session, requete: d.requete, action: d.action, arret: d.arret },
+            limite_memoire_mio: c.python.limite_memoire_mio,
+            rappels_simultanes: c.python.rappels_simultanes,
+            relance: RelancePythonJ6 { initiale_s: c.python.relance.initiale_s, plafond_s: c.python.relance.plafond_s, echecs_avant_en_echec: c.python.relance.echecs_avant_en_echec },
+        })
+    }).transpose()?;
     base.cache_schemas = brut
         .cache_schemas
         .or_else(|| env::var_os("NOS_CACHE_SCHEMAS").map(PathBuf::from))
@@ -406,7 +612,73 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
         },
         duree_cache_s: brut.authentification.duree_cache_s,
         metriques_j4,
+        admettre_profils_communautaires: brut.admettre_profils_communautaires,
+        niveaux_support_profils,
+        compat,
     })
+}
+
+pub(crate) fn charger_niveaux_registre_profils(
+    chemin: &Path,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Registre {
+        version_format: u8,
+        #[serde(default)]
+        profils: std::collections::BTreeMap<String, EntreeProfil>,
+    }
+    #[derive(serde::Deserialize)]
+    struct EntreeProfil {
+        niveau: String,
+    }
+    let fichier = std::fs::File::open(chemin)
+        .with_context(|| format!("ouverture du registre de profils {}", chemin.display()))?;
+    if fichier.metadata()?.len() > 1_048_576 {
+        bail!(
+            "registre de profils {} trop volumineux (maximum 1 Mio)",
+            chemin.display()
+        );
+    }
+    let mut contenu = Vec::new();
+    fichier.take(1_048_577).read_to_end(&mut contenu)?;
+    if contenu.len() > 1_048_576 {
+        bail!(
+            "registre de profils {} trop volumineux (maximum 1 Mio)",
+            chemin.display()
+        );
+    }
+    let registre: Registre = yaml_serde::from_slice(&contenu)
+        .with_context(|| format!("analyse du registre de profils {}", chemin.display()))?;
+    if registre.version_format != 1 {
+        bail!(
+            "registre de profils {} : version_format doit être 1",
+            chemin.display()
+        );
+    }
+    if registre
+        .profils
+        .keys()
+        .any(|nom| nom.is_empty() || nom.len() > 128)
+    {
+        bail!(
+            "registre de profils {} : nom de profil vide ou trop long",
+            chemin.display()
+        );
+    }
+    if registre.profils.values().any(|profil| {
+        !["communautaire", "simulateur", "certifie"].contains(&profil.niveau.as_str())
+    }) {
+        bail!(
+            "registre de profils {} : niveau de support invalide",
+            chemin.display()
+        );
+    }
+    Ok(registre
+        .profils
+        .into_iter()
+        .map(|(nom, profil)| (nom, profil.niveau))
+        .collect())
 }
 
 fn developper_variables(texte: &str) -> Result<String> {
@@ -619,8 +891,9 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     configuration.paquets = paquets_cli.or_else(|| env::var_os("NOS_PAQUETS").map(PathBuf::from));
     configuration.substitut = substitut_cli.or_else(|| {
         env::var_os("NOS_SUBSTITUT").map(PathBuf::from).or_else(|| {
-            let chemin = PathBuf::from("exemples/l3vpn-j3/substitut.yaml");
-            (configuration.paquets.is_some() && chemin.is_file()).then_some(chemin)
+            (configuration.paquets.is_some())
+                .then(trouver_substitut_exemple)
+                .flatten()
         })
     });
     if let Some(dossier) = configuration.paquets.as_deref() {
@@ -708,10 +981,16 @@ where
         metriques,
         metriques_fichier,
         paquets: None,
-        substitut: PathBuf::from("exemples/l3vpn-j3/substitut.yaml")
-            .is_file()
-            .then(|| PathBuf::from("exemples/l3vpn-j3/substitut.yaml")),
+        substitut: trouver_substitut_exemple(),
     })
+}
+
+fn trouver_substitut_exemple() -> Option<PathBuf> {
+    std::fs::read_dir("exemples")
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entree| entree.path().join("substitut.yaml"))
+        .find(|chemin| chemin.is_file())
 }
 
 fn otlp_endpoint(valeur: Option<std::ffi::OsString>) -> Result<Option<String>> {
@@ -830,6 +1109,21 @@ pub fn verifier_cache_hors_depot(chemin: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // exigence: NSO-PYAPI-DELAI-01
+    #[test]
+    fn compat_deserialise_les_defauts_documentes_et_refuse_les_clés_inconnues() {
+        let document: CompatYaml = yaml_serde::from_str(
+            "chemins_paquets: [/tmp/paquets]\nrepertoire_etat: /tmp/etat\nversion_ncs_emulee: '6.1.21'\n",
+        ).expect("compat minimal valide");
+        assert_eq!(document.python.delais_s.requete, 120);
+        assert_eq!(document.python.limite_memoire_mio, 1024);
+        assert_eq!(document.python.relance.echecs_avant_en_echec, 5);
+        let invalide = yaml_serde::from_str::<CompatYaml>(
+            "chemins_paquets: [/tmp/paquets]\nrepertoire_etat: /tmp/etat\nversion_ncs_emulee: '6.1.21'\necoute_tcp: 4000\n",
+        );
+        assert!(invalide.is_err());
+    }
     use nos_north::commandes::OptionsGlobales;
     use std::collections::HashMap;
 
@@ -1141,5 +1435,59 @@ mod tests {
         }
         let _ = std::fs::remove_file(chemin);
         assert!(developper_variables("${NOS_WP423_VARIABLE_ABSENTE}").is_err());
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn registre_j5_charge_les_niveaux_et_refuse_les_versions_inconnues() {
+        let dossier = env::temp_dir().join(format!("nos-registre-j5-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).expect("dossier de registre créé");
+        let chemin = dossier.join("registre.yaml");
+        std::fs::write(
+            &chemin,
+            "version_format: 1\nprofils:\n  arista-eos:\n    niveau: simulateur\n    version_kit: '1'\n  profil-local:\n    niveau: communautaire\n",
+        )
+        .expect("registre de conformité écrit");
+        let niveaux = charger_niveaux_registre_profils(&chemin).expect("registre valide lu");
+        assert_eq!(
+            niveaux.get("arista-eos").map(String::as_str),
+            Some("simulateur")
+        );
+        assert_eq!(
+            niveaux.get("profil-local").map(String::as_str),
+            Some("communautaire")
+        );
+
+        std::fs::write(&chemin, "version_format: 2\nprofils: {}\n")
+            .expect("registre invalide écrit");
+        assert!(charger_niveaux_registre_profils(&chemin).is_err());
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn registre_j5_accepte_sa_taille_maximale_bornee() {
+        let dossier = env::temp_dir().join(format!("nos-registre-max-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).expect("dossier de registre créé");
+        let chemin = dossier.join("registre.yaml");
+        let mut yaml = String::from(
+            "version_format: 1\nprofils:\n  arista-eos:\n    niveau: simulateur\n    version_kit: '0.0.0'\n",
+        );
+        yaml.push('#');
+        yaml.extend(std::iter::repeat_n('x', 1_048_576 - yaml.len()));
+        std::fs::write(&chemin, &yaml).expect("registre maximal écrit");
+
+        let debut = std::time::Instant::now();
+        let niveaux = charger_niveaux_registre_profils(&chemin).expect("registre maximal chargé");
+        eprintln!("registre de 1048576 octets chargé en {:?}", debut.elapsed());
+        assert_eq!(
+            niveaux.get("arista-eos").map(String::as_str),
+            Some("simulateur")
+        );
+        assert_eq!(
+            std::fs::metadata(&chemin).expect("métadonnées lues").len(),
+            1_048_576
+        );
+        let _ = std::fs::remove_dir_all(dossier);
     }
 }

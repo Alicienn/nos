@@ -37,7 +37,6 @@
 //! assert_eq!(CLE_ANNEXE_TETE, "audit/tete");
 //! ```
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -63,8 +62,13 @@ pub const TAILLE_EVENEMENT_MAX: usize = 1024 * 1024;
 /// Nombre maximal d'entrées par page de [`JournalAudit::lister`] (défaut de [`ConfigAudit`]).
 pub const PAGE_MAX: usize = 1000;
 
+/// Plafond absolu configurable des entrées d'une page d'audit.
+pub const PAGE_ABSOLU_MAX: usize = 1000;
+
 /// Nombre maximal d'événements dans un lot.
 pub const LOT_MAX: usize = 10_000;
+/// Taille maximale totale, en octets encodés, d'un lot d'audit.
+pub const LOT_AUDIT_MAX_OCTETS: usize = 16 * 1024 * 1024;
 
 /// Nombre maximal de chemins touchés par événement, vérifié avant copie ou encodage.
 pub const CHEMINS_EVENEMENT_MAX: usize = 10_000;
@@ -587,7 +591,7 @@ pub struct ConfigAudit {
     pub quota_octets: Option<u64>,
     /// Garder les valeurs (masquées) des chemins touchés (`NSO-OPS-AUDIT-04`).
     pub consigner_valeurs: bool,
-    /// Limite maximale d'une page de `lister`.
+    /// Limite maximale d'une page de `lister` (1 à [`PAGE_ABSOLU_MAX`]).
     pub page_max: usize,
     /// Taille maximale d'un événement encodé.
     pub taille_evenement_max: usize,
@@ -633,6 +637,8 @@ const _: fn() = || {
 
 impl JournalAudit {
     /// Ouvre le journal rangé dans `magasin` (tête absente : journal vide). Ne modifie rien.
+    /// Refuse `config.page_max` hors de `[1, PAGE_ABSOLU_MAX]` par `FiltreInvalide` avant toute
+    /// allocation dépendant de la configuration.
     ///
     /// # Erreurs
     ///
@@ -680,7 +686,8 @@ impl JournalAudit {
     }
 
     /// Comme [`JournalAudit::enregistrer`], un seul commit pour tout le lot (chaîné dans l'ordre) ;
-    /// lot vide : aucun commit ; plus de [`LOT_MAX`] événements : `FormatInvalide`.
+    /// lot vide : aucun commit ; plus de [`LOT_MAX`] événements ou de [`LOT_AUDIT_MAX_OCTETS`]
+    /// octets encodés : `LimiteDepassee`. Le total est vérifié avant copie, sérialisation et écriture.
     ///
     /// # Erreurs
     ///
@@ -704,8 +711,9 @@ impl JournalAudit {
     ///
     /// # Erreurs
     ///
-    /// `Stockage` (un changement du commit est refusé : rien n'est écrit), puis celles
-    /// d'`enregistrer` (le commit n'est pas écrit).
+    /// `LotVide` si aucun événement n'est fourni ; `Stockage` (un changement du commit est refusé :
+    /// rien n'est écrit), puis celles d'`enregistrer` (le commit n'est pas écrit). Le total du lot
+    /// est vérifié avant toute copie/sérialisation ou ouverture d'écriture.
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::JournalAudit, c: nos_store::moteur::NouveauCommit, e: &[nos_store::audit::EvenementAudit]) -> Result<(), nos_store::erreurs::ErreurAudit> {
@@ -721,7 +729,8 @@ impl JournalAudit {
         unimplemented!("WP711")
     }
 
-    /// Une page d'entrées, ordre chronologique, mémoire bornée par `filtre.limite`.
+    /// Une page d'entrées en ordre chronologique ; `filtre.limite` doit être dans
+    /// `[1, min(config.page_max, PAGE_ABSOLU_MAX)]`. Le contrôle précède toute réservation/allocation.
     ///
     /// # Erreurs
     ///
@@ -794,7 +803,9 @@ impl JournalAudit {
         unimplemented!("WP711")
     }
 
-    /// Ensemble des utilisateurs présents dans le journal (aide aux commandes nord).
+    /// Page d'utilisateurs présents dans le journal, triés lexicalement.
+    /// `apres` est un curseur exclusif ; `limite` doit être comprise entre 1 et
+    /// [`PAGE_ABSOLU_MAX`]. Le plafond est vérifié avant toute réservation ou construction du résultat.
     ///
     /// # Erreurs
     ///
@@ -802,10 +813,14 @@ impl JournalAudit {
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::JournalAudit) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let _u = j.utilisateurs()?;
+    /// let _u = j.utilisateurs(None, 100)?;
     /// # Ok(()) }
     /// ```
-    pub fn utilisateurs(&self) -> Result<BTreeSet<String>, ErreurAudit> {
+    pub fn utilisateurs(
+        &self,
+        _apres: Option<&str>,
+        _limite: usize,
+    ) -> Result<Vec<String>, ErreurAudit> {
         unimplemented!("WP711")
     }
 }
