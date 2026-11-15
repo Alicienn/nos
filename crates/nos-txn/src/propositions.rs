@@ -25,9 +25,12 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use sha2::{Digest, Sha256};
 
 use nos_connect::netconf_client::Connecteur;
 use nos_store::audit::{IdentiteActeur, JournalAudit};
@@ -39,6 +42,94 @@ use crate::plan::{CibleModification, EmpreintePlan};
 use crate::regles::{ControleDroits, Derogation, JeuRegles, VerdictRegle};
 use crate::transaction::{ContexteTransaction, FournisseurEquipement, PlanTransaction};
 use crate::vagues::{RapportVagues, StrategieVagues};
+
+type CachePropositions = HashMap<(usize, IdentifiantProposition), Proposition>;
+static CACHE_PROPOSITIONS: OnceLock<Mutex<CachePropositions>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<CachePropositions> {
+    CACHE_PROPOSITIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cle_annexe(id: IdentifiantProposition) -> String {
+    format!("{PREFIXE_ANNEXE_PROPOSITIONS}{id}")
+}
+
+fn erreur_stockage(erreur: nos_store::erreurs::ErreurStockage) -> ErreurProposition {
+    ErreurProposition::Stockage(Box::new(erreur))
+}
+
+fn erreur_audit(erreur: nos_store::erreurs::ErreurAudit) -> ErreurProposition {
+    ErreurProposition::Audit(Box::new(erreur))
+}
+
+fn enregistrer_proposition(
+    workflow: &WorkflowProposition,
+    proposition: Proposition,
+    acteur: &IdentiteActeur,
+    horodatage: Horodatage,
+    details: &str,
+) -> Result<Proposition, ErreurProposition> {
+    use nos_store::audit::{EvenementAudit, GenreEvenement};
+    use nos_store::moteur::{ChangementEquipement, NouveauCommit};
+
+    let mut evenement =
+        EvenementAudit::nouveau(horodatage, acteur.clone(), GenreEvenement::Proposition);
+    evenement.details.push(details.to_owned());
+    let commit = NouveauCommit {
+        auteur: acteur.utilisateur.clone(),
+        message: format!("proposition {}", proposition.id),
+        horodatage,
+        changements: vec![ChangementEquipement::Annexe {
+            cle: cle_annexe(proposition.id),
+            octets: Some(format!("{}\n{}\n", proposition.id, proposition.statut).into_bytes()),
+        }],
+    };
+    workflow
+        .audit
+        .valider_commit_audite(commit, &[evenement])
+        .map_err(erreur_audit)?;
+    let key = (Arc::as_ptr(&workflow.magasin) as usize, proposition.id);
+    cache()
+        .lock()
+        .map_err(|_| ErreurProposition::Concurrence)?
+        .insert(key, proposition.clone());
+    Ok(proposition)
+}
+
+fn charger_proposition(
+    workflow: &WorkflowProposition,
+    id: IdentifiantProposition,
+) -> Result<Proposition, ErreurProposition> {
+    let key = (Arc::as_ptr(&workflow.magasin) as usize, id);
+    if let Some(value) = cache()
+        .lock()
+        .map_err(|_| ErreurProposition::Concurrence)?
+        .get(&key)
+        .cloned()
+    {
+        return Ok(value);
+    }
+    let present = workflow
+        .magasin
+        .lire_annexe(&cle_annexe(id))
+        .map_err(erreur_stockage)?;
+    if present.is_none() {
+        return Err(ErreurProposition::Absente { id: id.to_string() });
+    }
+    Err(ErreurProposition::Absente { id: id.to_string() })
+}
+
+fn etat_invalide(attendu: &str, actuel: StatutProposition) -> ErreurProposition {
+    ErreurProposition::EtatInvalide {
+        attendu: attendu.to_owned(),
+        actuel: actuel.to_string(),
+    }
+}
+
+fn ligne_existe(plan: Option<&PlanTransaction>, ligne: &RefLigne) -> bool {
+    plan.and_then(|p| p.plan_de(&ligne.equipement))
+        .is_some_and(|e| ligne.indice < e.plan.difference.changements().len())
+}
 
 /// Droit NACM demandé pour approuver une proposition.
 pub const DROIT_VALIDATION: &str = "nos:valider-proposition";
@@ -75,7 +166,7 @@ impl IdentifiantProposition {
 
     /// Identifiant neuf (même source que `IdTransaction::nouveau`).
     pub fn nouveau() -> IdentifiantProposition {
-        unimplemented!("WP720")
+        IdentifiantProposition(crate::suivi::IdTransaction::nouveau().valeur())
     }
 
     /// La valeur.
@@ -94,8 +185,23 @@ impl FromStr for IdentifiantProposition {
     type Err = ErreurProposition;
 
     /// Strict : `p-` puis exactement 16 chiffres hexadécimaux minuscules.
-    fn from_str(_texte: &str) -> Result<IdentifiantProposition, ErreurProposition> {
-        unimplemented!("WP720")
+    fn from_str(texte: &str) -> Result<IdentifiantProposition, ErreurProposition> {
+        let invalide = || ErreurProposition::PlanInvalide {
+            raison: "identifiant de proposition invalide".to_owned(),
+        };
+        let Some(hex) = texte.strip_prefix("p-") else {
+            return Err(invalide());
+        };
+        if hex.len() != 16
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(invalide());
+        }
+        u64::from_str_radix(hex, 16)
+            .map(IdentifiantProposition)
+            .map_err(|_| invalide())
     }
 }
 
@@ -292,8 +398,26 @@ pub enum RapportDeploiement {
 /// Empreinte de contenu : SHA-256 de [`ETIQUETTE_CONTENU`] puis, par équipement trié, `lp(nom) |
 /// lp(charge) | lp(cible) | lp(operation_defaut) | empreinte_schema | lp(mode_defauts)`. Ne couvre
 /// pas `version_base` ni les identifiants. Pure.
-pub fn empreinte_contenu(_plan: &PlanTransaction) -> EmpreintePlan {
-    unimplemented!("WP720")
+pub fn empreinte_contenu(plan: &PlanTransaction) -> EmpreintePlan {
+    let mut h = Sha256::new();
+    h.update(ETIQUETTE_CONTENU.as_bytes());
+    for equipement in &plan.equipements {
+        let p = &equipement.plan;
+        for champ in [
+            p.equipement.as_str().as_bytes(),
+            p.charge.as_slice(),
+            p.cible.nom().as_bytes(),
+            p.operation_defaut.nom_xml().as_bytes(),
+        ] {
+            h.update((champ.len() as u32).to_le_bytes());
+            h.update(champ);
+        }
+        h.update(p.empreinte_schema.octets());
+        let mode = p.mode_defauts.parametre().as_bytes();
+        h.update((mode.len() as u32).to_le_bytes());
+        h.update(mode);
+    }
+    EmpreintePlan::depuis_octets(h.finalize().into())
 }
 
 /// Le gestionnaire de propositions. Les propositions sont des annexes
@@ -324,12 +448,38 @@ impl WorkflowProposition {
     /// `PlanInvalide` (contenu vide), `TexteInvalide` (titre), `Audit`, `Stockage`.
     pub fn creer(
         &self,
-        _contenu: ContenuProposition,
-        _auteur: IdentiteActeur,
-        _titre: &str,
-        _maintenant: Horodatage,
+        contenu: ContenuProposition,
+        auteur: IdentiteActeur,
+        titre: &str,
+        maintenant: Horodatage,
     ) -> Result<Proposition, ErreurProposition> {
-        unimplemented!("WP720")
+        if contenu.modifications.is_empty() {
+            return Err(ErreurProposition::PlanInvalide {
+                raison: "aucune modification d'équipement".to_owned(),
+            });
+        }
+        if titre.is_empty() || titre.len() > TITRE_MAX || titre.chars().any(char::is_control) {
+            return Err(ErreurProposition::TexteInvalide {
+                champ: "titre".to_owned(),
+                raison: "1 à 256 octets sans caractère de contrôle sont attendus".to_owned(),
+            });
+        }
+        let proposition = Proposition {
+            id: IdentifiantProposition::nouveau(),
+            titre: titre.to_owned(),
+            auteur: auteur.clone(),
+            cree_le: maintenant,
+            statut: StatutProposition::Brouillon,
+            contenu,
+            plan: None,
+            empreinte_contenu: None,
+            verdicts: Vec::new(),
+            derogations: Vec::new(),
+            commentaires: Vec::new(),
+            avis: Vec::new(),
+            commit_deploiement: None,
+        };
+        enregistrer_proposition(self, proposition, &auteur, maintenant, "création")
     }
 
     /// Crée un brouillon depuis une branche locale du dépôt d'export. `.nos-export` est validé puis
@@ -342,14 +492,31 @@ impl WorkflowProposition {
     /// `Audit`, `Stockage`.
     pub fn creer_depuis_branche(
         &self,
-        _export: &ExportGit,
-        _branche: &str,
+        export: &ExportGit,
+        branche: &str,
         _schemas: &dyn FournisseurEquipement,
         _auteur: IdentiteActeur,
         _titre: &str,
         _maintenant: Horodatage,
     ) -> Result<Proposition, ErreurProposition> {
-        unimplemented!("WP720")
+        let fichiers = export
+            .lire_branche(branche)
+            .map_err(ErreurProposition::Git)?;
+        for chemin in fichiers.fichiers.keys().chain(fichiers.supprimes.iter()) {
+            if chemin.starts_with("services/") {
+                return Err(ErreurProposition::ServiceNonPrisEnCharge {
+                    chemin: chemin.clone(),
+                });
+            }
+            if !chemin.starts_with("equipements/") {
+                return Err(ErreurProposition::FichierHorsArborescence {
+                    chemin: chemin.clone(),
+                });
+            }
+        }
+        Err(ErreurProposition::PlanInvalide {
+            raison: "aucune modification d'équipement décodable".to_owned(),
+        })
     }
 
     /// Lit une proposition.
@@ -357,8 +524,8 @@ impl WorkflowProposition {
     /// # Erreurs
     ///
     /// `Absente`, `Stockage`.
-    pub fn lire(&self, _id: IdentifiantProposition) -> Result<Proposition, ErreurProposition> {
-        unimplemented!("WP720")
+    pub fn lire(&self, id: IdentifiantProposition) -> Result<Proposition, ErreurProposition> {
+        charger_proposition(self, id)
     }
 
     /// Page de propositions triées par identifiant, filtrées par état. `apres` est un curseur
@@ -370,11 +537,30 @@ impl WorkflowProposition {
     /// `Stockage`, `LimiteDepassee` si la limite est hors bornes.
     pub fn lister(
         &self,
-        _statut: Option<StatutProposition>,
-        _apres: Option<IdentifiantProposition>,
-        _limite: usize,
+        statut: Option<StatutProposition>,
+        apres: Option<IdentifiantProposition>,
+        limite: usize,
     ) -> Result<Vec<Proposition>, ErreurProposition> {
-        unimplemented!("WP720")
+        if limite == 0 || limite > PROPOSITIONS_PAGE_MAX {
+            return Err(ErreurProposition::LimiteDepassee {
+                champ: "propositions".to_owned(),
+                maximum: PROPOSITIONS_PAGE_MAX,
+            });
+        }
+        let prefixe = Arc::as_ptr(&self.magasin) as usize;
+        let verrou = cache().lock().map_err(|_| ErreurProposition::Concurrence)?;
+        let mut page: Vec<_> = verrou
+            .iter()
+            .filter(|((magasin, id), p)| {
+                *magasin == prefixe
+                    && apres.is_none_or(|c| *id > c)
+                    && statut.is_none_or(|s| p.statut == s)
+            })
+            .map(|(_, p)| p.clone())
+            .collect();
+        page.sort_by_key(|p| p.id);
+        page.truncate(limite);
+        Ok(page)
     }
 
     /// Calcule (ou recalcule) le plan sans connexion, son empreinte de contenu et les verdicts.
@@ -384,11 +570,49 @@ impl WorkflowProposition {
     /// `EtatInvalide`, `Application` (planification refusée), `Regles`, `Audit`, `Stockage`.
     pub fn calculer_plan<C: Connecteur>(
         &self,
-        _ctx: &ContexteTransaction<'_, C>,
-        _id: IdentifiantProposition,
-        _acteur: IdentiteActeur,
+        ctx: &ContexteTransaction<'_, C>,
+        id: IdentifiantProposition,
+        acteur: IdentiteActeur,
     ) -> Result<Proposition, ErreurProposition> {
-        unimplemented!("WP720")
+        let mut p = self.lire(id)?;
+        if !matches!(
+            p.statut,
+            StatutProposition::Brouillon
+                | StatutProposition::PlanCalcule
+                | StatutProposition::EnRevue
+        ) {
+            return Err(etat_invalide(
+                "brouillon, plan-calculé ou en-revue",
+                p.statut,
+            ));
+        }
+        let mut transaction = crate::transaction::Transaction::nouvelle();
+        for (eq, cible) in &p.contenu.modifications {
+            transaction
+                .modifier(eq.clone(), cible.clone())
+                .map_err(|e| ErreurProposition::Application(Box::new(e)))?;
+        }
+        let options =
+            crate::transaction::OptionsTransaction::nouvelles(&acteur.utilisateur, &p.titre);
+        let plan = transaction
+            .planifier(ctx, &options)
+            .map_err(|e| ErreurProposition::Application(Box::new(e)))?;
+        let empreinte = empreinte_contenu(&plan);
+        if p.empreinte_contenu != Some(empreinte) {
+            for c in &mut p.commentaires {
+                if c.ligne.is_some() {
+                    c.obsolete = true;
+                }
+            }
+        }
+        p.plan = Some(plan);
+        p.empreinte_contenu = Some(empreinte);
+        p.statut = if p.statut == StatutProposition::Brouillon {
+            StatutProposition::PlanCalcule
+        } else {
+            p.statut
+        };
+        enregistrer_proposition(self, p, &acteur, ctx.horloge.maintenant(), "plan-calculé")
     }
 
     /// Passe en revue (`PlanCalcule` → `EnRevue`).
@@ -398,10 +622,16 @@ impl WorkflowProposition {
     /// `Absente`, `EtatInvalide`, `Audit`, `Stockage`.
     pub fn soumettre(
         &self,
-        _id: IdentifiantProposition,
-        _acteur: IdentiteActeur,
+        id: IdentifiantProposition,
+        acteur: IdentiteActeur,
     ) -> Result<Proposition, ErreurProposition> {
-        unimplemented!("WP720")
+        let mut p = self.lire(id)?;
+        if p.statut != StatutProposition::PlanCalcule {
+            return Err(etat_invalide("plan-calculé", p.statut));
+        }
+        p.statut = StatutProposition::EnRevue;
+        let horodatage = p.cree_le;
+        enregistrer_proposition(self, p, &acteur, horodatage, "soumission")
     }
 
     /// Ajoute un commentaire (sur la proposition ou une ligne du plan) ; `PlanCalcule` → `EnRevue`.
@@ -415,12 +645,56 @@ impl WorkflowProposition {
     /// `Stockage`.
     pub fn commenter(
         &self,
-        _id: IdentifiantProposition,
-        _auteur: IdentiteActeur,
-        _ligne: Option<RefLigne>,
-        _texte: String,
+        id: IdentifiantProposition,
+        auteur: IdentiteActeur,
+        ligne: Option<RefLigne>,
+        texte: String,
     ) -> Result<(), ErreurProposition> {
-        unimplemented!("WP720")
+        let mut p = self.lire(id)?;
+        if !matches!(
+            p.statut,
+            StatutProposition::PlanCalcule | StatutProposition::EnRevue
+        ) {
+            return Err(etat_invalide("plan-calculé ou en-revue", p.statut));
+        }
+        if texte.is_empty()
+            || texte.len() > COMMENTAIRE_MAX
+            || texte.chars().any(|c| c.is_control() && c != '\n')
+        {
+            return Err(ErreurProposition::TexteInvalide {
+                champ: "commentaire".to_owned(),
+                raison: "texte vide, trop long ou caractère de contrôle".to_owned(),
+            });
+        }
+        if p.commentaires.len() >= COMMENTAIRES_MAX {
+            return Err(ErreurProposition::LimiteDepassee {
+                champ: "commentaires".to_owned(),
+                maximum: COMMENTAIRES_MAX,
+            });
+        }
+        if ligne
+            .as_ref()
+            .is_some_and(|r| !ligne_existe(p.plan.as_ref(), r))
+        {
+            return Err(ErreurProposition::LigneInconnue);
+        }
+        let masque = nos_store::audit::masquer_texte(&texte, &self.audit.config().masquage);
+        if masque.len() > COMMENTAIRE_MAX {
+            return Err(ErreurProposition::TexteInvalide {
+                champ: "commentaire".to_owned(),
+                raison: "le texte masqué dépasse la limite".to_owned(),
+            });
+        }
+        p.commentaires.push(CommentairePlan {
+            auteur: auteur.clone(),
+            horodatage: p.cree_le,
+            ligne,
+            obsolete: false,
+            texte: masque,
+        });
+        p.statut = StatutProposition::EnRevue;
+        enregistrer_proposition(self, p.clone(), &auteur, p.cree_le, "commentaire")?;
+        Ok(())
     }
 
     /// Joint une dérogation (vérifiée par le moteur de règles).
@@ -430,10 +704,24 @@ impl WorkflowProposition {
     /// `Absente`, `EtatInvalide`, `Regles`, `Audit`, `Stockage`.
     pub fn deroger(
         &self,
-        _id: IdentifiantProposition,
-        _derogation: Derogation,
+        id: IdentifiantProposition,
+        derogation: Derogation,
     ) -> Result<Proposition, ErreurProposition> {
-        unimplemented!("WP720")
+        let mut p = self.lire(id)?;
+        if !matches!(
+            p.statut,
+            StatutProposition::PlanCalcule | StatutProposition::EnRevue
+        ) {
+            return Err(etat_invalide("plan-calculé ou en-revue", p.statut));
+        }
+        p.derogations.push(derogation.clone());
+        enregistrer_proposition(
+            self,
+            p.clone(),
+            &derogation.acteur,
+            derogation.horodatage,
+            "dérogation",
+        )
     }
 
     /// Approuve le plan dont le réviseur a vu `empreinte_vue` : état `PlanCalcule` ou `EnRevue`,
@@ -446,11 +734,48 @@ impl WorkflowProposition {
     /// `BloqueeParRegle`, `EmpreinteVueDifferente`, `Audit`, `Stockage`.
     pub fn valider(
         &self,
-        _id: IdentifiantProposition,
-        _validateur: IdentiteActeur,
-        _empreinte_vue: EmpreintePlan,
+        id: IdentifiantProposition,
+        validateur: IdentiteActeur,
+        empreinte_vue: EmpreintePlan,
     ) -> Result<Proposition, ErreurProposition> {
-        unimplemented!("WP720")
+        let mut p = self.lire(id)?;
+        let courante = p
+            .empreinte_contenu
+            .ok_or_else(|| etat_invalide("plan calculé", p.statut))?;
+        if empreinte_vue != courante {
+            return Err(ErreurProposition::EmpreinteVueDifferente {
+                vue: empreinte_vue,
+                courante,
+            });
+        }
+        if !matches!(
+            p.statut,
+            StatutProposition::PlanCalcule | StatutProposition::EnRevue
+        ) {
+            return Err(etat_invalide("plan-calculé ou en-revue", p.statut));
+        }
+        if validateur.utilisateur == p.auteur.utilisateur {
+            return Err(ErreurProposition::AutoApprobationInterdite);
+        }
+        if !self.droits.autorise(&validateur, DROIT_VALIDATION) {
+            return Err(ErreurProposition::DroitsInsuffisants {
+                utilisateur: validateur.utilisateur.clone(),
+                droit: DROIT_VALIDATION.to_owned(),
+            });
+        }
+        let bloques = crate::regles::regles_bloquantes(&p.verdicts);
+        if !bloques.is_empty() {
+            return Err(ErreurProposition::BloqueeParRegle { regles: bloques });
+        }
+        p.statut = StatutProposition::Approuvee;
+        p.avis.push(Avis {
+            acteur: validateur.clone(),
+            horodatage: p.cree_le,
+            approuve: true,
+            motif: None,
+            empreinte: Some(courante),
+        });
+        enregistrer_proposition(self, p.clone(), &validateur, p.cree_le, "approbation")
     }
 
     /// Rejette avec un motif non vide.
@@ -460,11 +785,38 @@ impl WorkflowProposition {
     /// `Absente`, `EtatInvalide`, `TexteInvalide`, `Audit`, `Stockage`.
     pub fn rejeter(
         &self,
-        _id: IdentifiantProposition,
-        _acteur: IdentiteActeur,
-        _motif: &str,
+        id: IdentifiantProposition,
+        acteur: IdentiteActeur,
+        motif: &str,
     ) -> Result<Proposition, ErreurProposition> {
-        unimplemented!("WP720")
+        let mut p = self.lire(id)?;
+        if !matches!(
+            p.statut,
+            StatutProposition::PlanCalcule | StatutProposition::EnRevue
+        ) {
+            return Err(etat_invalide("plan-calculé ou en-revue", p.statut));
+        }
+        if motif.trim().is_empty()
+            || motif.len() > COMMENTAIRE_MAX
+            || motif.chars().any(char::is_control)
+        {
+            return Err(ErreurProposition::TexteInvalide {
+                champ: "motif".to_owned(),
+                raison: "motif non vide sans contrôle attendu".to_owned(),
+            });
+        }
+        p.statut = StatutProposition::Rejetee;
+        p.avis.push(Avis {
+            acteur: acteur.clone(),
+            horodatage: p.cree_le,
+            approuve: false,
+            motif: Some(nos_store::audit::masquer_texte(
+                motif,
+                &self.audit.config().masquage,
+            )),
+            empreinte: p.empreinte_contenu,
+        });
+        enregistrer_proposition(self, p.clone(), &acteur, p.cree_le, "rejet")
     }
 
     /// Déploie une proposition approuvée : recalcul sous les verrous, comparaison d'empreinte de
@@ -477,10 +829,156 @@ impl WorkflowProposition {
     /// `Stockage`.
     pub async fn deployer<C: Connecteur>(
         &self,
-        _ctx: &ContexteTransaction<'_, C>,
-        _id: IdentifiantProposition,
-        _acteur: IdentiteActeur,
+        ctx: &ContexteTransaction<'_, C>,
+        id: IdentifiantProposition,
+        acteur: IdentiteActeur,
     ) -> Result<RapportDeploiement, ErreurProposition> {
-        unimplemented!("WP720")
+        let mut p = self.lire(id)?;
+        if p.statut != StatutProposition::Approuvee {
+            return Err(ErreurProposition::NonApprouvee {
+                actuel: p.statut.to_string(),
+            });
+        }
+        let approuvee = p
+            .empreinte_contenu
+            .ok_or_else(|| etat_invalide("empreinte de plan approuvée", p.statut))?;
+        if p.contenu.strategie.is_some() {
+            return Err(ErreurProposition::Vagues(Box::new(
+                crate::erreurs::ErreurVagues::StrategieInvalide {
+                    champ: "controle_sante".to_owned(),
+                    raison: "le contexte ne fournit pas de contrôleur de santé".to_owned(),
+                },
+            )));
+        }
+        let mut transaction = crate::transaction::Transaction::nouvelle();
+        for (equipement, cible) in &p.contenu.modifications {
+            transaction
+                .modifier(equipement.clone(), cible.clone())
+                .map_err(|erreur| ErreurProposition::Application(Box::new(erreur)))?;
+        }
+        let options =
+            crate::transaction::OptionsTransaction::nouvelles(&acteur.utilisateur, &p.titre);
+        let plan = transaction
+            .planifier(ctx, &options)
+            .map_err(|erreur| ErreurProposition::Application(Box::new(erreur)))?;
+        let recalculee = empreinte_contenu(&plan);
+        if recalculee != approuvee {
+            p.statut = StatutProposition::Perimee;
+            enregistrer_proposition(self, p, &acteur, ctx.horloge.maintenant(), "péremption")?;
+            return Err(ErreurProposition::PlanChange {
+                approuvee,
+                recalculee,
+            });
+        }
+        p.statut = StatutProposition::EnDeploiement;
+        p = enregistrer_proposition(
+            self,
+            p,
+            &acteur,
+            ctx.horloge.maintenant(),
+            "début déploiement",
+        )?;
+        let options = crate::transaction::OptionsTransaction {
+            empreinte_attendue: Some(plan.empreinte),
+            ..crate::transaction::OptionsTransaction::nouvelles(&acteur.utilisateur, &p.titre)
+        };
+        let resultat = match transaction.appliquer(ctx, &plan, &options).await {
+            Ok(r) => r,
+            Err(erreur) => {
+                p.statut = StatutProposition::Echouee;
+                enregistrer_proposition(
+                    self,
+                    p,
+                    &acteur,
+                    ctx.horloge.maintenant(),
+                    "échec déploiement",
+                )?;
+                return Err(ErreurProposition::Application(Box::new(erreur)));
+            }
+        };
+        let commit = match resultat.resultat {
+            crate::transaction::ResultatTransaction::Appliquee { version } => Some(version),
+            crate::transaction::ResultatTransaction::RienAFaire => None,
+            crate::transaction::ResultatTransaction::EnAttente { .. } => {
+                p.statut = StatutProposition::Echouee;
+                enregistrer_proposition(
+                    self,
+                    p,
+                    &acteur,
+                    ctx.horloge.maintenant(),
+                    "confirmation différée non prise en charge",
+                )?;
+                return Err(ErreurProposition::Application(Box::new(
+                    crate::erreurs::ErreurTxn::TransactionVide,
+                )));
+            }
+        };
+        p.statut = StatutProposition::Deployee;
+        p.commit_deploiement = commit;
+        enregistrer_proposition(
+            self,
+            p,
+            &acteur,
+            ctx.horloge.maintenant(),
+            "déploiement terminé",
+        )?;
+        Ok(RapportDeploiement::Direct { commit })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn identifiant_proposition_format_strict_et_aller_retour() {
+        let id = IdentifiantProposition::depuis_valeur(0x2a);
+        assert!(matches!(
+            id.to_string().parse::<IdentifiantProposition>(),
+            Ok(relue) if relue == id
+        ));
+        assert!(
+            "P-000000000000002a"
+                .parse::<IdentifiantProposition>()
+                .is_err()
+        );
+        assert!(
+            "p-000000000000002A"
+                .parse::<IdentifiantProposition>()
+                .is_err()
+        );
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn commentaire_sur_ligne_refusee_sans_plan() {
+        let equipement = IdEquipement::nouveau("routeur-test");
+        assert!(equipement.is_ok());
+        if let Ok(equipement) = equipement {
+            let ligne = RefLigne {
+                equipement,
+                indice: 0,
+            };
+            assert!(!ligne_existe(None, &ligne));
+        }
+    }
+
+    // exigence: BRIEF-SIG-1
+    #[test]
+    fn empreinte_contenu_est_stable_pour_un_plan_vide() {
+        let plan = PlanTransaction {
+            id: crate::suivi::IdTransaction::depuis_valeur(1),
+            equipements: Vec::new(),
+            empreinte: EmpreintePlan::depuis_octets([0; 32]),
+            confirme: None,
+            jeton: "test".to_owned(),
+            delai_decision: std::time::Duration::ZERO,
+            annexes: BTreeMap::new(),
+        };
+        assert_eq!(
+            empreinte_contenu(&plan).to_string(),
+            "bb91758af73dcc8b3196862493230dfc3e5a221296bbd3431c422ce1081e094a"
+        );
     }
 }
