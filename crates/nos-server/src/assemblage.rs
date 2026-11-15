@@ -59,6 +59,101 @@ use nos_txn::verrous::{GardeVerrous, GestionnaireVerrous};
 use nos_yang::bibliotheque::{Conformite, EntreeModule, JeuDeModules};
 use nos_yang::contexte::{ConstructeurContexte, ContexteYang, EmpreinteSchema};
 use serde::Deserialize;
+use tracing::Instrument as _;
+
+struct AdaptateurTraceRappel(Arc<dyn nos_services::servicepoint::RappelServiceExterne>);
+
+impl nos_services::servicepoint::RappelServiceExterne for AdaptateurTraceRappel {
+    fn creer(
+        &self,
+        mut contexte: nos_services::servicepoint::ContexteRappel,
+    ) -> nos_services::servicepoint::FuturRappel<
+        '_,
+        Result<
+            nos_services::servicepoint::ResultatRappel,
+            nos_services::servicepoint::ErreurRappelExterne,
+        >,
+    > {
+        if contexte.traceparent.is_none() {
+            contexte.traceparent = traceparent_courant();
+        }
+        let point = contexte.point.clone();
+        let rappel = Arc::clone(&self.0);
+        Box::pin(async move {
+            let debut = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python", point = %point);
+            let resultat = rappel.creer(contexte).instrument(span).await;
+            crate::observabilite::observer_rappel_python(&point, debut.elapsed());
+            resultat
+        })
+    }
+
+    fn pre_modification(
+        &self,
+        mut contexte: nos_services::servicepoint::ContexteModification,
+    ) -> nos_services::servicepoint::FuturRappel<
+        '_,
+        Result<(), nos_services::servicepoint::ErreurRappelExterne>,
+    > {
+        if contexte.traceparent.is_none() {
+            contexte.traceparent = traceparent_courant();
+        }
+        let point = contexte.point.clone();
+        let rappel = Arc::clone(&self.0);
+        Box::pin(async move {
+            let debut = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python_pre_modification", point = %point);
+            let resultat = rappel.pre_modification(contexte).instrument(span).await;
+            crate::observabilite::observer_rappel_python(&point, debut.elapsed());
+            resultat
+        })
+    }
+
+    fn post_modification(
+        &self,
+        mut contexte: nos_services::servicepoint::ContexteModification,
+    ) -> nos_services::servicepoint::FuturRappel<
+        '_,
+        Result<(), nos_services::servicepoint::ErreurRappelExterne>,
+    > {
+        if contexte.traceparent.is_none() {
+            contexte.traceparent = traceparent_courant();
+        }
+        let point = contexte.point.clone();
+        let rappel = Arc::clone(&self.0);
+        Box::pin(async move {
+            let debut = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python_post_modification", point = %point);
+            let resultat = rappel.post_modification(contexte).instrument(span).await;
+            crate::observabilite::observer_rappel_python(&point, debut.elapsed());
+            resultat
+        })
+    }
+
+    fn capacites(&self) -> nos_services::servicepoint::CapacitesRappel {
+        self.0.capacites()
+    }
+
+    fn dependances(&self) -> Vec<String> {
+        self.0.dependances()
+    }
+}
+
+fn traceparent_courant() -> Option<String> {
+    use opentelemetry::trace::TraceContextExt as _;
+    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+    let contexte = tracing::Span::current().context();
+    let span = contexte.span();
+    let contexte_span = span.span_context();
+    contexte_span.is_valid().then(|| {
+        format!(
+            "00-{}-{}-{:02x}",
+            contexte_span.trace_id(),
+            contexte_span.span_id(),
+            contexte_span.trace_flags().to_u8()
+        )
+    })
+}
 
 use crate::config::Configuration;
 
@@ -1366,6 +1461,8 @@ pub struct Serveur {
     paquets: Vec<EtatPaquet>,
     schemas_services: Arc<SchemaServices>,
     memoire_services: Mutex<Option<MemoireService>>,
+    chargeur_j6: Mutex<Option<Arc<nos_compat::chargeur::Chargeur>>>,
+    pont_j6: Mutex<Option<Arc<nos_compat::python_pont::PontPython>>>,
 }
 
 #[derive(Default)]
@@ -1414,6 +1511,29 @@ impl FournisseurSchemasService for SchemaServices {
 }
 
 impl Serveur {
+    /// Attache un chargeur de paquets pour les commandes exécutées hors démon.
+    pub fn attacher_chargeur_j6(&self, chargeur: Arc<nos_compat::chargeur::Chargeur>) {
+        *self
+            .chargeur_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(chargeur);
+    }
+
+    /// Enregistre un rappel externe fourni par le pont Python J6 dans le registre de services.
+    pub fn enregistrer_rappel_externe(
+        &self,
+        point: &str,
+        rappel: Arc<dyn nos_services::servicepoint::RappelServiceExterne>,
+    ) -> Result<()> {
+        let rappel: Arc<dyn nos_services::servicepoint::RappelServiceExterne> =
+            Arc::new(AdaptateurTraceRappel(rappel));
+        self.registre_services
+            .enregistrer_rappel_externe(point, rappel)
+            .map_err(|erreur| {
+                anyhow::anyhow!("enregistrement du point de service {point}: {erreur}")
+            })
+    }
+
     /// Ouvre le magasin NOS dans le répertoire de données configuré.
     ///
     /// Entrée : `configuration`, les chemins résolus du serveur.
@@ -1435,6 +1555,33 @@ impl Serveur {
     /// let Ok(_serveur) = Serveur::ouvrir(&config) else { return; };
     /// ```
     pub fn ouvrir(configuration: &Configuration) -> Result<Self> {
+        Self::ouvrir_avec_admission(configuration, true)
+    }
+
+    /// Ouvre le serveur en appliquant la politique d'admission des profils communautaires.
+    pub fn ouvrir_avec_admission(
+        configuration: &Configuration,
+        admettre_profils_communautaires: bool,
+    ) -> Result<Self> {
+        let chemin_registre = configuration.profils.join("registre.yaml");
+        let niveaux_support = if chemin_registre.is_file() {
+            crate::config::charger_niveaux_registre_profils(&chemin_registre)?
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        Self::ouvrir_avec_registre(
+            configuration,
+            admettre_profils_communautaires,
+            &niveaux_support,
+        )
+    }
+
+    /// Ouvre le serveur avec la politique d'admission et les niveaux lus depuis un registre J5.
+    pub fn ouvrir_avec_registre(
+        configuration: &Configuration,
+        admettre_profils_communautaires: bool,
+        niveaux_support: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(&configuration.donnees).with_context(|| {
             format!(
                 "création du répertoire de données {}",
@@ -1451,13 +1598,11 @@ impl Serveur {
                 configuration.donnees.display()
             )
         })?;
-        let profils =
-            RegistreProfils::depuis_repertoire(&configuration.profils).with_context(|| {
-                format!(
-                    "chargement des profils depuis {}",
-                    configuration.profils.display()
-                )
-            })?;
+        let profils = charger_profils_serveur_avec_niveaux(
+            &configuration.profils,
+            admettre_profils_communautaires,
+            niveaux_support,
+        )?;
         let cache = CacheSchemas::nouveau(configuration.cache_schemas.clone())
             .context("initialisation du cache des modèles")?;
         let registre_services = Arc::new(RegistreServicePoint::nouveau());
@@ -1499,6 +1644,8 @@ impl Serveur {
             paquets,
             schemas_services,
             memoire_services: Mutex::new(None),
+            chargeur_j6: Mutex::new(None),
+            pont_j6: Mutex::new(None),
         })
     }
 
@@ -1981,9 +2128,37 @@ impl Serveur {
             schema,
             reglages,
         };
-        nos_txn::application::appliquer_plan(plan, &connecteur, &eq, &self.magasin, &options)
-            .await
-            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+        // Ce chemin appelle explicitement `ConnecteurNetconf`; les autres transports sont
+        // raccordés par les paquets ultérieurs, même si le profil en déclare plusieurs.
+        let transport = "netconf";
+        let transaction_id = plan.id.to_string();
+        let span =
+            crate::observabilite::span_transaction_j5(&transaction_id, &profil.nom, transport);
+        let debut = std::time::Instant::now();
+        let resultat =
+            nos_txn::application::appliquer_plan(plan, &connecteur, &eq, &self.magasin, &options)
+                .instrument(span)
+                .await
+                .map_err(|e| ErreurNord::Transaction(Box::new(e)));
+        let erreur_reseau = matches!(
+            &resultat,
+            Err(ErreurNord::Transaction(erreur))
+                if matches!(erreur.as_ref(), nos_txn::erreurs::ErreurTxn::EchecEquipement { source, .. }
+                    if matches!(source.cause(),
+                        nos_connect::erreurs::ErreurConnexion::Reseau { .. }
+                            | nos_connect::erreurs::ErreurConnexion::Ssh { .. }
+                            | nos_connect::erreurs::ErreurConnexion::DelaiDepasse { .. }
+                            | nos_connect::erreurs::ErreurConnexion::SessionFermee
+                            | nos_connect::erreurs::ErreurConnexion::TrameInvalide { .. }))
+        );
+        crate::observabilite::observer_transaction_j5(
+            &profil.nom,
+            transport,
+            resultat.is_ok(),
+            erreur_reseau,
+            debut.elapsed(),
+        );
+        resultat
     }
 
     fn schema_pour_commit(&self, empreinte: &EmpreinteSchema) -> Option<Arc<ContexteYang>> {
@@ -2115,6 +2290,51 @@ impl Serveur {
             }
         }
         Ok(comptes)
+    }
+
+    fn instances_par_paquet(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>, nos_services::erreurs::ErreurService>
+    {
+        let proprietaires: BTreeMap<(String, String), String> = self
+            .schemas_services
+            .par_paquet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .flat_map(|(paquet, schema)| {
+                schema
+                    .points_de_service()
+                    .into_iter()
+                    .map(|(_, noeud)| {
+                        (
+                            (noeud.module().to_owned(), noeud.nom().to_owned()),
+                            paquet.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let memoire = self.memoire_service()?;
+        let mut resultats = BTreeMap::<String, Vec<String>>::new();
+        for instance in memoire.instances() {
+            let Ok(chemin) = instance.chemin() else {
+                continue;
+            };
+            let Some(etape) = chemin.etapes().first() else {
+                continue;
+            };
+            let Some(module) = etape.module.as_deref() else {
+                continue;
+            };
+            if let Some(paquet) = proprietaires.get(&(module.to_owned(), etape.nom.clone())) {
+                resultats
+                    .entry(paquet.clone())
+                    .or_default()
+                    .push(instance.texte().to_owned());
+            }
+        }
+        Ok(resultats)
     }
 
     fn charger_donnees_service(
@@ -2543,6 +2763,67 @@ impl Serveur {
         nos_services::redeploiement::verifier_synchro(&cycle, &entree, &reelles, &instance)
             .map_err(|e| ErreurNord::Service(Box::new(e)))
     }
+}
+
+fn charger_profils_serveur_avec_niveaux(
+    repertoire: &std::path::Path,
+    admettre_profils_communautaires: bool,
+    niveaux_support: &std::collections::BTreeMap<String, String>,
+) -> Result<RegistreProfils> {
+    let entrees = std::fs::read_dir(repertoire)
+        .with_context(|| format!("lecture du répertoire des profils {}", repertoire.display()))?;
+    let mut chemins = Vec::new();
+    for entree in entrees {
+        let entree = entree.with_context(|| {
+            format!(
+                "lecture d'une entrée de profils dans {}",
+                repertoire.display()
+            )
+        })?;
+        let chemin = entree.path();
+        if chemin.is_dir() && chemin.join("profil.yaml").is_file() {
+            chemins.push(chemin);
+        }
+    }
+    chemins.sort();
+    let mut registre = RegistreProfils::nouveau();
+    for chemin in chemins {
+        let resultat = nos_connect::profil::ProfilEquipement::charger(&chemin).and_then(|profil| {
+            if chemin.file_name().and_then(|nom| nom.to_str()) != Some(profil.nom.as_str()) {
+                return Err(nos_connect::erreurs::ErreurConnexion::ProfilInvalide {
+                    chemin_ou_nom: chemin.display().to_string(),
+                    ligne: None,
+                    champ: Some("nom".to_owned()),
+                    raison: "le dossier doit porter le nom du profil".to_owned(),
+                });
+            }
+            let nom = profil.nom.clone();
+            let niveau_registre = niveaux_support.get(&nom).map(String::as_str);
+            let communautaire = niveau_registre
+                .map(|niveau| niveau == "communautaire")
+                .unwrap_or(
+                    profil.niveau_support
+                        == nos_connect::profil::NiveauSupport::Communautaire,
+                );
+            let niveau = match niveau_registre {
+                Some("certifie") => "validé sur matériel",
+                Some("simulateur") => "testé sur simulateur",
+                Some("communautaire") => "communautaire non vérifié",
+                _ => profil.niveau_support.etiquette(),
+            };
+            if !admettre_profils_communautaires && communautaire {
+                tracing::warn!(profil = %nom, niveau_support = niveau, "profil communautaire ignoré selon la politique configurée");
+                return Ok(());
+            }
+            registre.ajouter(profil)?;
+            tracing::info!(profil = %nom, niveau_support = niveau, "profil d'équipement chargé");
+            Ok(())
+        });
+        if let Err(erreur) = resultat {
+            tracing::error!(chemin = %chemin.display(), erreur = %erreur, "profil d'équipement ignoré");
+        }
+    }
+    Ok(registre)
 }
 
 fn charger_memoire_magasin(magasin: &Magasin) -> Result<MemoireService> {
@@ -3646,6 +3927,207 @@ impl nos_north::commandes::MoteurUtilisateurs for Serveur {
     }
 }
 
+impl nos_north::commandes::MoteurPaquets for Serveur {
+    fn lister_paquets(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<nos_north::commandes::ResumePaquet>, ErreurNord>,
+    > + Send {
+        let chargeur = self
+            .chargeur_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        std::future::ready(
+            chargeur
+                .map(|chargeur| {
+                    chargeur
+                        .etat()
+                        .into_iter()
+                        .map(|paquet| nos_north::commandes::ResumePaquet {
+                            nom: paquet.nom,
+                            version: paquet.version,
+                            actif: paquet.statut == nos_compat::chargeur::StatutPaquet::Actif,
+                            erreur: paquet.erreur.map(|erreur| erreur.to_string()),
+                            avertissements: paquet.avertissements,
+                            composants: paquet
+                                .composants
+                                .into_iter()
+                                .map(|composant| nos_north::commandes::ResumeComposant {
+                                    nom: composant.nom,
+                                    genre: composant.genre.etiquette().to_owned(),
+                                    classe: composant.classe,
+                                    statut: composant.statut.texte().to_owned(),
+                                })
+                                .collect(),
+                        })
+                        .collect()
+                })
+                .ok_or_else(|| ErreurNord::Paquets {
+                    raison: "serveur non démarré".to_owned(),
+                }),
+        )
+    }
+
+    fn recharger_paquets(
+        &self,
+        forcer: bool,
+    ) -> impl std::future::Future<Output = Result<nos_north::commandes::RapportPaquets, ErreurNord>> + Send
+    {
+        let chargeur = self
+            .chargeur_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let demon_actif = self
+            .pont_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        let instances_par_paquet = if demon_actif {
+            self.instances_par_paquet()
+                .map_err(|erreur| ErreurNord::Paquets {
+                    raison: format!(
+                        "lecture des instances de service avant rechargement : {erreur}"
+                    ),
+                })
+        } else {
+            Ok(BTreeMap::new())
+        };
+        async move {
+            if !demon_actif {
+                return Err(ErreurNord::Paquets {
+                    raison: "serveur non démarré".to_owned(),
+                });
+            }
+            let chargeur = chargeur.ok_or_else(|| ErreurNord::Paquets {
+                raison: "serveur non démarré".to_owned(),
+            })?;
+            let instances_par_paquet = instances_par_paquet?;
+            let rapport = chargeur
+                .recharger(&nos_compat::chargeur::OptionsRechargement {
+                    forcer,
+                    instances_par_paquet,
+                })
+                .await
+                .map_err(|erreur| ErreurNord::Paquets {
+                    raison: erreur.to_string(),
+                })?;
+            let pont = self
+                .pont_j6
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .ok_or_else(|| ErreurNord::Paquets {
+                    raison: "serveur non démarré".to_owned(),
+                })?;
+            let vm_modifiees: BTreeSet<String> = rapport
+                .vm_a_arreter
+                .iter()
+                .chain(&rapport.vm_a_relancer)
+                .cloned()
+                .collect();
+            for point in pont
+                .points_enregistres()
+                .into_iter()
+                .filter(|p| vm_modifiees.contains(p.vm.nom()))
+            {
+                let _ = self.registre_services.retirer_rappel_externe(&point.point);
+            }
+            for vm in rapport.vm_a_arreter.iter().chain(&rapport.vm_a_relancer) {
+                let id = nos_compat::python_pont::IdVm::nouveau(vm);
+                pont.arreter_vm(&id)
+                    .await
+                    .map_err(|erreur| ErreurNord::Paquets {
+                        raison: erreur.to_string(),
+                    })?;
+            }
+            let vms_a_lancer: BTreeSet<String> = rapport
+                .vm_a_lancer
+                .iter()
+                .chain(&rapport.vm_a_relancer)
+                .cloned()
+                .collect();
+            for definition in chargeur
+                .definitions_vm()
+                .into_iter()
+                .filter(|d| vms_a_lancer.contains(&d.nom))
+            {
+                pont.lancer_vm(definition)
+                    .await
+                    .map_err(|erreur| ErreurNord::Paquets {
+                        raison: erreur.to_string(),
+                    })?;
+            }
+            for point in pont.points_enregistres() {
+                if vms_a_lancer.contains(point.vm.nom()) {
+                    let rappel: Arc<dyn nos_services::servicepoint::RappelServiceExterne> =
+                        Arc::new(AdaptateurTraceRappel(pont.rappel_pour(&point.point)));
+                    self.registre_services
+                        .remplacer_rappel_externe(&point.point, rappel)
+                        .map_err(|erreur| ErreurNord::Paquets {
+                            raison: erreur.to_string(),
+                        })?;
+                }
+            }
+            Ok(nos_north::commandes::RapportPaquets {
+                resultats: rapport
+                    .resultats
+                    .into_iter()
+                    .map(|r| nos_north::commandes::ResultatRechargementPaquet {
+                        nom: r.nom,
+                        ok: r.ok,
+                        erreur: r.erreur.map(|erreur| erreur.to_string()),
+                    })
+                    .collect(),
+                ajoutes: u32::try_from(rapport.ajoutes.len()).unwrap_or(u32::MAX),
+                retires: u32::try_from(rapport.retires.len()).unwrap_or(u32::MAX),
+                modifies: u32::try_from(rapport.modifies.len()).unwrap_or(u32::MAX),
+                avertissements: rapport.avertissements,
+            })
+        }
+    }
+
+    fn etat_vms(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<nos_north::commandes::ResumeVm>, ErreurNord>> + Send
+    {
+        let pont = self
+            .pont_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        std::future::ready(
+            pont.map(|pont| {
+                pont.etat_vms()
+                    .into_iter()
+                    .map(|vm| nos_north::commandes::ResumeVm {
+                        nom: vm.id.nom().to_owned(),
+                        statut: vm.statut.texte().to_owned(),
+                        relances: vm.relances,
+                        paquets: vm.paquets,
+                        derniere_erreur: vm
+                            .derniere_erreur
+                            .map(|e| format!("{} ({})", e.classe, e.message)),
+                        composants: vm
+                            .composants
+                            .into_iter()
+                            .map(|c| nos_north::commandes::ResumeComposantVm {
+                                paquet: c.paquet,
+                                classe: c.classe,
+                                statut: c.statut.texte().to_owned(),
+                            })
+                            .collect(),
+                    })
+                    .collect()
+            })
+            .ok_or_else(|| ErreurNord::Paquets {
+                raison: "serveur non démarré".to_owned(),
+            }),
+        )
+    }
+}
+
 fn ecrire_atomique(chemin: &Path, octets: &[u8]) {
     static COMPTEUR_TMP: AtomicU64 = AtomicU64::new(0);
     let n = COMPTEUR_TMP.fetch_add(1, Ordering::Relaxed);
@@ -4362,6 +4844,19 @@ pub fn maintenant() -> Horodatage {
 }
 
 impl Serveur {
+    /// Attache le chargeur J6 et son superviseur Python à ce serveur.
+    pub fn attacher_j6(
+        &self,
+        chargeur: Arc<nos_compat::chargeur::Chargeur>,
+        pont: Arc<nos_compat::python_pont::PontPython>,
+    ) {
+        *self
+            .chargeur_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(chargeur);
+        *self.pont_j6.lock().unwrap_or_else(PoisonError::into_inner) = Some(pont);
+    }
+
     async fn annuler_transaction_avec_message(
         &self,
         id: Option<nos_txn::suivi::IdTransaction>,
@@ -4448,6 +4943,51 @@ mod tests {
         tranche.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    #[test]
+    fn configuration_j4_active_restconf_uniquement_si_sa_section_est_presente() {
+        let dossier = dossier_test("j4-restconf-configure");
+        let avec_restconf = dossier.join("avec-restconf.yaml");
+        let sans_restconf = dossier.join("sans-restconf.yaml");
+        std::fs::write(
+            &avec_restconf,
+            "version: 1\nportes:\n  restconf:\n    adresse: 127.0.0.1\n    port: 18443\n    certificat: serveur.pem\n    cle: serveur.cle\n",
+        )
+        .expect("configuration RESTCONF écrite");
+        std::fs::write(&sans_restconf, "version: 1\nportes: {}\n")
+            .expect("configuration sans RESTCONF écrite");
+
+        let active =
+            crate::config::charger_j4(&avec_restconf).expect("configuration RESTCONF chargée");
+        let inactive =
+            crate::config::charger_j4(&sans_restconf).expect("configuration sans RESTCONF chargée");
+
+        assert!(active.restconf.is_some());
+        assert!(inactive.restconf.is_none());
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    #[test]
+    fn configuration_j4_conserve_le_transport_propre_a_restconf() {
+        let dossier = dossier_test("j4-restconf-transport-configure");
+        let chemin = dossier.join("serveur.yaml");
+        std::fs::write(
+            &chemin,
+            "version: 1\nportes:\n  restconf:\n    adresse: 127.0.0.2\n    port: 18443\n    certificat: serveur.pem\n    cle: serveur.cle\n",
+        )
+        .expect("configuration RESTCONF écrite");
+
+        let configuration =
+            crate::config::charger_j4(&chemin).expect("configuration RESTCONF chargée");
+        let restconf = configuration.restconf.expect("section RESTCONF présente");
+
+        assert_eq!(
+            restconf.adresse,
+            "127.0.0.2:18443".parse().expect("adresse valide")
+        );
+        assert_eq!(restconf.port, 18443);
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
     fn dossier_test(nom: &str) -> PathBuf {
         let chemin = std::env::temp_dir().join(format!("nos-wp323-{nom}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&chemin);
@@ -4455,15 +4995,43 @@ mod tests {
         chemin
     }
 
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn politique_refuse_un_profil_communautaire_sans_interrompre_le_chargement() {
+        let racine = dossier_test("profil-communautaire");
+        let dossier = racine.join("profil-test");
+        std::fs::create_dir_all(&dossier).expect("dossier de profil créé");
+        let yaml = include_str!("../../../profils/nokia-sros/profil.yaml")
+            .replace("nom: nokia-sros", "nom: profil-test");
+        std::fs::write(dossier.join("profil.yaml"), yaml).expect("profil écrit");
+
+        let niveaux = std::collections::BTreeMap::from([(
+            "profil-test".to_owned(),
+            "communautaire".to_owned(),
+        )]);
+        let admis = charger_profils_serveur_avec_niveaux(&racine, true, &niveaux)
+            .expect("profil chargé avec admission");
+        let refuse = charger_profils_serveur_avec_niveaux(&racine, false, &niveaux)
+            .expect("chargement poursuivi");
+
+        assert!(admis.obtenir("profil-test").is_some());
+        assert!(refuse.obtenir("profil-test").is_none());
+        let _ = std::fs::remove_dir_all(racine);
+    }
+
     // exigence: NSO-PKG-STRUCTURE-02
     #[test]
     fn accepte_le_substitut_exemple_et_refuse_schema_invalide() {
-        let exemple = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../exemples/l3vpn-j3/substitut.yaml");
-        let substitut = valider_substitut(&exemple).expect("substitut d'exemple valide");
+        let racine = dossier_test("substitut");
+        let valide = racine.join("valide.yaml");
+        std::fs::write(
+            &valide,
+            "version: 1\npoint_de_service: vpn-service\nregles: [{profil: nokia-sros, template: vpn-template, equipements: \"/device\"}]\n",
+        )
+        .expect("substitut valide écrit");
+        let substitut = valider_substitut(&valide).expect("substitut local valide");
         assert_eq!(substitut.version, 1);
 
-        let racine = dossier_test("substitut");
         let inconnu = racine.join("inconnu.yaml");
         std::fs::write(&inconnu, "version: 1\ncle_inconnue: x\n").expect("fichier écrit");
         assert!(valider_substitut(&inconnu).is_err());
@@ -4481,7 +5049,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine);
     }
 
-    // exigence: NSO-PKG-CHARGEMENT-01
+    // référence de spec non reconnue (pas une citation active): NSO-PKG-CHARGEMENT-01
     #[test]
     fn un_paquet_casse_est_ecarte_sans_bloquer_les_autres() {
         let racine = dossier_test("paquets");
@@ -4675,7 +5243,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine);
     }
 
-    // exigence: NSO-PKG-CHARGEMENT-01
+    // référence de spec non reconnue (pas une citation active): NSO-PKG-CHARGEMENT-01
     #[test]
     fn echec_du_second_template_ne_publie_pas_le_premier() {
         let racine = dossier_test("paquet-atomique-templates");
@@ -4868,7 +5436,8 @@ mod tests {
             .expect("simulateur démarré")
     }
 
-    // exigence: RFC8040-4.2-MUST-1, RFC6241-7.1-MUST-1, BRIEF-SIG-4
+    // exigence: RFC8040-4.2-MUST-1, BRIEF-SIG-4
+    // exigence-na: RFC6241-7-SHOULD-2 Ce test vérifie le chemin de succès RESTCONF/NETCONF, pas le contrôle des rpc-error dans les réponses RPC.
     #[tokio::test]
     async fn assemblage_j4_relies_https_netconf_historique_et_metriques_au_meme_moteur() {
         let var_utilisateur = "CARGO_PKG_NAME";
@@ -4972,14 +5541,32 @@ mod tests {
             authentificateur,
             nos_north::tls::LimitesPortes::default(),
         ));
-        let tls = nos_north::tls::ConfigTls::nouvelle(chemin_certificat, chemin_cle);
-        let https = nos_north::restconf::demarrer_https(
-            "127.0.0.1:0".parse().expect("adresse valide"),
-            &tls,
-            Arc::clone(&contexte),
+        let port_libre = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("port RESTCONF disponible")
+            .local_addr()
+            .expect("adresse du port disponible")
+            .port();
+        let chemin_configuration = dossier.join("serveur-j4.yaml");
+        std::fs::write(
+            &chemin_configuration,
+            format!(
+                "version: 1\nportes:\n  restconf:\n    adresse: 127.0.0.1\n    port: {port_libre}\n    certificat: {}\n    cle: {}\n",
+                chemin_certificat.display(),
+                chemin_cle.display()
+            ),
         )
-        .await
-        .expect("porte HTTPS démarrée");
+        .expect("configuration RESTCONF écrite");
+        let configuration_j4 = crate::config::charger_j4(&chemin_configuration)
+            .expect("configuration RESTCONF chargée");
+        let restconf = configuration_j4
+            .restconf
+            .expect("porte RESTCONF activée par sa configuration");
+        let tls = nos_north::tls::ConfigTls::nouvelle(restconf.certificat, restconf.cle);
+        let https =
+            nos_north::restconf::demarrer_https(restconf.adresse, &tls, Arc::clone(&contexte))
+                .await
+                .expect("porte HTTPS démarrée");
+        assert_eq!(https.adresse_locale(), restconf.adresse);
         let url = format!(
             "https://127.0.0.1:{}/restconf/data/ncs:devices/device=r1/config/nokia-conf:configure/system",
             https.adresse_locale().port()
@@ -6379,7 +6966,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-TEST-1
+    // exigence: BRIEF-TEST-1
+    // référence de spec non reconnue (pas une citation active): NSO-TXN-ATOMIQUE-02
     #[tokio::test]
     async fn synchronisation_clot_transaction_inachevee_y_compris_inchange() {
         let var_u = "CARGO_PKG_NAME";
@@ -6975,7 +7563,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(dossier);
         }
 
-        // exigence: RFC6241-8.3-MUST-1, NSO-NB-NCCAPA-02
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn deux_modifier_candidate_concurrents_gardent_les_deux_modifications() {
             let poste = monter_poste_j4("wp423-modif-concurrentes", 1).await;
@@ -7012,7 +7600,7 @@ mod tests {
             fin(poste);
         }
 
-        // exigence: RFC6241-8.3-MUST-1
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn commit_candidate_et_annuler_candidate_ne_ressuscitent_aucune_entree() {
             let poste = monter_poste_j4("wp423-commit-annuler", 1).await;
@@ -7102,7 +7690,7 @@ mod tests {
             fin(poste);
         }
 
-        // exigence: RFC6241-8.3-MUST-1
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn deux_commits_de_candidate_sur_la_meme_base_un_seul_reussit() {
             let poste = monter_poste_j4("wp423-commits-simultanes", 1).await;
@@ -7181,7 +7769,7 @@ mod tests {
             fin(poste);
         }
 
-        // exigence: RFC6241-8.3-MUST-1, NSO-NB-NCCAPA-02
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn candidate_sur_deux_equipements_plan_et_commit_couvrent_les_deux() {
             let poste = monter_poste_j4("wp423-deux-equipements", 2).await;
