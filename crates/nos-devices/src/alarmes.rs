@@ -302,8 +302,11 @@ impl EtatTraitementAlarme {
 /// Preuve opaque qu'une requête de traitement a été autorisée par NACM.
 ///
 /// Les champs et le constructeur restent privés : aucun appelant ne peut fabriquer cette preuve
-/// ni déclarer lui-même son droit. La couche de contrôle d'accès de confiance la remet après une
-/// décision positive. Son formatage ne révèle pas l'identité de l'opérateur.
+/// ni déclarer lui-même son droit. La couche NACM de `nos-north` (WP703/WP710) est l'unique
+/// émetteur après décision positive et l'unique appelant des méthodes de traitement. Son crate
+/// obtient cette valeur par le pont restreint défini par son paquet (constructeur `pub(crate)` côté
+/// contrôle ou adaptateur à trait scellé) ; aucune fabrique publique n'est exposée aux appelants
+/// ordinaires. Son formatage ne révèle pas l'identité de l'opérateur.
 pub struct AutorisationTraitementAlarme {
     _opaque: std::marker::PhantomData<fn() -> ()>,
 }
@@ -549,7 +552,11 @@ pub struct InstantaneAlarmes {
     pub alarmes: Vec<Alarme>,
 }
 
-/// Bornes de la table (`BRIEF-PERF-8`).
+/// Bornes de la table (`BRIEF-PERF-8`). Le budget de la table est un sous-budget de l'arbitre
+/// mémoire global J7 : 570 425 344 octets, partagé par toutes les connexions et toutes les
+/// instances des répartiteurs, abonnements, détecteurs et tables d'alarmes. Un manque au niveau
+/// global refuse une nouvelle alarme avec `ErreurAlarme::TablePleine`; aucune allocation ne
+/// dépasse la réservation.
 ///
 /// ```
 /// let r = nos_devices::alarmes::ReglagesAlarmes::par_defaut();
@@ -625,14 +632,17 @@ impl RecepteurAlarmes {
 }
 
 /// Table des alarmes. `Send + Sync`, méthodes en `&self` (verrou interne court, jamais tenu
-/// pendant une écriture dans le magasin). Les budgets en octets de `ReglagesAlarmes` sont vérifiés
-/// avant de copier ou conserver une charge ; un manque de budget rend `ErreurAlarme::TablePleine`,
-/// sans perte silencieuse.
+/// pendant une écriture dans le magasin). Les budgets en octets de `ReglagesAlarmes` et l'arbitre
+/// global partagé de 570 425 344 octets sont vérifiés avant de copier ou conserver une charge ; un
+/// manque de budget rend `ErreurAlarme::TablePleine`, sans allocation au-delà ni perte silencieuse.
 ///
 /// Persistance : la table en mémoire fait foi pendant la marche ; [`TableAlarmes::persister`]
 /// écrit en **un** commit les alarmes modifiées depuis la dernière fois (annexes
-/// [`PREFIXE_ANNEXES`]). Une première modification non persistée déclenche une échéance de
-/// persistance dans la seconde ; un changement vers une gravité plus grave est persisté avant le
+/// [`PREFIXE_ANNEXES`]). WP722 appelle périodiquement `persister()`, démarre l'ordonnanceur après
+/// l'ouverture de la table et l'arrête après le vidage final. Une première modification non
+/// persistée doit être écrite avec succès au plus 1 s après ce changement si le magasin répond ;
+/// un échec laisse la table sale et WP722 retente sans repousser l'échéance initiale. Un changement
+/// vers une gravité plus grave est persisté avant le
 /// retour de l'opération. Après échec, les données restent sales, l'échéance initiale n'est pas
 /// repoussée et l'erreur est rendue ; une nouvelle tentative est requise. En cas de panne durable
 /// du magasin, aucune borne de durabilité ne peut être garantie et la perte n'est jamais déclarée

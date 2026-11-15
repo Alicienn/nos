@@ -228,7 +228,7 @@ pub enum ModeDeploiement {
 }
 
 /// Contexte d'un équipement pour les règles.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ContexteEquipement {
     /// Famille (`sros`, `junos`, `eos`…), pour choisir les motifs par marque.
     pub famille: String,
@@ -242,6 +242,22 @@ pub struct ContexteEquipement {
     pub config_base: Option<ArbreDonnees>,
     /// Autres variables (par exemple `$orchestrateur`).
     pub variables: BTreeMap<String, Vec<String>>,
+}
+
+impl std::fmt::Debug for ContexteEquipement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContexteEquipement")
+            .field("famille_presente", &!self.famille.is_empty())
+            .field("taille_base", &self.taille_base)
+            .field(
+                "nombre_interfaces_management",
+                &self.interfaces_management.len(),
+            )
+            .field("adresse_contact_presente", &self.adresse_contact.is_some())
+            .field("config_base_presente", &self.config_base.is_some())
+            .field("nombre_variables", &self.variables.len())
+            .finish()
+    }
 }
 
 /// Contexte d'évaluation.
