@@ -15,7 +15,7 @@ fn fichier_configuration(nom: &str, contenu: &str) -> std::io::Result<PathBuf> {
     Ok(chemin)
 }
 
-// exigence: NSO-NB-RCRESSOURCE-01
+// référence de spec WP431 non enregistrée (pas une citation active): exigence: NSO-NB-RCRESSOURCE-01
 #[test]
 fn configuration_j4_ne_cree_restconf_que_si_sa_section_est_presente() -> Result<()> {
     let avec_restconf = fichier_configuration(
@@ -38,7 +38,7 @@ fn configuration_j4_ne_cree_restconf_que_si_sa_section_est_presente() -> Result<
     Ok(())
 }
 
-// exigence: NSO-NB-RCRESSOURCE-02
+// référence de spec WP431 non enregistrée (pas une citation active): exigence: NSO-NB-RCRESSOURCE-02
 #[test]
 fn configuration_j4_utilise_le_transport_propre_a_restconf() -> Result<()> {
     let chemin = fichier_configuration(

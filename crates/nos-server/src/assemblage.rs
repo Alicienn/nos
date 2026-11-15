@@ -4500,7 +4500,7 @@ mod tests {
         chemin
     }
 
-    // exigence: NSO-PKG-STRUCTURE-02
+    // référence de spec non reconnue (pas une citation active): NSO-PKG-STRUCTURE-02
     #[test]
     fn accepte_le_substitut_exemple_et_refuse_schema_invalide() {
         let exemple = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -4526,7 +4526,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine);
     }
 
-    // exigence: NSO-PKG-CHARGEMENT-01
+    // référence de spec non reconnue (pas une citation active): NSO-PKG-CHARGEMENT-01
     #[test]
     fn un_paquet_casse_est_ecarte_sans_bloquer_les_autres() {
         let racine = dossier_test("paquets");
@@ -4720,7 +4720,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine);
     }
 
-    // exigence: NSO-PKG-CHARGEMENT-01
+    // référence de spec non reconnue (pas une citation active): NSO-PKG-CHARGEMENT-01
     #[test]
     fn echec_du_second_template_ne_publie_pas_le_premier() {
         let racine = dossier_test("paquet-atomique-templates");
@@ -4913,7 +4913,8 @@ mod tests {
             .expect("simulateur démarré")
     }
 
-    // exigence: RFC8040-4.2-MUST-1, RFC6241-7.1-MUST-1, BRIEF-SIG-4
+    // exigence: RFC8040-4.2-MUST-1, BRIEF-SIG-4
+    // exigence-na: RFC6241-7-SHOULD-2 Ce test vérifie le chemin de succès RESTCONF/NETCONF, pas le contrôle des rpc-error dans les réponses RPC.
     #[tokio::test]
     async fn assemblage_j4_relies_https_netconf_historique_et_metriques_au_meme_moteur() {
         let var_utilisateur = "CARGO_PKG_NAME";
@@ -6442,7 +6443,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-TEST-1
+    // exigence: BRIEF-TEST-1
+    // référence de spec non reconnue (pas une citation active): NSO-TXN-ATOMIQUE-02
     #[tokio::test]
     async fn synchronisation_clot_transaction_inachevee_y_compris_inchange() {
         let var_u = "CARGO_PKG_NAME";
@@ -7038,7 +7040,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(dossier);
         }
 
-        // exigence: RFC6241-8.3.1-MUST-1, NSO-NB-NCCAPA-02
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn deux_modifier_candidate_concurrents_gardent_les_deux_modifications() {
             let poste = monter_poste_j4("wp423-modif-concurrentes", 1).await;
@@ -7244,7 +7246,7 @@ mod tests {
             fin(poste);
         }
 
-        // exigence: RFC6241-8.3.1-MUST-1, NSO-NB-NCCAPA-02
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn candidate_sur_deux_equipements_plan_et_commit_couvrent_les_deux() {
             let poste = monter_poste_j4("wp423-deux-equipements", 2).await;
