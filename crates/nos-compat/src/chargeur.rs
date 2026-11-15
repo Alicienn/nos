@@ -31,6 +31,7 @@
 use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use quick_xml::Reader;
@@ -409,8 +410,27 @@ impl Paquet {
         verifier_lien(&racine, &source_dir)?;
         verifier_arborescence(&racine, &yang_dir, false)?;
 
-        let contenu = match fs::read(&descripteur) {
-            Ok(octets) => octets,
+        let metadata_descripteur = match fs::metadata(&descripteur) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(erreur_descripteur(
+                    &descripteur,
+                    None,
+                    None,
+                    "fichier absent",
+                ));
+            }
+            Err(error) => return Err(erreur_io(&descripteur, error)),
+        };
+        if !metadata_descripteur.is_file() {
+            return Err(ErreurCompat::FichierNonOrdinaire {
+                fichier: descripteur.clone(),
+            });
+        }
+
+        let mut contenu = Vec::new();
+        let fichier = match fs::File::open(&descripteur) {
+            Ok(fichier) => fichier,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(erreur_descripteur(
                     &descripteur,
@@ -421,6 +441,9 @@ impl Paquet {
             }
             Err(e) => return Err(erreur_io(&descripteur, e)),
         };
+        std::io::Read::take(fichier, 1024 * 1024 + 1)
+            .read_to_end(&mut contenu)
+            .map_err(|e| erreur_io(&descripteur, e))?;
         if contenu.len() > 1024 * 1024 {
             return Err(erreur_descripteur(
                 &descripteur,
@@ -752,6 +775,13 @@ fn sous_dossiers_paquets(dossier: &Path) -> Result<Vec<PathBuf>, ErreurCompat> {
         if fs::metadata(&chemin).is_ok_and(|m| m.is_dir())
             && chemin.join(FICHIER_DESCRIPTEUR).exists()
         {
+            if resultat.len() >= 10_000 {
+                return Err(ErreurCompat::LimiteDepassee {
+                    fichier: chemin,
+                    limite: "fichiers-paquet".to_owned(),
+                    maximum: 10_000,
+                });
+            }
             resultat.push(chemin);
         }
     }
@@ -1476,6 +1506,10 @@ pub struct RapportRechargement {
     pub vm_a_relancer: Vec<String>,
 }
 
+type ContenuPaquet = Vec<(String, u64)>;
+type EmpreintesPaquets = BTreeMap<String, ContenuPaquet>;
+type EmpreintesSchemas = BTreeMap<(String, String), u64>;
+
 /// Le chargeur complet de J6 : charge un ou plusieurs répertoires ou archives de paquets, résout
 /// dépendances et versions, décrit les VM Python et recharge en **tout ou rien**.
 ///
@@ -1504,6 +1538,8 @@ pub struct Chargeur {
     ned_vers_profil: std::sync::RwLock<BTreeMap<crate::meta_paquet::IdentiteNed, String>>,
     chemins: std::sync::RwLock<Vec<PathBuf>>,
     courant: std::sync::RwLock<Option<std::sync::Arc<EnsemblePaquets>>>,
+    empreintes_contenu: std::sync::RwLock<EmpreintesPaquets>,
+    schemas_contenu: std::sync::RwLock<EmpreintesSchemas>,
 }
 
 impl Chargeur {
@@ -1521,6 +1557,8 @@ impl Chargeur {
             ned_vers_profil: std::sync::RwLock::new(BTreeMap::new()),
             chemins: std::sync::RwLock::new(Vec::new()),
             courant: std::sync::RwLock::new(None),
+            empreintes_contenu: std::sync::RwLock::new(BTreeMap::new()),
+            schemas_contenu: std::sync::RwLock::new(BTreeMap::new()),
         }
     }
 
@@ -1533,6 +1571,41 @@ impl Chargeur {
     /// ```
     pub fn config(&self) -> &ConfigChargeur {
         &self.config
+    }
+
+    fn sauver_contenu(&self, ensemble: &EnsemblePaquets) -> Result<(), ErreurCompat> {
+        let mut empreintes = BTreeMap::new();
+        let mut schemas = BTreeMap::new();
+        for p in &ensemble.paquets {
+            let contenu = empreinte_paquet(p)?;
+            let index_contenu: BTreeMap<_, _> = contenu
+                .iter()
+                .map(|(chemin, empreinte)| (chemin.as_str(), *empreinte))
+                .collect();
+            if let Some(q) = &p.paquet {
+                for f in q.modeles_yang() {
+                    if let Some(nom) = f.file_stem() {
+                        let chemin = f.to_string_lossy();
+                        if let Some(empreinte) = index_contenu.get(chemin.as_ref()) {
+                            schemas.insert(
+                                (p.etat.nom.clone(), nom.to_string_lossy().into_owned()),
+                                *empreinte,
+                            );
+                        }
+                    }
+                }
+            }
+            empreintes.insert(p.etat.nom.clone(), contenu);
+        }
+        *self
+            .empreintes_contenu
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = empreintes;
+        *self
+            .schemas_contenu
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = schemas;
+        Ok(())
     }
 
     /// Associe un `ned-id` NSO à un profil `nos-connect` (option B du contrat : une table de la
@@ -1548,8 +1621,10 @@ impl Chargeur {
     /// c.associer_ned_id(IdentiteNed::nouveau("urn:exemple:ned", "ned-reseau"), "netconf-standard");
     /// ```
     pub fn associer_ned_id(&self, ned_id: crate::meta_paquet::IdentiteNed, profil: &str) {
-        let _ = (&self.ned_vers_profil, ned_id, profil);
-        unimplemented!("WP611")
+        self.ned_vers_profil
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(ned_id, profil.to_owned());
     }
 
     /// Charge les chemins donnés (chaque chemin est un **répertoire de paquets** dont les
@@ -1599,8 +1674,17 @@ impl Chargeur {
         &self,
         chemins: &[PathBuf],
     ) -> Result<std::sync::Arc<EnsemblePaquets>, ErreurCompat> {
-        let _ = (&self.chemins, &self.courant, chemins);
-        unimplemented!("WP611")
+        let prepare = self.preparer(chemins, false, &mut Vec::new())?;
+        self.sauver_contenu(&prepare)?;
+        *self
+            .chemins
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = chemins.to_vec();
+        *self
+            .courant
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prepare.clone());
+        Ok(prepare)
     }
 
     /// Recharge les chemins retenus (`packages reload`) : **tout ou rien**. Prépare un nouvel
@@ -1638,8 +1722,138 @@ impl Chargeur {
         &self,
         options: &OptionsRechargement,
     ) -> Result<RapportRechargement, ErreurCompat> {
-        let _ = options;
-        unimplemented!("WP611")
+        let chemins = self
+            .chemins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if chemins.is_empty() {
+            return Err(ErreurCompat::PaquetIntrouvable {
+                dossier: PathBuf::new(),
+            });
+        }
+        let ancien = self
+            .ensemble()
+            .ok_or_else(|| ErreurCompat::PaquetIntrouvable {
+                dossier: PathBuf::new(),
+            })?;
+        let mut snapshots = NettoyeurSnapshots {
+            chemins: Vec::new(),
+            conserver: false,
+        };
+        let nouveau = self.preparer(&chemins, true, &mut snapshots.chemins)?;
+        let anciennes_empreintes = self
+            .empreintes_contenu
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let anciennes_schemas = self
+            .schemas_contenu
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut rapport = comparer_ensembles(&ancien, &nouveau, &anciennes_empreintes)?;
+        if let Some((paquet, module)) = schema_modifie(&nouveau, &anciennes_schemas)? {
+            return Err(ErreurCompat::RechargementRefuse {
+                raison: crate::erreurs::RaisonRechargement::SchemaModifie { paquet, module },
+            });
+        }
+        for nom in &rapport.retires {
+            if let Some(instances) = options
+                .instances_par_paquet
+                .get(nom)
+                .filter(|v| !v.is_empty())
+            {
+                if !options.forcer {
+                    let mut instances = instances.clone();
+                    instances.sort();
+                    let total = instances.len();
+                    instances.truncate(10);
+                    for i in &mut instances {
+                        *i = tronquer_texte(i, 128);
+                    }
+                    return Err(ErreurCompat::RechargementRefuse {
+                        raison: crate::erreurs::RaisonRechargement::RetraitAvecInstances {
+                            paquet: nom.clone(),
+                            total,
+                            instances,
+                        },
+                    });
+                }
+                rapport.avertissements.push(format!(
+                    "retrait forcé de {nom} avec {} instance(s)",
+                    instances.len()
+                ));
+            }
+        }
+        if nouveau
+            .paquets
+            .iter()
+            .any(|p| p.etat.statut == StatutPaquet::Erreur)
+        {
+            rapport.publie = false;
+            let mut par_nom = BTreeMap::new();
+            for p in &ancien.paquets {
+                par_nom.insert(
+                    p.etat.nom.clone(),
+                    ResultatPaquet {
+                        nom: p.etat.nom.clone(),
+                        ok: true,
+                        erreur: None,
+                    },
+                );
+            }
+            for p in &nouveau.paquets {
+                par_nom.insert(
+                    p.etat.nom.clone(),
+                    ResultatPaquet {
+                        nom: p.etat.nom.clone(),
+                        ok: p.etat.statut == StatutPaquet::Actif,
+                        erreur: p.etat.erreur.clone(),
+                    },
+                );
+            }
+            rapport.resultats = par_nom.into_values().collect();
+            rapport.en_erreur = nouveau
+                .paquets
+                .iter()
+                .filter(|p| p.etat.statut == StatutPaquet::Erreur)
+                .map(|p| {
+                    (
+                        p.etat.nom.clone(),
+                        p.etat
+                            .erreur
+                            .clone()
+                            .unwrap_or_else(|| ErreurCompat::ArchiveInvalide {
+                                fichier: p.etat.origine.clone(),
+                                raison: "paquet invalide".to_owned(),
+                            }),
+                    )
+                })
+                .collect();
+            rapport.en_erreur.sort_by(|a, b| a.0.cmp(&b.0));
+            rapport.resultats.sort_by(|a, b| a.nom.cmp(&b.nom));
+            rapport.resultats.dedup_by(|a, b| a.nom == b.nom);
+            return Ok(rapport);
+        }
+        rapport.publie = true;
+        rapport.resultats = nouveau
+            .paquets
+            .iter()
+            .map(|p| ResultatPaquet {
+                nom: p.etat.nom.clone(),
+                ok: p.etat.statut == StatutPaquet::Actif,
+                erreur: p.etat.erreur.clone(),
+            })
+            .collect();
+        self.sauver_contenu(&nouveau)?;
+        calculer_vms(&ancien, &nouveau, &mut rapport);
+        *self
+            .courant
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(nouveau);
+        snapshots.conserver = true;
+        Ok(rapport)
     }
 
     /// L'ensemble courant, s'il y en a un (instantané : un `Arc`). Fonction rapide.
@@ -1666,7 +1880,12 @@ impl Chargeur {
     /// # }
     /// ```
     pub fn etat(&self) -> Vec<EtatPaquet> {
-        unimplemented!("WP611")
+        let mut e: Vec<EtatPaquet> = self
+            .ensemble()
+            .map(|x| x.paquets.iter().map(|p| p.etat.clone()).collect())
+            .unwrap_or_default();
+        e.sort_by(|a: &EtatPaquet, b| a.nom.cmp(&b.nom));
+        e
     }
 
     /// Les VM Python à lancer pour l'ensemble courant, triées par nom : une par `vm-name` (ou par
@@ -1685,7 +1904,1202 @@ impl Chargeur {
     /// # }
     /// ```
     pub fn definitions_vm(&self) -> Vec<crate::python_pont::DefinitionVm> {
-        unimplemented!("WP611")
+        construire_definitions_vm(self.ensemble().as_deref())
+    }
+}
+
+fn io_compat(path: &Path, e: std::io::Error) -> ErreurCompat {
+    ErreurCompat::Io {
+        chemin: path.to_path_buf(),
+        message: e.to_string(),
+    }
+}
+
+fn lire_fichier_paquet(path: &Path) -> Result<Vec<u8>, ErreurCompat> {
+    let metadata = fs::metadata(path).map_err(|e| io_compat(path, e))?;
+    if !metadata.is_file() {
+        return Err(ErreurCompat::FichierNonOrdinaire {
+            fichier: path.to_path_buf(),
+        });
+    }
+    if metadata.len() > TAILLE_MAX_FICHIER_PAQUET {
+        return Err(ErreurCompat::LimiteDepassee {
+            fichier: path.to_path_buf(),
+            limite: "taille-fichier".to_owned(),
+            maximum: TAILLE_MAX_FICHIER_PAQUET,
+        });
+    }
+    let file = fs::File::open(path).map_err(|e| io_compat(path, e))?;
+    let mut bytes = Vec::new();
+    std::io::Read::take(file, TAILLE_MAX_FICHIER_PAQUET.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_compat(path, e))?;
+    if bytes.len() as u64 > TAILLE_MAX_FICHIER_PAQUET {
+        return Err(ErreurCompat::LimiteDepassee {
+            fichier: path.to_path_buf(),
+            limite: "taille-fichier".to_owned(),
+            maximum: TAILLE_MAX_FICHIER_PAQUET,
+        });
+    }
+    Ok(bytes)
+}
+
+fn empreinte_octets(octets: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    octets.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn empreinte_fichier(path: &Path) -> Result<u64, ErreurCompat> {
+    Ok(empreinte_octets(&lire_fichier_paquet(path)?))
+}
+
+fn charge_erreur(path: &Path, erreur: ErreurCompat) -> PaquetCharge {
+    let nom = path
+        .file_name()
+        .and_then(|x| x.to_str())
+        .unwrap_or("inconnu")
+        .to_owned();
+    PaquetCharge {
+        etat: EtatPaquet {
+            nom,
+            version: String::new(),
+            origine: path.to_path_buf(),
+            statut: StatutPaquet::Erreur,
+            erreur: Some(erreur),
+            avertissements: Vec::new(),
+            composants: Vec::new(),
+            vm: None,
+        },
+        meta: None,
+        paquet: None,
+    }
+}
+
+fn verifier_bornes_paquet(dir: &Path) -> Result<(), ErreurCompat> {
+    for rel in ["package-meta-data.xml", "src/yang", "templates", "python"] {
+        let p = dir.join(rel);
+        let md = match fs::symlink_metadata(&p) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_compat(&p, e)),
+        };
+        if md.file_type().is_symlink() {
+            let cible = fs::canonicalize(&p).map_err(|e| io_compat(&p, e))?;
+            let racine = fs::canonicalize(dir).map_err(|e| io_compat(dir, e))?;
+            if !cible.starts_with(racine) {
+                return Err(ErreurCompat::LienHorsPaquet { chemin: p });
+            }
+        }
+    }
+    let mut count = 0usize;
+    parcourir_fichiers(&dir.join("src/yang"), &mut count, &mut |p| {
+        let m = fs::symlink_metadata(p).map_err(|e| io_compat(p, e))?;
+        if !m.file_type().is_file() && !m.file_type().is_symlink() {
+            return Err(ErreurCompat::FichierNonOrdinaire {
+                fichier: p.to_path_buf(),
+            });
+        }
+        if m.len() > TAILLE_MAX_FICHIER_PAQUET {
+            return Err(ErreurCompat::LimiteDepassee {
+                fichier: p.to_path_buf(),
+                limite: "taille-fichier".to_owned(),
+                maximum: TAILLE_MAX_FICHIER_PAQUET,
+            });
+        }
+        Ok(())
+    })?;
+    parcourir_fichiers(&dir.join("templates"), &mut count, &mut |p| {
+        let m = fs::metadata(p).map_err(|e| io_compat(p, e))?;
+        if !m.file_type().is_file() && !m.file_type().is_symlink() {
+            return Err(ErreurCompat::FichierNonOrdinaire {
+                fichier: p.to_path_buf(),
+            });
+        }
+        if m.len() > TAILLE_MAX_FICHIER_PAQUET {
+            return Err(ErreurCompat::LimiteDepassee {
+                fichier: p.to_path_buf(),
+                limite: "taille-fichier".to_owned(),
+                maximum: TAILLE_MAX_FICHIER_PAQUET,
+            });
+        }
+        Ok(())
+    })?;
+    parcourir_fichiers(&dir.join("python"), &mut count, &mut |p| {
+        let m = fs::metadata(p).map_err(|e| io_compat(p, e))?;
+        if !m.is_file() {
+            return Err(ErreurCompat::FichierNonOrdinaire {
+                fichier: p.to_path_buf(),
+            });
+        }
+        if m.len() > TAILLE_MAX_FICHIER_PAQUET {
+            return Err(ErreurCompat::LimiteDepassee {
+                fichier: p.to_path_buf(),
+                limite: "taille-fichier".to_owned(),
+                maximum: TAILLE_MAX_FICHIER_PAQUET,
+            });
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn parcourir_fichiers<F>(dir: &Path, compte: &mut usize, f: &mut F) -> Result<(), ErreurCompat>
+where
+    F: FnMut(&Path) -> Result<(), ErreurCompat>,
+{
+    let Ok(racine) = fs::canonicalize(dir) else {
+        return if !dir.exists() {
+            Ok(())
+        } else {
+            Err(io_compat(dir, std::io::Error::other("racine inaccessible")))
+        };
+    };
+    let mut vus = HashSet::new();
+    let mut actifs = HashSet::new();
+    let mut pile = vec![(dir.to_path_buf(), false)];
+    while let Some((chemin, sortie)) = pile.pop() {
+        let canon = fs::canonicalize(&chemin).map_err(|e| io_compat(&chemin, e))?;
+        if !canon.starts_with(&racine) {
+            return Err(ErreurCompat::LienHorsPaquet { chemin });
+        }
+        if sortie {
+            actifs.remove(&canon);
+            continue;
+        }
+        if actifs.contains(&canon) {
+            return Err(ErreurCompat::LimiteDepassee {
+                fichier: chemin,
+                limite: "boucle-liens".to_owned(),
+                maximum: 10_000,
+            });
+        }
+        if !vus.insert(canon.clone()) {
+            continue;
+        }
+        actifs.insert(canon.clone());
+        let rd = fs::read_dir(&canon).map_err(|e| io_compat(&canon, e))?;
+        let mut entrees = Vec::new();
+        for entree in rd {
+            let entree = entree.map_err(|e| io_compat(&canon, e))?;
+            *compte = compte.saturating_add(1);
+            if *compte > 10_000 {
+                return Err(ErreurCompat::LimiteDepassee {
+                    fichier: entree.path(),
+                    limite: "fichiers-paquet".to_owned(),
+                    maximum: 10_000,
+                });
+            }
+            entrees.push(entree.path());
+        }
+        entrees.sort();
+        pile.push((canon.clone(), true));
+        for entree in entrees.into_iter().rev() {
+            let metadata = fs::symlink_metadata(&entree).map_err(|e| io_compat(&entree, e))?;
+            if metadata.file_type().is_symlink() {
+                let cible = fs::canonicalize(&entree).map_err(|e| io_compat(&entree, e))?;
+                if !cible.starts_with(&racine) {
+                    return Err(ErreurCompat::LienHorsPaquet { chemin: entree });
+                }
+                if fs::metadata(&cible)
+                    .map_err(|e| io_compat(&entree, e))?
+                    .is_dir()
+                {
+                    if actifs.contains(&cible) {
+                        return Err(ErreurCompat::LimiteDepassee {
+                            fichier: entree,
+                            limite: "boucle-liens".to_owned(),
+                            maximum: 10_000,
+                        });
+                    }
+                    pile.push((cible, false));
+                } else {
+                    f(&entree)?;
+                }
+            } else if metadata.is_dir() {
+                pile.push((entree, false));
+            } else {
+                f(&entree)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn classer_composant(
+    nom: &str,
+    c: &crate::meta_paquet::Composant,
+    table: &std::sync::RwLock<BTreeMap<crate::meta_paquet::IdentiteNed, String>>,
+) -> (
+    crate::meta_paquet::GenreComposant,
+    Option<String>,
+    StatutComposant,
+    Option<String>,
+    Option<ErreurCompat>,
+) {
+    use crate::meta_paquet::{GenreComposant as G, GenreNed, LangageApplication};
+    match &c.genre {
+        G::Application(a) if a.langage == LangageApplication::Python => (
+            c.genre.clone(),
+            Some(a.classe.clone()),
+            StatutComposant::Actif,
+            None,
+            None,
+        ),
+        G::Upgrade(_) => (c.genre.clone(), None, StatutComposant::Actif, None, None),
+        G::Ned(n) if n.genre == GenreNed::Netconf => {
+            let id = n.ned_id.clone();
+            if let Some(id) = id {
+                let profil = table
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&id)
+                    .cloned();
+                match profil {
+                    Some(p) => (
+                        c.genre.clone(),
+                        Some(id.to_string()),
+                        StatutComposant::Actif,
+                        Some(p),
+                        None,
+                    ),
+                    None => {
+                        let e = ErreurCompat::NedSansProfil {
+                            paquet: nom.to_owned(),
+                            ned_id: id.to_string(),
+                        };
+                        (
+                            c.genre.clone(),
+                            Some(id.to_string()),
+                            StatutComposant::NedSansProfil,
+                            None,
+                            Some(e),
+                        )
+                    }
+                }
+            } else {
+                let e = ErreurCompat::NedSansProfil {
+                    paquet: nom.to_owned(),
+                    ned_id: String::new(),
+                };
+                (
+                    c.genre.clone(),
+                    None,
+                    StatutComposant::NedSansProfil,
+                    None,
+                    Some(e),
+                )
+            }
+        }
+        _ => {
+            let genre = c.genre.etiquette().to_owned();
+            let e = ErreurCompat::ComposantNonSupporte {
+                paquet: nom.to_owned(),
+                composant: c.nom.clone(),
+                genre,
+            };
+            (
+                c.genre.clone(),
+                None,
+                StatutComposant::NonSupporte,
+                None,
+                Some(e),
+            )
+        }
+    }
+}
+
+fn compiler_contexte(
+    ncs: &Option<PathBuf>,
+    actifs: &[(String, crate::meta_paquet::MetaPaquet, Paquet)],
+) -> Result<Option<std::sync::Arc<nos_yang::contexte::ContexteYang>>, ErreurCompat> {
+    if actifs.is_empty() {
+        return Ok(None);
+    }
+    let mut c = nos_yang::contexte::ConstructeurContexte::nouveau();
+    if let Some(d) = ncs {
+        c = crate::modeles_ncs::SourceModelesNcs::depuis_dossier(d)?.ajouter_au_constructeur(c)?;
+    } else if let Some(s) = crate::modeles_ncs::SourceModelesNcs::depuis_environnement()? {
+        c = s.ajouter_au_constructeur(c)?;
+    }
+    for (_, _, p) in actifs {
+        for y in p.modeles_yang() {
+            c = c.ajouter_fichier(y)?;
+        }
+    }
+    Ok(Some(std::sync::Arc::new(c.compiler()?)))
+}
+
+fn valider_chemin_archive(path: &Path, profondeur: u32) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    let mut n = 0u32;
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(x) => {
+                n = n.saturating_add(1);
+                if n > profondeur {
+                    return None;
+                }
+                out.push(x)
+            }
+            _ => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+fn archive_err(f: &Path, e: impl std::fmt::Display) -> ErreurCompat {
+    archive_err_msg(f, &e.to_string())
+}
+fn archive_err_msg(f: &Path, s: &str) -> ErreurCompat {
+    ErreurCompat::ArchiveInvalide {
+        fichier: f.to_path_buf(),
+        raison: s.to_owned(),
+    }
+}
+
+fn rapport_compression_depasse(decompresse: u64, compresse: u64, maximum: u32) -> bool {
+    if maximum == 0 {
+        return decompresse > 0;
+    }
+    decompresse > compresse.saturating_mul(u64::from(maximum))
+}
+
+struct NettoyeurTemporaire(PathBuf);
+impl Drop for NettoyeurTemporaire {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct NettoyeurSnapshots {
+    chemins: Vec<PathBuf>,
+    conserver: bool,
+}
+
+impl Drop for NettoyeurSnapshots {
+    fn drop(&mut self) {
+        if !self.conserver {
+            for chemin in &self.chemins {
+                let _ = fs::remove_dir_all(chemin);
+            }
+        }
+    }
+}
+
+fn construire_definitions_vm(e: Option<&EnsemblePaquets>) -> Vec<crate::python_pont::DefinitionVm> {
+    let Some(e) = e else { return Vec::new() };
+    let mut groupe = BTreeMap::<String, crate::python_pont::DefinitionVm>::new();
+    let par_paquet: BTreeMap<_, _> = e
+        .paquets
+        .iter()
+        .map(|paquet| (paquet.etat.nom.as_str(), paquet))
+        .collect();
+    let mut paquets_ordonnes: Vec<_> = e.paquets.iter().collect();
+    paquets_ordonnes.sort_by(|a, b| a.etat.nom.cmp(&b.etat.nom));
+    for p in paquets_ordonnes {
+        if p.etat.statut != StatutPaquet::Actif {
+            continue;
+        }
+        let (Some(meta), Some(q)) = (&p.meta, &p.paquet) else {
+            continue;
+        };
+        if !meta.composants.iter().any(|c| matches!(&c.genre,crate::meta_paquet::GenreComposant::Application(a) if a.langage==crate::meta_paquet::LangageApplication::Python)) { continue; }
+        let config = meta
+            .python
+            .clone()
+            .unwrap_or(crate::meta_paquet::ConfigPython {
+                vm_name: meta.nom.clone(),
+                modele_rappel: crate::meta_paquet::ModeleRappel::Threading,
+            });
+        let py = q.dossier().join("python");
+        if !py.is_dir() {
+            continue;
+        }
+        let vm = groupe.entry(config.vm_name.clone()).or_insert_with(|| {
+            crate::python_pont::DefinitionVm {
+                nom: config.vm_name.clone(),
+                paquets: Vec::new(),
+                python_path: Vec::new(),
+                modele_rappel: config.modele_rappel,
+                composants: Vec::new(),
+                commande: None,
+            }
+        });
+        vm.paquets.push(p.etat.nom.clone());
+        if let Ok(x) = fs::canonicalize(py) {
+            vm.python_path.push(x)
+        }
+        for c in &meta.composants {
+            if let crate::meta_paquet::GenreComposant::Application(a) = &c.genre
+                && a.langage == crate::meta_paquet::LangageApplication::Python
+            {
+                vm.composants.push(crate::python_pont::ComposantPython {
+                    paquet: p.etat.nom.clone(),
+                    composant: c.nom.clone(),
+                    classe: a.classe.clone(),
+                    phase_demarrage: a.phase_demarrage.clone(),
+                })
+            }
+        }
+    }
+    for vm in groupe.values_mut() {
+        vm.paquets.sort();
+        vm.paquets.dedup();
+        let mut chemins_python: BTreeSet<_> = vm.python_path.iter().cloned().collect();
+        let base = vm.paquets.clone();
+        for n in base {
+            if let Some(p) = par_paquet.get(n.as_str())
+                && let Some(m) = &p.meta
+            {
+                for d in &m.paquets_requis {
+                    if let Some(q) = par_paquet
+                        .get(d.nom.as_str())
+                        .filter(|q| q.etat.statut == StatutPaquet::Actif)
+                        .and_then(|q| q.paquet.as_ref())
+                    {
+                        let path = q.dossier().join("python");
+                        if path.is_dir()
+                            && let Ok(x) = fs::canonicalize(path)
+                            && chemins_python.insert(x.clone())
+                        {
+                            vm.python_path.push(x)
+                        }
+                    }
+                }
+            }
+        }
+        if vm.modele_rappel == crate::meta_paquet::ModeleRappel::Multiprocessing {
+            vm.modele_rappel = crate::meta_paquet::ModeleRappel::Threading;
+        }
+    }
+    groupe.into_values().collect()
+}
+
+fn calculer_vms(
+    ancien: &EnsemblePaquets,
+    nouveau: &EnsemblePaquets,
+    rapport: &mut RapportRechargement,
+) {
+    let noms_vm = |e: &EnsemblePaquets| -> BTreeMap<String, BTreeSet<String>> {
+        let mut resultat = BTreeMap::new();
+        for p in &e.paquets {
+            if p.etat.statut != StatutPaquet::Actif {
+                continue;
+            }
+            let Some(nom) = p.etat.vm.as_ref() else {
+                continue;
+            };
+            resultat
+                .entry(nom.clone())
+                .or_insert_with(BTreeSet::new)
+                .insert(p.etat.nom.clone());
+        }
+        resultat
+    };
+    let a = noms_vm(ancien);
+    let b = noms_vm(nouveau);
+    for n in b.keys() {
+        if !a.contains_key(n) {
+            rapport.vm_a_lancer.push(n.clone());
+        }
+    }
+    for n in a.keys() {
+        if !b.contains_key(n) {
+            rapport.vm_a_arreter.push(n.clone());
+        }
+    }
+    for (vm, anciens_membres) in &a {
+        let Some(nouveaux_membres) = b.get(vm) else {
+            continue;
+        };
+        let composition_modifiee = anciens_membres != nouveaux_membres;
+        let contenu_modifie = anciens_membres
+            .iter()
+            .chain(nouveaux_membres)
+            .any(|p| rapport.modifies.contains(p));
+        if composition_modifiee || contenu_modifie {
+            rapport.vm_a_relancer.push(vm.clone());
+        }
+    }
+    for p in &ancien.paquets {
+        if rapport.retires.contains(&p.etat.nom)
+            && let Some(vm) = &p.etat.vm
+        {
+            let reste = nouveau
+                .paquets
+                .iter()
+                .any(|n| n.etat.vm.as_ref() == Some(vm));
+            if !reste && !rapport.vm_a_arreter.contains(vm) {
+                rapport.vm_a_arreter.push(vm.clone());
+            }
+        }
+    }
+    rapport.vm_a_lancer.sort();
+    rapport.vm_a_arreter.sort();
+    rapport.vm_a_relancer.sort();
+}
+
+fn tronquer_texte(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut fin = max.min(s.len());
+    while !s.is_char_boundary(fin) {
+        fin -= 1;
+    }
+    s[..fin].to_owned()
+}
+
+fn comparer_ensembles(
+    a: &EnsemblePaquets,
+    b: &EnsemblePaquets,
+    avant: &EmpreintesPaquets,
+) -> Result<RapportRechargement, ErreurCompat> {
+    let ma: BTreeMap<_, _> = a.paquets.iter().map(|p| (p.etat.nom.as_str(), p)).collect();
+    let mb: BTreeMap<_, _> = b.paquets.iter().map(|p| (p.etat.nom.as_str(), p)).collect();
+    let mut r = RapportRechargement::default();
+    for n in mb.keys() {
+        if !ma.contains_key(n) {
+            r.ajoutes.push((*n).to_owned());
+        } else if avant.get(*n).cloned().unwrap_or_default() == empreinte_paquet(mb[n])? {
+            r.inchanges.push((*n).to_owned());
+        } else {
+            r.modifies.push((*n).to_owned());
+        }
+    }
+    for n in ma.keys() {
+        if !mb.contains_key(n) {
+            r.retires.push((*n).to_owned());
+        }
+    }
+    Ok(r)
+}
+
+fn empreinte_paquet(p: &PaquetCharge) -> Result<ContenuPaquet, ErreurCompat> {
+    let mut v = Vec::new();
+    if let Some(q) = &p.paquet {
+        let descripteur = q.dossier().join(FICHIER_DESCRIPTEUR);
+        v.push((
+            descripteur.to_string_lossy().into_owned(),
+            empreinte_fichier(&descripteur)?,
+        ));
+        for f in q.modeles_yang() {
+            v.push((f.to_string_lossy().into_owned(), empreinte_fichier(f)?));
+        }
+        for t in q.templates() {
+            v.push((
+                t.fichier().to_string_lossy().into_owned(),
+                empreinte_fichier(t.fichier())?,
+            ));
+        }
+        let py = q.dossier().join("python");
+        let mut compte = 0;
+        parcourir_fichiers(&py, &mut compte, &mut |f| {
+            v.push((f.to_string_lossy().into_owned(), empreinte_fichier(f)?));
+            Ok(())
+        })?;
+    }
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(v)
+}
+
+fn schema_modifie(
+    b: &EnsemblePaquets,
+    avant: &EmpreintesSchemas,
+) -> Result<Option<(String, String)>, ErreurCompat> {
+    let mut vus = BTreeSet::new();
+    for nouveau in &b.paquets {
+        let Some(q) = nouveau.paquet.as_ref() else {
+            continue;
+        };
+        for f in q.modeles_yang() {
+            let Some(nom) = f.file_stem() else {
+                continue;
+            };
+            let module = nom.to_string_lossy().into_owned();
+            let cle = (nouveau.etat.nom.clone(), module.clone());
+            vus.insert(cle.clone());
+            if let Some(ancien) = avant.get(&cle)
+                && *ancien != empreinte_fichier(f)?
+            {
+                return Ok(Some((nouveau.etat.nom.clone(), module)));
+            }
+        }
+    }
+    let paquets_actifs: BTreeSet<_> = b
+        .paquets
+        .iter()
+        .filter(|p| p.etat.statut == StatutPaquet::Actif && p.paquet.is_some())
+        .map(|p| p.etat.nom.as_str())
+        .collect();
+    Ok(avant
+        .keys()
+        .find(|cle| paquets_actifs.contains(cle.0.as_str()) && !vus.contains(*cle))
+        .map(|(paquet, module)| (paquet.clone(), module.clone())))
+}
+
+impl Chargeur {
+    fn preparer(
+        &self,
+        chemins: &[PathBuf],
+        isoler_archives: bool,
+        snapshots: &mut Vec<PathBuf>,
+    ) -> Result<std::sync::Arc<EnsemblePaquets>, ErreurCompat> {
+        let mut sources = Vec::new();
+        let mut erreurs_archives = Vec::new();
+        let mut compte_entrees = 0usize;
+        let maximum_entrees = self.config.limites_archive.fichiers_max as usize;
+        for chemin in chemins {
+            compte_entrees = compte_entrees.saturating_add(1);
+            if compte_entrees > maximum_entrees {
+                return Err(ErreurCompat::LimiteDepassee {
+                    fichier: chemin.clone(),
+                    limite: "fichiers-paquet".to_owned(),
+                    maximum: maximum_entrees as u64,
+                });
+            }
+            let md = fs::metadata(chemin).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    ErreurCompat::PaquetIntrouvable {
+                        dossier: chemin.clone(),
+                    }
+                } else {
+                    io_compat(chemin, e)
+                }
+            })?;
+            if md.is_file() {
+                match self.extraire_archive(chemin, isoler_archives, snapshots) {
+                    Ok(source) => sources.push(source),
+                    Err(erreur) => erreurs_archives.push(erreur),
+                }
+            } else if md.is_dir() {
+                if chemin.join(FICHIER_DESCRIPTEUR).is_file() {
+                    sources.push(chemin.clone());
+                } else {
+                    let rd = fs::read_dir(chemin).map_err(|e| io_compat(chemin, e))?;
+                    let mut entrees = Vec::new();
+                    for entree in rd {
+                        let entree = entree.map_err(|e| io_compat(chemin, e))?;
+                        compte_entrees = compte_entrees.saturating_add(1);
+                        if compte_entrees > maximum_entrees {
+                            return Err(ErreurCompat::LimiteDepassee {
+                                fichier: entree.path(),
+                                limite: "fichiers-paquet".to_owned(),
+                                maximum: maximum_entrees as u64,
+                            });
+                        }
+                        let path = entree.path();
+                        if path.is_dir() {
+                            entrees.push(path);
+                        }
+                    }
+                    entrees.sort();
+                    sources.extend(entrees);
+                }
+            } else {
+                return Err(ErreurCompat::PaquetIntrouvable {
+                    dossier: chemin.clone(),
+                });
+            }
+        }
+        if sources.is_empty()
+            && let Some(erreur) = erreurs_archives.into_iter().next()
+        {
+            return Err(erreur);
+        }
+        let mut charges = Vec::new();
+        let mut metas = BTreeMap::<String, crate::meta_paquet::MetaPaquet>::new();
+        let mut sources_par_nom = BTreeMap::<String, PathBuf>::new();
+        let mut doubles = BTreeMap::<String, Vec<PathBuf>>::new();
+        for source in &sources {
+            let meta = crate::meta_paquet::lire_repertoire_paquet(source);
+            match meta {
+                Ok(m) => {
+                    doubles
+                        .entry(m.nom.clone())
+                        .or_default()
+                        .push(source.clone());
+                    sources_par_nom
+                        .entry(m.nom.clone())
+                        .or_insert_with(|| source.clone());
+                    metas.entry(m.nom.clone()).or_insert(m);
+                }
+                Err(e) => charges.push(charge_erreur(source, e)),
+            }
+        }
+        for (nom, chemins) in &doubles {
+            if chemins.len() > 1 {
+                for p in chemins {
+                    charges.push(charge_erreur(
+                        p,
+                        ErreurCompat::PaquetDuplique {
+                            nom: nom.clone(),
+                            chemins: chemins.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        let noms: BTreeSet<String> = doubles
+            .iter()
+            .filter(|(_, v)| v.len() == 1)
+            .map(|(n, _)| n.clone())
+            .collect();
+        let mut dependants = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut indegres = BTreeMap::<String, usize>::new();
+        for nom in &noms {
+            let dependances: BTreeSet<_> = metas[nom]
+                .paquets_requis
+                .iter()
+                .map(|d| d.nom.clone())
+                .filter(|d| noms.contains(d))
+                .collect();
+            indegres.insert(nom.clone(), dependances.len());
+            for dependance in dependances {
+                dependants
+                    .entry(dependance)
+                    .or_default()
+                    .insert(nom.clone());
+            }
+        }
+        let mut prets: BTreeSet<_> = indegres
+            .iter()
+            .filter(|(_, degre)| **degre == 0)
+            .map(|(nom, _)| nom.clone())
+            .collect();
+        let mut ordre = Vec::with_capacity(noms.len());
+        while let Some(nom) = prets.pop_first() {
+            ordre.push(nom.clone());
+            if let Some(paquets_dependants) = dependants.get(&nom) {
+                for dependant in paquets_dependants {
+                    if let Some(degre) = indegres.get_mut(dependant) {
+                        *degre = degre.saturating_sub(1);
+                        if *degre == 0 {
+                            prets.insert(dependant.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let restants: BTreeSet<_> = indegres
+            .iter()
+            .filter(|(_, degre)| **degre > 0)
+            .map(|(nom, _)| nom.clone())
+            .collect();
+        // Kosaraju itératif : le tri Kahn a déjà retiré les composantes acycliques. Les SCC
+        // restantes distinguent les vrais membres de cycle des dépendants et trouvent aussi les
+        // cycles qui se recoupent dans un graphe de dépendances dense.
+        let mut dependances_restantes = BTreeMap::<String, Vec<String>>::new();
+        let mut dependants_restants = BTreeMap::<String, Vec<String>>::new();
+        for nom in &restants {
+            let mut ds: Vec<_> = metas[nom]
+                .paquets_requis
+                .iter()
+                .map(|d| d.nom.clone())
+                .filter(|d| restants.contains(d))
+                .collect();
+            ds.sort();
+            ds.dedup();
+            for dependance in &ds {
+                dependants_restants
+                    .entry(dependance.clone())
+                    .or_default()
+                    .push(nom.clone());
+            }
+            dependances_restantes.insert(nom.clone(), ds);
+        }
+        for dependants in dependants_restants.values_mut() {
+            dependants.sort();
+            dependants.dedup();
+        }
+
+        let mut visites = HashSet::new();
+        let mut ordre_fin = Vec::with_capacity(restants.len());
+        for racine in &restants {
+            if !visites.insert(racine.clone()) {
+                continue;
+            }
+            let mut pile = vec![(racine.clone(), 0usize)];
+            while let Some((nom, index)) = pile.last_mut() {
+                let voisin = dependances_restantes[nom].get(*index).cloned();
+                if let Some(dependance) = voisin {
+                    *index = index.saturating_add(1);
+                    if visites.insert(dependance.clone()) {
+                        pile.push((dependance, 0));
+                    }
+                } else if let Some((termine, _)) = pile.pop() {
+                    ordre_fin.push(termine);
+                }
+            }
+        }
+
+        visites.clear();
+        let mut cycles = BTreeSet::new();
+        for racine in ordre_fin.iter().rev() {
+            if !visites.insert(racine.clone()) {
+                continue;
+            }
+            let mut composante = Vec::new();
+            let mut pile = vec![racine.clone()];
+            while let Some(nom) = pile.pop() {
+                composante.push(nom.clone());
+                if let Some(voisins) = dependants_restants.get(&nom) {
+                    for voisin in voisins {
+                        if visites.insert(voisin.clone()) {
+                            pile.push(voisin.clone());
+                        }
+                    }
+                }
+            }
+            let boucle_simple = composante.len() == 1
+                && dependances_restantes
+                    .get(&composante[0])
+                    .is_some_and(|ds| ds.contains(&composante[0]));
+            if composante.len() > 1 || boucle_simple {
+                cycles.extend(composante);
+            }
+        }
+        ordre.extend(ordre_fin);
+        let mut actifs = Vec::new();
+        for n in ordre {
+            let Some(meta_lue) = metas.get(&n) else {
+                continue;
+            };
+            let mut m = meta_lue.clone();
+            let Some(source) = sources_par_nom.get(&n).cloned() else {
+                continue;
+            };
+            let mut e = if cycles.contains(&n) {
+                Some(ErreurCompat::CycleDependances {
+                    paquets: cycles.iter().cloned().collect(),
+                })
+            } else {
+                None
+            };
+            if e.is_none() {
+                for d in &m.paquets_requis {
+                    if !noms.contains(&d.nom) {
+                        e = Some(ErreurCompat::DependanceManquante {
+                            paquet: n.clone(),
+                            requis: d.nom.clone(),
+                        });
+                        break;
+                    }
+                    if let Some(dep) = metas.get(&d.nom) {
+                        let v = dep.version.texte();
+                        if d.version_min.as_ref().is_some_and(|x| {
+                            crate::meta_paquet::comparer_versions(v, x.texte())
+                                .is_ok_and(|o| o.is_lt())
+                        }) {
+                            e = Some(ErreurCompat::VersionRequiseIncompatible {
+                                paquet: n.clone(),
+                                requis: d.nom.clone(),
+                                trouvee: v.to_owned(),
+                                contrainte: format!(
+                                    "min-version {}",
+                                    d.version_min
+                                        .as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_default()
+                                ),
+                            });
+                            break;
+                        }
+                        if d.version_max.as_ref().is_some_and(|x| {
+                            crate::meta_paquet::comparer_versions(v, x.texte())
+                                .is_ok_and(|o| o.is_gt())
+                        }) {
+                            e = Some(ErreurCompat::VersionRequiseIncompatible {
+                                paquet: n.clone(),
+                                requis: d.nom.clone(),
+                                trouvee: v.to_owned(),
+                                contrainte: format!(
+                                    "max-version {}",
+                                    d.version_max
+                                        .as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_default()
+                                ),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            if e.is_none() {
+                let v = &self.config.version_ncs_emulee;
+                if crate::meta_paquet::Version::analyser(v).is_err()
+                    || m.ncs_min_version.iter().any(|x| {
+                        crate::meta_paquet::comparer_versions(v, x.texte()).is_ok_and(|o| o.is_lt())
+                    })
+                    || m.ncs_max_version.iter().any(|x| {
+                        crate::meta_paquet::comparer_versions(v, x.texte()).is_ok_and(|o| o.is_gt())
+                    })
+                {
+                    e = Some(ErreurCompat::VersionNcsIncompatible {
+                        paquet: n.clone(),
+                        min: m.ncs_min_version.iter().map(ToString::to_string).collect(),
+                        max: m.ncs_max_version.iter().map(ToString::to_string).collect(),
+                        emulee: v.clone(),
+                    });
+                }
+            }
+            let mut composants = Vec::new();
+            for c in &m.composants {
+                let (genre, classe, statut, profil, erreur) =
+                    classer_composant(&n, c, &self.ned_vers_profil);
+                if e.is_none()
+                    && erreur.is_some()
+                    && matches!(genre, crate::meta_paquet::GenreComposant::Ned(_))
+                { /* NED reste une erreur de composant seulement */
+                }
+                composants.push(EtatComposant {
+                    nom: c.nom.clone(),
+                    genre: genre.clone(),
+                    classe,
+                    statut,
+                    profil,
+                    erreur,
+                });
+            }
+            let mut warnings = Vec::new();
+            if m.mode_templates == crate::meta_paquet::ModeChargementTemplates::Strict
+                && !m.ned_id_pris_en_charge.is_empty()
+                && !m.ned_id_pris_en_charge.iter().any(|id| {
+                    self.ned_vers_profil
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains_key(id)
+                })
+            {
+                m.mode_templates = crate::meta_paquet::ModeChargementTemplates::Relache;
+            }
+            if source.parent().and_then(Path::parent)
+                == Some(self.config.repertoire_etat.join("paquets").as_path())
+                && source
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|archive_nom| archive_nom != n)
+            {
+                warnings.push("nom d’archive différent du nom des métadonnées".to_owned());
+            }
+            if m.python.as_ref().is_some_and(|p| {
+                p.modele_rappel == crate::meta_paquet::ModeleRappel::Multiprocessing
+            }) {
+                warnings.push("multiprocessing ramené à threading".to_owned());
+            }
+            if m.composants
+                .iter()
+                .any(|c| matches!(&c.genre, crate::meta_paquet::GenreComposant::Upgrade(_)))
+            {
+                warnings.push("composant upgrade reconnu mais non exécuté".to_owned());
+            }
+            if e.is_none() && !source.join(DOSSIER_YANG).is_dir() {
+                e = Some(ErreurCompat::YangSourceAbsent { paquet: n.clone() });
+            }
+            let paquet = if e.is_none() {
+                match verifier_bornes_paquet(&source).and_then(|_| Paquet::charger(&source)) {
+                    Ok(p) => Some(p),
+                    Err(err) => {
+                        e = Some(err);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let state = EtatPaquet {
+                nom: n.clone(),
+                version: m.version.to_string(),
+                origine: source.clone(),
+                statut: if e.is_some() {
+                    StatutPaquet::Erreur
+                } else {
+                    StatutPaquet::Actif
+                },
+                erreur: e.clone(),
+                avertissements: warnings,
+                composants,
+                vm: if m.composants.iter().any(|c| matches!(&c.genre,crate::meta_paquet::GenreComposant::Application(a) if a.langage==crate::meta_paquet::LangageApplication::Python)) && source.join("python").is_dir() { Some(m.python.as_ref().map_or_else(||m.nom.clone(),|p|p.vm_name.clone())) } else { None },
+            };
+            if let Some(p) = &paquet {
+                actifs.push((n.clone(), m.clone(), p.clone()));
+            }
+            charges.push(PaquetCharge {
+                etat: state,
+                meta: Some(m.clone()),
+                paquet,
+            });
+        }
+        charges.sort_by_key(|a| a.etat.statut == StatutPaquet::Erreur);
+        let contexte = compiler_contexte(&self.config.modeles_ncs, &actifs)?;
+        Ok(std::sync::Arc::new(EnsemblePaquets {
+            paquets: charges,
+            contexte_yang: contexte,
+            version_ncs_emulee: self.config.version_ncs_emulee.clone(),
+        }))
+    }
+
+    fn extraire_archive(
+        &self,
+        fichier: &Path,
+        isoler: bool,
+        snapshots: &mut Vec<PathBuf>,
+    ) -> Result<PathBuf, ErreurCompat> {
+        let nom = fichier.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let parsed = crate::meta_paquet::analyser_nom_archive(nom)?;
+        let meta = fs::metadata(fichier).map_err(|e| io_compat(fichier, e))?;
+        if meta.len() > self.config.limites_archive.taille_totale_max {
+            return Err(ErreurCompat::LimiteDepassee {
+                fichier: fichier.to_path_buf(),
+                limite: "taille-archive".to_owned(),
+                maximum: self.config.limites_archive.taille_totale_max,
+            });
+        }
+        let base = self.config.repertoire_etat.join("paquets");
+        fs::create_dir_all(&base).map_err(|e| io_compat(&base, e))?;
+        let dst = base.join(&parsed.nom);
+        static SEQUENCE_EXTRACTION: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let sequence = SEQUENCE_EXTRACTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let suffixe = format!("{}-{sequence}", std::process::id());
+        let tmp = base.join(format!(".{}.tmp-{suffixe}", parsed.nom));
+        let sauvegarde = base.join(format!(".{}.bak-{suffixe}", parsed.nom));
+        fs::create_dir(&tmp).map_err(|e| io_compat(&tmp, e))?;
+        let _garde = NettoyeurTemporaire(tmp.clone());
+        let taille_compressee = meta.len().max(1);
+        let input = fs::File::open(fichier).map_err(|e| io_compat(fichier, e))?;
+        let reader: Box<dyn std::io::Read> = if nom.ends_with(".gz") || nom.ends_with(".tgz") {
+            Box::new(flate2::read::GzDecoder::new(input))
+        } else {
+            Box::new(input)
+        };
+        let mut archive = tar::Archive::new(reader);
+        let entries = archive.entries().map_err(|e| archive_err(fichier, e))?;
+        let mut seen = HashSet::new();
+        let mut racine_archive = None;
+        let mut total = 0u64;
+        let mut count = 0u32;
+        for entry in entries {
+            let entry = entry.map_err(|e| archive_err(fichier, e))?;
+            let path = entry
+                .path()
+                .map_err(|e| archive_err(fichier, e))?
+                .into_owned();
+            let rel = valider_chemin_archive(&path, self.config.limites_archive.profondeur_max)
+                .ok_or_else(|| archive_err_msg(fichier, "chemin dangereux"))?;
+            if racine_archive.is_none() {
+                racine_archive = rel
+                    .components()
+                    .next()
+                    .map(|c| PathBuf::from(c.as_os_str()));
+            }
+            if !seen.insert(rel.clone()) {
+                return Err(archive_err_msg(fichier, "entrée en double"));
+            }
+            count = count.saturating_add(1);
+            if count > self.config.limites_archive.fichiers_max {
+                return Err(ErreurCompat::LimiteDepassee {
+                    fichier: fichier.to_path_buf(),
+                    limite: "fichiers-archive".to_owned(),
+                    maximum: self.config.limites_archive.fichiers_max as u64,
+                });
+            }
+            let h = entry.header();
+            let ty = h.entry_type();
+            if !(ty.is_file() || ty.is_dir()) {
+                return Err(archive_err_msg(fichier, "lien ou fichier spécial"));
+            }
+            let mode = h.mode().unwrap_or(0);
+            if mode & 0o7000 != 0 {
+                return Err(archive_err_msg(fichier, "droits spéciaux"));
+            }
+            let size = entry.size();
+            if size > self.config.limites_archive.taille_fichier_max {
+                return Err(ErreurCompat::LimiteDepassee {
+                    fichier: fichier.to_path_buf(),
+                    limite: "taille-fichier-archive".to_owned(),
+                    maximum: self.config.limites_archive.taille_fichier_max,
+                });
+            }
+            total = total.saturating_add(size);
+            if total > self.config.limites_archive.taille_totale_max {
+                return Err(ErreurCompat::LimiteDepassee {
+                    fichier: fichier.to_path_buf(),
+                    limite: "taille-archive".to_owned(),
+                    maximum: self.config.limites_archive.taille_totale_max,
+                });
+            }
+            let out = tmp.join(&rel);
+            if ty.is_dir() {
+                fs::create_dir_all(&out).map_err(|e| io_compat(&out, e))?;
+                #[cfg(unix)]
+                fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                    .map_err(|e| io_compat(&out, e))?;
+            } else {
+                if let Some(parent) = out.parent() {
+                    fs::create_dir_all(parent).map_err(|e| io_compat(parent, e))?;
+                }
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&out)
+                    .map_err(|e| io_compat(&out, e))?;
+                #[cfg(unix)]
+                fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+                    .map_err(|e| io_compat(&out, e))?;
+                let copies = std::io::copy(
+                    &mut std::io::Read::take(entry, size.saturating_add(1)),
+                    &mut f,
+                )
+                .map_err(|e| io_compat(&out, e))?;
+                if copies != size {
+                    return Err(archive_err_msg(fichier, "taille de fichier tronquée"));
+                }
+            }
+        }
+        if rapport_compression_depasse(
+            total,
+            taille_compressee,
+            self.config.limites_archive.rapport_compression_max,
+        ) {
+            return Err(ErreurCompat::LimiteDepassee {
+                fichier: fichier.to_path_buf(),
+                limite: "rapport-compression".to_owned(),
+                maximum: u64::from(self.config.limites_archive.rapport_compression_max),
+            });
+        }
+        let destination = if isoler {
+            fs::create_dir_all(&dst).map_err(|e| io_compat(&dst, e))?;
+            let revision = dst.join(format!(".snapshot-{suffixe}"));
+            snapshots.push(revision.clone());
+            revision
+        } else {
+            dst.clone()
+        };
+        if !isoler && dst.exists() {
+            fs::rename(&dst, &sauvegarde).map_err(|e| io_compat(&dst, e))?;
+        }
+        if let Err(e) = fs::rename(&tmp, &destination) {
+            if !isoler && sauvegarde.exists() {
+                let _ = fs::rename(&sauvegarde, &dst);
+            }
+            return Err(io_compat(&dst, e));
+        }
+        if !isoler && sauvegarde.exists() {
+            let _ = fs::remove_dir_all(&sauvegarde);
+        }
+        let racine = destination.join(racine_archive.unwrap_or_else(|| PathBuf::from(&parsed.nom)));
+        Ok(if racine.is_dir() { racine } else { destination })
     }
 }
 
@@ -1796,5 +3210,223 @@ mod tests {
         assert!(noms.contains_key("p\\:a\\\\x:t"));
         assert!(noms.contains_key("p2:t"));
         assert!(!noms.contains_key("t"));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn chemin_archive_borne_et_refuse_les_composants_dangereux() {
+        assert_eq!(
+            valider_chemin_archive(Path::new("p/src/m.yang"), 3),
+            Some(PathBuf::from("p/src/m.yang"))
+        );
+        assert_eq!(valider_chemin_archive(Path::new("../hors"), 8), None);
+        assert_eq!(valider_chemin_archive(Path::new("p/a/b/c"), 3), None);
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn rapport_compression_est_compare_sans_debordement() {
+        assert!(!rapport_compression_depasse(100, 1, 100));
+        assert!(rapport_compression_depasse(101, 1, 100));
+        assert!(rapport_compression_depasse(u64::MAX, 1, 2));
+    }
+
+    // exigence: NSO-PKG-CHARGEMENT-03
+    #[test]
+    fn comparaison_ensembles_classe_ajout_retrait_et_changement() {
+        let etat = |nom: &str| EtatPaquet {
+            nom: nom.to_owned(),
+            version: "1".to_owned(),
+            origine: PathBuf::new(),
+            statut: StatutPaquet::Actif,
+            erreur: None,
+            avertissements: Vec::new(),
+            composants: Vec::new(),
+            vm: None,
+        };
+        let ancien = EnsemblePaquets {
+            paquets: vec![
+                PaquetCharge {
+                    etat: etat("reste"),
+                    meta: None,
+                    paquet: None,
+                },
+                PaquetCharge {
+                    etat: etat("retire"),
+                    meta: None,
+                    paquet: None,
+                },
+                PaquetCharge {
+                    etat: etat("change"),
+                    meta: None,
+                    paquet: None,
+                },
+            ],
+            contexte_yang: None,
+            version_ncs_emulee: "6.1.21".to_owned(),
+        };
+        let nouveau = EnsemblePaquets {
+            paquets: vec![
+                PaquetCharge {
+                    etat: etat("reste"),
+                    meta: None,
+                    paquet: None,
+                },
+                PaquetCharge {
+                    etat: etat("change"),
+                    meta: None,
+                    paquet: None,
+                },
+                PaquetCharge {
+                    etat: etat("ajoute"),
+                    meta: None,
+                    paquet: None,
+                },
+            ],
+            contexte_yang: None,
+            version_ncs_emulee: "6.1.21".to_owned(),
+        };
+        let avant = BTreeMap::from([
+            ("reste".to_owned(), Vec::new()),
+            ("change".to_owned(), vec![("contenu".to_owned(), 1_u64)]),
+        ]);
+        let Ok(rapport) = comparer_ensembles(&ancien, &nouveau, &avant) else {
+            panic!("la comparaison de paquets valides doit réussir");
+        };
+        assert_eq!(rapport.ajoutes, ["ajoute"]);
+        assert_eq!(rapport.retires, ["retire"]);
+        assert_eq!(rapport.inchanges, ["reste"]);
+        assert_eq!(rapport.modifies, ["change"]);
+    }
+
+    // exigence: NSO-PKG-CHARGEMENT-03
+    #[tokio::test]
+    async fn rechargement_detecte_une_modification_des_metadonnees() {
+        let temp = DossierTemp::nouveau();
+        let paquet = temp.0.join("p1");
+        fs::create_dir_all(paquet.join("src/yang")).expect("création du dossier YANG");
+        let descripteur = |version: &str| {
+            format!(
+                "<ncs-package xmlns=\"{}\"><name>p1</name><package-version>{version}</package-version></ncs-package>",
+                crate::meta_paquet::ESPACE_DE_NOMS_META
+            )
+        };
+        fs::write(paquet.join(FICHIER_DESCRIPTEUR), descripteur("1.0"))
+            .expect("écriture des métadonnées initiales");
+        fs::write(
+            paquet.join("src/yang/m.yang"),
+            "module m { namespace \"urn:m\"; prefix m; }",
+        )
+        .expect("écriture du module YANG");
+        let chargeur = Chargeur::nouveau(ConfigChargeur {
+            repertoire_etat: temp.0.join("etat"),
+            ..ConfigChargeur::default()
+        });
+        let charge = chargeur.charger(std::slice::from_ref(&paquet)).await;
+        assert!(matches!(charge, Ok(ref e) if e.paquets[0].etat.statut == StatutPaquet::Actif));
+
+        fs::write(paquet.join(FICHIER_DESCRIPTEUR), descripteur("1.1"))
+            .expect("mise à jour des métadonnées");
+        let rechargement = chargeur.recharger(&OptionsRechargement::default()).await;
+        assert!(matches!(
+            rechargement,
+            Ok(ref rapport) if rapport.publie && rapport.modifies == ["p1"]
+        ));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[tokio::test]
+    async fn archive_limite_fichiers_chargee_et_mesuree() {
+        let racine = std::env::current_dir()
+            .expect("répertoire courant")
+            .join("target/wp611-perf-archive");
+        let _ = fs::remove_dir_all(&racine);
+        fs::create_dir_all(&racine).expect("création du dossier de mesure");
+        let archive = racine.join("mon-paquet-1.0.tar");
+        let fichier = fs::File::create(&archive).expect("création de l'archive");
+        let mut tar = tar::Builder::new(fichier);
+        let ajouter = |tar: &mut tar::Builder<_>, chemin: &str, contenu: &[u8], dossier: bool| {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(chemin).expect("chemin tar valide");
+            header.set_size(contenu.len() as u64);
+            header.set_mode(if dossier { 0o755 } else { 0o644 });
+            header.set_entry_type(if dossier {
+                tar::EntryType::Directory
+            } else {
+                tar::EntryType::Regular
+            });
+            header.set_mtime(0);
+            header.set_cksum();
+            tar.append(&header, contenu).expect("écriture entrée tar");
+        };
+        ajouter(&mut tar, "mon-paquet/", &[], true);
+        ajouter(
+            &mut tar,
+            "mon-paquet/package-meta-data.xml",
+            format!(
+                "<ncs-package xmlns=\"{}\"><name>mon-paquet</name><package-version>1.0</package-version></ncs-package>",
+                crate::meta_paquet::ESPACE_DE_NOMS_META
+            )
+            .as_bytes(),
+            false,
+        );
+        ajouter(&mut tar, "mon-paquet/src/", &[], true);
+        ajouter(&mut tar, "mon-paquet/src/yang/", &[], true);
+        ajouter(
+            &mut tar,
+            "mon-paquet/src/yang/m.yang",
+            b"module m { namespace \"urn:m\"; prefix m; }",
+            false,
+        );
+        ajouter(&mut tar, "mon-paquet/python/", &[], true);
+        for index in 0..9_994 {
+            ajouter(
+                &mut tar,
+                &format!("mon-paquet/python/f{index:05}.py"),
+                &[],
+                false,
+            );
+        }
+        tar.finish().expect("fin du tar");
+        tar.into_inner().expect("fermeture du tar");
+
+        let config = ConfigChargeur {
+            repertoire_etat: racine.join("etat"),
+            ..ConfigChargeur::default()
+        };
+        let chargeur = Chargeur::nouveau(config);
+        let debut = std::time::Instant::now();
+        let resultat = chargeur.charger(std::slice::from_ref(&archive)).await;
+        let elapsed = debut.elapsed();
+        let Ok(ensemble) = resultat else {
+            panic!("l'archive à la limite doit être chargée : {resultat:?}");
+        };
+        println!(
+            "chargement archive 10000 entrées: {:.6} s",
+            elapsed.as_secs_f64()
+        );
+        assert_eq!(ensemble.paquets.len(), 1);
+        assert_eq!(ensemble.paquets[0].etat.statut, StatutPaquet::Actif);
+
+        let limite_plus_basse = ConfigChargeur {
+            repertoire_etat: racine.join("etat-limite-9999"),
+            limites_archive: LimitesArchive {
+                fichiers_max: 9_999,
+                ..LimitesArchive::default()
+            },
+            ..ConfigChargeur::default()
+        };
+        let refus = Chargeur::nouveau(limite_plus_basse)
+            .charger(std::slice::from_ref(&archive))
+            .await;
+        assert!(matches!(
+            refus,
+            Err(ErreurCompat::LimiteDepassee {
+                limite,
+                maximum: 9_999,
+                ..
+            }) if limite == "fichiers-archive"
+        ));
+        fs::remove_dir_all(&racine).expect("nettoyage du dossier de mesure");
     }
 }
