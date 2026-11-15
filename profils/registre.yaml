@@ -1,8 +1,8 @@
 version_format: 1
 profils:
   juniper-junos:
-    niveau: simulateur
+    niveau: communautaire
   arista-eos:
-    niveau: simulateur
+    niveau: communautaire
   nokia-sros:
-    niveau: simulateur
+    niveau: communautaire
