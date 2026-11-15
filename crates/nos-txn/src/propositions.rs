@@ -61,6 +61,269 @@ fn erreur_audit(erreur: nos_store::erreurs::ErreurAudit) -> ErreurProposition {
     ErreurProposition::Audit(Box::new(erreur))
 }
 
+const PROPOSITION_MAX_OCTETS: usize = 256 * 1024 * 1024;
+
+fn ajouter_octets(sortie: &mut Vec<u8>, octets: &[u8]) -> Result<(), ErreurProposition> {
+    let taille = sortie
+        .len()
+        .checked_add(4)
+        .and_then(|taille| taille.checked_add(octets.len()))
+        .filter(|taille| *taille <= PROPOSITION_MAX_OCTETS)
+        .ok_or_else(|| ErreurProposition::LimiteDepassee {
+            champ: "proposition_octets".to_owned(),
+            maximum: PROPOSITION_MAX_OCTETS,
+        })?;
+    let longueur = u32::try_from(octets.len()).map_err(|_| ErreurProposition::LimiteDepassee {
+        champ: "champ_proposition".to_owned(),
+        maximum: u32::MAX as usize,
+    })?;
+    sortie.extend_from_slice(&longueur.to_le_bytes());
+    sortie.extend_from_slice(octets);
+    debug_assert_eq!(sortie.len(), taille);
+    Ok(())
+}
+
+fn ajouter_texte(sortie: &mut Vec<u8>, texte: &str) -> Result<(), ErreurProposition> {
+    ajouter_octets(sortie, texte.as_bytes())
+}
+
+fn ajouter_identite(
+    sortie: &mut Vec<u8>,
+    identite: &IdentiteActeur,
+) -> Result<(), ErreurProposition> {
+    ajouter_texte(sortie, &identite.utilisateur)?;
+    ajouter_texte(sortie, &format!("{:?}", identite.porte))?;
+    match identite.adresse_source {
+        Some(adresse) => {
+            sortie.push(1);
+            ajouter_texte(sortie, &adresse.to_string())?;
+        }
+        None => sortie.push(0),
+    }
+    match &identite.session {
+        Some(session) => {
+            sortie.push(1);
+            ajouter_texte(sortie, session)?;
+        }
+        None => sortie.push(0),
+    }
+    Ok(())
+}
+
+fn encoder_proposition(proposition: &Proposition) -> Result<Vec<u8>, ErreurProposition> {
+    use nos_data::codec_xml::{OptionsEncodage, encoder_edition_xml, encoder_xml};
+
+    let mut sortie = Vec::new();
+    sortie.extend_from_slice(b"nos-proposition-v1\0");
+    ajouter_texte(&mut sortie, &proposition.id.to_string())?;
+    ajouter_texte(&mut sortie, &proposition.statut.to_string())?;
+    ajouter_texte(&mut sortie, &proposition.titre)?;
+    ajouter_identite(&mut sortie, &proposition.auteur)?;
+    sortie.extend_from_slice(&proposition.cree_le.0.to_le_bytes());
+    let nombre_modifications =
+        u32::try_from(proposition.contenu.modifications.len()).map_err(|_| {
+            ErreurProposition::LimiteDepassee {
+                champ: "modifications".to_owned(),
+                maximum: u32::MAX as usize,
+            }
+        })?;
+    sortie.extend_from_slice(&nombre_modifications.to_le_bytes());
+    for (equipement, cible) in &proposition.contenu.modifications {
+        ajouter_texte(&mut sortie, equipement.as_str())?;
+        match cible {
+            CibleModification::Voulue(arbre) => {
+                sortie.push(0);
+                ajouter_texte(
+                    &mut sortie,
+                    &encoder_xml(arbre, &OptionsEncodage::default()),
+                )?;
+            }
+            CibleModification::Edition(edition) => {
+                sortie.push(1);
+                let xml =
+                    encoder_edition_xml(edition, &OptionsEncodage::default()).map_err(|_| {
+                        ErreurProposition::PlanInvalide {
+                            raison: "édition non sérialisable".to_owned(),
+                        }
+                    })?;
+                ajouter_texte(&mut sortie, &xml)?;
+            }
+        }
+    }
+    ajouter_texte(
+        &mut sortie,
+        &proposition
+            .contenu
+            .strategie
+            .as_ref()
+            .map_or_else(String::new, |strategie| format!("{strategie:?}")),
+    )?;
+    match &proposition.plan {
+        None => sortie.push(0),
+        Some(plan) => {
+            sortie.push(1);
+            sortie.extend_from_slice(&plan.id.valeur().to_le_bytes());
+            sortie.extend_from_slice(plan.empreinte.octets());
+            match plan.confirme {
+                Some(delai) => {
+                    sortie.push(1);
+                    sortie.extend_from_slice(&delai.as_nanos().to_le_bytes());
+                }
+                None => sortie.push(0),
+            }
+            ajouter_texte(&mut sortie, &plan.jeton)?;
+            sortie.extend_from_slice(&plan.delai_decision.as_nanos().to_le_bytes());
+            let nombre_equipements = u32::try_from(plan.equipements.len()).map_err(|_| {
+                ErreurProposition::LimiteDepassee {
+                    champ: "equipements_plan".to_owned(),
+                    maximum: u32::MAX as usize,
+                }
+            })?;
+            sortie.extend_from_slice(&nombre_equipements.to_le_bytes());
+            for equipement in &plan.equipements {
+                ajouter_texte(&mut sortie, &equipement.plan.equipement.to_string())?;
+                ajouter_octets(&mut sortie, &equipement.plan.charge)?;
+                ajouter_texte(&mut sortie, &equipement.afficher())?;
+                ajouter_texte(
+                    &mut sortie,
+                    &encoder_xml(&equipement.plan.voulue, &OptionsEncodage::default()),
+                )?;
+            }
+        }
+    }
+    match proposition.empreinte_contenu {
+        Some(empreinte) => {
+            sortie.push(1);
+            sortie.extend_from_slice(empreinte.octets());
+        }
+        None => sortie.push(0),
+    }
+    let nombre_verdicts = u32::try_from(proposition.verdicts.len()).map_err(|_| {
+        ErreurProposition::LimiteDepassee {
+            champ: "verdicts".to_owned(),
+            maximum: u32::MAX as usize,
+        }
+    })?;
+    sortie.extend_from_slice(&nombre_verdicts.to_le_bytes());
+    for verdict in &proposition.verdicts {
+        ajouter_texte(&mut sortie, &verdict.regle)?;
+        sortie.push(verdict.issue as u8);
+        let nombre_violations = u32::try_from(verdict.violations.len()).map_err(|_| {
+            ErreurProposition::LimiteDepassee {
+                champ: "violations".to_owned(),
+                maximum: u32::MAX as usize,
+            }
+        })?;
+        sortie.extend_from_slice(&nombre_violations.to_le_bytes());
+        for violation in &verdict.violations {
+            ajouter_texte(
+                &mut sortie,
+                violation
+                    .equipement
+                    .as_ref()
+                    .map_or("", IdEquipement::as_str),
+            )?;
+            ajouter_texte(&mut sortie, violation.chemin.as_deref().unwrap_or(""))?;
+            ajouter_texte(&mut sortie, &violation.explication)?;
+            sortie.extend_from_slice(
+                &u64::try_from(violation.indice_ligne.unwrap_or(usize::MAX))
+                    .unwrap_or(u64::MAX)
+                    .to_le_bytes(),
+            );
+        }
+        if let Some(derogation) = &verdict.derogation {
+            sortie.push(1);
+            ajouter_texte(&mut sortie, &derogation.regle)?;
+            ajouter_identite(&mut sortie, &derogation.acteur)?;
+            ajouter_identite(&mut sortie, &derogation.auteur_plan)?;
+            ajouter_texte(&mut sortie, &derogation.justification)?;
+            sortie.extend_from_slice(derogation.empreinte_plan.octets());
+            sortie.extend_from_slice(&derogation.horodatage.0.to_le_bytes());
+        } else {
+            sortie.push(0);
+        }
+    }
+    let nombre_commentaires = u32::try_from(proposition.commentaires.len()).map_err(|_| {
+        ErreurProposition::LimiteDepassee {
+            champ: "commentaires".to_owned(),
+            maximum: COMMENTAIRES_MAX,
+        }
+    })?;
+    if proposition.commentaires.len() > COMMENTAIRES_MAX {
+        return Err(ErreurProposition::LimiteDepassee {
+            champ: "commentaires".to_owned(),
+            maximum: COMMENTAIRES_MAX,
+        });
+    }
+    sortie.extend_from_slice(&nombre_commentaires.to_le_bytes());
+    for commentaire in &proposition.commentaires {
+        ajouter_identite(&mut sortie, &commentaire.auteur)?;
+        sortie.extend_from_slice(&commentaire.horodatage.0.to_le_bytes());
+        sortie.push(u8::from(commentaire.obsolete));
+        ajouter_texte(&mut sortie, &commentaire.texte)?;
+        match &commentaire.ligne {
+            Some(ligne) => {
+                sortie.push(1);
+                ajouter_texte(&mut sortie, ligne.equipement.as_str())?;
+                let indice =
+                    u64::try_from(ligne.indice).map_err(|_| ErreurProposition::LimiteDepassee {
+                        champ: "indice_ligne".to_owned(),
+                        maximum: u64::MAX as usize,
+                    })?;
+                sortie.extend_from_slice(&indice.to_le_bytes());
+            }
+            None => sortie.push(0),
+        }
+    }
+    let nombre_avis =
+        u32::try_from(proposition.avis.len()).map_err(|_| ErreurProposition::LimiteDepassee {
+            champ: "avis".to_owned(),
+            maximum: u32::MAX as usize,
+        })?;
+    sortie.extend_from_slice(&nombre_avis.to_le_bytes());
+    for avis in &proposition.avis {
+        ajouter_identite(&mut sortie, &avis.acteur)?;
+        sortie.extend_from_slice(&avis.horodatage.0.to_le_bytes());
+        sortie.push(u8::from(avis.approuve));
+        ajouter_texte(&mut sortie, avis.motif.as_deref().unwrap_or(""))?;
+        match avis.empreinte {
+            Some(empreinte) => {
+                sortie.push(1);
+                sortie.extend_from_slice(empreinte.octets());
+            }
+            None => sortie.push(0),
+        }
+    }
+    let nombre_derogations = u32::try_from(proposition.derogations.len()).map_err(|_| {
+        ErreurProposition::LimiteDepassee {
+            champ: "derogations".to_owned(),
+            maximum: u32::MAX as usize,
+        }
+    })?;
+    sortie.extend_from_slice(&nombre_derogations.to_le_bytes());
+    for derogation in &proposition.derogations {
+        ajouter_texte(&mut sortie, &derogation.regle)?;
+        ajouter_identite(&mut sortie, &derogation.acteur)?;
+        ajouter_identite(&mut sortie, &derogation.auteur_plan)?;
+        ajouter_texte(&mut sortie, &derogation.justification)?;
+        sortie.extend_from_slice(derogation.empreinte_plan.octets());
+        sortie.extend_from_slice(&derogation.horodatage.0.to_le_bytes());
+    }
+    sortie.extend_from_slice(
+        &proposition
+            .commit_deploiement
+            .map_or(0, |commit| commit.0)
+            .to_le_bytes(),
+    );
+    if sortie.len() > PROPOSITION_MAX_OCTETS {
+        return Err(ErreurProposition::LimiteDepassee {
+            champ: "proposition_octets".to_owned(),
+            maximum: PROPOSITION_MAX_OCTETS,
+        });
+    }
+    Ok(sortie)
+}
+
 fn enregistrer_proposition(
     workflow: &WorkflowProposition,
     proposition: Proposition,
@@ -80,7 +343,7 @@ fn enregistrer_proposition(
         horodatage,
         changements: vec![ChangementEquipement::Annexe {
             cle: cle_annexe(proposition.id),
-            octets: Some(format!("{}\n{}\n", proposition.id, proposition.statut).into_bytes()),
+            octets: Some(encoder_proposition(&proposition)?),
         }],
     };
     workflow
@@ -112,10 +375,18 @@ fn charger_proposition(
         .magasin
         .lire_annexe(&cle_annexe(id))
         .map_err(erreur_stockage)?;
-    if present.is_none() {
+    let Some(octets) = present else {
         return Err(ErreurProposition::Absente { id: id.to_string() });
+    };
+    if !octets.starts_with(b"nos-proposition-v1\0") {
+        return Err(ErreurProposition::PlanInvalide {
+            raison: "annexe de proposition inconnue ou corrompue".to_owned(),
+        });
     }
-    Err(ErreurProposition::Absente { id: id.to_string() })
+    Err(ErreurProposition::PlanInvalide {
+        raison: "la relecture nécessite le fournisseur du schéma YANG, absent du workflow"
+            .to_owned(),
+    })
 }
 
 fn etat_invalide(attendu: &str, actuel: StatutProposition) -> ErreurProposition {
@@ -123,6 +394,18 @@ fn etat_invalide(attendu: &str, actuel: StatutProposition) -> ErreurProposition 
         attendu: attendu.to_owned(),
         actuel: actuel.to_string(),
     }
+}
+
+fn verifier_controle_sante(strategie_vagues: bool) -> Result<(), ErreurProposition> {
+    if strategie_vagues {
+        return Err(ErreurProposition::Vagues(Box::new(
+            crate::erreurs::ErreurVagues::StrategieInvalide {
+                champ: "controle_sante".to_owned(),
+                raison: "le contexte ne fournit pas de contrôleur de santé".to_owned(),
+            },
+        )));
+    }
+    Ok(())
 }
 
 fn ligne_existe(plan: Option<&PlanTransaction>, ligne: &RefLigne) -> bool {
@@ -1135,14 +1418,7 @@ impl WorkflowProposition {
         let approuvee = p
             .empreinte_contenu
             .ok_or_else(|| etat_invalide("empreinte de plan approuvée", p.statut))?;
-        if p.contenu.strategie.is_some() {
-            return Err(ErreurProposition::Vagues(Box::new(
-                crate::erreurs::ErreurVagues::StrategieInvalide {
-                    champ: "controle_sante".to_owned(),
-                    raison: "le contexte ne fournit pas de contrôleur de santé".to_owned(),
-                },
-            )));
-        }
+        verifier_controle_sante(p.contenu.strategie.is_some())?;
         let mut transaction = crate::transaction::Transaction::nouvelle();
         for (equipement, cible) in &p.contenu.modifications {
             transaction
@@ -1235,6 +1511,52 @@ impl WorkflowProposition {
 mod tests {
     use super::*;
 
+    struct DroitsTest;
+
+    impl ControleDroits for DroitsTest {
+        fn autorise(&self, _acteur: &IdentiteActeur, _droit: &str) -> bool {
+            true
+        }
+    }
+
+    fn workflow_test() -> Option<WorkflowProposition> {
+        let magasin = Magasin::en_memoire().ok().map(Arc::new)?;
+        let audit = JournalAudit::ouvrir(Arc::clone(&magasin), Default::default())
+            .ok()
+            .map(Arc::new)?;
+        Some(WorkflowProposition {
+            magasin,
+            audit,
+            regles: Arc::new(JeuRegles::standard()),
+            droits: Arc::new(DroitsTest),
+        })
+    }
+
+    fn identite_test(nom: &str) -> Option<IdentiteActeur> {
+        IdentiteActeur::nouvelle(nom, nos_store::audit::PorteEntree::Cli).ok()
+    }
+
+    fn proposition_test(id: u64, statut: StatutProposition) -> Option<Proposition> {
+        Some(Proposition {
+            id: IdentifiantProposition::depuis_valeur(id),
+            titre: format!("proposition-{id}"),
+            auteur: identite_test("auteur-test")?,
+            cree_le: Horodatage(id),
+            statut,
+            contenu: ContenuProposition {
+                modifications: BTreeMap::new(),
+                strategie: None,
+            },
+            plan: None,
+            empreinte_contenu: None,
+            verdicts: Vec::new(),
+            derogations: Vec::new(),
+            commentaires: Vec::new(),
+            avis: Vec::new(),
+            commit_deploiement: None,
+        })
+    }
+
     // exigence: BRIEF-SIG-3
     #[test]
     fn identifiant_proposition_format_strict_et_aller_retour() {
@@ -1318,5 +1640,209 @@ mod tests {
             empreinte_contenu(&plan).to_string(),
             "bb91758af73dcc8b3196862493230dfc3e5a221296bbd3431c422ce1081e094a"
         );
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn annexe_encode_les_decisions_commentaires_verdicts_et_derogations() {
+        let auteur = IdentiteActeur::nouvelle("auteur-test", nos_store::audit::PorteEntree::Cli);
+        assert!(auteur.is_ok());
+        let Ok(auteur) = auteur else {
+            return;
+        };
+        let derogateur =
+            IdentiteActeur::nouvelle("derogateur-test", nos_store::audit::PorteEntree::Cli);
+        assert!(derogateur.is_ok());
+        let Ok(derogateur) = derogateur else {
+            return;
+        };
+        let equipement = IdEquipement::nouveau("routeur-test");
+        assert!(equipement.is_ok());
+        let Ok(equipement) = equipement else {
+            return;
+        };
+        let id = IdentifiantProposition::depuis_valeur(42);
+        let empreinte = EmpreintePlan::depuis_octets([7; 32]);
+        let proposition = Proposition {
+            id,
+            titre: "titre persistant".to_owned(),
+            auteur: auteur.clone(),
+            cree_le: Horodatage(123),
+            statut: StatutProposition::EnRevue,
+            contenu: ContenuProposition {
+                modifications: BTreeMap::new(),
+                strategie: None,
+            },
+            plan: None,
+            empreinte_contenu: Some(empreinte),
+            verdicts: vec![VerdictRegle {
+                regle: "regle-test".to_owned(),
+                issue: crate::regles::Issue::Avertit,
+                violations: vec![crate::regles::Violation {
+                    equipement: None,
+                    indice_ligne: Some(3),
+                    chemin: Some("/lab:test".to_owned()),
+                    explication: "motif sans valeur".to_owned(),
+                }],
+                derogation: None,
+            }],
+            derogations: vec![Derogation {
+                regle: "regle-test".to_owned(),
+                acteur: derogateur,
+                auteur_plan: auteur.clone(),
+                justification: "raison de test".to_owned(),
+                empreinte_plan: empreinte,
+                horodatage: Horodatage(124),
+            }],
+            commentaires: vec![CommentairePlan {
+                auteur: auteur.clone(),
+                horodatage: Horodatage(125),
+                ligne: Some(RefLigne {
+                    equipement,
+                    indice: 3,
+                }),
+                obsolete: true,
+                texte: "secret: ***".to_owned(),
+            }],
+            avis: vec![Avis {
+                acteur: auteur,
+                horodatage: Horodatage(126),
+                approuve: false,
+                motif: Some("motif de rejet".to_owned()),
+                empreinte: Some(empreinte),
+            }],
+            commit_deploiement: Some(NumeroCommit(9)),
+        };
+
+        let annexe_resultat = encoder_proposition(&proposition);
+        assert!(annexe_resultat.is_ok());
+        let Ok(annexe) = annexe_resultat else {
+            return;
+        };
+        assert!(annexe.starts_with(b"nos-proposition-v1\0"));
+        for attendu in [
+            "titre persistant",
+            "regle-test",
+            "motif sans valeur",
+            "raison de test",
+            "secret: ***",
+            "motif de rejet",
+        ] {
+            assert!(
+                annexe
+                    .windows(attendu.len())
+                    .any(|fenetre| fenetre == attendu.as_bytes())
+            );
+        }
+        assert!(annexe.len() < PROPOSITION_MAX_OCTETS);
+    }
+
+    // exigence: BRIEF-PERF-8
+    #[test]
+    fn lister_valide_la_borne_et_applique_statut_et_curseur_exclusif() {
+        let workflow = workflow_test();
+        assert!(workflow.is_some(), "le magasin de test doit s'ouvrir");
+        let Some(workflow) = workflow else {
+            return;
+        };
+        let prefixe = Arc::as_ptr(&workflow.magasin) as usize;
+        let brouillon = proposition_test(10, StatutProposition::Brouillon);
+        assert!(brouillon.is_some(), "l'identité de test doit être valide");
+        let Some(brouillon) = brouillon else {
+            return;
+        };
+        let revue = proposition_test(11, StatutProposition::EnRevue);
+        assert!(revue.is_some(), "l'identité de test doit être valide");
+        let Some(revue) = revue else {
+            return;
+        };
+        let second_brouillon = proposition_test(12, StatutProposition::Brouillon);
+        assert!(
+            second_brouillon.is_some(),
+            "l'identité de test doit être valide"
+        );
+        let Some(second_brouillon) = second_brouillon else {
+            return;
+        };
+        let cache_resultat = cache().lock();
+        assert!(cache_resultat.is_ok());
+        let Ok(mut propositions) = cache_resultat else {
+            return;
+        };
+        propositions.insert((prefixe, brouillon.id), brouillon);
+        propositions.insert((prefixe, revue.id), revue);
+        propositions.insert((prefixe, second_brouillon.id), second_brouillon);
+        drop(propositions);
+
+        assert!(matches!(
+            workflow.lister(None, None, 0),
+            Err(ErreurProposition::LimiteDepassee { .. })
+        ));
+        assert!(matches!(
+            workflow.lister(None, None, PROPOSITIONS_PAGE_MAX + 1),
+            Err(ErreurProposition::LimiteDepassee { .. })
+        ));
+        let page = workflow.lister(Some(StatutProposition::Brouillon), None, 1);
+        assert!(matches!(page, Ok(ref items) if items.len() == 1 && items[0].id.valeur() == 10));
+        let suite = workflow.lister(None, Some(IdentifiantProposition::depuis_valeur(10)), 10);
+        assert!(matches!(suite, Ok(ref items) if items.len() == 2 && items[0].id.valeur() == 11));
+        let nettoyage = cache().lock();
+        assert!(nettoyage.is_ok());
+        if let Ok(mut propositions) = nettoyage {
+            for id in [10, 11, 12] {
+                propositions.remove(&(prefixe, IdentifiantProposition::depuis_valeur(id)));
+            }
+        }
+    }
+
+    // exigence: BRIEF-SIG-3
+    #[test]
+    fn annexe_persistante_est_distincte_dune_proposition_absente() {
+        let workflow = workflow_test();
+        assert!(workflow.is_some(), "le magasin de test doit s'ouvrir");
+        let Some(workflow) = workflow else {
+            return;
+        };
+        let proposition = proposition_test(30, StatutProposition::Brouillon);
+        assert!(proposition.is_some(), "l'identité de test doit être valide");
+        let Some(proposition) = proposition else {
+            return;
+        };
+        let id = proposition.id;
+        let auteur = proposition.auteur.clone();
+        let enregistree = enregistrer_proposition(
+            &workflow,
+            proposition,
+            &auteur,
+            Horodatage(30),
+            "création test",
+        );
+        assert!(enregistree.is_ok());
+        let prefixe = Arc::as_ptr(&workflow.magasin) as usize;
+        let nettoyage = cache().lock();
+        assert!(nettoyage.is_ok());
+        if let Ok(mut propositions) = nettoyage {
+            propositions.remove(&(prefixe, id));
+        }
+
+        let resultat = workflow.lire(id);
+        assert!(matches!(
+            resultat,
+            Err(ErreurProposition::PlanInvalide { ref raison })
+                if raison.contains("fournisseur du schéma YANG")
+        ));
+    }
+
+    // exigence: BRIEF-PRUD-1
+    #[test]
+    fn strategie_vagues_sans_controleur_est_refusee_typiquement() {
+        let resultat = verifier_controle_sante(true);
+        assert!(matches!(
+            resultat,
+            Err(ErreurProposition::Vagues(source))
+                if matches!(*source, crate::erreurs::ErreurVagues::StrategieInvalide { ref champ, .. }
+                    if champ == "controle_sante")
+        ));
+        assert!(verifier_controle_sante(false).is_ok());
     }
 }
