@@ -64,20 +64,22 @@ class Resultat:
 
 def niveau(identifiant: str) -> str:
     info = ids.parse_id(identifiant)
-    return info.niveau if info.kind == "rfc" else "MUST"
+    return info.niveau if info.kind in ("rfc", "gnmi") else "MUST"
 
 
 def cle_id(identifiant: str) -> tuple:
-    """Clé de tri uniforme : RFC (numéro, section, niveau, rang), puis brief, puis NSO."""
+    """Clé de tri uniforme : RFC, gNMI, brief, puis NSO, avec sections et rangs ordonnés."""
     info = ids.parse_id(identifiant)
-    ordre = {"rfc": 0, "brief": 1, "nso": 2}[info.kind]
+    ordre = {"rfc": 0, "gnmi": 1, "brief": 2, "nso": 3}[info.kind]
     if info.kind == "rfc":
         return (ordre, int(info.groupe), "", ids.cle_section(info.section), info.niveau, "", info.rang)
+    if info.kind == "gnmi":
+        return (ordre, 0, "", ids.cle_section(info.section), info.niveau, "", info.rang)
     return (ordre, 0, info.groupe, (0, "", ()), "", info.sujet, info.rang)
 
 
 def texte_public(exigence) -> str:
-    """Texte d'une exigence RFC ou brief ; chaîne vide pour NSO (le rapport ne porte que les identifiants)."""
+    """Texte public RFC ou brief ; chaîne vide pour gNMI et NSO (rapport sur les identifiants)."""
     if exigence.kind == "rfc":
         return exigence.champs.get("texte", "")
     if exigence.kind == "brief":
