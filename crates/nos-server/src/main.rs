@@ -4,8 +4,9 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use nos_north::commandes::{
-    aide_j2, aide_services, est_commande_service, est_commande_utilisateur, executer_j2,
-    executer_services, executer_utilisateurs,
+    aide_j2, aide_paquets, aide_services, est_commande_paquets, est_commande_service,
+    est_commande_utilisateur, executer_j2, executer_paquets, executer_services,
+    executer_utilisateurs,
 };
 use nos_north::tls::ConfigTls;
 use nos_server::{assemblage::Serveur, config, observabilite};
@@ -46,7 +47,14 @@ async fn lancer_avec(arguments: Vec<String>) -> anyhow::Result<u8> {
         {
             "J5"
         } else {
-            "J4"
+            if std::path::Path::new(chemin)
+                .file_name()
+                .is_some_and(|nom| nom == "j6.yaml" || nom == "j6-pannes.yaml")
+            {
+                "J6"
+            } else {
+                "J4"
+            }
         };
         println!("configuration {jalon} valide : {chemin}");
         return Ok(0);
@@ -56,12 +64,35 @@ async fn lancer_avec(arguments: Vec<String>) -> anyhow::Result<u8> {
         return Ok(0);
     }
     let Some((configuration, commande)) = preparer_commande(&arguments)? else {
-        println!("{}{}", aide_j2(), aide_j3());
+        println!("{}{}{}", aide_j2(), aide_j3(), aide_paquets());
         return Ok(0);
     };
+    let j6 = est_commande_paquets(&commande);
     let service = est_commande_service(&commande);
     let configuration_serveur = configuration_pour_serveur(&configuration, service);
     let serveur = Serveur::ouvrir(&configuration_serveur)?;
+    if j6
+        && let (Ok(paquets), Ok(etat)) = (
+            std::env::var("NOS_J6_PAQUETS"),
+            std::env::var("NOS_J6_ETAT"),
+        )
+    {
+        let chargeur = std::sync::Arc::new(nos_compat::chargeur::Chargeur::nouveau(
+            nos_compat::chargeur::ConfigChargeur {
+                repertoire_etat: std::path::PathBuf::from(etat),
+                ..Default::default()
+            },
+        ));
+        let mut chemins = vec![std::path::PathBuf::from(paquets)];
+        if let Ok(racine_test) = std::env::var("NOS_J6_PAQUETS_TEST") {
+            chemins.push(std::path::PathBuf::from(racine_test).join("base"));
+        }
+        chargeur
+            .charger(&chemins)
+            .await
+            .map_err(|e| anyhow::anyhow!("chargement des paquets : {e}"))?;
+        serveur.attacher_chargeur_j6(chargeur);
+    }
     let _serveur_metriques = if let Some(adresse) = configuration.metriques {
         Some(observabilite::servir_metriques(adresse).await?)
     } else {
@@ -71,7 +102,15 @@ async fn lancer_avec(arguments: Vec<String>) -> anyhow::Result<u8> {
     let mut erreurs = std::io::stderr().lock();
     let debut_commande = std::time::Instant::now();
     let code = tokio::select! {
-        code = executer_commande(&commande, &serveur, &mut sortie, &mut erreurs) => code,
+        code = async {
+            if j6 {
+                let stdin = std::io::stdin();
+                let mut entree = stdin.lock();
+                executer_paquets(&commande, &serveur, &mut entree, &mut sortie, &mut erreurs).await.valeur()
+            } else {
+                executer_commande(&commande, &serveur, &mut sortie, &mut erreurs).await
+            }
+        } => code,
         signal = attendre_termination() => {
             signal?;
             eprintln!("arrêt demandé ; si l'effet de la transaction est incertain, lancer `transaction reprendre`");
@@ -112,13 +151,15 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
     #[cfg(unix)]
     let mut signal_terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(unix)]
+    let mut signal_hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
 
     if arguments
         .iter()
         .any(|argument| argument == "--help" || argument == "-h")
     {
         println!(
-            "nos-server servir --config <fichier.yaml> [--donnees <dossier>] [--cache-schemas <dossier>] [--profils <dossier>]\nDémarre RESTCONF et JSON-RPC en HTTPS, NETCONF et CLI en SSH."
+            "nos-server servir --config <fichier.yaml> [--donnees <dossier>] [--cache-schemas <dossier>] [--profils <dossier>] [--with-package-reload|--with-package-reload-force|--with-reload-packages]\nDémarre RESTCONF, JSON-RPC, NETCONF et CLI. Les options de rechargement sont informatives : les chemins sont relus à chaque démarrage."
         );
         return Ok(());
     }
@@ -131,6 +172,13 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
     while index < arguments.len() {
         match arguments[index].as_str() {
             "servir" => index += 1,
+            "--with-package-reload" | "--with-package-reload-force" | "--with-reload-packages" => {
+                tracing::info!(
+                    option = arguments[index],
+                    "option de rechargement des paquets acceptée ; les chemins sont relus au démarrage"
+                );
+                index += 1;
+            }
             "--config" | "--donnees" | "--cache-schemas" | "--profils" => {
                 let option = arguments[index].as_str();
                 let valeur = arguments
@@ -154,6 +202,16 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         }
     }
     let chemin = chemin.ok_or_else(|| anyhow::anyhow!("servir exige --config <fichier.yaml>"))?;
+    match std::env::var("NCS_RELOAD_PACKAGES").as_deref() {
+        Ok("true" | "force" | "false") => tracing::info!(
+            "NCS_RELOAD_PACKAGES accepté ; les chemins de paquets sont relus à chaque démarrage"
+        ),
+        Ok(_) => tracing::warn!("NCS_RELOAD_PACKAGES contient une valeur inconnue ; ignorée"),
+        Err(std::env::VarError::NotPresent) => {}
+        Err(std::env::VarError::NotUnicode(_)) => {
+            tracing::warn!("NCS_RELOAD_PACKAGES n'est pas une valeur UTF-8 ; ignorée")
+        }
+    }
     verifier_configuration_j4(&chemin)?;
     let mut j4 = config::charger_j4(&chemin)?;
     if let Some(path) = donnees {
@@ -193,6 +251,14 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         &j4.niveaux_support_profils,
     )?);
     base.reprendre_au_demarrage().await?;
+    let pont_python = if let Some(compat) = j4.compat.as_ref() {
+        Some(demarrer_compat_j6(compat, &base).await?)
+    } else {
+        None
+    };
+    let suivi_relances = pont_python
+        .as_ref()
+        .map(|pont| surveiller_relances_python(std::sync::Arc::clone(pont)));
     let base_utilisateurs = nos_north::utilisateurs::BaseUtilisateurs::ouvrir(
         &j4.base.donnees.join("utilisateurs.json"),
     )?;
@@ -266,19 +332,173 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
     let portes = nos_north::restconf::demarrer_portes(&configuration_portes, contexte).await?;
     tracing::info!(https = %portes.adresse_https(), netconf = %portes.adresse_netconf(), cli = %portes.adresse_cli(), "portes J4 prêtes");
     #[cfg(unix)]
-    tokio::select! {
-        _ = signal_interrupt.recv() => {},
-        _ = signal_terminate.recv() => {},
+    loop {
+        tokio::select! {
+            _ = signal_interrupt.recv() => break,
+            _ = signal_terminate.recv() => break,
+            _ = signal_hangup.recv() => {
+                if j4.compat.is_some() {
+                    use nos_north::commandes::MoteurPaquets;
+                    match base.recharger_paquets(false).await {
+                        Ok(rapport) => tracing::info!(ajoutes = rapport.ajoutes, retires = rapport.retires, modifies = rapport.modifies, "rechargement des paquets demandé par SIGHUP"),
+                        Err(erreur) => tracing::warn!(erreur = %erreur, "rechargement des paquets refusé"),
+                    }
+                } else {
+                    tracing::info!("SIGHUP reçu ; aucun chargeur de paquets J6 n'est configuré");
+                }
+            }
+        }
     }
     #[cfg(not(unix))]
     attendre_termination().await?;
+    if let Some(tache) = suivi_relances {
+        tache.abort();
+        let _ = tache.await;
+    }
     coeur.marquer_arret();
     if let Some(tache) = metriques {
         observabilite::arreter_metriques();
         let _ = tache.await;
     }
     portes.arreter().await;
+    if let Some(pont) = pont_python {
+        pont.arreter().await;
+    }
     Ok(())
+}
+
+fn surveiller_relances_python(
+    pont: std::sync::Arc<nos_compat::python_pont::PontPython>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut intervalle = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            intervalle.tick().await;
+            for vm in pont.etat_vms() {
+                observabilite::observer_relances_python(vm.id.nom(), u64::from(vm.relances));
+            }
+        }
+    })
+}
+
+async fn demarrer_compat_j6(
+    compat: &config::CompatJ6,
+    serveur: &Serveur,
+) -> anyhow::Result<std::sync::Arc<nos_compat::python_pont::PontPython>> {
+    use nos_compat::chargeur::{Chargeur, ConfigChargeur};
+    use nos_compat::python_pont::{ConfigPont, PontPython};
+    let chargeur = std::sync::Arc::new(Chargeur::nouveau(ConfigChargeur {
+        version_ncs_emulee: compat.version_ncs_emulee.clone(),
+        repertoire_etat: compat.repertoire_etat.clone(),
+        ..ConfigChargeur::default()
+    }));
+    for (identite, profil) in &compat.ned_id_profils {
+        if let Some((espace, nom)) = identite.rsplit_once(':') {
+            chargeur.associer_ned_id(
+                nos_compat::meta_paquet::IdentiteNed::nouveau(espace, nom),
+                profil,
+            );
+        }
+    }
+    chargeur
+        .charger(&compat.chemins_paquets)
+        .await
+        .map_err(|e| anyhow::anyhow!("chargement des paquets J6 : {e}"))?;
+    let site = std::process::Command::new(&compat.commande)
+        .args([
+            "-c",
+            "import site, sys; print(sys.executable); print(site.getusersitepackages())",
+        ])
+        .output()
+        .with_context(|| format!("recherche des dépendances Python avec {}", compat.commande))?;
+    let mut configuration = ConfigPont {
+        repertoire_etat: compat.repertoire_etat.clone(),
+        version_ncs_emulee: compat.version_ncs_emulee.clone(),
+        programme_python: compat.commande.clone(),
+        delai_connexion: std::time::Duration::from_secs(compat.delais_s.connexion),
+        delai_nouvelle_session: std::time::Duration::from_secs(compat.delais_s.nouvelle_session),
+        delai_requete: std::time::Duration::from_secs(compat.delais_s.requete),
+        delai_action: std::time::Duration::from_secs(compat.delais_s.action),
+        delai_arret: std::time::Duration::from_secs(compat.delais_s.arret),
+        memoire_max_mio: Some(compat.limite_memoire_mio),
+        rappels_simultanes_max: compat.rappels_simultanes,
+        attente_relance_initiale: std::time::Duration::from_secs(compat.relance.initiale_s),
+        attente_relance_max: std::time::Duration::from_secs(compat.relance.plafond_s),
+        echecs_avant_en_echec: compat.relance.echecs_avant_en_echec,
+        ..ConfigPont::default()
+    };
+    if site.status.success()
+        && let Ok(sortie) = String::from_utf8(site.stdout.clone())
+        && let Some(executable) = sortie.lines().next()
+    {
+        let executable = std::path::PathBuf::from(executable.trim());
+        if executable.is_absolute() && executable.is_file() {
+            configuration.programme_python = executable.to_string_lossy().into_owned();
+        }
+    }
+    let bibliotheque_projet =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../nos-compat/python");
+    if let Ok(chemin) = std::fs::canonicalize(bibliotheque_projet)
+        && chemin.is_dir()
+    {
+        configuration.chemins_python_pont.push(chemin);
+    }
+    if site.status.success()
+        && let Ok(sortie) = String::from_utf8(site.stdout)
+        && let Some(chemin) = sortie.lines().nth(1)
+    {
+        let chemin = std::path::PathBuf::from(chemin.trim());
+        if chemin.is_absolute() && chemin.is_dir() {
+            configuration.chemins_python_pont.push(chemin);
+        }
+    }
+    let dependances = std::process::Command::new(&compat.commande)
+        .args([
+            "-c",
+            "import pathlib, grpc, google.protobuf; print(pathlib.Path(grpc.__file__).parent.parent); print(pathlib.Path(google.protobuf.__file__).parent.parent)",
+        ])
+        .output();
+    if let Ok(sortie) = dependances
+        && sortie.status.success()
+        && let Ok(chemins) = String::from_utf8(sortie.stdout)
+    {
+        for chemin in chemins.lines() {
+            let chemin = std::path::PathBuf::from(chemin.trim());
+            if chemin.is_absolute()
+                && chemin.is_dir()
+                && let Ok(chemin) = std::fs::canonicalize(chemin)
+                && !configuration.chemins_python_pont.contains(&chemin)
+            {
+                configuration.chemins_python_pont.push(chemin);
+            }
+        }
+    }
+    std::fs::create_dir_all(&compat.repertoire_etat).with_context(|| {
+        format!(
+            "création du répertoire d'état J6 {}",
+            compat.repertoire_etat.display()
+        )
+    })?;
+    let pont = std::sync::Arc::new(
+        PontPython::demarrer(configuration)
+            .await
+            .map_err(|e| anyhow::anyhow!("démarrage du pont Python J6 : {e}"))?,
+    );
+    for definition in chargeur.definitions_vm() {
+        pont.lancer_vm(definition)
+            .await
+            .map_err(|e| anyhow::anyhow!("démarrage d'une VM Python : {e}"))?;
+    }
+    for point in pont.points_enregistres() {
+        let rappel = pont.rappel_pour(&point.point);
+        serveur.enregistrer_rappel_externe(&point.point, rappel)?;
+    }
+    for etat in chargeur.etat() {
+        observabilite::observer_paquet_etat(&etat.nom, etat.statut.texte());
+    }
+    serveur.attacher_j6(chargeur, std::sync::Arc::clone(&pont));
+    tracing::info!("paquets J6 chargés et VM Python démarrées");
+    Ok(pont)
 }
 
 fn verifier_configuration_j4(chemin: &std::path::Path) -> anyhow::Result<()> {
@@ -319,6 +539,13 @@ fn verifier_configuration_j4(chemin: &std::path::Path) -> anyhow::Result<()> {
                 "portes.{nom}.cle_hote introuvable : {}",
                 porte.cle_hote.display()
             );
+        }
+    }
+    if let Some(compat) = &configuration.compat {
+        for chemin in &compat.chemins_paquets {
+            if !chemin.exists() {
+                anyhow::bail!("compat.chemins_paquets introuvable : {}", chemin.display());
+            }
         }
     }
     Ok(())
