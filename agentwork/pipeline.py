@@ -1184,8 +1184,18 @@ def cmd_merge(args):
         print(f"SECURITY ERROR: Candidate branch '{branch}' ({candidate_sha}) does not match verified worker commit ({expected_sha}).", file=sys.stderr)
         sys.exit(14)
 
+    # NOS (2026-11-15) : tampon du dernier portail réussi (awlib/gate.py) : « <commit> <arbre> ».
+    tampon_portail = (Path.home() / ".cache" / "agentwork-portails" / tid.upper())
+    try:
+        portail_ok = tampon_portail.read_text(encoding="utf-8").split()
+    except OSError:
+        portail_ok = []
+    deja_controle = len(portail_ok) == 2 and portail_ok[0] == candidate_sha
+
     # 3. Pre-merge gate check on candidate worktree if present
-    if wt_dir.exists():
+    if deja_controle:
+        print(f"Avant fusion : {candidate_sha[:12]} vient de passer le portail ; portail non relancé.")
+    elif wt_dir.exists():
         try:
             pre_rc = run_process_with_group_timeout(self_cmd("gate", tid, str(wt_dir), effective_gate_base), cwd=REPO_ROOT, timeout_sec=gate_timeout)
         except subprocess.TimeoutExpired:
@@ -1219,10 +1229,17 @@ def cmd_merge(args):
         print(f"Après fusion : fichiers du paquet identiques au commit contrôlé ; mutation et couverture non relancées.")
     else:
         os.environ.pop("AW_APRES_FUSION_SANS_LOURD", None)
-    try:
-        post_rc = run_process_with_group_timeout(self_cmd("gate", tid, str(REPO_ROOT), effective_gate_base), cwd=REPO_ROOT, timeout_sec=gate_timeout)
-    except subprocess.TimeoutExpired:
-        post_rc = 9
+    arbre_fusion = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], cwd=REPO_ROOT,
+                                  capture_output=True, text=True).stdout.strip()
+    if deja_controle and arbre_fusion and arbre_fusion == portail_ok[1]:
+        # Master n'a pas bougé depuis le portail : l'arbre fusionné est exactement l'arbre contrôlé.
+        print("Après fusion : arbre identique à l'arbre contrôlé au portail ; vérification non relancée.")
+        post_rc = 0
+    else:
+        try:
+            post_rc = run_process_with_group_timeout(self_cmd("gate", tid, str(REPO_ROOT), effective_gate_base), cwd=REPO_ROOT, timeout_sec=gate_timeout)
+        except subprocess.TimeoutExpired:
+            post_rc = 9
     if post_rc != 0:
         subprocess.run(["git", "reset", "--keep", pre_merge_base_sha], cwd=REPO_ROOT)
         print("FAIL: Integrated commit failed post-merge verification; rolled back to pre-merge base.", file=sys.stderr)

@@ -26,6 +26,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
 tracing-opentelemetry.workspace = true
 prometheus.workspace = true
 openraft.workspace = true
