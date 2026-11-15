@@ -3,6 +3,8 @@
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
+use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_otlp::WithExportConfig as _;
 use prometheus::{
     Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry,
     TextEncoder,
@@ -14,6 +16,74 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
 static ARRET_METRIQUES: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
+static FOURNISSEUR_OTLP: OnceLock<opentelemetry_sdk::trace::SdkTracerProvider> = OnceLock::new();
+
+/// Installe le tracing et active l'export OTLP si un endpoint est fourni.
+pub fn installer_avec_otlp(endpoint: Option<&str>) -> Result<()> {
+    let niveau = std::env::var("NOS_LOG").unwrap_or_else(|_| "info".to_owned());
+    installer_niveau_otlp(&niveau, endpoint)
+}
+
+fn installer_niveau_otlp(niveau: &str, endpoint: Option<&str>) -> Result<()> {
+    let filtre =
+        niveau_filtre(niveau).with_context(|| format!("valeur NOS_LOG invalide : {niveau}"))?;
+    let Some(endpoint) = endpoint else {
+        tracing_subscriber::fmt()
+            .with_max_level(filtre)
+            .with_ansi(std::io::stderr().is_terminal())
+            .with_writer(std::io::stderr)
+            .with_span_events(evenements_span(filtre))
+            .try_init()
+            .map_err(|e| anyhow::anyhow!("impossible d'installer l'abonné tracing : {e}"))?;
+        return Ok(());
+    };
+    let autorite = endpoint
+        .strip_prefix("https://")
+        .or_else(|| endpoint.strip_prefix("http://"))
+        .and_then(|reste| reste.split('/').next())
+        .unwrap_or_default();
+    if autorite.is_empty() || autorite.contains('@') || endpoint.chars().any(char::is_control) {
+        anyhow::bail!("endpoint OTLP invalide ou contenant des informations sensibles");
+    }
+    let exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .with_endpoint(endpoint)
+        .build()
+        .map_err(|_| anyhow::anyhow!("initialisation de l'exporteur OTLP HTTP impossible"))?;
+    let fournisseur = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_batch_exporter(exporter)
+        .build();
+    let traceur = fournisseur.tracer("nos-server");
+    opentelemetry::global::set_tracer_provider(fournisseur.clone());
+    let couche_otel = tracing_opentelemetry::layer().with_tracer(traceur);
+    use tracing_subscriber::prelude::*;
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_ansi(std::io::stderr().is_terminal())
+                .with_span_events(evenements_span(filtre))
+                .with_filter(filtre),
+        )
+        .with(couche_otel)
+        .try_init()
+        .map_err(|e| anyhow::anyhow!("impossible d'installer l'abonné tracing OTLP : {e}"))?;
+    let _ = FOURNISSEUR_OTLP.set(fournisseur);
+    Ok(())
+}
+
+/// Vide les lots OTLP avant l'arrêt normal du binaire.
+pub fn otlp_vidage_avant_sortie() -> Result<()> {
+    if let Some(fournisseur) = FOURNISSEUR_OTLP.get() {
+        fournisseur
+            .force_flush()
+            .context("vidage de l'exporteur OTLP avant arrêt")?;
+        fournisseur
+            .shutdown()
+            .context("arrêt de l'exporteur OTLP")?;
+    }
+    Ok(())
+}
 
 /// Demande à l'exporteur local de cesser d'accepter des connexions et de vider sa tâche.
 pub fn arreter_metriques() {
@@ -51,6 +121,87 @@ struct MesuresJ6 {
     relances: std::collections::BTreeMap<String, u64>,
     rappels: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
     paquets: std::collections::BTreeMap<(String, String), i64>,
+}
+
+#[derive(Default)]
+struct MesuresJ7 {
+    refus_nacm: std::collections::BTreeMap<String, u64>,
+    alarmes_actives: std::collections::BTreeMap<String, i64>,
+    audit_retard_secondes: f64,
+    git_retard_commits: i64,
+    abonnements: std::collections::BTreeMap<String, i64>,
+    ecarts_detectes: u64,
+    vagues_en_cours: i64,
+}
+
+fn mesures_j7() -> &'static Mutex<MesuresJ7> {
+    static MESURES: OnceLock<Mutex<MesuresJ7>> = OnceLock::new();
+    MESURES.get_or_init(|| Mutex::new(MesuresJ7::default()))
+}
+
+/// Compte un refus NACM sur une porte connue, sans conserver d'identité.
+pub fn observer_refus_nacm(porte: &str) {
+    let porte = porte_autorisee(porte).to_owned();
+    let mut m = mesures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let compteur = m.refus_nacm.entry(porte).or_default();
+    *compteur = compteur.saturating_add(1);
+}
+
+/// Met à jour le nombre d'alarmes actives par sévérité.
+pub fn observer_alarmes_actives(gravite: &str, nombre: i64) {
+    let gravite = match gravite {
+        "indeterminate" | "warning" | "minor" | "major" | "critical" => gravite,
+        _ => "other",
+    };
+    mesures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .alarmes_actives
+        .insert(gravite.to_owned(), nombre.max(0));
+}
+
+/// Met à jour les retards du journal et de l'export Git.
+pub fn observer_retards_j7(audit_secondes: f64, git_commits: i64) {
+    let mut m = mesures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    m.audit_retard_secondes = if audit_secondes.is_finite() {
+        audit_secondes.max(0.0)
+    } else {
+        0.0
+    };
+    m.git_retard_commits = git_commits.max(0);
+}
+
+/// Met à jour le nombre d'abonnements actifs pour un protocole.
+pub fn observer_abonnements_actifs(protocole: &str, nombre: i64) {
+    let protocole = match protocole {
+        "netconf5277" | "netconf8639" | "restconf-sse" => protocole,
+        _ => "autre",
+    };
+    mesures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .abonnements
+        .insert(protocole.to_owned(), nombre.max(0));
+}
+
+/// Compte un écart détecté ou met à jour le nombre de vagues en cours.
+pub fn observer_ecart_j7() {
+    let mut m = mesures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    m.ecarts_detectes = m.ecarts_detectes.saturating_add(1);
+}
+
+/// Met à jour le nombre de vagues de déploiement en cours.
+pub fn observer_vagues_en_cours(nombre: i64) {
+    mesures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .vagues_en_cours = nombre.max(0);
 }
 
 fn mesures_j6() -> &'static Mutex<MesuresJ6> {
@@ -625,6 +776,82 @@ fn registre_metriques(
         }
         registre.register(Box::new(actifs))?;
     }
+    let mesures_j7 = mesures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let refus = IntCounterVec::new(
+        Opts::new("nos_nacm_refus_total", "Refus NACM par porte"),
+        &["porte"],
+    )?;
+    for porte in ["netconf", "restconf", "jsonrpc", "cli", "autre"] {
+        refus.with_label_values(&[porte]).inc_by(
+            mesures_j7
+                .refus_nacm
+                .get(porte)
+                .copied()
+                .unwrap_or_default(),
+        );
+    }
+    let alarmes = GaugeVec::new(
+        Opts::new("nos_alarmes_actives", "Alarmes actives par gravité"),
+        &["severite"],
+    )?;
+    for severite in [
+        "indeterminate",
+        "warning",
+        "minor",
+        "major",
+        "critical",
+        "other",
+    ] {
+        alarmes.with_label_values(&[severite]).set(
+            mesures_j7
+                .alarmes_actives
+                .get(severite)
+                .copied()
+                .unwrap_or_default() as f64,
+        );
+    }
+    let audit_retard = prometheus::Gauge::with_opts(Opts::new(
+        "nos_audit_retard_secondes",
+        "Retard avant écriture du journal d'audit",
+    ))?;
+    audit_retard.set(mesures_j7.audit_retard_secondes);
+    let git_retard = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_git_retard_commits",
+        "Nombre de commits en attente d'export Git",
+    ))?;
+    git_retard.set(mesures_j7.git_retard_commits);
+    let abonnements = GaugeVec::new(
+        Opts::new("nos_abonnements_actifs", "Abonnements actifs par protocole"),
+        &["protocole"],
+    )?;
+    for protocole in ["netconf5277", "netconf8639", "restconf-sse", "autre"] {
+        abonnements.with_label_values(&[protocole]).set(
+            mesures_j7
+                .abonnements
+                .get(protocole)
+                .copied()
+                .unwrap_or_default() as f64,
+        );
+    }
+    let ecarts = prometheus::IntCounter::with_opts(Opts::new(
+        "nos_ecarts_detectes_total",
+        "Écarts de configuration détectés en direct",
+    ))?;
+    ecarts.inc_by(mesures_j7.ecarts_detectes);
+    let vagues = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_vagues_en_cours",
+        "Déploiements par vagues en cours",
+    ))?;
+    vagues.set(mesures_j7.vagues_en_cours);
+    registre.register(Box::new(refus))?;
+    registre.register(Box::new(alarmes))?;
+    registre.register(Box::new(audit_retard))?;
+    registre.register(Box::new(git_retard))?;
+    registre.register(Box::new(abonnements))?;
+    registre.register(Box::new(ecarts))?;
+    registre.register(Box::new(vagues))?;
     Ok(registre)
 }
 
@@ -1016,5 +1243,29 @@ mod tests {
         assert_eq!(etiquette_profil("juniper-junos"), "juniper-junos");
         assert_eq!(etiquette_profil("profil avec espaces"), "autre");
         assert_eq!(etiquette_profil(&"x".repeat(129)), "autre");
+    }
+
+    #[test]
+    fn metriques_j7_exposent_refus_et_jauges_sans_identite() {
+        observer_refus_nacm("netconf");
+        observer_alarmes_actives("critical", 3);
+        observer_retards_j7(0.25, 4);
+        observer_abonnements_actifs("restconf-sse", 2);
+        observer_ecart_j7();
+        observer_vagues_en_cours(1);
+        let registre =
+            registre_metriques(&std::collections::BTreeMap::new()).expect("registre J7 créé");
+        let mut sortie = Vec::new();
+        TextEncoder::new()
+            .encode(&registre.gather(), &mut sortie)
+            .expect("métriques encodées");
+        let texte = String::from_utf8(sortie).expect("métriques UTF-8");
+        assert!(texte.contains("nos_nacm_refus_total{porte=\"netconf\"} 1"));
+        assert!(texte.contains("nos_alarmes_actives{severite=\"critical\"} 3"));
+        assert!(texte.contains("nos_audit_retard_secondes 0.25"));
+        assert!(texte.contains("nos_git_retard_commits 4"));
+        assert!(texte.contains("nos_abonnements_actifs{protocole=\"restconf-sse\"} 2"));
+        assert!(texte.contains("nos_ecarts_detectes_total 1"));
+        assert!(texte.contains("nos_vagues_en_cours 1"));
     }
 }
