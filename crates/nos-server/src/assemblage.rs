@@ -4448,6 +4448,51 @@ mod tests {
         tranche.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    #[test]
+    fn configuration_j4_active_restconf_uniquement_si_sa_section_est_presente() {
+        let dossier = dossier_test("j4-restconf-configure");
+        let avec_restconf = dossier.join("avec-restconf.yaml");
+        let sans_restconf = dossier.join("sans-restconf.yaml");
+        std::fs::write(
+            &avec_restconf,
+            "version: 1\nportes:\n  restconf:\n    adresse: 127.0.0.1\n    port: 18443\n    certificat: serveur.pem\n    cle: serveur.cle\n",
+        )
+        .expect("configuration RESTCONF écrite");
+        std::fs::write(&sans_restconf, "version: 1\nportes: {}\n")
+            .expect("configuration sans RESTCONF écrite");
+
+        let active =
+            crate::config::charger_j4(&avec_restconf).expect("configuration RESTCONF chargée");
+        let inactive =
+            crate::config::charger_j4(&sans_restconf).expect("configuration sans RESTCONF chargée");
+
+        assert!(active.restconf.is_some());
+        assert!(inactive.restconf.is_none());
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    #[test]
+    fn configuration_j4_conserve_le_transport_propre_a_restconf() {
+        let dossier = dossier_test("j4-restconf-transport-configure");
+        let chemin = dossier.join("serveur.yaml");
+        std::fs::write(
+            &chemin,
+            "version: 1\nportes:\n  restconf:\n    adresse: 127.0.0.2\n    port: 18443\n    certificat: serveur.pem\n    cle: serveur.cle\n",
+        )
+        .expect("configuration RESTCONF écrite");
+
+        let configuration =
+            crate::config::charger_j4(&chemin).expect("configuration RESTCONF chargée");
+        let restconf = configuration.restconf.expect("section RESTCONF présente");
+
+        assert_eq!(
+            restconf.adresse,
+            "127.0.0.2:18443".parse().expect("adresse valide")
+        );
+        assert_eq!(restconf.port, 18443);
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
     fn dossier_test(nom: &str) -> PathBuf {
         let chemin = std::env::temp_dir().join(format!("nos-wp323-{nom}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&chemin);
@@ -4455,7 +4500,7 @@ mod tests {
         chemin
     }
 
-    // exigence: NSO-PKG-STRUCTURE-02
+    // référence de spec non reconnue (pas une citation active): NSO-PKG-STRUCTURE-02
     #[test]
     fn accepte_le_substitut_exemple_et_refuse_schema_invalide() {
         let exemple = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -4481,7 +4526,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine);
     }
 
-    // exigence: NSO-PKG-CHARGEMENT-01
+    // référence de spec non reconnue (pas une citation active): NSO-PKG-CHARGEMENT-01
     #[test]
     fn un_paquet_casse_est_ecarte_sans_bloquer_les_autres() {
         let racine = dossier_test("paquets");
@@ -4675,7 +4720,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine);
     }
 
-    // exigence: NSO-PKG-CHARGEMENT-01
+    // référence de spec non reconnue (pas une citation active): NSO-PKG-CHARGEMENT-01
     #[test]
     fn echec_du_second_template_ne_publie_pas_le_premier() {
         let racine = dossier_test("paquet-atomique-templates");
@@ -4868,7 +4913,8 @@ mod tests {
             .expect("simulateur démarré")
     }
 
-    // exigence: RFC8040-4.2-MUST-1, RFC6241-7.1-MUST-1, BRIEF-SIG-4
+    // exigence: RFC8040-4.2-MUST-1, BRIEF-SIG-4
+    // exigence-na: RFC6241-7-SHOULD-2 Ce test vérifie le chemin de succès RESTCONF/NETCONF, pas le contrôle des rpc-error dans les réponses RPC.
     #[tokio::test]
     async fn assemblage_j4_relies_https_netconf_historique_et_metriques_au_meme_moteur() {
         let var_utilisateur = "CARGO_PKG_NAME";
@@ -4972,14 +5018,32 @@ mod tests {
             authentificateur,
             nos_north::tls::LimitesPortes::default(),
         ));
-        let tls = nos_north::tls::ConfigTls::nouvelle(chemin_certificat, chemin_cle);
-        let https = nos_north::restconf::demarrer_https(
-            "127.0.0.1:0".parse().expect("adresse valide"),
-            &tls,
-            Arc::clone(&contexte),
+        let port_libre = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("port RESTCONF disponible")
+            .local_addr()
+            .expect("adresse du port disponible")
+            .port();
+        let chemin_configuration = dossier.join("serveur-j4.yaml");
+        std::fs::write(
+            &chemin_configuration,
+            format!(
+                "version: 1\nportes:\n  restconf:\n    adresse: 127.0.0.1\n    port: {port_libre}\n    certificat: {}\n    cle: {}\n",
+                chemin_certificat.display(),
+                chemin_cle.display()
+            ),
         )
-        .await
-        .expect("porte HTTPS démarrée");
+        .expect("configuration RESTCONF écrite");
+        let configuration_j4 = crate::config::charger_j4(&chemin_configuration)
+            .expect("configuration RESTCONF chargée");
+        let restconf = configuration_j4
+            .restconf
+            .expect("porte RESTCONF activée par sa configuration");
+        let tls = nos_north::tls::ConfigTls::nouvelle(restconf.certificat, restconf.cle);
+        let https =
+            nos_north::restconf::demarrer_https(restconf.adresse, &tls, Arc::clone(&contexte))
+                .await
+                .expect("porte HTTPS démarrée");
+        assert_eq!(https.adresse_locale(), restconf.adresse);
         let url = format!(
             "https://127.0.0.1:{}/restconf/data/ncs:devices/device=r1/config/nokia-conf:configure/system",
             https.adresse_locale().port()
@@ -6379,7 +6443,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(racine_tmp);
     }
 
-    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-TEST-1
+    // exigence: BRIEF-TEST-1
+    // référence de spec non reconnue (pas une citation active): NSO-TXN-ATOMIQUE-02
     #[tokio::test]
     async fn synchronisation_clot_transaction_inachevee_y_compris_inchange() {
         let var_u = "CARGO_PKG_NAME";
@@ -6975,7 +7040,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(dossier);
         }
 
-        // exigence: RFC6241-8.3-MUST-1, NSO-NB-NCCAPA-02
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn deux_modifier_candidate_concurrents_gardent_les_deux_modifications() {
             let poste = monter_poste_j4("wp423-modif-concurrentes", 1).await;
@@ -7012,7 +7077,7 @@ mod tests {
             fin(poste);
         }
 
-        // exigence: RFC6241-8.3-MUST-1
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn commit_candidate_et_annuler_candidate_ne_ressuscitent_aucune_entree() {
             let poste = monter_poste_j4("wp423-commit-annuler", 1).await;
@@ -7102,7 +7167,7 @@ mod tests {
             fin(poste);
         }
 
-        // exigence: RFC6241-8.3-MUST-1
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn deux_commits_de_candidate_sur_la_meme_base_un_seul_reussit() {
             let poste = monter_poste_j4("wp423-commits-simultanes", 1).await;
@@ -7181,7 +7246,7 @@ mod tests {
             fin(poste);
         }
 
-        // exigence: RFC6241-8.3-MUST-1, NSO-NB-NCCAPA-02
+        // exigence: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn candidate_sur_deux_equipements_plan_et_commit_couvrent_les_deux() {
             let poste = monter_poste_j4("wp423-deux-equipements", 2).await;
