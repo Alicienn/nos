@@ -253,6 +253,26 @@ async fn traiter_http(
         })
         .collect();
     let chemin = parties.uri.path();
+    if evenements::est_chemin_flux(chemin) {
+        if methode == requete::MethodeHttp::Get
+            && parties
+                .headers
+                .get(axum::http::header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    v.split(',')
+                        .any(|part| part.trim().starts_with("text/event-stream"))
+                })
+        {
+            return evenements::reponse_flux_indisponible();
+        }
+        let mut reponse = StatusCode::NOT_ACCEPTABLE.into_response();
+        reponse.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_static("application/yang-data+json"),
+        );
+        return reponse;
+    }
     let uri = if chemin == "/restconf/data/ietf-restconf-monitoring:restconf-state" {
         "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities".to_owned()
     } else {
@@ -265,9 +285,10 @@ async fn traiter_http(
         corps: corps.to_vec(),
         identite,
     };
+    let est_donnees = chemin == "/restconf/data" || chemin.starts_with("/restconf/data/");
     let reponse = if est_chemin_decouverte(chemin) {
         decouverte::traiter(&contexte, &req).await
-    } else if chemin == "/restconf/data" || chemin.starts_with("/restconf/data/") {
+    } else if est_donnees {
         donnees::traiter(&contexte, &req).await
     } else if chemin == "/restconf/operations" || chemin.starts_with("/restconf/operations/") {
         operations::traiter(&contexte, &req).await
@@ -282,6 +303,9 @@ async fn traiter_http(
         r.statut = 404;
         r
     };
+    if est_donnees && matches!(reponse.statut, 403 | 404) {
+        return reponse_cible_invisible();
+    }
     vers_http(reponse)
 }
 
@@ -295,6 +319,7 @@ fn est_chemin_decouverte(chemin: &str) -> bool {
             | "/restconf/data/ietf-yang-library:modules-state"
             | "/restconf/data/ietf-restconf-monitoring:restconf-state"
             | "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities"
+            | "/restconf/data/ietf-restconf-monitoring:restconf-state/streams"
     ) || chemin.starts_with("/restconf/yang/")
 }
 
@@ -335,6 +360,25 @@ fn erreur_http(erreur: ErreurNord, statut: u16) -> Response {
         donnees::reponse_erreur(&erreur, SituationHttp::Generale, donnees::FormatCorps::Json);
     r.statut = statut;
     vers_http(r)
+}
+
+/// Réponse canonique pour une cible absente ou masquée par NACM.
+///
+/// Les deux cas passent par cette même construction afin d'avoir le même statut, corps et en-têtes
+/// visibles (RFC 8341 §5). L'appelant ne fournit ni chemin ni identifiant à cette fonction.
+pub fn reponse_cible_invisible() -> Response {
+    let erreur = ErreurNord::Protocole {
+        type_erreur: crate::erreurs::TypeErreur::Application,
+        etiquette: crate::erreurs::EtiquetteErreur::InvalidValue,
+        chemin: None,
+        message: "cible indisponible".to_owned(),
+        app_tag: None,
+        info: Vec::new(),
+    };
+    let mut reponse =
+        donnees::reponse_erreur(&erreur, SituationHttp::Generale, donnees::FormatCorps::Json);
+    reponse.statut = 404;
+    vers_http(reponse)
 }
 
 fn non_authentifie() -> Response {
