@@ -68,6 +68,10 @@
 //! # Ok(()) }
 //! ```
 //!
+//! Both [`ProfilEquipement::depuis_yaml`] and the file-based
+//! [`ProfilEquipement::charger`] entry point limit profile input to 1 MiB and enforce limits on
+//! the expanded YAML content.
+//!
 //! # Format étendu (J5, contrat WP501)
 //!
 //! Le format J1 ci-dessus reste **valide sans changement** (le profil Nokia SR OS n'est pas touché).
@@ -710,7 +714,12 @@ impl ProfilEquipement {
     /// # fn exemple(p: &nos_connect::profil::ProfilEquipement) -> &'static str { p.transport_principal().nom() }
     /// ```
     pub fn transport_principal(&self) -> &TransportProfil {
-        unimplemented!("WP512")
+        self.extensions.transports.first().unwrap_or_else(|| {
+            // Un profil construit en Rust peut violer l'invariant du parseur YAML.
+            // Le type public conserve la garantie documentée sans inventer de transport.
+            static DEFAUT: std::sync::OnceLock<TransportProfil> = std::sync::OnceLock::new();
+            DEFAUT.get_or_init(|| TransportProfil::Netconf(ParametresNetconf::par_defaut()))
+        })
     }
 
     /// Paramètres gNMI du profil, s'il déclare ce transport.
@@ -739,7 +748,23 @@ impl ProfilEquipement {
     /// # Ok(()) }
     /// ```
     pub fn strategie_ecriture_effective(&self) -> Result<StrategieEcriture, ErreurConnexion> {
-        unimplemented!("WP512")
+        if let Some(strategie) = &self.extensions.strategie_ecriture {
+            return Ok(strategie.clone());
+        }
+        Ok(match self.datastore_cible {
+            IdDatastore::Candidate => StrategieEcriture::CandidateCommit {
+                commit_confirme: None,
+            },
+            IdDatastore::Running => StrategieEcriture::RunningDirect,
+            _ => {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("datastore_cible"),
+                    "datastore non pris en charge par une stratégie NETCONF",
+                ));
+            }
+        })
     }
 
     /// Validation statique de la structure, **sans réseau** ni fichier ; appelée par `depuis_yaml`.
@@ -758,7 +783,216 @@ impl ProfilEquipement {
     /// # Ok(()) }
     /// ```
     pub fn valider_structure(&self) -> Result<(), ErreurConnexion> {
-        unimplemented!("WP512")
+        if self.extensions.transports.is_empty() {
+            return Err(invalide(
+                &self.nom,
+                None,
+                Some("transports"),
+                "la liste de transports ne peut pas être vide",
+            ));
+        }
+        let mut types = std::collections::BTreeSet::new();
+        for transport in &self.extensions.transports {
+            if !types.insert(transport.nom()) {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("transports"),
+                    format!("transport {} déclaré plusieurs fois", transport.nom()),
+                ));
+            }
+            match transport {
+                TransportProfil::Gnmi(p) => {
+                    if p.cible.as_deref().is_some_and(url_contient_secret) {
+                        return Err(invalide(
+                            &self.nom,
+                            None,
+                            Some("transport.cible"),
+                            "la cible gNMI ne peut contenir d'identifiants, de requête ni de fragment",
+                        ));
+                    }
+                    if p.chemins_lecture.is_empty() {
+                        return Err(invalide(
+                            &self.nom,
+                            None,
+                            Some("transport.chemins_lecture"),
+                            "au moins un chemin gNMI est requis",
+                        ));
+                    }
+                    for chemin in &p.chemins_lecture {
+                        if !chemin.starts_with('/')
+                            || chemin.contains("//")
+                            || chemin.contains('*')
+                            || chemin.contains("..")
+                        {
+                            return Err(invalide(
+                                &self.nom,
+                                None,
+                                Some("transport.chemins_lecture"),
+                                format!("chemin gNMI invalide : {chemin}"),
+                            ));
+                        }
+                    }
+                }
+                TransportProfil::Cli(p) if p.plugin.trim().is_empty() => {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("transport.plugin"),
+                        "le nom du plugin ne peut pas être vide",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let strategie = self.strategie_ecriture_effective()?;
+        let a_gnmi = self
+            .extensions
+            .transports
+            .iter()
+            .any(|t| matches!(t, TransportProfil::Gnmi(_)));
+        match &strategie {
+            StrategieEcriture::CandidateCommit { commit_confirme } => {
+                if a_gnmi || self.datastore_cible != IdDatastore::Candidate {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("strategie_ecriture"),
+                        "candidate-commit exige un transport NETCONF et datastore_cible: candidate",
+                    ));
+                }
+                if let Some(c) = commit_confirme
+                    && !(1..=3600).contains(&c.delai.as_secs())
+                {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("strategie_ecriture.commit_confirme.delai_s"),
+                        "le délai doit être compris entre 1 et 3600 secondes",
+                    ));
+                }
+            }
+            StrategieEcriture::RunningDirect
+                if a_gnmi || self.datastore_cible != IdDatastore::Running =>
+            {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("strategie_ecriture"),
+                    "running-direct exige un transport NETCONF et datastore_cible: running",
+                ));
+            }
+            StrategieEcriture::SetGnmi if !a_gnmi => {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("strategie_ecriture"),
+                    "set-gnmi exige un transport gNMI",
+                ));
+            }
+            _ => {}
+        }
+        if (self.modules.source == SourceModeles::CapacitesGnmi) && !a_gnmi {
+            return Err(invalide(
+                &self.nom,
+                None,
+                Some("modules.source"),
+                "capacites-gnmi exige un transport gNMI",
+            ));
+        }
+        if self.modules.source == SourceModeles::DepotGit {
+            let d = self.extensions.depot_modeles.as_ref().ok_or_else(|| {
+                invalide(
+                    &self.nom,
+                    None,
+                    Some("modules.depot_git"),
+                    "configuration depot_git absente",
+                )
+            })?;
+            if !d.url.starts_with("https://")
+                || url_contient_secret(&d.url)
+                || d.revision.len() != 40
+                || !d
+                    .revision
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || d.chemins_recherche.len() > 16
+                || d.chemins_recherche
+                    .iter()
+                    .any(|p| !chemin_relatif_valide(p))
+            {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("modules.depot_git"),
+                    "URL HTTPS, révision hexadécimale complète et chemins relatifs valides requis",
+                ));
+            }
+        } else if self.extensions.depot_modeles.is_some() {
+            return Err(invalide(
+                &self.nom,
+                None,
+                Some("modules.depot_git"),
+                "depot_git n'est permis qu'avec modules.source: depot-git",
+            ));
+        }
+        for chemin in self
+            .extensions
+            .kit_conformite
+            .iter()
+            .flat_map(|k| &k.fragments)
+        {
+            if !chemin_relatif_valide(chemin) {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("kit_conformite.fragments"),
+                    format!("chemin de fragment invalide : {chemin}"),
+                ));
+            }
+        }
+        if let Some(o) = &self.extensions.openconfig {
+            if o.modules.iter().any(|m| m.trim().is_empty()) {
+                return Err(invalide(
+                    &self.nom,
+                    None,
+                    Some("openconfig.modules"),
+                    "les noms de modules ne peuvent pas être vides",
+                ));
+            }
+            for d in &o.deviations {
+                if let ActionDeviation::Fixer { valeur } = &d.action
+                    && (valeur.contains(':') && valeur.contains('@')
+                        || valeur_fixe_mot_secret(valeur))
+                {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("openconfig.deviations.action.valeur"),
+                        "la valeur fixe contient une forme de secret interdite",
+                    ));
+                }
+                if d.chemin.is_empty() || d.explication.trim().is_empty() {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("openconfig.deviations"),
+                        "chemin et explication non vides requis",
+                    ));
+                }
+                if let ActionDeviation::Restreindre { min, max } = d.action
+                    && min > max
+                {
+                    return Err(invalide(
+                        &self.nom,
+                        None,
+                        Some("openconfig.deviations.action"),
+                        "min doit être inférieur ou égal à max",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Un profil gNMI reconnaît-il l'équipement d'après ses `Capabilities` ? Vrai si le profil a un
@@ -769,8 +1003,9 @@ impl ProfilEquipement {
     /// # fn exemple(p: &nos_connect::profil::ProfilEquipement, c: &nos_connect::gnmi::CapacitesGnmi) -> bool { p.reconnait_gnmi(c) }
     /// ```
     pub fn reconnait_gnmi(&self, capacites: &CapacitesGnmi) -> bool {
-        let _ = capacites;
-        unimplemented!("WP512")
+        self.parametres_gnmi().is_some_and(|p| {
+            !p.reconnaissance.is_empty() && p.reconnaissance.iter().all(|m| capacites.a_modele(m))
+        })
     }
 
     /// Réglages gNMI : vérifie les capacités (encodage exigé, modèles requis) puis rend les réglages.
@@ -791,8 +1026,48 @@ impl ProfilEquipement {
         &self,
         capacites: &CapacitesGnmi,
     ) -> Result<ReglagesGnmi, ErreurConnexion> {
-        let _ = capacites;
-        unimplemented!("WP512")
+        let p = self
+            .parametres_gnmi()
+            .ok_or_else(|| ErreurConnexion::TransportNonSupporte {
+                transport: "gnmi".to_owned(),
+            })?;
+        let strategie = self.strategie_ecriture_effective()?;
+        if !matches!(strategie, StrategieEcriture::SetGnmi) {
+            return Err(invalide(
+                &self.nom,
+                None,
+                Some("strategie_ecriture"),
+                "le transport gNMI exige la stratégie set-gnmi",
+            ));
+        }
+        capacites.exiger_encodage(&self.nom, p.encodage)?;
+        capacites.exiger_modeles(&self.nom, &p.modeles_requis)?;
+        let chemins_lecture = p
+            .chemins_lecture
+            .iter()
+            .map(|c| {
+                CheminGnmi::analyser(c, p.origine.clone()).map_err(|e| {
+                    ErreurConnexion::CheminGnmiInvalide {
+                        chemin: c.clone(),
+                        raison: e.to_string(),
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ReglagesGnmi {
+            strategie,
+            encodage: p.encodage,
+            origine: p.origine.clone(),
+            chemins_lecture,
+            operations_non_supportees: self
+                .extensions
+                .particularites
+                .operations_non_supportees
+                .clone(),
+            cible: p.cible.clone(),
+            delais: self.delais,
+            motifs_sensibles: self.extensions.particularites.motifs_sensibles.clone(),
+        })
     }
 }
 
@@ -813,13 +1088,28 @@ impl RegistreProfils {
         &self,
         capacites: &CapacitesGnmi,
     ) -> Result<&ProfilEquipement, ErreurConnexion> {
-        let _ = capacites;
-        unimplemented!("WP512")
+        let reconnus: Vec<&ProfilEquipement> = self
+            .profils
+            .iter()
+            .filter(|p| p.reconnait_gnmi(capacites))
+            .collect();
+        match reconnus.as_slice() {
+            [p] => Ok(*p),
+            [] => Err(ErreurConnexion::AucunProfilReconnu {
+                essayes: self.noms().into_iter().map(str::to_owned).collect(),
+            }),
+            plusieurs => Err(ErreurConnexion::ProfilsAmbigus {
+                candidats: plusieurs.iter().map(|p| p.nom.clone()).collect(),
+            }),
+        }
     }
 }
 
 impl ProfilEquipement {
     /// Lit un profil YAML.
+    ///
+    /// Refuse `yaml` au-delà de 1 Mio avant toute analyse. [`Self::charger`] applique le même
+    /// plafond aux fichiers lus. Les deux méthodes bornent également le contenu YAML développé.
     ///
     /// # Validation
     ///
@@ -841,12 +1131,45 @@ impl ProfilEquipement {
     /// # let _ = p; Ok(()) }
     /// ```
     pub fn depuis_yaml(yaml: &str) -> Result<ProfilEquipement, ErreurConnexion> {
-        let brut: ProfilYaml = yaml_serde::from_str(yaml).map_err(|e| {
-            let ligne = e.location().map(|l| l.line() as u32);
-            let message = e.to_string();
+        if yaml.len() > 1024 * 1024 {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("fichier"),
+                "taille maximale dépassée : 1 Mio",
+            ));
+        }
+        if let Err(erreur) = yaml_mesure_limites(yaml) {
+            let message = message_yaml_borne(erreur.to_string());
+            if message.contains(YAML_LIMITE_DEPASSEE) {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some("fichier"),
+                    "le contenu YAML développé dépasse les limites de nœuds ou de chaînes",
+                ));
+            }
+            let ligne = erreur.location().map(|l| l.line() as u32);
             let champ = champ_erreur_yaml(&message);
-            invalide("(texte)", ligne, champ, message)
-        })?;
+            return Err(invalide("(texte)", ligne, champ, message));
+        }
+        let brut: ProfilYaml = {
+            let _compteur = RestaurationCompteurYaml::nouveau();
+            yaml_serde::from_str(yaml).map_err(|e| {
+                let message = message_yaml_borne(e.to_string());
+                if message.contains(YAML_LIMITE_DEPASSEE) {
+                    return invalide(
+                        "(texte)",
+                        None,
+                        Some("fichier"),
+                        "le contenu YAML développé dépasse les limites de nœuds ou de chaînes",
+                    );
+                }
+                let ligne = e.location().map(|l| l.line() as u32);
+                let champ = champ_erreur_yaml(&message);
+                invalide("(texte)", ligne, champ, message)
+            })?
+        };
 
         let nom = requis(brut.nom, "nom")?;
         if nom.is_empty()
@@ -896,8 +1219,8 @@ impl ProfilEquipement {
                 ));
             }
         };
-        let reconnaissance = requis(brut.reconnaissance, "reconnaissance")?;
-        if reconnaissance.is_empty() || reconnaissance.iter().any(String::is_empty) {
+        let reconnaissance = brut.reconnaissance.clone().unwrap_or_default();
+        if reconnaissance.iter().any(String::is_empty) {
             return Err(invalide(
                 "(texte)",
                 None,
@@ -909,12 +1232,16 @@ impl ProfilEquipement {
         let modules = SelectionModules {
             source: match modules_yaml.source.as_deref().unwrap_or("get-schema") {
                 "get-schema" => SourceModeles::GetSchema,
+                "depot-git" => SourceModeles::DepotGit,
+                "capacites-gnmi" => SourceModeles::CapacitesGnmi,
                 v => {
                     return Err(invalide(
                         "(texte)",
                         None,
                         Some("modules.source"),
-                        format!("valeur « {v} » invalide ; valeur permise : get-schema"),
+                        format!(
+                            "valeur « {v} » invalide ; valeurs permises : get-schema, depot-git, capacites-gnmi"
+                        ),
                     ));
                 }
             },
@@ -930,7 +1257,17 @@ impl ProfilEquipement {
                 "la liste doit contenir au moins un nom de module non vide",
             ));
         }
-        let datastore_cible = match requis(brut.datastore_cible, "datastore_cible")?.as_str() {
+        let datastore_brut = brut.datastore_cible.clone();
+        let cible_par_defaut = if brut
+            .strategie_ecriture
+            .as_ref()
+            .is_some_and(|s| s.genre == "running-direct")
+        {
+            "running"
+        } else {
+            "candidate"
+        };
+        let datastore_cible = match brut.datastore_cible.as_deref().unwrap_or(cible_par_defaut) {
             "running" => IdDatastore::Running,
             "candidate" => IdDatastore::Candidate,
             v => {
@@ -971,8 +1308,18 @@ impl ProfilEquipement {
             None => None,
             Some(v) => ModeDefauts::depuis_parametre(v).map(Some).ok_or_else(|| invalide("(texte)", None, Some("mode_defauts"), format!("valeur « {v} » invalide ; valeurs permises : report-all, trim, explicit, report-all-tagged")))?,
         };
-        let filtres_lecture = requis(brut.filtres_lecture, "filtres_lecture")?;
-        if filtres_lecture.is_empty() {
+        let filtres_lecture = brut.filtres_lecture.clone().unwrap_or_default();
+        if filtres_lecture.is_empty()
+            && (brut.transport.is_none() && brut.transports.is_none()
+                || brut
+                    .transport
+                    .as_ref()
+                    .is_some_and(|t| matches!(t, TransportYaml::Netconf { .. }))
+                || brut.transports.as_ref().is_some_and(|ts| {
+                    ts.iter()
+                        .any(|t| matches!(t, TransportYaml::Netconf { .. }))
+                }))
+        {
             return Err(invalide(
                 "(texte)",
                 None,
@@ -1007,7 +1354,101 @@ impl ProfilEquipement {
             }
         }
         let fonctionnalites = brut.fonctionnalites.unwrap_or_default();
-        Ok(ProfilEquipement {
+        let transport_yaml = match (brut.transport, brut.transports) {
+            (Some(_), Some(_)) => {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some("transport"),
+                    "transport et transports ne peuvent pas être déclarés ensemble",
+                ));
+            }
+            (Some(t), None) => vec![t],
+            (None, Some(ts)) => ts,
+            (None, None) => vec![TransportYaml::Netconf { port: Some(830) }],
+        };
+        let mut transports = Vec::new();
+        for t in transport_yaml {
+            transports.push(match t {
+                TransportYaml::Netconf { port } => TransportProfil::Netconf(ParametresNetconf {
+                    port: port.unwrap_or(830),
+                }),
+                TransportYaml::Cli { plugin, port } => TransportProfil::Cli(ParametresCliProfil {
+                    plugin,
+                    port: port.unwrap_or(22),
+                }),
+                TransportYaml::Gnmi {
+                    port,
+                    encodage,
+                    origine,
+                    chemins_lecture,
+                    modeles_requis,
+                    reconnaissance,
+                    cible,
+                } => {
+                    let encodage = match encodage.as_deref().unwrap_or("json_ietf") {
+                        "json_ietf" => EncodageGnmi::JsonIetf,
+                        v => {
+                            return Err(invalide(
+                                "(texte)",
+                                None,
+                                Some("transport.encodage"),
+                                format!("encodage non pris en charge : {v}"),
+                            ));
+                        }
+                    };
+                    let origine = match origine.as_deref().unwrap_or("openconfig") {
+                        "openconfig" => OrigineGnmi::Openconfig,
+                        "rfc7951" => OrigineGnmi::Rfc7951,
+                        "native" => OrigineGnmi::Native,
+                        v => OrigineGnmi::depuis_texte(v),
+                    };
+                    TransportProfil::Gnmi(ParametresGnmiProfil {
+                        port: port.unwrap_or(9339),
+                        encodage,
+                        origine,
+                        chemins_lecture,
+                        modeles_requis,
+                        reconnaissance,
+                        cible,
+                    })
+                }
+            });
+        }
+        let strategie_ecriture = brut
+            .strategie_ecriture
+            .map(|s| -> Result<StrategieEcriture, ErreurConnexion> {
+                match s.genre.as_str() {
+                    "candidate-commit" => Ok(StrategieEcriture::CandidateCommit {
+                        commit_confirme: s.commit_confirme.map(|c| CommitConfirmeProfil {
+                            delai: Duration::from_secs(c.delai_s),
+                            persist: c.persist,
+                        }),
+                    }),
+                    "running-direct" if s.commit_confirme.is_none() => {
+                        Ok(StrategieEcriture::RunningDirect)
+                    }
+                    "set-gnmi" if s.commit_confirme.is_none() => Ok(StrategieEcriture::SetGnmi),
+                    v => Err(invalide(
+                        "(texte)",
+                        None,
+                        Some("strategie_ecriture.type"),
+                        format!("stratégie invalide ou commit_confirme interdit : {v}"),
+                    )),
+                }
+            })
+            .transpose()?;
+        let depot_modeles = modules_yaml.depot_git.map(|d| DepotModeles {
+            url: d.url,
+            revision: d.revision,
+            chemins_recherche: d.chemins_recherche,
+        });
+        let particularites = convertir_particularites(brut.particularites)?;
+        let openconfig = convertir_openconfig(brut.openconfig)?;
+        let kit_conformite = brut.kit_conformite.map(|k| KitConformite {
+            fragments: k.fragments,
+        });
+        let profil = ProfilEquipement {
             nom,
             marque,
             modele,
@@ -1028,8 +1469,58 @@ impl ProfilEquipement {
                 connexion: Duration::from_secs(u64::from(connexion)),
                 reponse: Duration::from_secs(u64::from(reponse)),
             },
-            extensions: ExtensionsProfil::par_defaut_j1(),
-        })
+            extensions: ExtensionsProfil {
+                transports,
+                strategie_ecriture,
+                depot_modeles,
+                particularites,
+                openconfig,
+                kit_conformite,
+            },
+        };
+        profil.valider_structure()?;
+        let netconf = profil
+            .extensions
+            .transports
+            .iter()
+            .any(|t| matches!(t, TransportProfil::Netconf(_)));
+        if netconf && profil.reconnaissance.is_empty() {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("reconnaissance"),
+                "NETCONF exige au moins un motif",
+            ));
+        }
+        if netconf && profil.filtres_lecture.is_empty() {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("filtres_lecture"),
+                "NETCONF exige au moins un filtre XML",
+            ));
+        }
+        if netconf && datastore_brut.is_none() && profil.extensions.strategie_ecriture.is_none() {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("datastore_cible"),
+                "champ obligatoire absent : datastore_cible",
+            ));
+        }
+        if matches!(
+            profil.strategie_ecriture_effective()?,
+            StrategieEcriture::SetGnmi
+        ) && datastore_brut.is_some()
+        {
+            return Err(invalide(
+                "(texte)",
+                None,
+                Some("datastore_cible"),
+                "set-gnmi refuse un datastore_cible explicite",
+            ));
+        }
+        Ok(profil)
     }
 
     /// Lit un profil dans un fichier, ou dans le fichier `profil.yaml` du dossier donné.
@@ -1074,7 +1565,7 @@ impl ProfilEquipement {
                 format!("le profil n'est pas un texte UTF-8 valide : {e}"),
             )
         })?;
-        Self::depuis_yaml(&contenu).map_err(|e| match e {
+        let mut profil = Self::depuis_yaml(&contenu).map_err(|e| match e {
             ErreurConnexion::ProfilInvalide {
                 ligne,
                 champ,
@@ -1082,7 +1573,61 @@ impl ProfilEquipement {
                 ..
             } => invalide(fichier.display().to_string(), ligne, champ, raison),
             autre => autre,
-        })
+        })?;
+        if let Some(kit) = profil.extensions.kit_conformite.as_mut() {
+            let fichier_canonique = fichier.canonicalize().map_err(|e| ErreurConnexion::Io {
+                chemin: fichier.clone(),
+                message: e.to_string(),
+            })?;
+            let racine = fichier_canonique
+                .parent()
+                .ok_or_else(|| ErreurConnexion::Io {
+                    chemin: fichier.clone(),
+                    message: "le profil canonique n'a pas de dossier parent".to_owned(),
+                })?;
+            for fragment in &mut kit.fragments {
+                let cible = racine.join(&*fragment);
+                let canonique = cible.canonicalize().map_err(|_| {
+                    invalide(
+                        fichier.display().to_string(),
+                        None,
+                        Some("kit_conformite.fragments"),
+                        format!("fragment absent : {fragment}"),
+                    )
+                })?;
+                let meta = fs::metadata(&canonique).map_err(|e| {
+                    invalide(
+                        fichier.display().to_string(),
+                        None,
+                        Some("kit_conformite.fragments"),
+                        format!("fragment illisible : {e}"),
+                    )
+                })?;
+                if !canonique.starts_with(racine) || !meta.is_file() {
+                    return Err(invalide(
+                        fichier.display().to_string(),
+                        None,
+                        Some("kit_conformite.fragments"),
+                        format!(
+                            "le fragment sort du profil ou n'est pas un fichier ordinaire : {fragment}"
+                        ),
+                    ));
+                }
+                *fragment = canonique
+                    .strip_prefix(racine)
+                    .map_err(|_| {
+                        invalide(
+                            fichier.display().to_string(),
+                            None,
+                            Some("kit_conformite.fragments"),
+                            "chemin canonique hors du profil",
+                        )
+                    })?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+            }
+        }
+        Ok(profil)
     }
 
     /// `true` si **chaque** motif de `reconnaissance` correspond (en entier, voir
@@ -1133,6 +1678,18 @@ impl ProfilEquipement {
         &self,
         capacites: &Capacites,
     ) -> Result<ReglagesEffectifs, ErreurConnexion> {
+        if matches!(
+            self.strategie_ecriture_effective()?,
+            StrategieEcriture::CandidateCommit {
+                commit_confirme: Some(_)
+            }
+        ) && !capacites.confirmed_commit
+        {
+            return Err(ErreurConnexion::ProfilIncompatible {
+                profil: self.nom.clone(),
+                raison: "le commit confirmé est requis, mais la capacité :confirmed-commit est absente du <hello>".to_owned(),
+            });
+        }
         let cible = match self.datastore_cible {
             IdDatastore::Candidate if !capacites.candidate => return Err(ErreurConnexion::ProfilIncompatible { profil: self.nom.clone(), raison: "la cible candidate est configurée, mais la capacité :candidate est absente du <hello>".to_owned() }),
             IdDatastore::Running if !capacites.writable_running => return Err(ErreurConnexion::ProfilIncompatible { profil: self.nom.clone(), raison: "la cible running est configurée, mais la capacité :writable-running est absente du <hello>".to_owned() }),
@@ -1288,32 +1845,281 @@ pub fn correspond_motif(motif: &str, texte: &str) -> bool {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProfilYaml {
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     nom: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     marque: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     modele: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     famille: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     versions_logiciel: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     niveau_support: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     reconnaissance: Option<Vec<String>>,
     modules: Option<ModulesYaml>,
+    #[serde(default, deserialize_with = "yaml_budget_option_map_string_vec_string")]
     fonctionnalites: Option<BTreeMap<String, Vec<String>>>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     datastore_cible: Option<String>,
     verrouiller: Option<bool>,
     valider_avant_commit: Option<bool>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     suppression: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     operation_par_defaut: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     mode_defauts: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     filtres_lecture: Option<Vec<String>>,
     delais: Option<DelaisYaml>,
+    transport: Option<TransportYaml>,
+    transports: Option<Vec<TransportYaml>>,
+    strategie_ecriture: Option<StrategieYaml>,
+    particularites: Option<ParticularitesYaml>,
+    openconfig: Option<OpenconfigYaml>,
+    kit_conformite: Option<KitYaml>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields, rename_all = "kebab-case")]
+enum TransportYaml {
+    Netconf {
+        port: Option<u16>,
+    },
+    Gnmi {
+        port: Option<u16>,
+        #[serde(default, deserialize_with = "yaml_budget_option_string")]
+        encodage: Option<String>,
+        #[serde(default, deserialize_with = "yaml_budget_option_string")]
+        origine: Option<String>,
+        #[serde(deserialize_with = "yaml_budget_vec_string")]
+        chemins_lecture: Vec<String>,
+        #[serde(default)]
+        #[serde(deserialize_with = "yaml_budget_vec_string")]
+        modeles_requis: Vec<String>,
+        #[serde(default)]
+        #[serde(deserialize_with = "yaml_budget_vec_string")]
+        reconnaissance: Vec<String>,
+        #[serde(default, deserialize_with = "yaml_budget_option_string")]
+        cible: Option<String>,
+    },
+    Cli {
+        #[serde(deserialize_with = "yaml_budget_string")]
+        plugin: String,
+        port: Option<u16>,
+    },
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrategieYaml {
+    #[serde(rename = "type")]
+    #[serde(deserialize_with = "yaml_budget_string")]
+    genre: String,
+    commit_confirme: Option<CommitYaml>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitYaml {
+    delai_s: u64,
+    #[serde(default)]
+    persist: bool,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParticularitesYaml {
+    #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_map_string_string")]
+    espaces_de_noms: BTreeMap<String, String>,
+    #[serde(default)]
+    ordre_listes: Vec<OrdreYaml>,
+    #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
+    operations_non_supportees: Vec<String>,
+    #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
+    motifs_sensibles: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrdreYaml {
+    #[serde(deserialize_with = "yaml_budget_string")]
+    chemin: String,
+    #[serde(deserialize_with = "yaml_budget_string")]
+    ordre: String,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenconfigYaml {
+    #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
+    modules: Vec<String>,
+    #[serde(default)]
+    deviations: Vec<DeviationYaml>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviationYaml {
+    #[serde(deserialize_with = "yaml_budget_string")]
+    fonction: String,
+    #[serde(deserialize_with = "yaml_budget_string")]
+    chemin: String,
+    action: ActionYaml,
+    #[serde(deserialize_with = "yaml_budget_string")]
+    explication: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields, rename_all = "kebab-case")]
+enum ActionYaml {
+    Ignorer,
+    Deplacer {
+        #[serde(deserialize_with = "yaml_budget_string")]
+        vers: String,
+    },
+    Fixer {
+        #[serde(deserialize_with = "yaml_budget_string")]
+        valeur: String,
+    },
+    Restreindre {
+        min: i64,
+        max: i64,
+    },
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KitYaml {
+    #[serde(default)]
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
+    fragments: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ModulesYaml {
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
     source: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     depart: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     inclure: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     exclure: Option<Vec<String>>,
+    depot_git: Option<DepotYaml>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DepotYaml {
+    #[serde(deserialize_with = "yaml_budget_string")]
+    url: String,
+    #[serde(deserialize_with = "yaml_budget_string")]
+    revision: String,
+    #[serde(deserialize_with = "yaml_budget_vec_string")]
+    chemins_recherche: Vec<String>,
+}
+
+fn convertir_particularites(
+    yaml: Option<ParticularitesYaml>,
+) -> Result<Particularites, ErreurConnexion> {
+    let Some(yaml) = yaml else {
+        return Ok(Particularites::default());
+    };
+    let mut ordre_listes = Vec::new();
+    for r in yaml.ordre_listes {
+        let ordre = match r.ordre.as_str() {
+            "utilisateur" => OrdreListe::Utilisateur,
+            "systeme" => OrdreListe::Systeme,
+            v => {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some("particularites.ordre_listes.ordre"),
+                    format!("valeur invalide : {v}"),
+                ));
+            }
+        };
+        ordre_listes.push(RegleOrdreListe {
+            chemin: r.chemin,
+            ordre,
+        });
+    }
+    let mut operations_non_supportees = Vec::new();
+    for op in yaml.operations_non_supportees {
+        operations_non_supportees.push(match op.as_str() {
+            "remplacement" => OperationProfil::Remplacement,
+            "creation" => OperationProfil::Creation,
+            "retrait" => OperationProfil::Retrait,
+            "insertion" => OperationProfil::Insertion,
+            v => {
+                return Err(invalide(
+                    "(texte)",
+                    None,
+                    Some("particularites.operations_non_supportees"),
+                    format!("opération inconnue : {v}"),
+                ));
+            }
+        });
+    }
+    if yaml
+        .espaces_de_noms
+        .iter()
+        .any(|(m, n)| m.trim().is_empty() || n.trim().is_empty())
+    {
+        return Err(invalide(
+            "(texte)",
+            None,
+            Some("particularites.espaces_de_noms"),
+            "module et espace de noms doivent être non vides",
+        ));
+    }
+    Ok(Particularites {
+        espaces_de_noms: yaml.espaces_de_noms,
+        ordre_listes,
+        operations_non_supportees,
+        motifs_sensibles: yaml.motifs_sensibles,
+    })
+}
+
+fn convertir_openconfig(
+    yaml: Option<OpenconfigYaml>,
+) -> Result<Option<ParametresOpenconfig>, ErreurConnexion> {
+    let Some(yaml) = yaml else { return Ok(None) };
+    let mut deviations = Vec::new();
+    for d in yaml.deviations {
+        let fonction = FonctionCourante::depuis_nom(&d.fonction).ok_or_else(|| {
+            invalide(
+                "(texte)",
+                None,
+                Some("openconfig.deviations.fonction"),
+                format!("fonction inconnue : {}", d.fonction),
+            )
+        })?;
+        let action = match d.action {
+            ActionYaml::Ignorer => ActionDeviation::Ignorer,
+            ActionYaml::Deplacer { vers } => ActionDeviation::Deplacer { vers },
+            ActionYaml::Fixer { valeur } => ActionDeviation::Fixer { valeur },
+            ActionYaml::Restreindre { min, max } => ActionDeviation::Restreindre { min, max },
+        };
+        deviations.push(DeviationOpenconfig {
+            fonction,
+            chemin: d.chemin,
+            action,
+            explication: d.explication,
+        });
+    }
+    Ok(Some(ParametresOpenconfig {
+        modules: yaml.modules,
+        deviations,
+    }))
+}
+
+fn chemin_relatif_valide(texte: &str) -> bool {
+    let p = Path::new(texte);
+    !texte.is_empty()
+        && !p.is_absolute()
+        && p.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1355,6 +2161,406 @@ fn champ_erreur_yaml(message: &str) -> Option<String> {
             let debut = message.find(marqueur)? + marqueur.len();
             let fin = message[debut..].find('`')? + debut;
             Some(message[debut..fin].to_owned())
+        })
+}
+
+fn message_yaml_borne(message: String) -> String {
+    const MAX_CARACTERES: usize = 256;
+    let mut caracteres = message.chars();
+    let prefixe: String = caracteres.by_ref().take(MAX_CARACTERES).collect();
+    if caracteres.next().is_some() {
+        format!("{prefixe}… [message tronqué]")
+    } else {
+        prefixe
+    }
+}
+
+// yaml_serde ne publie pas ses événements Alias/Anchor. On parcourt donc l'arbre produit par
+// son désérialiseur, sans le stocker, et on arrête dès que l'expansion dépasse les plafonds.
+const YAML_NOEUDS_MAX: usize = 1_000_000;
+const YAML_PROFONDEUR_MAX: usize = 256;
+const YAML_OCTETS_CHAINES_MAX: usize = 1024 * 1024;
+const YAML_COUT_SCALAIRE_TYPE: usize = 1024;
+const YAML_LIMITE_DEPASSEE: &str = "limite de contenu YAML développé dépassée";
+
+thread_local! {
+    static YAML_OCTETS_CHAINES_CHARGEES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct RestaurationCompteurYaml(usize);
+
+impl RestaurationCompteurYaml {
+    fn nouveau() -> Self {
+        let precedent = YAML_OCTETS_CHAINES_CHARGEES.with(|compteur| compteur.replace(0));
+        Self(precedent)
+    }
+}
+
+impl Drop for RestaurationCompteurYaml {
+    fn drop(&mut self) {
+        YAML_OCTETS_CHAINES_CHARGEES.with(|compteur| compteur.set(self.0));
+    }
+}
+
+fn compter_texte_yaml<E: serde::de::Error>(texte: &str) -> Result<(), E> {
+    YAML_OCTETS_CHAINES_CHARGEES.with(|compteur| {
+        let total = compteur.get().saturating_add(texte.len());
+        if total > YAML_OCTETS_CHAINES_MAX {
+            return Err(E::custom(YAML_LIMITE_DEPASSEE));
+        }
+        compteur.set(total);
+        Ok(())
+    })
+}
+
+fn compter_cout_scalaire_type<E: serde::de::Error>(limites: &mut LimitesYaml) -> Result<(), E> {
+    limites.octets_chaines = limites
+        .octets_chaines
+        .saturating_add(YAML_COUT_SCALAIRE_TYPE);
+    if limites.octets_chaines > YAML_OCTETS_CHAINES_MAX {
+        return Err(E::custom(YAML_LIMITE_DEPASSEE));
+    }
+    Ok(())
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+// The typed profile pass requests strings for every schema field that will be stored as `String`.
+// yaml_serde's `deserialize_str` returns the scalar text even when its implicit YAML type is a
+// number, boolean, or null, and follows aliases before invoking this visitor. Count before making
+// the owned copy so the decision does not depend on YAML's scalar type inference.
+struct TexteYamlBorne(String);
+
+impl<'de> Deserialize<'de> for TexteYamlBorne {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct VisiteurTexteYaml;
+
+        impl serde::de::Visitor<'_> for VisiteurTexteYaml {
+            type Value = TexteYamlBorne;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("un scalaire YAML converti en texte")
+            }
+
+            fn visit_str<E>(self, valeur: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                compter_texte_yaml::<E>(valeur)?;
+                Ok(TexteYamlBorne(valeur.to_owned()))
+            }
+
+            fn visit_borrowed_str<E>(self, valeur: &'_ str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                self.visit_str(valeur)
+            }
+
+            fn visit_string<E>(self, valeur: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                compter_texte_yaml::<E>(&valeur)?;
+                Ok(TexteYamlBorne(valeur))
+            }
+        }
+
+        deserializer.deserialize_string(VisiteurTexteYaml)
+    }
+}
+
+fn yaml_budget_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    TexteYamlBorne::deserialize(deserializer).map(|texte| texte.0)
+}
+
+fn yaml_budget_option_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<TexteYamlBorne>::deserialize(deserializer).map(|texte| texte.map(|texte| texte.0))
+}
+
+fn yaml_budget_vec_string<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<TexteYamlBorne>::deserialize(deserializer)
+        .map(|textes| textes.into_iter().map(|texte| texte.0).collect())
+}
+
+fn yaml_budget_option_vec_string<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Vec<TexteYamlBorne>>::deserialize(deserializer)
+        .map(|textes| textes.map(|textes| textes.into_iter().map(|texte| texte.0).collect()))
+}
+
+fn yaml_budget_map_string_string<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    BTreeMap::<TexteYamlBorne, TexteYamlBorne>::deserialize(deserializer).map(|entrees| {
+        entrees
+            .into_iter()
+            .map(|(cle, valeur)| (cle.0, valeur.0))
+            .collect()
+    })
+}
+
+fn yaml_budget_option_map_string_vec_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, Vec<String>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<BTreeMap<TexteYamlBorne, Vec<TexteYamlBorne>>>::deserialize(deserializer).map(
+        |entrees| {
+            entrees.map(|entrees| {
+                entrees
+                    .into_iter()
+                    .map(|(cle, valeurs)| {
+                        (cle.0, valeurs.into_iter().map(|valeur| valeur.0).collect())
+                    })
+                    .collect()
+            })
+        },
+    )
+}
+
+#[derive(Default)]
+struct LimitesYaml {
+    noeuds: usize,
+    octets_chaines: usize,
+    profondeur: usize,
+}
+
+struct NoeudYaml<'a>(&'a mut LimitesYaml);
+
+impl<'de> serde::de::DeserializeSeed<'de> for NoeudYaml<'_> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        self.0.noeuds = self.0.noeuds.saturating_add(1);
+        if self.0.noeuds > YAML_NOEUDS_MAX {
+            return Err(serde::de::Error::custom(YAML_LIMITE_DEPASSEE));
+        }
+        self.0.profondeur = self.0.profondeur.saturating_add(1);
+        if self.0.profondeur > YAML_PROFONDEUR_MAX {
+            self.0.profondeur -= 1;
+            return Err(serde::de::Error::custom(YAML_LIMITE_DEPASSEE));
+        }
+        let resultat = deserializer.deserialize_any(VisiteurYaml(self.0));
+        self.0.profondeur -= 1;
+        resultat
+    }
+}
+
+struct VisiteurYaml<'a>(&'a mut LimitesYaml);
+
+impl<'de> serde::de::Visitor<'de> for VisiteurYaml<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("une valeur YAML")
+    }
+
+    fn visit_str<E>(self, valeur: &str) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        self.0.octets_chaines = self.0.octets_chaines.saturating_add(valeur.len());
+        if self.0.octets_chaines > YAML_OCTETS_CHAINES_MAX {
+            return Err(E::custom(YAML_LIMITE_DEPASSEE));
+        }
+        Ok(())
+    }
+
+    fn visit_borrowed_str<E>(self, valeur: &'de str) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        self.visit_str(valeur)
+    }
+
+    fn visit_string<E>(self, valeur: String) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        self.visit_str(&valeur)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        compter_cout_scalaire_type::<E>(self.0)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        compter_cout_scalaire_type::<E>(self.0)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        compter_cout_scalaire_type::<E>(self.0)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        compter_cout_scalaire_type::<E>(self.0)
+    }
+    fn visit_unit<E>(self) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        compter_cout_scalaire_type::<E>(self.0)
+    }
+    fn visit_none<E>(self) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        compter_cout_scalaire_type::<E>(self.0)
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<(), D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::DeserializeSeed;
+        NoeudYaml(self.0).deserialize(deserializer)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element_seed(NoeudYaml(self.0))?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        while map.next_key_seed(NoeudYaml(self.0))?.is_some() {
+            map.next_value_seed(NoeudYaml(self.0))?;
+        }
+        Ok(())
+    }
+
+    fn visit_enum<A>(self, data: A) -> Result<(), A::Error>
+    where
+        A: serde::de::EnumAccess<'de>,
+    {
+        use serde::de::{DeserializeSeed, VariantAccess};
+
+        struct BaliseYaml<'a>(&'a mut LimitesYaml);
+
+        impl<'de> DeserializeSeed<'de> for BaliseYaml<'_> {
+            type Value = ();
+
+            fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct VisiteurBalise<'a>(&'a mut LimitesYaml);
+
+                impl serde::de::Visitor<'_> for VisiteurBalise<'_> {
+                    type Value = ();
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter<'_>,
+                    ) -> std::fmt::Result {
+                        formatter.write_str("une balise YAML")
+                    }
+
+                    fn visit_str<E>(self, valeur: &str) -> Result<(), E>
+                    where
+                        E: serde::de::Error,
+                    {
+                        self.0.octets_chaines = self.0.octets_chaines.saturating_add(valeur.len());
+                        if self.0.octets_chaines > YAML_OCTETS_CHAINES_MAX {
+                            return Err(E::custom(YAML_LIMITE_DEPASSEE));
+                        }
+                        Ok(())
+                    }
+
+                    fn visit_borrowed_str<E>(self, valeur: &'_ str) -> Result<(), E>
+                    where
+                        E: serde::de::Error,
+                    {
+                        self.visit_str(valeur)
+                    }
+
+                    fn visit_string<E>(self, valeur: String) -> Result<(), E>
+                    where
+                        E: serde::de::Error,
+                    {
+                        self.visit_str(&valeur)
+                    }
+                }
+
+                deserializer.deserialize_identifier(VisiteurBalise(self.0))
+            }
+        }
+
+        let (_variant, contenu) = data.variant_seed(BaliseYaml(self.0))?;
+        contenu.newtype_variant_seed(NoeudYaml(self.0))
+    }
+}
+
+fn yaml_mesure_limites(yaml: &str) -> Result<(), yaml_serde::Error> {
+    use serde::de::DeserializeSeed;
+
+    let mut limites = LimitesYaml::default();
+    NoeudYaml(&mut limites).deserialize(yaml_serde::Deserializer::from_str(yaml))
+}
+
+fn url_contient_secret(url: &str) -> bool {
+    if url.contains('?') || url.contains('#') {
+        return true;
+    }
+    let reste = url.find("://").map_or(url, |debut| &url[debut + 3..]);
+    let fin_autorite = reste.find('/').unwrap_or(reste.len());
+    reste[..fin_autorite].contains('@')
+}
+
+fn valeur_fixe_mot_secret(valeur: &str) -> bool {
+    const MOTS_COMPOSES_BENINS: [&str; 2] = ["keepalive-key", "token-bucket"];
+
+    crate::plugin_cli::MOTS_SECRETS_PAR_DEFAUT
+        .iter()
+        .any(|mot| {
+            valeur
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+                .any(|partie| {
+                    if MOTS_COMPOSES_BENINS
+                        .iter()
+                        .any(|benin| partie.eq_ignore_ascii_case(benin))
+                    {
+                        return false;
+                    }
+                    partie
+                        .split(['-', '_'])
+                        .any(|mot_partie| mot_partie.eq_ignore_ascii_case(mot))
+                })
         })
 }
 
@@ -1762,5 +2968,727 @@ mod tests {
                     .is_err_and(|e| e.to_string().contains(champ))
             );
         }
+    }
+
+    // exigence: BRIEF-PROD-3
+    #[test]
+    fn profil_gnmi_resout_capacites_et_chemins_de_lecture() {
+        let texte = "nom: profil-gnmi\nmarque: exemple\nmodele: routeur\nfamille: exemple\nniveau_support: communautaire\ntransport:\n  type: gnmi\n  chemins_lecture: [/interfaces]\n  reconnaissance: [openconfig-interfaces]\n  modeles_requis: [openconfig-interfaces]\nmodules:\n  source: capacites-gnmi\n  depart: [openconfig-interfaces]\nstrategie_ecriture:\n  type: set-gnmi\n";
+        let profil = ProfilEquipement::depuis_yaml(texte).expect("profil gNMI valide");
+        let capacites = CapacitesGnmi {
+            version_gnmi: "0.10.0".to_owned(),
+            encodages: vec![EncodageGnmi::JsonIetf],
+            modeles: vec![crate::gnmi::ModeleGnmi {
+                nom: "openconfig-interfaces".to_owned(),
+                organisation: String::new(),
+                version: "1.0".to_owned(),
+            }],
+        };
+        assert!(profil.reconnait_gnmi(&capacites));
+        assert!(!profil.reconnait_gnmi(&CapacitesGnmi::default()));
+        assert!(matches!(
+            profil.reglages_gnmi(&CapacitesGnmi::default()),
+            Err(ErreurConnexion::FonctionNonSupportee { .. })
+        ));
+        assert!(matches!(
+            ProfilEquipement::depuis_yaml(&yaml(""))
+                .expect("profil NETCONF")
+                .reglages_gnmi(&capacites),
+            Err(ErreurConnexion::TransportNonSupporte { .. })
+        ));
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn profil_refuse_depot_git_non_fige_et_chemin_absolu() {
+        let profil = yaml("").replace(
+            "modules:\n  depart: [x]",
+            "modules:\n  source: depot-git\n  depart: [x]\n  depot_git: { url: 'http://exemple.test/modeles', revision: branche, chemins_recherche: ['/tmp'] }",
+        );
+        let erreur = ProfilEquipement::depuis_yaml(&profil).expect_err("dépôt non figé refusé");
+        assert!(erreur.to_string().contains("depot_git"));
+    }
+
+    // exigence: BRIEF-PROD-3
+    #[test]
+    fn extensions_j5_valident_strategies_sources_et_deviations() {
+        let running = yaml("strategie_ecriture:\n  type: running-direct")
+            .replace("datastore_cible: candidate", "");
+        let running =
+            ProfilEquipement::depuis_yaml(&running).expect("running-direct infère running");
+        assert_eq!(running.datastore_cible, IdDatastore::Running);
+        assert_eq!(running.transport_principal().nom(), "netconf");
+        assert_eq!(
+            running.strategie_ecriture_effective().expect("stratégie"),
+            StrategieEcriture::RunningDirect
+        );
+
+        let depot = yaml("").replace(
+            "modules:\n  depart: [x]",
+            &format!("modules:\n  source: depot-git\n  depart: [x]\n  depot_git: {{ url: 'https://example.test/yang.git', revision: {}, chemins_recherche: [yang, extra] }}", "a".repeat(40)),
+        );
+        let depot = ProfilEquipement::depuis_yaml(&depot).expect("dépôt figé valide");
+        assert_eq!(
+            depot
+                .extensions
+                .depot_modeles
+                .as_ref()
+                .map(|d| d.chemins_recherche.len()),
+            Some(2)
+        );
+
+        let riche = format!(
+            "{}\nparticularites:\n  espaces_de_noms: {{ exemple: urn:exemple }}\n  ordre_listes: [{{ chemin: '/interfaces/*', ordre: utilisateur }}]\n  operations_non_supportees: [remplacement, creation, retrait, insertion]\n  motifs_sensibles: ['/system/*']\nopenconfig:\n  modules: [openconfig-interfaces]\n  deviations:\n    - {{ fonction: interfaces, chemin: /interfaces/interface, action: {{ type: ignorer }}, explication: test }}\n    - {{ fonction: bgp, chemin: /bgp, action: {{ type: deplacer, vers: /native/bgp }}, explication: test }}\n    - {{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '1' }}, explication: test }}\n    - {{ fonction: routage-statique, chemin: /routes, action: {{ type: restreindre, min: 1, max: 10 }}, explication: test }}",
+            yaml("")
+        );
+        let riche =
+            ProfilEquipement::depuis_yaml(&riche).expect("particularités et déviations valides");
+        let p = &riche.extensions.particularites;
+        assert_eq!(p.ordre_listes[0].ordre, OrdreListe::Utilisateur);
+        assert_eq!(p.operations_non_supportees.len(), 4);
+        assert_eq!(p.motifs_sensibles, vec!["/system/*"]);
+        assert_eq!(
+            riche
+                .extensions
+                .openconfig
+                .as_ref()
+                .map(|o| o.deviations.len()),
+            Some(4)
+        );
+
+        let mut sans_transport = riche.clone();
+        sans_transport.extensions.transports.clear();
+        assert!(sans_transport.valider_structure().is_err());
+        for ajout in [
+            "particularites:\n  ordre_listes: [{ chemin: /x, ordre: autre }]",
+            "particularites:\n  operations_non_supportees: [autre]",
+            "particularites:\n  espaces_de_noms: { '': urn:x }",
+            "openconfig:\n  modules: ['']",
+            "openconfig:\n  deviations: [{ fonction: autre, chemin: /x, action: { type: ignorer }, explication: test }]",
+            "openconfig:\n  deviations: [{ fonction: vlan, chemin: /x, action: { type: restreindre, min: 9, max: 1 }, explication: test }]",
+            "openconfig:\n  deviations: [{ fonction: vlan, chemin: '', action: { type: ignorer }, explication: test }]",
+        ] {
+            assert!(
+                ProfilEquipement::depuis_yaml(&yaml(ajout)).is_err(),
+                "{ajout}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn registre_gnmi_gere_succes_absence_et_ambiguite() {
+        let texte = "nom: profil-gnmi\nmarque: exemple\nmodele: routeur\nfamille: exemple\nniveau_support: communautaire\ntransport: { type: gnmi, chemins_lecture: [/interfaces], reconnaissance: [openconfig-*] }\nmodules: { source: capacites-gnmi, depart: [openconfig-interfaces] }\nstrategie_ecriture: { type: set-gnmi }\n";
+        let profil = ProfilEquipement::depuis_yaml(texte).expect("profil gNMI valide");
+        let caps = CapacitesGnmi {
+            version_gnmi: "0.10.0".into(),
+            encodages: vec![EncodageGnmi::JsonIetf],
+            modeles: vec![crate::gnmi::ModeleGnmi {
+                nom: "openconfig-interfaces".into(),
+                organisation: String::new(),
+                version: String::new(),
+            }],
+        };
+        let mut registre = RegistreProfils::nouveau();
+        registre.ajouter(profil.clone()).expect("ajout du profil");
+        assert_eq!(registre.noms(), vec!["profil-gnmi"]);
+        assert!(registre.obtenir("profil-gnmi").is_some());
+        assert_eq!(
+            registre
+                .reconnaitre_gnmi(&caps)
+                .expect("reconnaissance")
+                .nom,
+            "profil-gnmi"
+        );
+        assert!(
+            registre
+                .reconnaitre_gnmi(&CapacitesGnmi::default())
+                .is_err()
+        );
+        registre.ajouter(profil).expect_err("doublon refusé");
+        registre
+            .ajouter(
+                ProfilEquipement::depuis_yaml(&texte.replace("profil-gnmi", "second-gnmi"))
+                    .expect("second profil"),
+            )
+            .expect("second ajout");
+        assert!(registre.reconnaitre_gnmi(&caps).is_err());
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn registre_charge_un_repertoire_de_profils_declare() {
+        let racine = std::env::temp_dir().join(format!("registre-profils-{}", std::process::id()));
+        let dossier = racine.join("test");
+        let _ = fs::remove_dir_all(&racine);
+        fs::create_dir_all(&dossier).expect("création du dossier");
+        fs::write(dossier.join("profil.yaml"), yaml("")).expect("écriture du profil");
+        fs::write(racine.join("note.txt"), "entrée ignorée").expect("écriture de l'entrée annexe");
+        let registre = RegistreProfils::depuis_repertoire(&racine).expect("chargement du registre");
+        assert_eq!(registre.noms(), vec!["test"]);
+        assert!(registre.obtenir("test").is_some());
+        fs::remove_dir_all(racine).expect("suppression du dossier temporaire");
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn profil_j5_taille_maximale_est_parse() {
+        let mut texte = "nom: profil-max\nmarque: exemple\nmodele: routeur\nfamille: exemple\nniveau_support: communautaire\nreconnaissance: [urn:exemple:configuration]\nmodules:\n  depart:\n".to_owned();
+        let fin = "datastore_cible: candidate\nfiltres_lecture: ['<configuration/>']\ntransport: { type: netconf, port: 830 }\nstrategie_ecriture: { type: candidate-commit }\n";
+        let mut indice = 0u32;
+        loop {
+            let ligne = format!("    - module-reseau-{indice:08}-configuration\n");
+            if texte.len() + ligne.len() + fin.len() + 2 > 1024 * 1024 {
+                break;
+            }
+            texte.push_str(&ligne);
+            indice += 1;
+        }
+        texte.push_str(fin);
+        texte.push_str("# ");
+        texte.extend(std::iter::repeat_n('x', 1024 * 1024 - texte.len()));
+        assert_eq!(texte.len(), 1024 * 1024);
+        let debut = std::time::Instant::now();
+        let resultat = ProfilEquipement::depuis_yaml(&texte);
+        let ecoule = debut.elapsed();
+        assert!(
+            resultat.is_ok(),
+            "le profil J5 de taille maximale doit être accepté : {resultat:?}"
+        );
+        eprintln!(
+            "WP512 mesure + désérialisation YAML J5 de 1 Mio (release, en mémoire) : {ecoule:?}"
+        );
+    }
+
+    #[test]
+    fn depuis_yaml_refuse_une_entree_superieure_a_un_mio() {
+        let texte = "!".repeat(1024 * 1024 + 1);
+        let erreur = ProfilEquipement::depuis_yaml(&texte)
+            .expect_err("le plafond de taille est appliqué avant l’analyse YAML");
+        assert!(
+            erreur
+                .to_string()
+                .contains("taille maximale dépassée : 1 Mio"),
+            "le refus doit provenir du plafond d’entrée : {erreur}"
+        );
+    }
+
+    #[test]
+    fn depuis_yaml_mesure_le_pire_cas_alias_yaml_en_moins_de_dix_secondes() {
+        const PLAFOND: usize = 1024 * 1024;
+
+        fn entree_maximale(prefixe: &str) -> String {
+            let marqueur = "@nombre@";
+            let mut texte = yaml("").replace("marque: x", prefixe);
+            let mut aliases = String::from("filtres_lecture: [");
+            for index in 0..1_000 {
+                if index != 0 {
+                    aliases.push(',');
+                }
+                aliases.push_str("*charge");
+            }
+            aliases.push(']');
+            texte = texte.replace("filtres_lecture: ['<x/>']", &aliases);
+            let base = texte.len() - marqueur.len();
+            let chiffres = PLAFOND - base - 2;
+            texte = texte.replace(marqueur, &format!("0.{}", "1".repeat(chiffres)));
+            assert_eq!(texte.len(), PLAFOND);
+            texte
+        }
+
+        let variantes = [
+            ("ancre sur la ligne suivante", "marque: &charge\n  @nombre@"),
+            (
+                "apostrophe avant l’ancre sur la ligne suivante",
+                "marque: l'interface\nmodele: &charge\n  @nombre@",
+            ),
+        ];
+        for (nom, prefixe) in variantes {
+            let texte = entree_maximale(prefixe);
+            let debut = std::time::Instant::now();
+            let resultat = ProfilEquipement::depuis_yaml(&texte);
+            let ecoule = debut.elapsed();
+            let statut = if resultat.is_ok() {
+                "chargé"
+            } else {
+                "refusé"
+            };
+            eprintln!("WP512 pire cas alias YAML ({nom}, release, 1 Mio) : {statut}, {ecoule:?}");
+            assert!(
+                ecoule < Duration::from_secs(10),
+                "depuis_yaml a dépassé 10 s pour {nom} : {ecoule:?}; résultat : {resultat:?}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn chargement_refuse_alias_yaml_avant_deserialisation() {
+        let enorme = "z".repeat(500_000);
+        let prefixes = [
+            "",                      // bombe simple
+            "a: x'y\n",              // apostrophe dans un scalaire simple
+            "a: 'a''b'\n",           // apostrophes doublées dans une chaîne YAML
+            "a: |\n  l'interface\n", // apostrophe dans un scalaire bloc
+        ];
+        for prefixe in prefixes {
+            let mut texte = yaml("");
+            texte.push('\n');
+            texte.push_str(prefixe);
+            texte.push_str(&format!("charge: &charge '{enorme}'\nvaleurs: ["));
+            for i in 0..50_000 {
+                if i != 0 {
+                    texte.push(',');
+                }
+                texte.push_str("*charge");
+            }
+            texte.push_str("]\nb: z'w\n");
+            let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err("expansion YAML bornée");
+            assert!(
+                erreur
+                    .to_string()
+                    .contains("limites de nœuds ou de chaînes"),
+                "refus par plafond avant désérialisation du profil : {erreur}"
+            );
+            assert!(!erreur.to_string().contains(&enorme[..32]));
+        }
+    }
+
+    #[test]
+    fn chargement_borne_texte_des_scalaires_yaml_aliases_independamment_du_type() {
+        fn profil_avec_alias(sources: &str, nombre: usize) -> String {
+            let mut texte = yaml("").replace("marque: x", &format!("marque: &c {sources}"));
+            let mut filtres = String::from("filtres_lecture: [");
+            for index in 0..nombre {
+                if index != 0 {
+                    filtres.push(',');
+                }
+                filtres.push_str("*c");
+            }
+            filtres.push(']');
+            texte = texte.replace("filtres_lecture: ['<x/>']", &filtres);
+            texte
+        }
+
+        let cas = [
+            (
+                "long nombre décimal",
+                profil_avec_alias(&format!("0.{}1", "0".repeat(500_000)), 8),
+            ),
+            ("nombre", profil_avec_alias(&"9".repeat(300), 5_000)),
+            ("booléen", profil_avec_alias("true", 1_100)),
+            ("null", profil_avec_alias("null", 1_100)),
+            (
+                "balise numérique",
+                profil_avec_alias("!x 0.0000000001", 1_100),
+            ),
+            (
+                "chaîne longue",
+                profil_avec_alias(&format!("!!str {}", "s".repeat(1_200)), 1_000),
+            ),
+        ];
+
+        for (nom, texte) in cas {
+            let erreur = ProfilEquipement::depuis_yaml(&texte)
+                .expect_err("le texte développé des alias doit respecter le plafond");
+            assert!(
+                erreur
+                    .to_string()
+                    .contains("limites de nœuds ou de chaînes"),
+                "le refus de {nom} doit provenir de la limite du contenu développé : {erreur}"
+            );
+        }
+
+        assert!(
+            ProfilEquipement::depuis_yaml(&yaml("")).is_ok(),
+            "un profil valide reste accepté"
+        );
+    }
+
+    #[test]
+    fn chargement_borne_le_forfait_des_nombres_booleens_et_null() {
+        for (nom, scalaire) in [("nombre", "1"), ("booléen", "true"), ("null", "null")] {
+            let valeurs = std::iter::repeat_n(scalaire, 1_100)
+                .collect::<Vec<_>>()
+                .join(",");
+            let texte = format!(
+                "{}
+valeurs_inconnues: [{valeurs}]
+",
+                yaml("")
+            );
+            assert!(texte.len() <= 1024 * 1024);
+            let erreur = ProfilEquipement::depuis_yaml(&texte)
+                .expect_err("le forfait des scalaires doit s'appliquer au premier parcours");
+            assert!(
+                erreur
+                    .to_string()
+                    .contains("limites de nœuds ou de chaînes"),
+                "le forfait de {nom} doit arrêter la mesure : {erreur}"
+            );
+        }
+    }
+
+    #[test]
+    fn chargement_compte_la_balise_yaml_par_le_deserialiseur() {
+        let valeurs = std::iter::repeat_n("true", 800)
+            .collect::<Vec<_>>()
+            .join(",");
+        let balise = format!("!{}", "x".repeat(300_000));
+        let texte = format!("{}\nvaleurs_inconnues: {balise} [{valeurs}]\n", yaml(""));
+        assert!(texte.len() <= 1024 * 1024);
+        let erreur = ProfilEquipement::depuis_yaml(&texte)
+            .expect_err("le coût du tag doit se cumuler aux scalaires mesurés");
+        assert!(
+            erreur
+                .to_string()
+                .contains("limites de nœuds ou de chaînes"),
+            "le tag doit être compté pendant la mesure : {erreur}"
+        );
+    }
+
+    #[test]
+    fn chargement_compte_les_cles_yaml_aliases_dans_fonctionnalites() {
+        let cle = "m".repeat(300_000);
+        let mut texte = yaml("").replace("marque: x", &format!("marque: &c {cle}"));
+        let mut fonctionnalites = String::from("fonctionnalites:\n");
+        for _ in 0..5 {
+            fonctionnalites.push_str("  *c: [x]\n");
+        }
+        texte = texte.replace(
+            "filtres_lecture: ['<x/>']",
+            &format!("{}filtres_lecture: ['<x/>']", fonctionnalites),
+        );
+
+        let erreur = ProfilEquipement::depuis_yaml(&texte)
+            .expect_err("les clés aliasées sont comptées dans le budget développé");
+        assert!(
+            erreur
+                .to_string()
+                .contains("limites de nœuds ou de chaînes"),
+            "le refus doit venir du budget de mesure : {erreur}"
+        );
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn chargement_accepte_apostrophes_et_scalaires_bloc_yaml() {
+        let texte = yaml("")
+            .replace("marque: x", "marque: l'interface")
+            .replace("modele: x", "modele: |\n  routeur l'interface\n  Junos");
+        let profil = ProfilEquipement::depuis_yaml(&texte)
+            .expect("les apostrophes et scalaires bloc sont des valeurs YAML valides");
+        assert_eq!(profil.marque, "l'interface");
+        assert!(profil.modele.contains("routeur l'interface"));
+    }
+
+    #[test]
+    fn erreur_de_syntaxe_yaml_conserve_sa_ligne() {
+        let texte = format!(
+            "{}\nmodules: [}}",
+            yaml("").lines().take(6).collect::<Vec<_>>().join("\n")
+        );
+        let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err("syntaxe YAML invalide");
+        assert!(
+            matches!(
+                erreur,
+                ErreurConnexion::ProfilInvalide { ligne: Some(7), .. }
+            ),
+            "l'erreur doit conserver la ligne donnée par yaml_serde : {erreur}"
+        );
+    }
+
+    #[test]
+    fn erreur_yaml_ne_restitue_pas_un_scalaire_entier() {
+        let texte = format!("{}\n{}: x\n", yaml(""), "x".repeat(500_000));
+        let erreur =
+            ProfilEquipement::depuis_yaml(&texte).expect_err("un champ YAML inconnu est invalide");
+        let message = erreur.to_string();
+        assert!(
+            message.len() < 1024,
+            "message trop long : {} octets",
+            message.len()
+        );
+        assert!(!message.contains(&"x".repeat(1024)));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn chargement_refuse_contenu_de_balises_yaml_qui_depasse_les_limites() {
+        let charge = "s".repeat(300_000);
+        let sequence = yaml("")
+            .replace("marque: x", &format!("marque: &charge '{charge}'"))
+            .replace(
+                "reconnaissance: [\"urn:x*\"]",
+                "reconnaissance: !x [*charge, *charge, *charge, *charge]",
+            );
+        let mapping = yaml("")
+            .replace("marque: x", &format!("marque: &charge '{charge}'"))
+            .replace(
+                "modules:\n  depart: [x]",
+                "modules: !x { depart: [*charge, *charge, *charge, *charge] }",
+            );
+
+        for (nom, texte) in [("séquence", sequence), ("mapping", mapping)] {
+            let erreur = ProfilEquipement::depuis_yaml(&texte)
+                .expect_err("le contenu développé d'une balise doit respecter les plafonds");
+            assert!(
+                matches!(&erreur, ErreurConnexion::ProfilInvalide { .. }),
+                "le refus du {nom} balisé doit être ProfilInvalide"
+            );
+            assert!(
+                erreur.to_string().contains("parcours du contenu YAML")
+                    || erreur
+                        .to_string()
+                        .contains("limites de nœuds ou de chaînes"),
+                "le {nom} balisé doit être refusé pendant la mesure : {erreur}"
+            );
+        }
+
+        let mut bombe = yaml("").replace("nom: test", "nom: !x exemple");
+        bombe = bombe.replace(
+            "marque: x",
+            &format!("marque: &charge '{}'", "s".repeat(500_000)),
+        );
+        let mut aliases = String::from("filtres_lecture: [");
+        for index in 0..50_000 {
+            if index != 0 {
+                aliases.push(',');
+            }
+            aliases.push_str("*charge");
+        }
+        aliases.push_str("]\n");
+        bombe = bombe.replace("filtres_lecture: ['<x/>']", &aliases);
+        let erreur = ProfilEquipement::depuis_yaml(&bombe)
+            .expect_err("la bombe d'alias sous une balise doit être refusée");
+        assert!(
+            matches!(&erreur, ErreurConnexion::ProfilInvalide { .. }),
+            "le refus de la bombe balisée doit être ProfilInvalide"
+        );
+        assert!(
+            erreur.to_string().contains("parcours du contenu YAML")
+                || erreur
+                    .to_string()
+                    .contains("limites de nœuds ou de chaînes"),
+            "la mesure doit refuser la bombe avant sa désérialisation complète : {erreur}"
+        );
+
+        assert!(
+            ProfilEquipement::depuis_yaml(&yaml("")).is_ok(),
+            "un profil légitime sans balise reste accepté"
+        );
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn chargement_refuse_secrets_dans_url_et_valeur_fixe() {
+        let revision = "a".repeat(40);
+        for url in [
+            "https://ci:ghp_secret@git.exemple.org/modeles.git",
+            "https://git.exemple.org/modeles.git?token=secret",
+            "https://git.exemple.org/modeles.git#secret",
+        ] {
+            let texte = yaml("").replace(
+                "modules:\n  depart: [x]",
+                &format!("modules:\n  source: depot-git\n  depart: [x]\n  depot_git: {{ url: '{url}', revision: {revision}, chemins_recherche: [yang] }}"),
+            );
+            let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err("URL sensible refusée");
+            assert!(erreur.to_string().contains("depot_git"));
+            assert!(!erreur.to_string().contains("ghp_secret"));
+        }
+        for cible in [
+            "https://ci:secret@host/path",
+            "host?token=secret",
+            "host#secret",
+            "ci:secret@host",
+        ] {
+            let gnmi = yaml(&format!(
+                "transport: {{ type: gnmi, chemins_lecture: [/interfaces], cible: '{cible}' }}\nstrategie_ecriture: {{ type: set-gnmi }}"
+            ))
+            .replace(
+                "modules:\n  depart: [x]",
+                "modules: { source: capacites-gnmi, depart: [x] }",
+            )
+            .replace("datastore_cible: candidate\n", "");
+            let erreur =
+                ProfilEquipement::depuis_yaml(&gnmi).expect_err("cible gNMI sensible refusée");
+            assert!(erreur.to_string().contains("transport.cible"));
+        }
+        for valeur in ["keepalive-key", "token-bucket"] {
+            let benin = yaml(&format!(
+                "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: {valeur} }}, explication: test }}]"
+            ));
+            assert!(
+                ProfilEquipement::depuis_yaml(&benin).is_ok(),
+                "une valeur bénigne contenant {valeur} est acceptée"
+            );
+        }
+        let valeur = "token abc123";
+        {
+            let texte = yaml(&format!(
+                "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '{valeur}' }}, explication: test }}]"
+            ));
+            let erreur =
+                ProfilEquipement::depuis_yaml(&texte).expect_err("valeur sensible refusée");
+            assert!(
+                matches!(erreur, ErreurConnexion::ProfilInvalide { champ: Some(ref champ), .. } if champ == "openconfig.deviations.action.valeur"),
+                "l'erreur désigne le champ de valeur fixe : {erreur}"
+            );
+        }
+        for valeur in [
+            "username:password@host",
+            "password secret",
+            "db_password=x",
+            "api-key abc",
+            "snmp-community public",
+        ] {
+            let texte = yaml(&format!(
+                "openconfig:\n  deviations: [{{ fonction: vlan, chemin: /vlans, action: {{ type: fixer, valeur: '{valeur}' }}, explication: test }}]"
+            ));
+            let erreur = ProfilEquipement::depuis_yaml(&texte)
+                .expect_err("valeur contenant un mot secret refusée");
+            assert!(
+                matches!(&erreur, ErreurConnexion::ProfilInvalide { champ: Some(champ), .. } if champ == "openconfig.deviations.action.valeur"),
+                "l'erreur doit nommer le champ de valeur sensible ({valeur}) : {erreur}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn chargement_kit_conformite_depuis_chemin_relatif_racine_et_lien_symbolique() {
+        use std::sync::Mutex;
+
+        struct RestaurationCwd(std::path::PathBuf);
+
+        impl Drop for RestaurationCwd {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+
+        static CWD_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = CWD_LOCK.lock().expect("verrou du cwd");
+        let base = std::env::temp_dir().join(format!("wp512-chemins-{}", std::process::id()));
+        let cible = base.join("cible");
+        let lien = base.join("lien");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(cible.join("fragments")).expect("création du dossier cible");
+        fs::create_dir_all(&lien).expect("création du dossier lien");
+        fs::write(cible.join("fragments/interface.yaml"), "interface: {}").expect("fragment");
+        let contenu = yaml("kit_conformite:\n  fragments: [fragments/interface.yaml]");
+        fs::write(cible.join("profil.yaml"), &contenu).expect("profil cible");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(cible.join("profil.yaml"), lien.join("profil.yaml"))
+            .expect("lien symbolique");
+
+        let ancien_cwd = std::env::current_dir().expect("cwd actuel");
+        std::env::set_current_dir(&cible).expect("changement de cwd");
+        let _restauration = RestaurationCwd(ancien_cwd);
+        let relatif = ProfilEquipement::charger(Path::new("profil.yaml"))
+            .expect("kit relatif chargé depuis le cwd");
+        assert_eq!(
+            relatif.extensions.kit_conformite.unwrap().fragments,
+            ["fragments/interface.yaml"]
+        );
+        #[cfg(unix)]
+        {
+            let via_lien = ProfilEquipement::charger(&lien.join("profil.yaml"))
+                .expect("racine dérivée de la cible canonique");
+            assert_eq!(
+                via_lien.extensions.kit_conformite.unwrap().fragments,
+                ["fragments/interface.yaml"]
+            );
+        }
+        fs::remove_dir_all(base).expect("nettoyage");
+    }
+
+    // exigence: RFC6241-8.4.1-MUST-1
+    #[test]
+    fn commit_confirme_exige_capacite_avant_application() {
+        let texte = yaml(
+            "strategie_ecriture:\n  type: candidate-commit\n  commit_confirme: { delai_s: 30 }",
+        );
+        let profil = ProfilEquipement::depuis_yaml(&texte).expect("profil valide");
+        let capacites =
+            Capacites::depuis_uris(&[CAP_CANDIDATE.to_owned()]).expect("capacité candidate");
+        let erreur = profil
+            .reglages_effectifs(&capacites)
+            .expect_err("capacité absente");
+        assert!(matches!(erreur, ErreurConnexion::ProfilIncompatible { .. }));
+    }
+
+    // exigence: BRIEF-PROD-3
+    #[test]
+    fn chargement_couvre_refus_de_structure_j5() {
+        let valides = yaml("");
+        let depot = format!(
+            "modules:\n  source: depot-git\n  depart: [x]\n  depot_git: {{ url: 'https://git.example.org/modeles', revision: {}, chemins_recherche: [yang] }}",
+            "b".repeat(40)
+        );
+        for (ajout, champ) in [
+            (
+                "transports: []\ndatastore_cible: candidate\nmodules: { depart: [x] }",
+                "transports",
+            ),
+            (
+                "transport: { type: gnmi, chemins_lecture: [] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+                "transport.chemins_lecture",
+            ),
+            (
+                "transport: { type: gnmi, chemins_lecture: [interfaces] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+                "transport.chemins_lecture",
+            ),
+            (
+                "transport: { type: cli, plugin: ' ' }\nstrategie_ecriture: { type: running-direct }\ndatastore_cible: running\nmodules: { depart: [x] }",
+                "transport.plugin",
+            ),
+            (
+                "transport: { type: gnmi, chemins_lecture: [/interfaces] }\nmodules: { source: capacites-gnmi, depart: [x] }\nstrategie_ecriture: { type: candidate-commit }",
+                "strategie_ecriture",
+            ),
+            (
+                "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: candidate-commit, commit_confirme: { delai_s: 3601 } }",
+                "strategie_ecriture.commit_confirme.delai_s",
+            ),
+            (
+                "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: running-direct }",
+                "strategie_ecriture",
+            ),
+            (
+                "datastore_cible: candidate\nmodules: { depart: [x] }\nstrategie_ecriture: { type: set-gnmi }",
+                "strategie_ecriture",
+            ),
+            (
+                "datastore_cible: candidate\nmodules: { source: capacites-gnmi, depart: [x] }",
+                "modules.source",
+            ),
+            (
+                "kit_conformite: { fragments: [/tmp/fragment.yaml] }",
+                "kit_conformite.fragments",
+            ),
+            ("openconfig: { modules: [''] }", "openconfig.modules"),
+            (
+                "openconfig: { deviations: [{ fonction: vlan, chemin: '', action: { type: ignorer }, explication: test }] }",
+                "openconfig.deviations",
+            ),
+        ] {
+            let mut prefixe = valides.clone();
+            if ajout.lines().any(|ligne| ligne.starts_with("modules:")) {
+                prefixe = prefixe.replace("modules:\n  depart: [x]\n", "");
+            }
+            if ajout.contains("datastore_cible:") || ajout.contains("type: set-gnmi") {
+                prefixe = prefixe.replace("datastore_cible: candidate\n", "");
+            }
+            let texte = format!("{prefixe}\n{ajout}");
+            let erreur = ProfilEquipement::depuis_yaml(&texte).expect_err(ajout);
+            assert!(
+                matches!(erreur, ErreurConnexion::ProfilInvalide { champ: Some(ref champ_erreur), .. } if champ_erreur == champ),
+                "{ajout}: champ attendu {champ}, erreur: {erreur}"
+            );
+        }
+        let erreur =
+            ProfilEquipement::depuis_yaml(&valides.replace("modules:\n  depart: [x]", &depot));
+        assert!(erreur.is_ok(), "dépôt valide accepté");
     }
 }

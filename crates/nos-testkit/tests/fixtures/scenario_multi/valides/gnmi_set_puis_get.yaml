@@ -1,0 +1,83 @@
+version: 1
+nom: gnmi_set_puis_get
+description: "Étape gnmi set suivie de get : l'effet persiste ; supprimer passe avant mettre_a_jour"
+exigences: [BRIEF-TEST-4, gNMI-spec-3.4-MUST-1]
+cibles:
+  eq:
+    type: simulateur-gnmi
+    donnees_initiales:
+      openconfig:
+        interfaces:
+          interface:
+            - name: eth1
+              config: {name: eth1, mtu: 1500, description: lien}
+etapes:
+  - nom: ecrire_mtu
+    cible: eq
+    gnmi:
+      set:
+        mettre_a_jour:
+          - {chemin: "openconfig:/interfaces/interface[name=eth1]/config/mtu", valeur: 9000}
+    attendu:
+      ok: true
+  - nom: relire_mtu
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+    attendu:
+      valeurs: [9000]
+  - nom: remplacer_config
+    cible: eq
+    gnmi:
+      set:
+        remplacer:
+          - chemin: "openconfig:/interfaces/interface[name=eth1]/config"
+            valeur: {name: eth1, mtu: 1400}
+    attendu:
+      ok: true
+  - nom: relire_config
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1]/config"]
+    attendu:
+      valeurs:
+        - {name: eth1, mtu: 1400}
+  - nom: description_disparue
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/description"]
+    attendu:
+      code_grpc: NOT_FOUND
+  - nom: supprimer_puis_ecrire
+    cible: eq
+    gnmi:
+      set:
+        mettre_a_jour:
+          - {chemin: "openconfig:/interfaces/interface[name=eth1]/config/mtu", valeur: 9100}
+        supprimer: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+    attendu:
+      ok: true
+  - nom: relire_apres_ordre
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+    attendu:
+      valeurs: [9100]
+  - nom: supprimer_entree
+    cible: eq
+    gnmi:
+      set:
+        supprimer: ["openconfig:/interfaces/interface[name=eth1]"]
+    attendu:
+      ok: true
+  - nom: entree_disparue
+    cible: eq
+    gnmi:
+      get:
+        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+    attendu:
+      code_grpc: NOT_FOUND
