@@ -412,6 +412,8 @@ pub struct EcritureRepliquee {
     pub commit: NouveauCommit,
     /// Modifications atomiques des espaces auxiliaires.
     pub auxiliaires: Vec<OperationAux>,
+    /// Entrées d'audit J7 déjà masquées et bornées, incluses dans la même application atomique.
+    pub audit: Vec<crate::audit::EntreeAudit>,
 }
 
 /// Valeur auxiliaire et version de sa dernière modification.

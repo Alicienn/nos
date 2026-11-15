@@ -11,6 +11,10 @@ use crate::{
 pub const PROTOCOLE_MIN: u16 = 1;
 /// Dernière version de protocole de cette version du serveur.
 pub const PROTOCOLE_MAX: u16 = 1;
+/// Taille maximale d'un message Raft, vérifiée sur les octets reçus avant désérialisation.
+pub const TAILLE_MAX_MESSAGE_RESEAU: usize = 16 * 1024 * 1024;
+/// Nombre maximal d'entrées dans un message d'ajout, vérifié avant de créer les objets d'entrée.
+pub const ENTREES_MAX_APPEND_ENTRIES: usize = 10_000;
 
 /// Certificat d'autorité, certificat serveur et clé privée locale.
 #[derive(Clone)]

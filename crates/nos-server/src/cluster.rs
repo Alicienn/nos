@@ -28,15 +28,28 @@ pub struct RapportReprise {
     pub elements_file_verifies: u32,
 }
 
+/// Catégories sûres retournées par les tâches de meneur; aucun texte libre n'est propagé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CategorieErreurTache {
+    /// La reprise d'une intention a échoué.
+    Reprise,
+    /// La vérification de file a échoué.
+    File,
+    /// Le démarrage des tâches a échoué.
+    Demarrage,
+}
+
 /// Tâches applicatives qui suivent l'état de meneur.
 pub trait TachesMeneur: Send + Sync {
     /// Termine les intentions laissées par l'ancien meneur sans renvoi aveugle.
     fn conclure_intentions(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<RapportReprise, String>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<RapportReprise, CategorieErreurTache>> + Send + '_>>;
     /// Démarre les tâches réservées au meneur pour le mandat donné.
-    fn demarrer(&self, terme: u64)
-    -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
+    fn demarrer(
+        &self,
+        terme: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), CategorieErreurTache>> + Send + '_>>;
     /// Arrête les tâches réservées au meneur.
     fn arreter(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
@@ -83,7 +96,7 @@ pub enum ErreurCluster {
     /// L'activation est déjà validée et ne peut plus être annulée.
     DejaActivee,
     /// Une tâche applicative de transition de meneur a échoué.
-    Taches(String),
+    Taches(CategorieErreurTache),
     /// Une opération du magasin ou de Raft a échoué.
     Stockage(ErreurStockage),
 }
@@ -104,7 +117,7 @@ impl fmt::Display for ErreurCluster {
             Self::NoeudNonRevenu { id } => write!(f, "le nœud {id} n'est pas revenu synchronisé"),
             Self::Annulee => f.write_str("mise à jour annulée"),
             Self::DejaActivee => f.write_str("la version de protocole est déjà activée"),
-            Self::Taches(message) => write!(f, "échec des tâches de meneur : {message}"),
+            Self::Taches(_) => f.write_str("échec des tâches de meneur (détail expurgé)"),
             Self::Stockage(erreur) => write!(f, "{erreur}"),
         }
     }

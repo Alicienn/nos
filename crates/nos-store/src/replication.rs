@@ -173,8 +173,8 @@ pub enum EvenementGrappe {
     QuorumRetrouve,
     /// Le nœud local est désactivé.
     NoeudDesactive {
-        /// Cause de désactivation locale.
-        raison: String,
+        /// Catégorie stable et sans texte libre de la cause.
+        raison: CauseDesactivation,
     },
     /// Une version de protocole a été activée.
     ProtocoleActive(u16),
@@ -190,6 +190,17 @@ pub enum EvenementGrappe {
         /// Identifiant du membre revenu.
         id: u64,
     },
+}
+
+/// Causes de désactivation exposables sans texte d'erreur fourni par une source externe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CauseDesactivation {
+    /// État local incompatible avec le journal reçu.
+    EtatIncompatible,
+    /// Instantané invalide.
+    InstantaneInvalide,
+    /// Erreur locale du moteur.
+    ErreurStockage,
 }
 
 /// Nœud Raft; ses écritures sont acquittées après majorité et application locale.

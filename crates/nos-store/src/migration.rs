@@ -152,6 +152,13 @@ impl Default for OptionsMigration {
     }
 }
 
+impl OptionsMigration {
+    /// Refuse des bornes hors contrat et toute échéance qui déborde avant de commencer un lot.
+    pub fn verifier(&self) -> Result<(), ErreurStockage> {
+        unimplemented!("WP812")
+    }
+}
+
 /// État durable ou transitoire de la migration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EtatMigration {
@@ -170,8 +177,24 @@ pub enum EtatMigration {
     Terminee,
     /// Les équipements déjà migrés ont été reconvertis.
     Annulee,
-    /// Une interruption a empêché de poursuivre les lots.
-    Interrompue,
+    /// Une interruption a empêché de poursuivre; compteurs durables du dernier lot réussi.
+    Interrompue {
+        /// Lots convertis et validés avant interruption.
+        lots_faits: u64,
+        /// Nombre total de lots prévus.
+        lots_total: u64,
+        /// Équipements convertis et validés avant interruption.
+        equipements_migres: u64,
+    },
+    /// Annulation en cours; le curseur désigne les lots inversés durablement.
+    AnnulationEnCours {
+        /// Lots inversés et validés.
+        lots_annules: u64,
+        /// Nombre total de lots à inverser.
+        lots_total: u64,
+        /// Équipements reconvertis et validés.
+        equipements_annules: u64,
+    },
 }
 
 /// Contrôle et exécution d'une migration de schéma.
