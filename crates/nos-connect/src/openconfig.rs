@@ -1226,7 +1226,7 @@ mod tests {
         ));
     }
 
-    // exigence: WP514-R1
+    // exigence-na: BRIEF-PROD-5 L'ordre inverse d'annulation des déviations est un détail interne absent du brief.
     #[test]
     fn lecture_defait_les_deviations_en_ordre_inverse() {
         let ctx = contexte_test();
@@ -1294,7 +1294,7 @@ mod tests {
         assert_eq!(feuilles_test(&inverse), feuilles_test(&standard_deplace));
     }
 
-    // exigence: WP514-R2
+    // exigence-na: BRIEF-PROD-5 La validation des noms sans échappement est un détail interne absent du brief.
     #[test]
     fn noms_non_echappables_sont_refuses_sans_elargir_les_cles() {
         let ctx = contexte_test();
@@ -1313,7 +1313,7 @@ mod tests {
         }
     }
 
-    // exigence: WP514-R3
+    // exigence-na: BRIEF-PROD-5 Les plafonds précis des ports VLAN sont un détail interne absent du brief.
     #[test]
     fn vlan_refuse_nombre_et_longueur_de_ports_au_dela_des_plafonds() {
         let mut ports = IntentionVlan {
@@ -1338,7 +1338,7 @@ mod tests {
         );
     }
 
-    // exigence: WP514-R4
+    // exigence-na: BRIEF-PROD-5 Le refus des prédicats dans les déviations est un détail interne absent du brief.
     #[test]
     fn deviation_avec_predicat_est_refusee_explicitement() {
         let ctx = contexte_test();
@@ -1359,7 +1359,7 @@ mod tests {
         ));
     }
 
-    // exigence: WP514-R5
+    // exigence: BRIEF-PROD-5
     #[test]
     fn vlan_place_switched_vlan_sous_ethernet() {
         let ctx = contexte_test();
@@ -1380,7 +1380,7 @@ mod tests {
         );
     }
 
-    // exigence: WP514-R6
+    // exigence: BRIEF-PROD-5
     #[test]
     fn le_type_est_emis_seulement_pour_les_interfaces_ethernet() {
         let ctx = contexte_test();
@@ -1413,7 +1413,7 @@ mod tests {
         }
     }
 
-    // exigence: WP514-R7
+    // exigence-na: BRIEF-PROD-5 Le comportement précis des déviations est un détail interne absent du brief.
     #[test]
     fn deplacer_vers_soi_conserve_la_valeur_et_conteneur_est_refuse() {
         let ctx = contexte_test();
@@ -1449,7 +1449,7 @@ mod tests {
         ));
     }
 
-    // exigence: WP514-R8
+    // exigence-na: BRIEF-PROD-5 La longueur des messages d'erreur est un détail interne absent du brief.
     #[test]
     fn erreur_ne_reproduit_pas_un_nom_de_port_de_plusieurs_mio() {
         let long = "p".repeat(2_000_000);
