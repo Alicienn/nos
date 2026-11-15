@@ -1,0 +1,73 @@
+module nos-alarmes-compat {
+  yang-version 1.1;
+  namespace "urn:nosopensource:compat:alarms";
+  prefix nac;
+
+  organization "NOS";
+  description
+    "Modèle autonome des alarmes exposées pour les outils de supervision réseau.";
+
+  identity alarm-type;
+  identity connection-failure { base alarm-type; }
+  identity out-of-sync { base alarm-type; }
+  identity nos-subscription-lost { base alarm-type; }
+  identity nos-notification-corrupt { base alarm-type; }
+
+  typedef severity {
+    type enumeration {
+      enum indeterminate;
+      enum warning;
+      enum minor;
+      enum major;
+      enum critical;
+      enum cleared;
+    }
+  }
+
+  typedef operator-state {
+    type enumeration {
+      enum none;
+      enum ack;
+      enum investigation;
+      enum observation;
+      enum closed;
+    }
+  }
+
+  container alarms {
+    config false;
+    list alarm-list {
+      key "device managed-object alarm-type specific-problem";
+      leaf device { type string { length "1..512"; } }
+      leaf managed-object { type string { length "1..512"; } }
+      leaf alarm-type { type identityref { base alarm-type; } }
+      leaf specific-problem { type string { length "0..512"; } }
+      leaf is-cleared { type boolean; mandatory true; }
+      leaf last-perceived-severity { type severity; mandatory true; }
+      leaf last-status-change { type string; mandatory true; }
+      leaf last-alarm-text { type string { length "0..512"; } }
+      leaf operator-state { type operator-state; }
+      leaf operator { type string { length "0..512"; } }
+      leaf operator-note { type string { length "0..512"; } }
+      list severity-history {
+        key "received-time";
+        leaf received-time { type string; }
+        leaf event-time { type string; }
+        leaf severity { type severity; }
+        leaf alarm-text { type string { length "0..512"; } }
+      }
+    }
+  }
+
+  rpc purge-alarms {
+    input {
+      leaf cleared-only { type boolean; default true; }
+      leaf older-than { type string; }
+    }
+    output { leaf removed { type uint32; mandatory true; } }
+  }
+
+  rpc compress-alarms {
+    output { leaf changes-removed { type uint32; mandatory true; } }
+  }
+}
