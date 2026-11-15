@@ -364,6 +364,31 @@ pub fn valider_cle_annexe(cle: &str) -> Result<(), ErreurStockage> {
     Ok(())
 }
 
+fn valider_espace_aux(espace: &str) -> Result<(), ErreurStockage> {
+    if espace.is_empty()
+        || espace.len() > 128
+        || !espace
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(ErreurStockage::IdentifiantInvalide {
+            valeur: espace.to_owned(),
+            raison: "espace auxiliaire invalide".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn valider_cle_aux(cle: &str) -> Result<(), ErreurStockage> {
+    if cle.is_empty() || cle.len() > LONGUEUR_MAX_CLE_ANNEXE || cle.chars().any(char::is_control) {
+        return Err(ErreurStockage::IdentifiantInvalide {
+            valeur: cle.to_owned(),
+            raison: "clé auxiliaire invalide".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Un commit à enregistrer.
 ///
 /// Un commit sans changement est accepté et enregistré (le refus d'un commit vide relève de M4).
@@ -511,6 +536,8 @@ pub struct Magasin {
     options: OptionsMagasin,
     verrou: Arc<VerrouEcrivain>,
     a_rouvrir: Arc<AtomicBool>,
+    passerelle: Mutex<Option<Arc<dyn PasserelleEcriture>>>,
+    lecture_seule: AtomicBool,
 }
 
 const _: fn() = || {
@@ -720,6 +747,44 @@ fn verifier_base_existante(
 }
 
 impl Magasin {
+    pub(crate) fn lire_journal_brut(&self) -> Result<Vec<(u64, Vec<u8>)>, ErreurStockage> {
+        let vue = self.lecture()?;
+        let table = vue
+            .rx
+            .open_table(TABLE_JOURNAL)
+            .map_err(|e| ErreurStockage::Corrompu {
+                table: "journal".to_owned(),
+                cle: "journal".to_owned(),
+                raison: e.to_string(),
+            })?;
+        let mut lignes = Vec::new();
+        let mut total = 0u64;
+        for ligne in table.iter().map_err(|e| ErreurStockage::Corrompu {
+            table: "journal".to_owned(),
+            cle: "journal".to_owned(),
+            raison: e.to_string(),
+        })? {
+            let (cle, valeur) = ligne.map_err(|e| ErreurStockage::Corrompu {
+                table: "journal".to_owned(),
+                cle: "journal".to_owned(),
+                raison: e.to_string(),
+            })?;
+            total = total
+                .checked_add(valeur.value().len() as u64)
+                .ok_or_else(|| ErreurStockage::EspaceInsuffisant {
+                    message: "taille du journal historique débordée pendant l'instantané"
+                        .to_owned(),
+                })?;
+            if total > 570_425_344 {
+                return Err(ErreurStockage::EspaceInsuffisant {
+                    message: "journal historique supérieur au plafond mémoire J8".to_owned(),
+                });
+            }
+            lignes.push((cle.value(), valeur.value().to_vec()));
+        }
+        Ok(lignes)
+    }
+
     /// Ouvre le fichier (le crée s'il n'existe pas ; le dossier parent doit exister) et vérifie
     /// `VERSION_FORMAT`. Deux processus ne peuvent pas ouvrir le même fichier.
     ///
@@ -829,6 +894,8 @@ impl Magasin {
             options,
             verrou: Arc::new(VerrouEcrivain::nouveau()),
             a_rouvrir: Arc::new(AtomicBool::new(false)),
+            passerelle: Mutex::new(None),
+            lecture_seule: AtomicBool::new(false),
         })
     }
 
@@ -858,6 +925,8 @@ impl Magasin {
             options,
             verrou: Arc::new(VerrouEcrivain::nouveau()),
             a_rouvrir: Arc::new(AtomicBool::new(false)),
+            passerelle: Mutex::new(None),
+            lecture_seule: AtomicBool::new(false),
         })
     }
 
@@ -878,13 +947,19 @@ impl Magasin {
         &self,
         passerelle: Arc<dyn PasserelleEcriture>,
     ) -> Result<(), ErreurStockage> {
-        let _ = passerelle;
-        unimplemented!("WP810")
+        let mut garde = self.passerelle.lock().unwrap_or_else(|p| p.into_inner());
+        if garde.is_some() {
+            return Err(ErreurStockage::Moteur {
+                message: "une passerelle de réplication est déjà branchée".to_owned(),
+            });
+        }
+        *garde = Some(passerelle);
+        Ok(())
     }
 
     /// Retire la passerelle de réplication du magasin.
     pub fn debrancher_replication(&self) {
-        unimplemented!("WP810")
+        *self.passerelle.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// Valide un commit métier et ses écritures auxiliaires en une seule entrée Raft.
@@ -893,14 +968,47 @@ impl Magasin {
         commit: NouveauCommit,
         auxiliaires: Vec<OperationAux>,
     ) -> Result<NumeroCommit, ErreurStockage> {
-        let _ = (commit, auxiliaires);
-        unimplemented!("WP810")
+        if self.est_en_lecture_seule() {
+            return Err(ErreurStockage::LectureSeule);
+        }
+        let passerelle = self
+            .passerelle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(passerelle) = passerelle {
+            return passerelle.proposer(EcritureRepliquee {
+                commit,
+                auxiliaires,
+                audit: Vec::new(),
+            });
+        }
+        if auxiliaires.is_empty() {
+            return self.valider_commit(commit);
+        }
+        let mut tx = self.ecriture()?;
+        for changement in commit.changements {
+            tx.ajouter(changement)?;
+        }
+        for operation in auxiliaires {
+            tx.ajouter_aux(operation)?;
+        }
+        tx.valider(commit.auteur, commit.message, commit.horodatage)
     }
 
     /// Lit une valeur auxiliaire versionnée.
     pub fn lire_aux(&self, espace: &str, cle: &str) -> Result<Option<ValeurAux>, ErreurStockage> {
-        let _ = (espace, cle);
-        unimplemented!("WP810")
+        valider_espace_aux(espace)?;
+        valider_cle_aux(cle)?;
+        let cle_complete = format!("{espace}/{cle}");
+        let Some(octets) = self.lire_annexe(&cle_complete)? else {
+            return Ok(None);
+        };
+        let version = self
+            .numero_commit_annexe(&cle_complete)?
+            .map(|n| n.0)
+            .unwrap_or(0);
+        Ok(Some(ValeurAux { octets, version }))
     }
 
     /// Liste les valeurs dont la clé commence par le préfixe, dans l'ordre des clés.
@@ -910,8 +1018,30 @@ impl Magasin {
         prefixe: &str,
         limite: Option<usize>,
     ) -> Result<Vec<(String, ValeurAux)>, ErreurStockage> {
-        let _ = (espace, prefixe, limite);
-        unimplemented!("WP810")
+        valider_espace_aux(espace)?;
+        if prefixe.len() > LONGUEUR_MAX_CLE_ANNEXE || prefixe.chars().any(char::is_control) {
+            return Err(ErreurStockage::IdentifiantInvalide {
+                valeur: prefixe.to_owned(),
+                raison: "préfixe auxiliaire invalide".to_owned(),
+            });
+        }
+        if limite == Some(0) {
+            return Ok(Vec::new());
+        }
+        let prefixe_complet = format!("{espace}/{prefixe}");
+        let mut resultat = Vec::new();
+        for cle in self.cles_annexes(&prefixe_complet)? {
+            let Some((_, suffixe)) = cle.split_once('/') else {
+                continue;
+            };
+            if let Some(valeur) = self.lire_aux(espace, suffixe)? {
+                resultat.push((suffixe.to_owned(), valeur));
+                if limite.is_some_and(|n| resultat.len() >= n) {
+                    break;
+                }
+            }
+        }
+        Ok(resultat)
     }
 
     /// Applique une entrée répliquée au numéro de commit fourni, de façon idempotente.
@@ -920,19 +1050,47 @@ impl Magasin {
         numero: NumeroCommit,
         ecriture: &EcritureRepliquee,
     ) -> Result<ResultatApplication, ErreurStockage> {
-        let _ = (numero, ecriture);
-        unimplemented!("WP810")
+        let dernier = self.dernier_commit()?;
+        if dernier == Some(numero) {
+            return Ok(ResultatApplication::DejaApplicable);
+        }
+        let attendu = dernier.map_or(1, |n| n.0.saturating_add(1));
+        if numero.0 != attendu {
+            return Err(ErreurStockage::Moteur {
+                message: format!(
+                    "trou dans les commits répliqués : attendu {attendu}, reçu {}",
+                    numero.0
+                ),
+            });
+        }
+        let mut tx = self.ecriture()?;
+        for changement in ecriture.commit.changements.clone() {
+            tx.ajouter(changement)?;
+        }
+        for operation in ecriture.auxiliaires.clone() {
+            tx.ajouter_aux(operation)?;
+        }
+        let ecrit = tx.valider(
+            ecriture.commit.auteur.clone(),
+            ecriture.commit.message.clone(),
+            ecriture.commit.horodatage,
+        )?;
+        if ecrit != numero {
+            return Err(ErreurStockage::Moteur {
+                message: "numéro de commit répliqué incohérent".to_owned(),
+            });
+        }
+        Ok(ResultatApplication::Appliquee)
     }
 
     /// Active ou désactive le refus des écritures locales.
     pub fn definir_lecture_seule(&self, actif: bool) {
-        let _ = actif;
-        unimplemented!("WP810")
+        self.lecture_seule.store(actif, Ordering::SeqCst);
     }
 
     /// Indique si le magasin refuse les écritures locales.
     pub fn est_en_lecture_seule(&self) -> bool {
-        unimplemented!("WP810")
+        self.lecture_seule.load(Ordering::SeqCst)
     }
 
     /// Config courante de l'équipement, ou `None` s'il n'en a pas (équipement inconnu, sans config,
@@ -990,6 +1148,21 @@ impl Magasin {
     /// # Ok(()) }
     /// ```
     pub fn valider_commit(&self, commit: NouveauCommit) -> Result<NumeroCommit, ErreurStockage> {
+        if self.est_en_lecture_seule() {
+            return Err(ErreurStockage::LectureSeule);
+        }
+        if let Some(passerelle) = self
+            .passerelle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return passerelle.proposer(EcritureRepliquee {
+                commit,
+                auxiliaires: Vec::new(),
+                audit: Vec::new(),
+            });
+        }
         if commit.auteur.is_empty() {
             return Err(ErreurStockage::IdentifiantInvalide {
                 valeur: commit.auteur,
@@ -1022,6 +1195,9 @@ impl Magasin {
     /// # Ok(()) }
     /// ```
     pub fn ecriture(&self) -> Result<TransactionEcriture<'_>, ErreurStockage> {
+        if self.est_en_lecture_seule() {
+            return Err(ErreurStockage::LectureSeule);
+        }
         if self.a_rouvrir.load(Ordering::SeqCst) {
             return Err(ErreurStockage::Moteur {
                 message: "magasin à rouvrir".to_owned(),
@@ -1046,6 +1222,7 @@ impl Magasin {
             configs_retirees_puis_recreees: std::collections::BTreeSet::new(),
             annexes_modifiees: BTreeMap::new(),
             annexes: Vec::new(),
+            numero_aux: Vec::new(),
         })
     }
 
@@ -1626,9 +1803,33 @@ pub struct TransactionEcriture<'a> {
     configs_retirees_puis_recreees: std::collections::BTreeSet<IdEquipement>,
     annexes_modifiees: BTreeMap<String, Option<Vec<u8>>>,
     annexes: Vec<crate::format::AnnexeEnregistree>,
+    numero_aux: Vec<OperationAux>,
 }
 
 impl TransactionEcriture<'_> {
+    fn ajouter_aux(&mut self, operation: OperationAux) -> Result<(), ErreurStockage> {
+        valider_espace_aux(&operation.espace)?;
+        valider_cle_aux(&operation.cle)?;
+        let cle_complete = format!("{}/{}", operation.espace, operation.cle);
+        let trouvee = self
+            .magasin
+            .numero_commit_annexe(&cle_complete)?
+            .map(|n| n.0);
+        if operation.version_attendue.is_some() && operation.version_attendue != trouvee {
+            return Err(ErreurStockage::AuxConflit {
+                espace: operation.espace,
+                cle: operation.cle,
+                attendue: operation.version_attendue,
+                trouvee,
+            });
+        }
+        self.ajouter(ChangementEquipement::Annexe {
+            cle: cle_complete,
+            octets: operation.valeur.clone(),
+        })?;
+        self.numero_aux.push(operation);
+        Ok(())
+    }
     /// Numéro que prendra le commit s'il est validé (stable : un seul écrivain à la fois). C'est
     /// aussi la « version » que prend, dans cette transaction, une config écrite plus tôt par
     /// cette même transaction.
@@ -1812,11 +2013,56 @@ impl TransactionEcriture<'_> {
         message: String,
         horodatage: Horodatage,
     ) -> Result<NumeroCommit, ErreurStockage> {
+        if self.magasin.est_en_lecture_seule() {
+            return Err(ErreurStockage::LectureSeule);
+        }
         if auteur.is_empty() {
             return Err(ErreurStockage::IdentifiantInvalide {
                 valeur: auteur,
                 raison: "l'auteur du commit ne peut pas être vide".to_owned(),
             });
+        }
+
+        let passerelle = self
+            .magasin
+            .passerelle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(passerelle) = passerelle {
+            let changements = self
+                .changements
+                .iter()
+                .map(|c| match c {
+                    ChangementEnregistre::Fiche { equipement, fiche } => {
+                        ChangementEquipement::Fiche {
+                            equipement: equipement.clone(),
+                            fiche: fiche.clone(),
+                        }
+                    }
+                    ChangementEnregistre::Config {
+                        equipement,
+                        base,
+                        difference,
+                        ..
+                    } => ChangementEquipement::Config {
+                        equipement: equipement.clone(),
+                        base: *base,
+                        difference: difference.clone(),
+                    },
+                })
+                .collect();
+            let numero = passerelle.proposer(EcritureRepliquee {
+                commit: NouveauCommit {
+                    auteur,
+                    message,
+                    horodatage,
+                    changements,
+                },
+                auxiliaires: self.numero_aux,
+                audit: Vec::new(),
+            })?;
+            return Ok(numero);
         }
 
         let commit = CommitEnregistre {
@@ -3022,6 +3268,8 @@ mod tests {
             options: opt,
             verrou: m.verrou,
             a_rouvrir: m.a_rouvrir,
+            passerelle: Mutex::new(None),
+            lecture_seule: AtomicBool::new(false),
         };
 
         let yang = r#"module test-v {
@@ -3815,6 +4063,8 @@ mod tests {
             options: opt,
             verrou: Arc::new(VerrouEcrivain::nouveau()),
             a_rouvrir: Arc::new(AtomicBool::new(false)),
+            passerelle: Mutex::new(None),
+            lecture_seule: AtomicBool::new(false),
         };
 
         let id = IdEquipement::nouveau("r1").unwrap();
