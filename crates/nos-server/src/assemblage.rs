@@ -1449,7 +1449,9 @@ struct EtatSchemas {
 /// Moteur J1 tenant ouvert le magasin et les chemins configurés.
 pub struct Serveur {
     donnees: PathBuf,
-    magasin: Magasin,
+    magasin: Arc<Magasin>,
+    journal_audit: nos_store::audit::JournalAudit,
+    table_alarmes: nos_devices::alarmes::TableAlarmes,
     profils: RegistreProfils,
     cache: CacheSchemas,
     schemas: Mutex<EtatSchemas>,
@@ -1588,16 +1590,28 @@ impl Serveur {
                 configuration.donnees.display()
             )
         })?;
-        let magasin = Magasin::ouvrir(
-            &configuration.donnees.join("store.redb"),
-            OptionsMagasin::default(),
-        )
-        .with_context(|| {
-            format!(
-                "ouverture du magasin dans {}",
-                configuration.donnees.display()
+        let magasin = Arc::new(
+            Magasin::ouvrir(
+                &configuration.donnees.join("store.redb"),
+                OptionsMagasin::default(),
             )
-        })?;
+            .with_context(|| {
+                format!(
+                    "ouverture du magasin dans {}",
+                    configuration.donnees.display()
+                )
+            })?,
+        );
+        let journal_audit = nos_store::audit::JournalAudit::ouvrir(
+            Arc::clone(&magasin),
+            nos_store::audit::ConfigAudit::default(),
+        )
+        .context("ouverture du journal d'audit J7")?;
+        let table_alarmes = nos_devices::alarmes::TableAlarmes::ouvrir(
+            Arc::clone(&magasin),
+            nos_devices::alarmes::ReglagesAlarmes::par_defaut(),
+        )
+        .map_err(|_| anyhow::anyhow!("ouverture de la table d'alarmes J7 impossible"))?;
         let profils = charger_profils_serveur_avec_niveaux(
             &configuration.profils,
             admettre_profils_communautaires,
@@ -1626,6 +1640,8 @@ impl Serveur {
         Ok(Self {
             donnees: configuration.donnees.clone(),
             magasin,
+            journal_audit,
+            table_alarmes,
             profils,
             cache,
             schemas: Mutex::new(EtatSchemas::default()),
@@ -1654,6 +1670,13 @@ impl Serveur {
         self.reprendre_transactions("systeme", false)
             .await
             .map_err(|e| anyhow::anyhow!("reprise des transactions inachevées au démarrage : {e}"))
+    }
+
+    /// Persiste les changements en attente de la table d'alarmes J7.
+    pub fn persister_alarmes_j7(&self) -> Result<usize> {
+        self.table_alarmes
+            .persister()
+            .map_err(|_| anyhow::anyhow!("persistance de la table d'alarmes impossible"))
     }
 
     fn verrou_schemas(&self) -> MutexGuard<'_, EtatSchemas> {
@@ -2969,6 +2992,7 @@ impl ExecuteurTransaction for Serveur {
         let horloge = HorlogeSysteme;
         let contexte =
             ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_audit(&self.journal_audit)
                 .avec_reglages(self.reglages.clone());
         transaction.planifier(&contexte, options).inspect(|plan| {
             tracing::Span::current().record("transaction_id", plan.id.to_string());
@@ -3024,6 +3048,7 @@ impl ExecuteurTransaction for Serveur {
         let horloge = HorlogeSysteme;
         let mut contexte =
             ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_audit(&self.journal_audit)
                 .avec_reglages(self.reglages.clone());
         let cle = if std::env::var_os(nos_devices::identifiants::VARIABLE_CLE_MAITRESSE).is_some()
             || std::env::var_os(nos_devices::identifiants::VARIABLE_CLE_MAITRESSE_FICHIER).is_some()
@@ -4468,6 +4493,7 @@ impl MoteurTransactions for Serveur {
         let horloge = HorlogeSysteme;
         let mut contexte =
             ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_audit(&self.journal_audit)
                 .avec_reglages(self.reglages.clone());
         let cle = cle_maitresse_optionnelle()?;
         if let Some(cle) = cle.as_ref() {
@@ -4506,6 +4532,7 @@ impl MoteurTransactions for Serveur {
         let horloge = HorlogeSysteme;
         let mut contexte =
             ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_audit(&self.journal_audit)
                 .avec_reglages(self.reglages.clone())
                 .avec_verificateur_retour(self);
         let cle = cle_maitresse_optionnelle()?;
@@ -4547,6 +4574,7 @@ impl MoteurTransactions for Serveur {
         let horloge = HorlogeSysteme;
         let mut ctx =
             ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_audit(&self.journal_audit)
                 .avec_reglages(self.reglages.clone());
         let cle = cle_maitresse_optionnelle()?;
         if let Some(cle) = cle.as_ref() {
@@ -4600,6 +4628,7 @@ impl MoteurTransactions for Serveur {
         let horloge = HorlogeSysteme;
         let mut ctx =
             ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_audit(&self.journal_audit)
                 .avec_reglages(self.reglages.clone())
                 .avec_verificateur_retour(self);
         let cle = cle_maitresse_optionnelle()?;
@@ -4868,6 +4897,7 @@ impl Serveur {
         let horloge = HorlogeSysteme;
         let mut ctx =
             ContexteTransaction::nouveau(&self.magasin, &connecteur, &self.verrous, self, &horloge)
+                .avec_audit(&self.journal_audit)
                 .avec_reglages(self.reglages.clone());
         let cle = cle_maitresse_optionnelle()?;
         if let Some(cle) = cle.as_ref() {
