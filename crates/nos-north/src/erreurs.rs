@@ -1,4 +1,4 @@
-//! Erreurs typées de nos-north (contrat de WP107, portée J1 : erreurs de commande).
+//! Erreurs typées de nos-north : erreurs de commande des jalons J1 à J6.
 //!
 //! [`ErreurNord`] est l'erreur d'une commande de l'interface en ligne de commande simple. Chaque
 //! variante range, **sans conversion implicite** (aucun `From`), l'erreur d'un module (M1 à M6) ou une
@@ -574,6 +574,48 @@ pub fn etiquette_de(erreur: &ErreurNord) -> (TypeErreur, EtiquetteErreur) {
     }
 }
 
+/// Code de sortie des erreurs J7, sans inclure l'argument fautif ni l'identifiant de ressource.
+pub fn code_sortie_commande_j7(erreur: &ErreurCommandeJ7) -> CodeSortie {
+    match erreur {
+        ErreurCommandeJ7::CommandeInconnue
+        | ErreurCommandeJ7::AccesRefuse
+        | ErreurCommandeJ7::ArgumentInvalide => CodeSortie::Usage,
+        ErreurCommandeJ7::RessourceAbsente => CodeSortie::EquipementInconnu,
+        ErreurCommandeJ7::PannePersistante => CodeSortie::Stockage,
+        ErreurCommandeJ7::Execution => CodeSortie::Equipement,
+    }
+}
+
+/// Convertit une erreur J7 en erreur de porte sans recopier la valeur fautive.
+pub fn erreur_nord_commande_j7(erreur: ErreurCommandeJ7) -> ErreurNord {
+    match erreur {
+        ErreurCommandeJ7::AccesRefuse => ErreurNord::Authentification {
+            raison: "accès refusé".to_owned(),
+        },
+        ErreurCommandeJ7::RessourceAbsente => ErreurNord::Protocole {
+            type_erreur: TypeErreur::Application,
+            etiquette: EtiquetteErreur::DataMissing,
+            chemin: None,
+            message: "ressource absente".to_owned(),
+            app_tag: None,
+            info: Vec::new(),
+        },
+        ErreurCommandeJ7::CommandeInconnue | ErreurCommandeJ7::ArgumentInvalide => {
+            ErreurNord::Usage {
+                message: "commande invalide".to_owned(),
+            }
+        }
+        ErreurCommandeJ7::PannePersistante | ErreurCommandeJ7::Execution => ErreurNord::Protocole {
+            type_erreur: TypeErreur::Application,
+            etiquette: EtiquetteErreur::OperationFailed,
+            chemin: None,
+            message: "opération impossible".to_owned(),
+            app_tag: None,
+            info: Vec::new(),
+        },
+    }
+}
+
 /// Code de sortie d'une [`ErreurTxn`] : la table complète des 30 variantes (17 de J1, §6 de la
 /// proposition WP106, et 14 de J2, §9 de WP203). `match` exhaustif.
 ///
@@ -750,6 +792,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn j6_erreur_paquets_utilise_le_code_11_et_un_texte_sans_secret() {
+        // exigence: NSO-PKG-CHARGEMENT-03
+        let erreur = ErreurNord::Paquets {
+            raison: "rechargement refusé".to_owned(),
+        };
+        assert_eq!(erreur.code_sortie(), CodeSortie::Paquets);
+        assert_eq!(erreur.code_sortie().valeur(), 11);
+        assert_eq!(erreur.to_string(), "paquets : rechargement refusé");
+    }
+
+    #[test]
     fn code_transaction_j2_reste_stable() {
         let erreur = ErreurTxn::TransactionVide;
         assert_eq!(code_sortie_transaction(&erreur), CodeSortie::Usage);
@@ -774,4 +827,108 @@ mod tests {
             (TypeErreur::Protocol, EtiquetteErreur::AccessDenied)
         );
     }
+}
+
+/// Erreurs normalisées du moteur NACM de WP710.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ErreurNacm {
+    /// Le client n'est pas autorisé à lire ou modifier la cible.
+    #[error("accès refusé")]
+    AccesRefuse,
+    /// Le modèle `ietf-netconf-acm` demandé est absent ou incompatible.
+    #[error("modèle NACM invalide")]
+    ModeleInvalide,
+    /// La configuration contient une règle contradictoire ou mal formée.
+    #[error("configuration NACM invalide")]
+    ConfigurationInvalide,
+    /// L'utilisateur est absent de l'instantané d'identités.
+    #[error("utilisateur NACM inconnu")]
+    UtilisateurInconnu,
+    /// Une règle ne peut pas être évaluée sans ambiguïté.
+    #[error("règle NACM invalide")]
+    RegleInvalide,
+    /// La lecture a été refusée sans révéler la cible.
+    #[error("accès refusé")]
+    LectureRefusee,
+    /// La configuration NACM n'a pas pu être chargée.
+    #[error("configuration NACM indisponible")]
+    Configuration,
+}
+
+/// Erreurs normalisées du gestionnaire de notifications de WP716.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ErreurFluxNord {
+    /// Nom de flux absent du catalogue publié.
+    #[error("flux d'événements inconnu")]
+    FluxInconnu,
+    /// Rejeu purgé; RFC 8639 refuse sans watermark avec `reason = replay-unsupported`.
+    #[error("rejeu non disponible")]
+    RejeuNonDisponible,
+    /// L'abonnement ciblé n'existe plus.
+    #[error("abonnement inconnu")]
+    AbonnementInconnu,
+    /// La file de l'abonné a atteint sa capacité maximale.
+    #[error("tampon d'événements plein")]
+    TamponPlein,
+    /// Échec de sérialisation de l'événement.
+    #[error("encodage d'événement impossible")]
+    Encodage,
+    /// Permission d'accès au flux refusée.
+    #[error("accès au flux refusé")]
+    AccesRefuse,
+    /// Capacité absente ou supérieure à la limite configurée.
+    #[error("capacité d'abonnement invalide")]
+    CapaciteAbsente,
+    /// Fenêtre temporelle ou forme de souscription invalide.
+    #[error("demande de souscription invalide")]
+    DemandeInvalide,
+    /// Gestionnaire de souscriptions non raccordé.
+    #[error("gestionnaire de souscriptions indisponible")]
+    Indisponible,
+}
+
+/// Erreurs de l'endpoint d'événements RESTCONF.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ErreurEvenementRestconf {
+    /// Service d'événements indisponible.
+    #[error("flux d'événements indisponible")]
+    Indisponible,
+    /// Permission NACM absente.
+    #[error("accès au flux refusé")]
+    Nacm,
+    /// Charge utile non encodable.
+    #[error("encodage d'événement impossible")]
+    Encodage,
+    /// Taille maximale de la charge utile atteinte.
+    #[error("taille d'événement dépassée (maximum {maximum} octets)")]
+    TailleDepassee {
+        /// Taille maximale acceptée.
+        maximum: usize,
+    },
+    /// Délai d'attente du flux dépassé.
+    #[error("délai du flux dépassé")]
+    DelaiDepasse,
+}
+
+/// Erreurs normalisées des commandes d'exploitation J7.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ErreurCommandeJ7 {
+    /// Nom de commande non reconnu par le parseur J7.
+    #[error("commande J7 inconnue")]
+    CommandeInconnue,
+    /// Refus NACM avant tout appel métier.
+    #[error("accès refusé")]
+    AccesRefuse,
+    /// Argument manquant, mal formé ou hors limites.
+    #[error("argument J7 invalide")]
+    ArgumentInvalide,
+    /// Ressource demandée absente; l'identifiant n'est pas inclus.
+    #[error("ressource absente")]
+    RessourceAbsente,
+    /// Panne persistante du service métier.
+    #[error("service métier indisponible")]
+    PannePersistante,
+    /// Autre échec métier sans détail sensible.
+    #[error("exécution de commande J7 impossible")]
+    Execution,
 }

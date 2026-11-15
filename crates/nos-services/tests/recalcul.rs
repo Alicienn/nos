@@ -1569,6 +1569,42 @@ async fn recalcul_touche_definition_par_message_ou_verrou() {
     ok(banc.deployer(&creation).await, "déploiement initial");
     // Après le déploiement initial, tout le monde a été touché ; les compteurs repartent de zéro.
     assert_eq!(banc.touches().len(), 10);
+
+    // Le client a reçu toutes les réponses, mais le simulateur termine la fermeture dans sa tâche
+    // serveur. Attendre un état réellement stable évite qu'un dernier message de fermeture soit
+    // compté après la remise à zéro des journaux.
+    let repos = tokio::time::timeout(Duration::from_secs(10), async {
+        let calme_requis = Duration::from_millis(250);
+        let mut messages_precedents = None;
+        let mut calme_depuis = None;
+        loop {
+            let mut sessions_ouvertes = 0;
+            let mut messages = 0;
+            for (nom, _) in banc.flotte.equipements() {
+                if let Some(sim) = banc.flotte.simulateur(&nom) {
+                    sessions_ouvertes += sim.sessions_ouvertes();
+                    messages += sim.journal().len();
+                }
+            }
+
+            let maintenant = Instant::now();
+            if sessions_ouvertes == 0 && messages_precedents == Some(messages) {
+                let debut_calme = calme_depuis.get_or_insert(maintenant);
+                if maintenant.duration_since(*debut_calme) >= calme_requis {
+                    break;
+                }
+            } else {
+                calme_depuis = None;
+            }
+            messages_precedents = Some(messages);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    assert!(
+        repos.is_ok(),
+        "les simulateurs ne sont pas restés au repos avant la remise à zéro des journaux"
+    );
     banc.vider_journaux();
     assert!(banc.touches().is_empty());
 
