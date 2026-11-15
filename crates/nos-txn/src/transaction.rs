@@ -97,6 +97,43 @@ fn marquer_echec_inchange(
     })
 }
 
+fn evenement_commit_transaction(
+    auteur: &str,
+    horodatage: nos_store::moteur::Horodatage,
+    id: IdTransaction,
+    equipements: &[PlanEquipement],
+) -> Result<nos_store::audit::EvenementAudit, nos_store::erreurs::ErreurAudit> {
+    use nos_data::diff::GenreChangement;
+    use nos_store::audit::{
+        CheminTouche, EvenementAudit, GenreEvenement, IdentiteActeur, OperationChemin, PorteEntree,
+    };
+    let acteur = IdentiteActeur::nouvelle(auteur, PorteEntree::Interne)?;
+    let mut evt = EvenementAudit::nouveau(horodatage, acteur, GenreEvenement::Commit);
+    evt.transaction = Some(id.to_string());
+    for pe in equipements {
+        for changement in pe.plan.difference.changements() {
+            if evt.chemins.len() >= 10_000 {
+                return Err(nos_store::erreurs::ErreurAudit::LimiteDepassee {
+                    champ: "chemins".to_owned(),
+                    maximum: 10_000,
+                });
+            }
+            let operation = match changement.genre {
+                GenreChangement::Cree { .. } => OperationChemin::Creer,
+                GenreChangement::Supprime { .. } => OperationChemin::Supprimer,
+                _ => OperationChemin::Modifier,
+            };
+            evt.chemins.push(CheminTouche {
+                equipement: Some(pe.plan.equipement.clone()),
+                chemin: changement.chemin.to_string(),
+                operation,
+                valeur: None,
+            });
+        }
+    }
+    Ok(evt)
+}
+
 fn lire_copie_courante_ou_garder_a(
     lecture: Result<Option<nos_store::moteur::ConfigStockee>, nos_store::erreurs::ErreurStockage>,
     copie_a: &mut nos_store::moteur::ConfigStockee,
@@ -413,6 +450,17 @@ pub struct ContexteTransaction<'a, C: Connecteur> {
     pub retour: Option<&'a dyn VerificateurRetour>,
     /// Réglages (délais, parallélisme).
     pub reglages: ReglagesTransaction,
+    /// Registre et contexte explicites des règles J7.
+    pub regles: Option<(
+        Arc<crate::regles::RegistreRegles>,
+        crate::regles::ContexteRegle<'a>,
+    )>,
+    /// Journal d'audit atomique facultatif des commits M4.
+    ///
+    /// Quand il est configuré avec [`ContexteTransaction::avec_audit`], chaque commit de
+    /// configuration passe par `JournalAudit::valider_commit_audite` : un échec d'audit refuse
+    /// aussi le commit. Sans journal, les appels historiques gardent leur comportement actuel.
+    pub audit: Option<&'a nos_store::audit::JournalAudit>,
 }
 
 impl<'a, C: Connecteur> ContexteTransaction<'a, C> {
@@ -444,7 +492,47 @@ impl<'a, C: Connecteur> ContexteTransaction<'a, C> {
             cle_maitresse: None,
             retour: None,
             reglages: ReglagesTransaction::default(),
+            regles: None,
+            audit: None,
         }
+    }
+
+    /// Installe un registre de règles et son contexte d'évaluation pour les applications.
+    pub fn avec_regles(
+        mut self,
+        registre: Arc<crate::regles::RegistreRegles>,
+        contexte: crate::regles::ContexteRegle<'a>,
+    ) -> Self {
+        self.regles = Some((registre, contexte));
+        self
+    }
+
+    /// Installe le journal qui écrit les commits et leurs événements dans une transaction atomique.
+    ///
+    /// Les commits de cette transaction échouent fermés si l'audit échoue. Le serveur doit fournir
+    /// le journal dans son câblage (WP722) pour que cette garantie s'applique en production.
+    pub fn avec_audit(mut self, audit: &'a nos_store::audit::JournalAudit) -> Self {
+        self.audit = Some(audit);
+        self
+    }
+
+    fn verifier_regles(&self, plan: &PlanTransaction) -> Result<(), ErreurTxn> {
+        if let Some((registre, contexte)) = &self.regles {
+            if self.audit.is_none() {
+                return Err(ErreurTxn::Audit(Box::new(
+                    nos_store::erreurs::ErreurAudit::FormatInvalide {
+                        raison: "journal requis pour appliquer des règles de sécurité".to_owned(),
+                    },
+                )));
+            }
+            let jeu = registre.actif();
+            let verdicts = jeu.evaluer(plan, contexte).map_err(ErreurTxn::Regles)?;
+            let bloquantes = crate::regles::regles_bloquantes(&verdicts);
+            if !bloquantes.is_empty() {
+                return Err(ErreurTxn::PlanBloque { regles: bloquantes });
+            }
+        }
+        Ok(())
     }
 
     /// Remplace les réglages.
@@ -1543,6 +1631,7 @@ impl Transaction {
                 raison: "le plan ne correspond pas à la transaction".into(),
             });
         }
+        ctx.verifier_regles(&plan)?;
         if plan.est_vide() && plan.annexes.is_empty() {
             return Ok(RapportTransaction {
                 id: plan.id,
@@ -1567,15 +1656,25 @@ impl Transaction {
                     octets: octets.clone(),
                 })
                 .collect();
-            let version = ctx
-                .magasin
-                .valider_commit(NouveauCommit {
-                    auteur: options.auteur.clone(),
-                    message: crate::suivi::message_de_commit(&options.message, plan.id),
-                    horodatage: ctx.horloge.maintenant(),
-                    changements,
-                })
-                .map_err(ErreurTxn::Stockage)?;
+            let horodatage = ctx.horloge.maintenant();
+            let commit = NouveauCommit {
+                auteur: options.auteur.clone(),
+                message: crate::suivi::message_de_commit(&options.message, plan.id),
+                horodatage,
+                changements,
+            };
+            let version = if let Some(audit) = ctx.audit {
+                let evt = evenement_commit_transaction(&options.auteur, horodatage, plan.id, &[])
+                    .map_err(|e| ErreurTxn::Audit(Box::new(e)))?;
+                audit
+                    .valider_commit_audite(commit, &[evt])
+                    .map(|(n, _)| n)
+                    .map_err(|e| ErreurTxn::Audit(Box::new(e)))?
+            } else {
+                ctx.magasin
+                    .valider_commit(commit)
+                    .map_err(ErreurTxn::Stockage)?
+            };
             return Ok(RapportTransaction {
                 id: plan.id,
                 resultat: ResultatTransaction::Appliquee { version },
@@ -2116,15 +2215,32 @@ impl Transaction {
                 octets: octets.clone(),
             });
         }
-        let commit = ctx.magasin.valider_commit(NouveauCommit {
+        let nouveau_commit = NouveauCommit {
             auteur: options.auteur.clone(),
             message: crate::suivi::message_de_commit(&options.message, plan.id),
             horodatage: ctx.horloge.maintenant(),
             changements,
-        });
+        };
+        let commit = if let Some(audit) = ctx.audit {
+            let evenement = evenement_commit_transaction(
+                &options.auteur,
+                nouveau_commit.horodatage,
+                plan.id,
+                &plan.equipements,
+            )
+            .map_err(|e| ErreurTxn::Audit(Box::new(e)))?;
+            audit
+                .valider_commit_audite(nouveau_commit, &[evenement])
+                .map(|(n, _)| n)
+                .map_err(|e| ErreurTxn::Audit(Box::new(e)))
+        } else {
+            ctx.magasin
+                .valider_commit(nouveau_commit)
+                .map_err(ErreurTxn::Stockage)
+        };
         let version = match commit {
             Ok(v) => v,
-            Err(e) => {
+            Err(ErreurTxn::Stockage(e)) => {
                 let premier = plan
                     .equipements
                     .iter()
@@ -2221,6 +2337,7 @@ impl Transaction {
                 garde_interruption.active = false;
                 return Err(cause);
             }
+            Err(e) => return Err(e),
         };
         for (pe, _, _, _, _, _, mut pret) in prepares {
             for step in &pe.sequence.fin {
