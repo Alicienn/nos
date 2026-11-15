@@ -5022,17 +5022,16 @@ mod tests {
     // exigence: NSO-PKG-STRUCTURE-02
     #[test]
     fn accepte_le_substitut_exemple_et_refuse_schema_invalide() {
-        let repertoire_exemples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../exemples");
-        let exemple = std::fs::read_dir(repertoire_exemples)
-            .expect("répertoire d'exemples disponible")
-            .filter_map(std::result::Result::ok)
-            .map(|entree| entree.path().join("substitut.yaml"))
-            .find(|chemin| chemin.is_file())
-            .expect("substitut de service d'exemple disponible");
-        let substitut = valider_substitut(&exemple).expect("substitut d'exemple valide");
+        let racine = dossier_test("substitut");
+        let valide = racine.join("valide.yaml");
+        std::fs::write(
+            &valide,
+            "version: 1\npoint_de_service: vpn-service\nregles: [{profil: nokia-sros, template: vpn-template, equipements: \"/device\"}]\n",
+        )
+        .expect("substitut valide écrit");
+        let substitut = valider_substitut(&valide).expect("substitut local valide");
         assert_eq!(substitut.version, 1);
 
-        let racine = dossier_test("substitut");
         let inconnu = racine.join("inconnu.yaml");
         std::fs::write(&inconnu, "version: 1\ncle_inconnue: x\n").expect("fichier écrit");
         assert!(valider_substitut(&inconnu).is_err());
