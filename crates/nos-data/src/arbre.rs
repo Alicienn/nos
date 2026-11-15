@@ -54,7 +54,7 @@ use crate::chemin::{
     texte_predicat,
 };
 use crate::erreurs::ErreurDonnees;
-use crate::valeur::Valeur;
+use crate::valeur::{Valeur, egales_pour_noeud};
 
 /// Datastore conventionnel (RFC 8342 §5.1).
 ///
@@ -744,14 +744,17 @@ impl ArbreDonnees {
         }
         let mut arene = Arene::default();
         let dernier = pas.last()?;
+        let id = *ids.last()?;
+        let cles_stockees = self.arene.cles_de(id);
         arene.importer(
             &self.arene,
-            *ids.last()?,
+            id,
             AUCUN,
             (
                 ordre_de(dernier.noeud),
                 genre_de(dernier.noeud),
-                &dernier.cles,
+                &cles_stockees,
+                union_cles_peuvent_avoir_un_alias(dernier.noeud, &cles_stockees),
             ),
             Place::Tri,
             Selection::Tout,
@@ -811,7 +814,16 @@ impl ArbreDonnees {
                 .last()
                 .zip(rang_de_cle(dernier.noeud))
                 .and_then(|(parent, rang)| parent.cles.get(rang));
-            if sous_arbre.arene.noeud(racine).valeur.as_ref() != attendue {
+            if !sous_arbre
+                .arene
+                .noeud(racine)
+                .valeur
+                .as_ref()
+                .zip(attendue)
+                .is_some_and(|(actuelle, attendue)| {
+                    egales_pour_noeud(dernier.noeud, actuelle, attendue)
+                })
+            {
                 return Err(ErreurDonnees::CleImmuable { chemin });
             }
         }
@@ -1057,7 +1069,10 @@ enum Groupe {
 #[derive(Debug, Clone, Default)]
 struct Fratrie {
     groupes: Vec<(u64, Groupe)>,
+    alias_union: Option<Box<IndexAlias>>,
 }
+
+type IndexAlias = HashMap<(u64, Vec<String>), Id>;
 
 impl Fratrie {
     fn avec_capacite(capacite: usize) -> Self {
@@ -1067,6 +1082,7 @@ impl Fratrie {
             } else {
                 Vec::with_capacity(capacite)
             },
+            alias_union: None,
         }
     }
 
@@ -1494,9 +1510,35 @@ impl Arene {
     fn chercher(&self, parent: Id, noeud: NoeudSchema<'_>, cles: &[Valeur]) -> Option<Id> {
         match self.fratrie(parent).groupe(ordre_de(noeud))? {
             Groupe::Un(id) => Some(*id),
-            Groupe::Systeme(table) => table.get(cles).copied(),
-            Groupe::Utilisateur(liste) => liste.index.get(cles).copied(),
+            Groupe::Systeme(table) => table.get(cles).copied().or_else(|| {
+                union_cles_peuvent_avoir_un_alias(noeud, cles)
+                    .then(|| self.chercher_alias(parent, noeud, cles))
+                    .flatten()
+            }),
+            Groupe::Utilisateur(liste) => liste.index.get(cles).copied().or_else(|| {
+                union_cles_peuvent_avoir_un_alias(noeud, cles)
+                    .then(|| self.chercher_alias(parent, noeud, cles))
+                    .flatten()
+            }),
         }
+    }
+
+    fn chercher_alias(&self, parent: Id, noeud: NoeudSchema<'_>, cles: &[Valeur]) -> Option<Id> {
+        let cle = cles.iter().map(Valeur::canonique).collect::<Vec<_>>();
+        self.fratrie(parent)
+            .alias_union
+            .as_ref()?
+            .get(&(ordre_de(noeud), cle))
+            .copied()
+    }
+
+    fn indexer_alias(&mut self, parent: Id, ordre: u64, cles: &[Valeur], id: Id) {
+        let cle = cles.iter().map(Valeur::canonique).collect::<Vec<_>>();
+        let index = self
+            .fratrie_mut(parent)
+            .alias_union
+            .get_or_insert_with(Box::default);
+        index.insert((ordre, cle), id);
     }
 
     /// Les nœuds existants le long des pas : le plus long préfixe présent.
@@ -1534,7 +1576,7 @@ impl Arene {
         genre: Genre,
         cles: &[Valeur],
         id: Id,
-        place: Place,
+        place_et_alias: (Place, bool),
     ) {
         self.inserer_cle(
             parent,
@@ -1542,7 +1584,7 @@ impl Arene {
             genre,
             CleEntree::depuis_slice(cles),
             id,
-            place,
+            place_et_alias,
         );
     }
 
@@ -1553,14 +1595,18 @@ impl Arene {
         genre: Genre,
         cles: CleEntree,
         id: Id,
-        place: Place,
+        place_et_alias: (Place, bool),
     ) {
+        let (place, index_alias) = place_et_alias;
         let rang = match self.fratrie(parent).groupes.last() {
             Some((dernier_ordre, _)) if ordre > *dernier_ordre => {
                 if genre == Genre::Un {
                     self.fratrie_mut(parent)
                         .groupes
                         .push((ordre, Groupe::Un(id)));
+                    if index_alias {
+                        self.indexer_alias(parent, ordre, cles.as_slice(), id);
+                    }
                     return;
                 }
                 let fratrie = self.fratrie_mut(parent);
@@ -1584,6 +1630,9 @@ impl Arene {
                         self.fratrie_mut(parent)
                             .groupes
                             .insert(rang, (ordre, Groupe::Un(id)));
+                        if index_alias {
+                            self.indexer_alias(parent, ordre, cles.as_slice(), id);
+                        }
                         return;
                     }
                     let groupe = match genre {
@@ -1608,13 +1657,19 @@ impl Arene {
                 if let Some((_, Groupe::Systeme(table))) =
                     self.fratrie_mut(parent).groupes.get_mut(rang)
                 {
-                    table.insert(cles, id);
+                    table.insert(cles.clone(), id);
+                }
+                if index_alias {
+                    self.indexer_alias(parent, ordre, cles.as_slice(), id);
                 }
                 return;
             }
             _ => {
                 if let Some((_, groupe)) = self.fratrie_mut(parent).groupes.get_mut(rang) {
                     *groupe = Groupe::Un(id);
+                }
+                if index_alias {
+                    self.indexer_alias(parent, ordre, cles.as_slice(), id);
                 }
                 return;
             }
@@ -1643,12 +1698,20 @@ impl Arene {
             if suiv == AUCUN {
                 liste.queue = id;
             }
-            liste.index.insert(cles, id);
+            liste.index.insert(cles.clone(), id);
+        }
+        if index_alias {
+            self.indexer_alias(parent, ordre, cles.as_slice(), id);
         }
     }
 
     /// Sort le nœud de la fratrie de son parent (sans le libérer) : il peut être rangé ailleurs.
-    fn detacher(&mut self, parent: Id, ordre: u64, cles: &[Valeur], id: Id) {
+    fn detacher(&mut self, parent: Id, ordre: u64, _cles_requete: &[Valeur], id: Id) {
+        let cles = self.cles_de(id);
+        let cle_alias = cles.iter().map(Valeur::canonique).collect::<Vec<_>>();
+        if let Some(index) = self.fratrie_mut(parent).alias_union.as_mut() {
+            index.remove(&(ordre, cle_alias));
+        }
         let Ok(rang) = self.fratrie(parent).rang(ordre) else {
             return;
         };
@@ -1656,11 +1719,13 @@ impl Arene {
         let vide = match self.fratrie_mut(parent).groupes.get_mut(rang) {
             Some((_, Groupe::Un(_))) => true,
             Some((_, Groupe::Systeme(table))) => {
-                table.remove(cles);
+                table.remove(CleEntree::depuis_slice(&cles).as_slice());
                 table.is_empty()
             }
             Some((_, Groupe::Utilisateur(liste))) => {
-                liste.index.remove(cles);
+                liste
+                    .index
+                    .remove(CleEntree::depuis_slice(&cles).as_slice());
                 if prec == AUCUN {
                     liste.tete = suiv;
                 }
@@ -1710,7 +1775,14 @@ impl Arene {
                 0
             }),
         });
-        self.inserer(parent, ordre, genre_de(noeud), cles, id, place);
+        self.inserer(
+            parent,
+            ordre,
+            genre_de(noeud),
+            cles,
+            id,
+            (place, union_cles_peuvent_avoir_un_alias(noeud, cles)),
+        );
         if noeud.genre() == GenreNoeud::Liste {
             for (rang_cle, (cle, valeur)) in noeud.cles().into_iter().zip(cles).enumerate() {
                 let ordre_cle = rang_cle as u64;
@@ -1747,17 +1819,21 @@ impl Arene {
     }
 
     /// Détache le nœud de son parent puis le libère.
-    fn retirer(&mut self, parent: Id, ordre: u64, cles: &[Valeur], id: Id) {
-        self.detacher(parent, ordre, cles, id);
+    fn retirer(&mut self, parent: Id, ordre: u64, cles_requete: &[Valeur], id: Id) {
+        self.detacher(parent, ordre, cles_requete, id);
         self.liberer(id);
     }
 
     /// Supprime toutes les instances du nœud de schéma sous le parent.
     fn supprimer_groupe(&mut self, parent: Id, noeud: NoeudSchema<'_>) {
+        let ordre = ordre_de(noeud);
         let Ok(rang) = self.fratrie(parent).rang(ordre_de(noeud)) else {
             return;
         };
         let (_, groupe) = self.fratrie_mut(parent).groupes.remove(rang);
+        if let Some(index) = self.fratrie_mut(parent).alias_union.as_mut() {
+            index.retain(|(groupe_ordre, _), _| *groupe_ordre != ordre);
+        }
         let retires: Vec<Id> = match groupe {
             Groupe::Un(id) => vec![id],
             Groupe::Systeme(table) => table.values().copied().collect(),
@@ -1828,7 +1904,10 @@ impl Arene {
             });
         }
         if let Some(rang) = rang_de_cle(dernier.noeud)
-            && ancetres.last().and_then(|parent| parent.cles.get(rang)) != Some(&valeur)
+            && !ancetres
+                .last()
+                .and_then(|parent| parent.cles.get(rang))
+                .is_some_and(|existante| egales_pour_noeud(dernier.noeud, existante, &valeur))
         {
             return Err(ErreurDonnees::CleImmuable {
                 chemin: chemin_de(pas),
@@ -1839,7 +1918,7 @@ impl Arene {
             Some(id) => {
                 let existant = self.noeud_mut(id);
                 existant.defaut = false;
-                if dernier.noeud.genre() == GenreNoeud::Feuille {
+                if dernier.noeud.genre() == GenreNoeud::Feuille && !dernier.noeud.est_cle() {
                     existant.valeur = Some(valeur);
                 }
             }
@@ -1981,7 +2060,18 @@ impl Arene {
         match self.chercher(parent, noeud, &dernier.cles) {
             Some(id) => {
                 self.detacher(parent, ordre, &dernier.cles, id);
-                self.inserer(parent, ordre, Genre::Utilisateur, &dernier.cles, id, place);
+                let cles_stockees = self.cles_de(id);
+                self.inserer(
+                    parent,
+                    ordre,
+                    Genre::Utilisateur,
+                    &cles_stockees,
+                    id,
+                    (
+                        place,
+                        union_cles_peuvent_avoir_un_alias(noeud, &cles_stockees),
+                    ),
+                );
                 self.noeud_mut(id).defaut = false;
             }
             None => {
@@ -2084,7 +2174,12 @@ impl Arene {
             source,
             racine,
             parent,
-            (ordre, genre_de(dernier.noeud), &dernier.cles),
+            (
+                ordre,
+                genre_de(dernier.noeud),
+                &dernier.cles,
+                union_cles_peuvent_avoir_un_alias(dernier.noeud, &dernier.cles),
+            ),
             place,
             Selection::Tout,
         );
@@ -2097,7 +2192,7 @@ impl Arene {
         source: &Arene,
         id: Id,
         parent: Id,
-        rangement: (u64, Genre, &[Valeur]),
+        rangement: (u64, Genre, &[Valeur], bool),
         place: Place,
         selection: Selection<'_>,
     ) -> Id {
@@ -2112,8 +2207,8 @@ impl Arene {
             suiv: AUCUN,
             enfants: Fratrie::default(),
         });
-        let (ordre, genre, cles) = rangement;
-        self.inserer(parent, ordre, genre, cles, nouveau, place);
+        let (ordre, genre, cles, index_alias) = rangement;
+        self.inserer(parent, ordre, genre, cles, nouveau, (place, index_alias));
         self.importer_enfants(source, id, nouveau, selection);
         nouveau
     }
@@ -2148,11 +2243,17 @@ impl Arene {
                     } else {
                         source.cles_de(enfant)
                     };
+                    let cle_alias = cles.iter().map(Valeur::canonique).collect::<Vec<_>>();
+                    let index_alias = source
+                        .fratrie(source_parent)
+                        .alias_union
+                        .as_ref()
+                        .is_some_and(|index| index.contains_key(&(*ordre, cle_alias)));
                     self.importer(
                         source,
                         enfant,
                         parent,
-                        (*ordre, genre, &cles),
+                        (*ordre, genre, &cles, index_alias),
                         Place::Tri,
                         retenue,
                     );
@@ -2213,6 +2314,66 @@ struct InfoSchema<'a> {
     cles_schema: Box<[IdNoeudSchema]>,
     autres_cas: Box<[NoeudSchema<'a>]>,
     type_rapide: TypeRapide,
+}
+
+fn union_cles_peuvent_avoir_un_alias(noeud: NoeudSchema<'_>, cles: &[Valeur]) -> bool {
+    fn texte_peut_changer_de_branche(
+        type_feuille: &nos_yang::schema::TypeFeuille<'_>,
+        texte: &str,
+    ) -> bool {
+        match type_feuille.genre() {
+            GenreType::Union => type_feuille
+                .membres_union()
+                .iter()
+                .any(|membre| texte_peut_changer_de_branche(membre, texte)),
+            GenreType::Int8
+            | GenreType::Int16
+            | GenreType::Int32
+            | GenreType::Int64
+            | GenreType::Uint8
+            | GenreType::Uint16
+            | GenreType::Uint32
+            | GenreType::Uint64 => texte.parse::<i128>().is_ok() || texte.parse::<u128>().is_ok(),
+            GenreType::Decimal64 { .. } => texte.parse::<f64>().is_ok(),
+            GenreType::Booleen => matches!(texte, "true" | "false"),
+            GenreType::Enumeration => type_feuille
+                .enumerations()
+                .iter()
+                .any(|(nom, _)| nom == texte),
+            GenreType::Bits => {
+                texte.is_empty()
+                    || texte
+                        .split(' ')
+                        .all(|nom| type_feuille.bits().iter().any(|(bit, _)| bit == nom))
+            }
+            GenreType::Binaire
+            | GenreType::Identityref
+            | GenreType::InstanceIdentifier
+            | GenreType::Leafref => true,
+            GenreType::Chaine | GenreType::Vide => false,
+        }
+    }
+
+    let schemas = match noeud.genre() {
+        GenreNoeud::Liste => noeud.cles(),
+        GenreNoeud::ListeFeuilles => vec![noeud],
+        _ => return false,
+    };
+    schemas.iter().zip(cles).any(|(schema_cle, valeur)| {
+        let Some(type_feuille) = schema_cle.type_feuille() else {
+            return false;
+        };
+        if type_feuille.genre() != GenreType::Union {
+            return false;
+        }
+        match valeur {
+            Valeur::Chaine(texte) => type_feuille
+                .membres_union()
+                .iter()
+                .any(|membre| texte_peut_changer_de_branche(membre, texte)),
+            _ => true,
+        }
+    })
 }
 
 fn determiner_type_rapide(noeud: NoeudSchema<'_>) -> TypeRapide {
@@ -2954,7 +3115,13 @@ impl<'a> ConstructeurArbre<'a> {
 }
 
 impl Arene {
-    fn chercher_par_ordre(&self, parent: Id, ordre: u64, cles: &[Valeur]) -> Option<Id> {
+    fn chercher_par_ordre(
+        &self,
+        parent: Id,
+        noeud: NoeudSchema<'_>,
+        cles: &[Valeur],
+    ) -> Option<Id> {
+        let ordre = ordre_de(noeud);
         let groupes = &self.fratrie(parent).groupes;
         let groupe = match groupes.last() {
             Some((dernier_ordre, _)) if ordre > *dernier_ordre => return None,
@@ -2972,9 +3139,17 @@ impl Arene {
                 {
                     return None;
                 }
-                table.get(cles).copied()
+                table.get(cles).copied().or_else(|| {
+                    union_cles_peuvent_avoir_un_alias(noeud, cles)
+                        .then(|| self.chercher_alias(parent, noeud, cles))
+                        .flatten()
+                })
             }
-            Groupe::Utilisateur(liste) => liste.index.get(cles).copied(),
+            Groupe::Utilisateur(liste) => liste.index.get(cles).copied().or_else(|| {
+                union_cles_peuvent_avoir_un_alias(noeud, cles)
+                    .then(|| self.chercher_alias(parent, noeud, cles))
+                    .flatten()
+            }),
         }
     }
 
@@ -3016,12 +3191,20 @@ impl Arene {
                     .push((ordre_cle, Groupe::Un(id_cle)));
             }
         }
-        self.inserer_cle(parent, info.ordre, info.genre_groupe, cles, id, Place::Tri);
+        let index_alias = union_cles_peuvent_avoir_un_alias(info.noeud, cles.as_slice());
+        self.inserer_cle(
+            parent,
+            info.ordre,
+            info.genre_groupe,
+            cles,
+            id,
+            (Place::Tri, index_alias),
+        );
         id
     }
 
     fn assurer_pas_rapide(&mut self, parent: Id, info: &InfoSchema<'_>, cles: CleEntree) -> Id {
-        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+        if let Some(id) = self.chercher_par_ordre(parent, info.noeud, cles.as_slice()) {
             return id;
         }
         for &autre in &info.autres_cas {
@@ -3037,7 +3220,7 @@ impl Arene {
         cles: CleEntree,
         valeur: Option<Valeur>,
     ) -> Id {
-        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+        if let Some(id) = self.chercher_par_ordre(parent, info.noeud, cles.as_slice()) {
             self.noeud_mut(id).defaut = false;
             return id;
         }
@@ -3054,7 +3237,7 @@ impl Arene {
         cles: CleEntree,
         valeur: Valeur,
     ) {
-        if let Some(id) = self.chercher_par_ordre(parent, info.ordre, cles.as_slice()) {
+        if let Some(id) = self.chercher_par_ordre(parent, info.noeud, cles.as_slice()) {
             let existant = self.noeud_mut(id);
             existant.defaut = false;
             if info.genre == GenreNoeud::Feuille {
@@ -3126,6 +3309,54 @@ mod tests {
     fn coherent(a: &ArbreDonnees) {
         assert_eq!(a.taille(), a.parcourir().count());
         assert_eq!(a.est_vide(), a.taille() == 0);
+    }
+
+    #[test]
+    fn retirer_et_detacher_alias_retirent_la_cle_stockee_dans_les_deux_ordres() {
+        let contexte = contexte();
+        let cle_stockee = [Valeur::Uint8(42)];
+        let requete = [Valeur::Chaine("42".to_owned())];
+        let schema_systeme = contexte
+            .noeud("/t-unite:autre/union_systeme")
+            .expect("liste système");
+        let mut systeme = Arene::default();
+        let id = systeme.creer_noeud(AUCUN, schema_systeme, &cle_stockee, None, false, Place::Tri);
+        systeme.retirer(AUCUN, ordre_de(schema_systeme), &requete, id);
+        assert!(systeme.enfants_ids(AUCUN).is_empty());
+
+        let schema_user = contexte
+            .noeud("/t-unite:autre/union_utilisateur")
+            .expect("liste user");
+        let mut utilisateur = Arene::default();
+        let id_cible =
+            utilisateur.creer_noeud(AUCUN, schema_user, &cle_stockee, None, false, Place::Tri);
+        let id_autre = utilisateur.creer_noeud(
+            AUCUN,
+            schema_user,
+            &[Valeur::Uint8(7)],
+            None,
+            false,
+            Place::Tri,
+        );
+        utilisateur.detacher(AUCUN, ordre_de(schema_user), &requete, id_cible);
+        utilisateur.inserer(
+            AUCUN,
+            ordre_de(schema_user),
+            Genre::Utilisateur,
+            &cle_stockee,
+            id_cible,
+            (Place::Premier, true),
+        );
+        assert_eq!(utilisateur.enfants_ids(AUCUN), vec![id_cible, id_autre]);
+        assert_eq!(
+            match utilisateur.fratrie(AUCUN).groupe(ordre_de(schema_user)) {
+                Some(Groupe::Utilisateur(liste)) => liste.index.len(),
+                _ => 0,
+            },
+            2
+        );
+        utilisateur.retirer(AUCUN, ordre_de(schema_user), &requete, id_cible);
+        assert_eq!(utilisateur.enfants_ids(AUCUN), vec![id_autre]);
     }
 
     // exigence: RFC7950-7.6.1-MUST-4
