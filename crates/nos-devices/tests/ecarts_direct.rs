@@ -411,7 +411,7 @@ fn test_ecart_ordre_arrivee_evenements() {
     assert_eq!(chemins_observes, vec![chemin_z, chemin_a]);
 }
 
-// exigence: WP702-4.3
+// exigence: BRIEF-TEST-3
 #[test]
 fn test_ecart_demande_resync_source() {
     let (mut detecteur, _, resync) = detecteur(Duration::from_secs(1));
