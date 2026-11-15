@@ -7,7 +7,8 @@
 //! d'environnement sont cités ([`ErreurEquipement::IdentifiantsAbsents`]).
 //!
 //! L'énumération n'est volontairement pas `#[non_exhaustive]` : toute variante ajoutée plus tard
-//! (WP215, WP714, WP813) est une modification de contrat relue par un humain. Elle ne dérive que
+//! (WP215, WP714) est une modification de contrat relue par un humain. Les erreurs d'ordonnancement
+//! de flotte J8 sont dans [`ErreurFlotte`] pour préserver les consommateurs existants. Elle ne dérive que
 //! `Debug` : `ErreurConnexion` (WP104) ne dérive pas `Eq` partout et `ErreurStockage` (WP103) ne
 //! dérive que `Debug`. Les appelants reconnaissent les variantes avec `matches!`.
 //!
@@ -237,6 +238,89 @@ pub enum ErreurEquipement {
         /// Règle non respectée.
         raison: String,
     },
+}
+
+/// Erreurs d'ordonnancement propres à la flotte J8. Elles restent distinctes de
+/// [`ErreurEquipement`] pour préserver les `match` exhaustifs des consommateurs de M5.
+#[derive(Error)]
+pub enum ErreurFlotte {
+    /// Erreur d'inventaire ou d'équipement existante, conservée sous son type M5.
+    #[error("équipement : erreur M5 expurgée")]
+    Equipement(#[source] Box<ErreurEquipement>),
+    /// Un équipement demande plus de mémoire que le budget total.
+    #[error("équipement {equipement} : besoin mémoire {besoin} octets, budget {budget} octets")]
+    BudgetDepasse {
+        /// Équipement qui ne peut pas être traité.
+        equipement: IdEquipement,
+        /// Besoin estimé avant lecture.
+        besoin: u64,
+        /// Budget maximal configuré.
+        budget: u64,
+    },
+    /// Aucun budget de ressource ne permet d'admettre une tâche.
+    #[error("flotte occupée : aucun budget de ressource disponible")]
+    FlotteOccupee,
+    /// Le suivi demandé ne correspond à aucune tâche connue.
+    #[error("flotte : tâche inconnue")]
+    TacheInconnue,
+    /// La sélection est vide ou contient une valeur refusée.
+    #[error("sélection d'équipements invalide")]
+    SelectionInvalide {
+        /// Cause précise du refus.
+        raison: String,
+    },
+    /// L'inventaire dépasse la borne avant allocation.
+    #[error("inventaire trop grand : {nombre} équipements, maximum {maximum}")]
+    InventaireTropGrand {
+        /// Nombre observé ou estimé.
+        nombre: usize,
+        /// Nombre maximal accepté.
+        maximum: usize,
+    },
+    /// Une opération de tâche personnalisée n'a pas terminé dans son délai configuré.
+    #[error("équipement {equipement} : délai de tâche dépassé")]
+    DelaiTache {
+        /// Équipement concerné.
+        equipement: IdEquipement,
+        /// Durée maximale appliquée.
+        delai: std::time::Duration,
+    },
+    /// Budget, délai ou calcul d'échéance invalide ou non représentable.
+    #[error("réglages de la flotte invalides")]
+    ReglagesInvalides,
+}
+
+impl std::fmt::Debug for ErreurFlotte {
+    /// N'expose pas les causes de connecteurs ni le texte fourni par une tâche personnalisée.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Equipement(_) => f.write_str("Equipement([détails expurgés])"),
+            Self::BudgetDepasse {
+                equipement,
+                besoin,
+                budget,
+            } => f
+                .debug_struct("BudgetDepasse")
+                .field("equipement", equipement)
+                .field("besoin", besoin)
+                .field("budget", budget)
+                .finish(),
+            Self::FlotteOccupee => f.write_str("FlotteOccupee"),
+            Self::TacheInconnue => f.write_str("TacheInconnue"),
+            Self::SelectionInvalide { .. } => f.write_str("SelectionInvalide([détails expurgés])"),
+            Self::InventaireTropGrand { nombre, maximum } => f
+                .debug_struct("InventaireTropGrand")
+                .field("nombre", nombre)
+                .field("maximum", maximum)
+                .finish(),
+            Self::DelaiTache { equipement, delai } => f
+                .debug_struct("DelaiTache")
+                .field("equipement", equipement)
+                .field("delai", delai)
+                .finish(),
+            Self::ReglagesInvalides => f.write_str("ReglagesInvalides"),
+        }
+    }
 }
 
 fn texte_equipement_option(e: &Option<IdEquipement>) -> String {
