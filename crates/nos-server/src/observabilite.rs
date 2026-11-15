@@ -4,13 +4,23 @@ use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
 use prometheus::{
-    Encoder, GaugeVec, Histogram, HistogramOpts, IntCounterVec, Opts, Registry, TextEncoder,
+    Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry,
+    TextEncoder,
 };
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
+
+static ARRET_METRIQUES: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
+
+/// Demande à l'exporteur local de cesser d'accepter des connexions et de vider sa tâche.
+pub fn arreter_metriques() {
+    if let Some(arret) = ARRET_METRIQUES.get() {
+        arret.send_replace(true);
+    }
+}
 
 #[derive(Default)]
 struct MesuresJ2 {
@@ -19,6 +29,21 @@ struct MesuresJ2 {
     durees_transactions: std::collections::VecDeque<f64>,
     attentes_verrou: std::collections::VecDeque<f64>,
     durees_etapes: std::collections::VecDeque<f64>,
+}
+
+#[derive(Default)]
+struct MesuresJ4 {
+    requetes: std::collections::BTreeMap<(String, String), u64>,
+    erreurs: std::collections::BTreeMap<(String, String), u64>,
+    sessions: std::collections::BTreeMap<String, i64>,
+    durees: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
+}
+
+#[derive(Default)]
+struct MesuresJ5 {
+    transactions: std::collections::BTreeMap<(String, String, String), u64>,
+    erreurs: std::collections::BTreeMap<(String, String), u64>,
+    durees: std::collections::BTreeMap<(String, String), std::collections::VecDeque<f64>>,
 }
 
 const FENETRE_ECHANTILLONS: usize = 4096;
@@ -33,6 +58,168 @@ fn ajouter_echantillon(echantillons: &mut std::collections::VecDeque<f64>, valeu
 fn mesures_j2() -> &'static Mutex<MesuresJ2> {
     static MESURES: OnceLock<Mutex<MesuresJ2>> = OnceLock::new();
     MESURES.get_or_init(|| Mutex::new(MesuresJ2::default()))
+}
+
+fn mesures_j4() -> &'static Mutex<MesuresJ4> {
+    static MESURES: OnceLock<Mutex<MesuresJ4>> = OnceLock::new();
+    MESURES.get_or_init(|| Mutex::new(MesuresJ4::default()))
+}
+
+fn mesures_j5() -> &'static Mutex<MesuresJ5> {
+    static MESURES: OnceLock<Mutex<MesuresJ5>> = OnceLock::new();
+    MESURES.get_or_init(|| Mutex::new(MesuresJ5::default()))
+}
+
+fn etiquette_transport(transport: &str) -> &'static str {
+    match transport {
+        "netconf" => "netconf",
+        "gnmi" => "gnmi",
+        "cli" => "cli",
+        _ => "autre",
+    }
+}
+
+fn etiquette_profil(profil: &str) -> String {
+    if profil.len() <= 128
+        && profil
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    {
+        profil.to_owned()
+    } else {
+        "autre".to_owned()
+    }
+}
+
+/// Enregistre le résultat et la durée d'une transaction d'équipement par profil et transport.
+pub fn observer_transaction_j5(
+    profil: &str,
+    transport: &str,
+    succes: bool,
+    erreur_reseau: bool,
+    duree: std::time::Duration,
+) {
+    let profil = etiquette_profil(profil);
+    let transport = etiquette_transport(transport).to_owned();
+    let resultat = if succes { "succes" } else { "erreur" }.to_owned();
+    let mut mesures = mesures_j5()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let compte = mesures
+        .transactions
+        .entry((transport.clone(), profil.clone(), resultat))
+        .or_default();
+    *compte = compte.saturating_add(1);
+    if erreur_reseau {
+        let compte = mesures
+            .erreurs
+            .entry((transport.clone(), profil.clone()))
+            .or_default();
+        *compte = compte.saturating_add(1);
+    }
+    ajouter_echantillon(
+        mesures.durees.entry((transport, profil)).or_default(),
+        duree.as_secs_f64(),
+    );
+}
+
+/// Crée un span de transaction J5 sans exposer le contenu de configuration ni d'identifiants.
+pub fn span_transaction_j5(transaction_id: &str, profil: &str, transport: &str) -> tracing::Span {
+    tracing::info_span!(
+        "transaction_equipement",
+        transaction_id = %transaction_id.chars().take(128).collect::<String>(),
+        profil = %etiquette_profil(profil),
+        transport = etiquette_transport(transport)
+    )
+}
+
+/// Crée un span par requête sans y placer de corps ni d'identifiant d'authentification.
+pub fn span_requete_j4(
+    porte: &str,
+    utilisateur: &str,
+    adresse: &str,
+    traceparent: Option<&str>,
+) -> tracing::Span {
+    let porte = porte_autorisee(porte);
+    let traceparent = traceparent.filter(|v| v.len() <= 256).unwrap_or("");
+    tracing::info_span!(
+        "requete_nord",
+        porte,
+        utilisateur,
+        adresse,
+        traceparent,
+        transaction_id = tracing::field::Empty
+    )
+}
+
+/// Enregistre une requête par porte et résultat, avec un `error-tag` borné aux valeurs connues.
+pub fn observer_requete_j4(
+    porte: &str,
+    succes: bool,
+    error_tag: Option<&str>,
+    duree: std::time::Duration,
+) {
+    let porte = porte_autorisee(porte).to_owned();
+    let resultat = if succes { "succes" } else { "erreur" }.to_owned();
+    let mut mesures = mesures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let compte = mesures
+        .requetes
+        .entry((porte.clone(), resultat))
+        .or_default();
+    *compte = compte.saturating_add(1);
+    if let Some(tag) = error_tag.filter(|tag| {
+        [
+            "access-denied",
+            "bad-element",
+            "data-exists",
+            "data-missing",
+            "in-use",
+            "invalid-value",
+            "lock-denied",
+            "malformed-message",
+            "operation-failed",
+            "operation-not-supported",
+            "resource-denied",
+            "rpc-error",
+            "too-big",
+            "unknown-element",
+            "unknown-namespace",
+        ]
+        .contains(tag)
+    }) {
+        let compte = mesures
+            .erreurs
+            .entry((porte.clone(), tag.to_owned()))
+            .or_default();
+        *compte = compte.saturating_add(1);
+    }
+    mesures
+        .durees
+        .entry(porte)
+        .or_default()
+        .push_back(duree.as_secs_f64());
+}
+
+/// Modifie le nombre de sessions ouvertes pour l'une des quatre portes.
+pub fn observer_session_j4(porte: &str, delta: i64) {
+    let porte = porte_autorisee(porte).to_owned();
+    let mut mesures = mesures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let nombre = mesures.sessions.entry(porte).or_default();
+    *nombre = nombre.saturating_add(delta).max(0);
+}
+
+fn porte_autorisee(porte: &str) -> &'static str {
+    match porte {
+        "restconf" => "restconf",
+        "jsonrpc" => "jsonrpc",
+        "netconf" => "netconf",
+        "cli" => "cli",
+        _ => "autre",
+    }
 }
 
 /// Enregistre une transaction J2 exécutée et sa durée de bout en bout.
@@ -170,6 +357,122 @@ fn registre_metriques(
     instances_par_point: &std::collections::BTreeMap<String, f64>,
 ) -> Result<Registry> {
     let registre = Registry::new();
+    let mesures_j5 = mesures_j5()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let transactions_j5 = IntCounterVec::new(
+        Opts::new(
+            "nos_equipement_transactions_total",
+            "Transactions par équipement J5, profil et transport",
+        ),
+        &["transport", "profil", "resultat"],
+    )?;
+    let erreurs_j5 = IntCounterVec::new(
+        Opts::new(
+            "nos_equipement_erreurs_reseau_total",
+            "Erreurs réseau par profil et transport J5",
+        ),
+        &["transport", "profil"],
+    )?;
+    let durees_j5 = HistogramVec::new(
+        HistogramOpts::new(
+            "nos_equipement_reponse_duree_secondes",
+            "Durée des transactions par profil et transport J5",
+        ),
+        &["transport", "profil"],
+    )?;
+    for ((transport, profil, resultat), compte) in &mesures_j5.transactions {
+        transactions_j5
+            .with_label_values(&[transport, profil, resultat])
+            .inc_by(*compte);
+    }
+    for ((transport, profil), compte) in &mesures_j5.erreurs {
+        erreurs_j5
+            .with_label_values(&[transport, profil])
+            .inc_by(*compte);
+    }
+    for ((transport, profil), echantillons) in &mesures_j5.durees {
+        for duree in echantillons {
+            durees_j5
+                .with_label_values(&[transport, profil])
+                .observe(*duree);
+        }
+    }
+    registre.register(Box::new(transactions_j5))?;
+    registre.register(Box::new(erreurs_j5))?;
+    registre.register(Box::new(durees_j5))?;
+    drop(mesures_j5);
+    let mesures_j4 = mesures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let requetes_j4 = IntCounterVec::new(
+        Opts::new(
+            "nos_requetes_total",
+            "Requêtes traitées par porte et résultat",
+        ),
+        &["porte", "resultat"],
+    )?;
+    let erreurs_j4 = IntCounterVec::new(
+        Opts::new("nos_erreurs_total", "Erreurs des portes par error-tag"),
+        &["porte", "error_tag"],
+    )?;
+    let sessions_j4 = GaugeVec::new(
+        Opts::new(
+            "nos_sessions_ouvertes",
+            "Sessions actuellement ouvertes par porte",
+        ),
+        &["porte"],
+    )?;
+    let durees_j4 = HistogramVec::new(
+        HistogramOpts::new("nos_requete_duree_secondes", "Durée des requêtes par porte"),
+        &["porte"],
+    )?;
+    for porte in ["restconf", "jsonrpc", "netconf", "cli", "autre"] {
+        for resultat in ["succes", "erreur"] {
+            requetes_j4.with_label_values(&[porte, resultat]).inc_by(
+                mesures_j4
+                    .requetes
+                    .get(&(porte.to_owned(), resultat.to_owned()))
+                    .copied()
+                    .unwrap_or(0),
+            );
+        }
+        sessions_j4
+            .with_label_values(&[porte])
+            .set(mesures_j4.sessions.get(porte).copied().unwrap_or(0) as f64);
+        for tag in [
+            "access-denied",
+            "bad-element",
+            "data-exists",
+            "data-missing",
+            "in-use",
+            "invalid-value",
+            "lock-denied",
+            "malformed-message",
+            "operation-failed",
+            "operation-not-supported",
+            "resource-denied",
+            "rpc-error",
+            "too-big",
+            "unknown-element",
+            "unknown-namespace",
+        ] {
+            erreurs_j4.with_label_values(&[porte, tag]);
+        }
+        if let Some(echantillons) = mesures_j4.durees.get(porte) {
+            for duree in echantillons {
+                durees_j4.with_label_values(&[porte]).observe(*duree);
+            }
+        }
+    }
+    for ((porte, tag), nombre) in &mesures_j4.erreurs {
+        erreurs_j4.with_label_values(&[porte, tag]).inc_by(*nombre);
+    }
+    registre.register(Box::new(requetes_j4))?;
+    registre.register(Box::new(erreurs_j4))?;
+    registre.register(Box::new(sessions_j4))?;
+    registre.register(Box::new(durees_j4))?;
+    drop(mesures_j4);
     let mesures = mesures_j2()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -232,16 +535,41 @@ pub async fn servir_metriques(adresse: SocketAddr) -> Result<tokio::task::JoinHa
     let listener = tokio::net::TcpListener::bind(adresse)
         .await
         .with_context(|| format!("écoute des métriques sur {adresse}"))?;
+    let connexions = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
+    let (arret, mut rx_arret) = tokio::sync::watch::channel(false);
+    if let Some(precedent) = ARRET_METRIQUES.get() {
+        precedent.send_replace(false);
+    } else {
+        let _ = ARRET_METRIQUES.set(arret);
+    }
     Ok(tokio::spawn(async move {
         loop {
-            let Ok((mut flux, _)) = listener.accept().await else {
+            let accepted = tokio::select! {
+                _ = rx_arret.changed() => break,
+                accepted = listener.accept() => accepted,
+            };
+            let accepted = match accepted {
+                Ok(accepted) => accepted,
+                Err(erreur) => {
+                    tracing::warn!(%erreur, "erreur accept exporteur métriques");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let Ok(permit) = connexions.clone().try_acquire_owned() else {
                 continue;
             };
+            let (mut flux, _) = accepted;
             let registre = registre_metriques(&std::collections::BTreeMap::new());
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
                 let mut requete = [0_u8; 1024];
-                let _ = flux.read(&mut requete).await;
+                let _permit = permit;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    flux.read(&mut requete),
+                )
+                .await;
                 let corps = registre
                     .ok()
                     .and_then(|r| {
@@ -387,12 +715,16 @@ mod tests {
         assert!(!texte.contains("nos_services_instances_actives"));
         assert!(!texte.contains("nos_services_evaluation_template_secondes"));
         assert!(!texte.contains("nos_services_equipements_touches_total"));
+        assert!(texte.contains("nos_requetes_total"));
+        assert!(texte.contains("nos_erreurs_total"));
+        assert!(texte.contains("nos_sessions_ouvertes"));
         assert!(!texte.contains("point=\"\""));
         assert!(!texte.contains("equipement="));
     }
 
     #[test]
     fn transactions_et_etapes_enregistrees_produisent_des_echantillons() {
+        *mesures_j2().lock().expect("mesures J2 accessibles") = MesuresJ2::default();
         observer_transaction_j2(true, std::time::Duration::from_millis(7));
         observer_etape_j2(std::time::Duration::from_millis(3));
         observer_attente_verrou(std::time::Duration::from_millis(1));
@@ -403,10 +735,22 @@ mod tests {
             .encode(&registre.gather(), &mut octets)
             .expect("encodage réussi");
         let texte = String::from_utf8(octets).expect("sortie UTF-8");
-        assert!(texte.contains("nos_transactions_total{resultat=\"succes\"} 1"));
-        assert!(texte.contains("nos_transaction_duree_secondes_count 1"));
-        assert!(texte.contains("nos_etape_duree_secondes_count 1"));
-        assert!(texte.contains("nos_attente_verrou_secondes_count 1"));
+        for nom in [
+            "nos_transactions_total{resultat=\"succes\"}",
+            "nos_transaction_duree_secondes_count",
+            "nos_etape_duree_secondes_count",
+            "nos_attente_verrou_secondes_count",
+        ] {
+            let valeur = texte
+                .lines()
+                .find_map(|ligne| {
+                    ligne
+                        .strip_prefix(nom)
+                        .and_then(|suite| suite.trim().parse::<u64>().ok())
+                })
+                .expect("la métrique déclarée doit être présente");
+            assert_eq!(valeur, 1, "{nom} doit exposer exactement un échantillon");
+        }
     }
 
     #[test]
@@ -488,5 +832,72 @@ mod tests {
         let texte = String::from_utf8(tampon.0.lock().unwrap().clone()).expect("sortie UTF-8");
         assert!(texte.contains("plan-reel-42"));
         assert!(texte.contains("pointB"));
+    }
+
+    #[test]
+    fn suivi_j4_borne_les_labels_et_expose_les_durees() {
+        *mesures_j4().lock().expect("mesures J4 accessibles") = MesuresJ4::default();
+        observer_requete_j4(
+            "porte-inconnue",
+            false,
+            Some("in-use"),
+            std::time::Duration::from_millis(9),
+        );
+        observer_session_j4("netconf", 1);
+        observer_session_j4("netconf", -1);
+        let registre =
+            registre_metriques(&std::collections::BTreeMap::new()).expect("registre créé");
+        let mut sortie = Vec::new();
+        TextEncoder::new()
+            .encode(&registre.gather(), &mut sortie)
+            .expect("métriques encodées");
+        let texte = String::from_utf8(sortie).expect("sortie UTF-8");
+        assert!(texte.contains("nos_requetes_total{porte=\"autre\",resultat=\"erreur\"} 1"));
+        assert!(texte.contains("nos_erreurs_total{error_tag=\"in-use\",porte=\"autre\"} 1"));
+        assert!(texte.contains("nos_requete_duree_secondes_count{porte=\"autre\"} 1"));
+        assert!(texte.contains("nos_sessions_ouvertes{porte=\"netconf\"} 0"));
+        let span = span_requete_j4("restconf", "alice", "127.0.0.1:1000", Some("00-abc"));
+        assert_eq!(
+            span.metadata().map(|meta| meta.name()),
+            Some("requete_nord")
+        );
+    }
+
+    #[test]
+    fn mesures_j5_exposent_les_transactions_par_transport_et_profil() {
+        let profil = format!("profil-j5-{}", std::process::id());
+        observer_transaction_j5(
+            &profil,
+            "gnmi",
+            false,
+            true,
+            std::time::Duration::from_millis(7),
+        );
+        let registre = registre_metriques(&std::collections::BTreeMap::new())
+            .expect("registre de métriques créé");
+        let mut sortie = Vec::new();
+        TextEncoder::new()
+            .encode(&registre.gather(), &mut sortie)
+            .expect("métriques encodées");
+        let texte = String::from_utf8(sortie).expect("sortie UTF-8");
+
+        assert!(texte.contains(&format!(
+            "nos_equipement_transactions_total{{profil=\"{profil}\",resultat=\"erreur\",transport=\"gnmi\"}} 1"
+        )));
+        assert!(texte.contains(&format!(
+            "nos_equipement_erreurs_reseau_total{{profil=\"{profil}\",transport=\"gnmi\"}} 1"
+        )));
+        assert!(texte.contains(&format!(
+            "nos_equipement_reponse_duree_secondes_count{{profil=\"{profil}\",transport=\"gnmi\"}} 1"
+        )));
+    }
+
+    #[test]
+    fn etiquettes_j5_bornent_les_transports_et_profils() {
+        assert_eq!(etiquette_transport("gnmi"), "gnmi");
+        assert_eq!(etiquette_transport("autre-secret"), "autre");
+        assert_eq!(etiquette_profil("juniper-junos"), "juniper-junos");
+        assert_eq!(etiquette_profil("profil avec espaces"), "autre");
+        assert_eq!(etiquette_profil(&"x".repeat(129)), "autre");
     }
 }
