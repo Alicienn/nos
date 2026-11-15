@@ -1,0 +1,47 @@
+# Construit l'image Docker de nos-server et la publie dans le registre GitHub (ghcr.io), en privé comme le dépôt.
+# Déclenchement MANUEL uniquement (onglet Actions > « Déployer l'image » > Run workflow) : aucune CI automatique
+# sur ce dépôt privé (décision de l'humain du 2026-11-15, quota GitHub Actions).
+name: Déployer l'image
+
+on:
+  workflow_dispatch:
+    inputs:
+      etiquette:
+        description: "Étiquette de l'image (ex. 0.9.0, essai)"
+        required: true
+        default: "essai"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ETIQUETTE: ${{ inputs.etiquette }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Dockerfile présent
+        run: test -s deploiement/docker/Dockerfile
+      - name: Étiquette valide
+        run: |
+          printf '%s' "$ETIQUETTE" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+      - uses: docker/setup-buildx-action@v3.7.1
+      - uses: docker/login-action@v3.3.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Nom de l'image en minuscules
+        run: echo "IMAGE=ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')/nos-server" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@v6.9.0
+        with:
+          context: .
+          file: deploiement/docker/Dockerfile
+          push: true
+          tags: ${{ env.IMAGE }}:${{ inputs.etiquette }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
