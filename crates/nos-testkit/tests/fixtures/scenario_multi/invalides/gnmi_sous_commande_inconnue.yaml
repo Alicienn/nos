@@ -1,0 +1,16 @@
+version: 1
+nom: gnmi_sous_commande_inconnue
+description: "Sous-commande gnmi inconnue"
+exigences: [BRIEF-TEST-4]
+cibles:
+  eq:
+    type: simulateur-gnmi
+etapes:
+  - nom: etape_saine
+    cible: eq
+    gnmi:
+      capabilities: {}
+  - nom: etape_fautive
+    cible: eq
+    gnmi:
+      lister: {}
