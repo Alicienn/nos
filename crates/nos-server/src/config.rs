@@ -26,6 +26,10 @@ pub struct ConfigurationJ4 {
     pub duree_cache_s: u64,
     /// Configuration facultative de l'exporteur Prometheus.
     pub metriques_j4: Option<MetriquesJ4>,
+    /// Autorise les profils marqués communautaires dans le registre chargé au démarrage.
+    pub admettre_profils_communautaires: bool,
+    /// Niveaux de support actuellement inscrits dans le registre.
+    pub niveaux_support_profils: std::collections::BTreeMap<String, String>,
 }
 
 /// Réglages TLS du point HTTPS commun à RESTCONF et JSON-RPC.
@@ -109,6 +113,10 @@ struct DocumentJ4 {
     cache_schemas: Option<PathBuf>,
     #[serde(default)]
     profils: Option<PathBuf>,
+    #[serde(default)]
+    registre_profils: Option<PathBuf>,
+    #[serde(default = "admettre_communautaires_defaut")]
+    admettre_profils_communautaires: bool,
 }
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -233,6 +241,9 @@ fn inactivite_jsonrpc_defaut() -> u64 {
 }
 fn certificat_client_defaut() -> String {
     "non".to_owned()
+}
+fn admettre_communautaires_defaut() -> bool {
+    true
 }
 
 /// Lit une configuration YAML J4 bornée, développe `${VARIABLE}` et refuse les clés inconnues.
@@ -388,6 +399,20 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
         .profils
         .or_else(|| env::var_os("NOS_PROFILS").map(PathBuf::from))
         .unwrap_or(base.profils);
+    let registre_profils_explicite = brut.registre_profils.is_some();
+    let registre_profils = brut
+        .registre_profils
+        .unwrap_or_else(|| base.profils.join("registre.yaml"));
+    let niveaux_support_profils = if registre_profils_explicite || registre_profils.is_file() {
+        charger_niveaux_registre_profils(&registre_profils)?
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    if brut.admettre_profils_communautaires {
+        tracing::warn!(
+            "admission des profils communautaires activée ; leur niveau de support reste visible"
+        );
+    }
     base.cache_schemas = brut
         .cache_schemas
         .or_else(|| env::var_os("NOS_CACHE_SCHEMAS").map(PathBuf::from))
@@ -406,7 +431,72 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
         },
         duree_cache_s: brut.authentification.duree_cache_s,
         metriques_j4,
+        admettre_profils_communautaires: brut.admettre_profils_communautaires,
+        niveaux_support_profils,
     })
+}
+
+pub(crate) fn charger_niveaux_registre_profils(
+    chemin: &Path,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Registre {
+        version_format: u8,
+        #[serde(default)]
+        profils: std::collections::BTreeMap<String, EntreeProfil>,
+    }
+    #[derive(serde::Deserialize)]
+    struct EntreeProfil {
+        niveau: String,
+    }
+    let fichier = std::fs::File::open(chemin)
+        .with_context(|| format!("ouverture du registre de profils {}", chemin.display()))?;
+    if fichier.metadata()?.len() > 1_048_576 {
+        bail!(
+            "registre de profils {} trop volumineux (maximum 1 Mio)",
+            chemin.display()
+        );
+    }
+    let mut contenu = Vec::new();
+    fichier.take(1_048_577).read_to_end(&mut contenu)?;
+    if contenu.len() > 1_048_576 {
+        bail!(
+            "registre de profils {} trop volumineux (maximum 1 Mio)",
+            chemin.display()
+        );
+    }
+    let registre: Registre = yaml_serde::from_slice(&contenu)
+        .with_context(|| format!("analyse du registre de profils {}", chemin.display()))?;
+    if registre.version_format != 1 {
+        bail!(
+            "registre de profils {} : version_format doit être 1",
+            chemin.display()
+        );
+    }
+    if registre
+        .profils
+        .keys()
+        .any(|nom| nom.is_empty() || nom.len() > 128)
+    {
+        bail!(
+            "registre de profils {} : nom de profil vide ou trop long",
+            chemin.display()
+        );
+    }
+    if registre.profils.values().any(|profil| {
+        !["communautaire", "simulateur", "certifie"].contains(&profil.niveau.as_str())
+    }) {
+        bail!(
+            "registre de profils {} : niveau de support invalide",
+            chemin.display()
+        );
+    }
+    Ok(registre
+        .profils
+        .into_iter()
+        .map(|(nom, profil)| (nom, profil.niveau))
+        .collect())
 }
 
 fn developper_variables(texte: &str) -> Result<String> {
@@ -1141,5 +1231,59 @@ mod tests {
         }
         let _ = std::fs::remove_file(chemin);
         assert!(developper_variables("${NOS_WP423_VARIABLE_ABSENTE}").is_err());
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn registre_j5_charge_les_niveaux_et_refuse_les_versions_inconnues() {
+        let dossier = env::temp_dir().join(format!("nos-registre-j5-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).expect("dossier de registre créé");
+        let chemin = dossier.join("registre.yaml");
+        std::fs::write(
+            &chemin,
+            "version_format: 1\nprofils:\n  arista-eos:\n    niveau: simulateur\n    version_kit: '1'\n  profil-local:\n    niveau: communautaire\n",
+        )
+        .expect("registre de conformité écrit");
+        let niveaux = charger_niveaux_registre_profils(&chemin).expect("registre valide lu");
+        assert_eq!(
+            niveaux.get("arista-eos").map(String::as_str),
+            Some("simulateur")
+        );
+        assert_eq!(
+            niveaux.get("profil-local").map(String::as_str),
+            Some("communautaire")
+        );
+
+        std::fs::write(&chemin, "version_format: 2\nprofils: {}\n")
+            .expect("registre invalide écrit");
+        assert!(charger_niveaux_registre_profils(&chemin).is_err());
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[test]
+    fn registre_j5_accepte_sa_taille_maximale_bornee() {
+        let dossier = env::temp_dir().join(format!("nos-registre-max-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).expect("dossier de registre créé");
+        let chemin = dossier.join("registre.yaml");
+        let mut yaml = String::from(
+            "version_format: 1\nprofils:\n  arista-eos:\n    niveau: simulateur\n    version_kit: '0.0.0'\n",
+        );
+        yaml.push('#');
+        yaml.extend(std::iter::repeat_n('x', 1_048_576 - yaml.len()));
+        std::fs::write(&chemin, &yaml).expect("registre maximal écrit");
+
+        let debut = std::time::Instant::now();
+        let niveaux = charger_niveaux_registre_profils(&chemin).expect("registre maximal chargé");
+        eprintln!("registre de 1048576 octets chargé en {:?}", debut.elapsed());
+        assert_eq!(
+            niveaux.get("arista-eos").map(String::as_str),
+            Some("simulateur")
+        );
+        assert_eq!(
+            std::fs::metadata(&chemin).expect("métadonnées lues").len(),
+            1_048_576
+        );
+        let _ = std::fs::remove_dir_all(dossier);
     }
 }
