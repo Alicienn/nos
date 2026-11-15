@@ -603,6 +603,9 @@ pub enum ErreurFileCommits {
         /// Limite d'octets actifs.
         limite_octets: usize,
     },
+    /// Réglage nul ou échéance non représentable par l'horloge.
+    #[error("réglages de la file invalides")]
+    ReglagesInvalides,
 }
 
 impl std::fmt::Debug for ErreurFileCommits {
@@ -637,6 +640,7 @@ impl std::fmt::Debug for ErreurFileCommits {
                 .field("octets", octets)
                 .field("limite_octets", limite_octets)
                 .finish(),
+            Self::ReglagesInvalides => f.write_str("ReglagesInvalides"),
         }
     }
 }

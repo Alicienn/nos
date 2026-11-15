@@ -79,7 +79,7 @@ pub struct OptionsFile {
 /// Réglages de fonctionnement et de capacité de la file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReglagesFile {
-    /// Active la file par défaut ; faux pour conserver le comportement direct de NSO.
+    /// Active la file par défaut ; faux conserve le chemin direct par défaut du projet.
     pub activee_par_defaut: bool,
     /// Mode d'application par défaut.
     pub mode_par_defaut: Mode,

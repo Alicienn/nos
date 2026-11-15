@@ -285,6 +285,9 @@ pub enum ErreurFlotte {
         /// Durée maximale appliquée.
         delai: std::time::Duration,
     },
+    /// Budget, délai ou calcul d'échéance invalide ou non représentable.
+    #[error("réglages de la flotte invalides")]
+    ReglagesInvalides,
 }
 
 impl std::fmt::Debug for ErreurFlotte {
@@ -315,6 +318,7 @@ impl std::fmt::Debug for ErreurFlotte {
                 .field("equipement", equipement)
                 .field("delai", delai)
                 .finish(),
+            Self::ReglagesInvalides => f.write_str("ReglagesInvalides"),
         }
     }
 }

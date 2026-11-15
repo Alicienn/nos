@@ -38,13 +38,6 @@ pub struct BudgetRessources {
     pub delai_operation: Duration,
 }
 
-impl BudgetRessources {
-    /// Vérifie les capacités et le délai fini avant qu'une tâche ne réserve de ressource.
-    pub fn valider(&self) -> Result<(), ErreurFlotte> {
-        unimplemented!("WP813")
-    }
-}
-
 impl Default for BudgetRessources {
     /// Budget initial : 512 Mio, 256 connexions et 64 tâches simultanées.
     fn default() -> Self {
@@ -143,12 +136,25 @@ impl std::fmt::Debug for ResultatEquipement {
 }
 
 /// Sortie d'une tâche personnalisée, avec sa différence facultative.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SortieTache {
     /// Résultat remis dans le rapport de flotte.
     pub resultat: ResultatEquipement,
     /// Différence calculée, si l'opération en produit une.
     pub difference: Option<Difference>,
+}
+
+impl std::fmt::Debug for SortieTache {
+    /// Ne révèle pas les valeurs éventuelles contenues dans une différence de configuration.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SortieTache")
+            .field("resultat", &self.resultat)
+            .field(
+                "difference",
+                &self.difference.as_ref().map(|_| "[expurgée]"),
+            )
+            .finish()
+    }
 }
 
 /// Fonction personnalisée appliquée à un équipement et une session bornée.
@@ -177,6 +183,8 @@ pub struct RapportEquipement {
     pub duree: Duration,
     /// Temps propre à l'outil, hors attente réseau.
     pub duree_propre_outil: Duration,
+    /// Temps cumulé d'attente des réponses réseau pour cet équipement.
+    pub duree_attente_equipement: Duration,
 }
 
 /// Rapport agrégé d'une tâche exécutée sur une flotte.
@@ -216,6 +224,7 @@ impl std::fmt::Debug for RapportEquipement {
             .field("resultat", &self.resultat.as_ref().map(|_| "[résultat]"))
             .field("duree", &self.duree)
             .field("duree_propre_outil", &self.duree_propre_outil)
+            .field("duree_attente_equipement", &self.duree_attente_equipement)
             .finish()
     }
 }
