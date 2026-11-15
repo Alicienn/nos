@@ -535,6 +535,116 @@ pub enum ErreurTxn {
     },
 }
 
+/// Erreurs propres aux opérations de file J8. Elles restent séparées de [`ErreurTxn`] afin que
+/// l'ajout de commandes de file ne casse pas les `match` exhaustifs des consommateurs de M4.
+/// Les erreurs issues du chemin transactionnel existant sont conservées dans [`Self::Transaction`].
+#[derive(Error)]
+pub enum ErreurFileCommits {
+    /// Un numéro de file ne désigne aucun élément.
+    #[error("élément de file {id} inconnu")]
+    ElementInconnu {
+        /// Identifiant recherché.
+        id: crate::file_commits::IdElement,
+    },
+    /// L'élément est verrouillé et ne peut pas être repris.
+    #[error("élément de file {id} verrouillé")]
+    ElementVerrouille {
+        /// Identifiant de l'élément.
+        id: crate::file_commits::IdElement,
+        /// Cause du verrou.
+        raison: String,
+    },
+    /// L'élément ne peut pas être modifié pendant son envoi.
+    #[error("élément de file {id} en cours d'envoi")]
+    ElementEnCours {
+        /// Identifiant de l'élément.
+        id: crate::file_commits::IdElement,
+    },
+    /// Un envoi a échoué pour l'équipement indiqué.
+    #[error("élément de file : envoi vers {equipement} échoué")]
+    EnvoiEchoue {
+        /// Équipement ciblé.
+        equipement: IdEquipement,
+        /// Étape et cause, sans donnée de configuration.
+        raison: String,
+    },
+    /// Le retour d'un élément terminé n'a pas pu être préparé.
+    #[error("élément de file {id} : retour arrière impossible pour {} équipement(s)", .equipements.len())]
+    RetourFileEchoue {
+        /// Identifiant à inverser.
+        id: crate::file_commits::IdElement,
+        /// Équipements en échec.
+        equipements: Vec<IdEquipement>,
+    },
+    /// Le délai d'attente est expiré ; l'élément peut continuer en arrière-plan.
+    #[error("élément de file {id} : délai d'attente dépassé")]
+    DelaiDepasse {
+        /// Identifiant attendu.
+        id: crate::file_commits::IdElement,
+    },
+    /// L'état persistant de la file est incohérent ou illisible.
+    #[error("file des commits corrompue")]
+    FileCorrompue {
+        /// Cause courte, sans données sensibles.
+        raison: String,
+    },
+    /// Erreur du chemin transactionnel M4 existant.
+    #[error("transaction : échec du traitement")]
+    Transaction(#[source] Box<ErreurTxn>),
+    /// Capacité active dépassée ; aucun octet n'a été écrit et aucun envoi n'a commencé.
+    #[error("file des commits pleine : capacité d'admission dépassée")]
+    FilePleine {
+        /// Éléments actifs observés.
+        elements: usize,
+        /// Limite d'éléments actifs.
+        limite_elements: usize,
+        /// Octets actifs observés.
+        octets: usize,
+        /// Limite d'octets actifs.
+        limite_octets: usize,
+    },
+    /// Réglage nul ou échéance non représentable par l'horloge.
+    #[error("réglages de la file invalides")]
+    ReglagesInvalides,
+}
+
+impl std::fmt::Debug for ErreurFileCommits {
+    /// Rend uniquement les variantes et identifiants, jamais une cause distante ou une charge.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ElementInconnu { id } => f.debug_tuple("ElementInconnu").field(id).finish(),
+            Self::ElementVerrouille { id, .. } => {
+                f.debug_tuple("ElementVerrouille").field(id).finish()
+            }
+            Self::ElementEnCours { id } => f.debug_tuple("ElementEnCours").field(id).finish(),
+            Self::EnvoiEchoue { equipement, .. } => {
+                f.debug_tuple("EnvoiEchoue").field(equipement).finish()
+            }
+            Self::RetourFileEchoue { id, equipements } => f
+                .debug_struct("RetourFileEchoue")
+                .field("id", id)
+                .field("equipements", equipements)
+                .finish(),
+            Self::DelaiDepasse { id } => f.debug_tuple("DelaiDepasse").field(id).finish(),
+            Self::FileCorrompue { .. } => f.write_str("FileCorrompue([cause expurgée])"),
+            Self::Transaction(_) => f.write_str("Transaction([détails expurgés])"),
+            Self::FilePleine {
+                elements,
+                limite_elements,
+                octets,
+                limite_octets,
+            } => f
+                .debug_struct("FilePleine")
+                .field("elements", elements)
+                .field("limite_elements", limite_elements)
+                .field("octets", octets)
+                .field("limite_octets", limite_octets)
+                .finish(),
+            Self::ReglagesInvalides => f.write_str("ReglagesInvalides"),
+        }
+    }
+}
+
 impl std::fmt::Debug for ErreurTxn {
     /// Comme un `Debug` dérivé, sauf `HorsSynchro` et `VerificationEchouee` : `changements` (un
     /// nombre) à la place de la différence, qui contient des valeurs de configuration.
