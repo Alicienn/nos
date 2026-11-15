@@ -1016,13 +1016,15 @@ impl TableAlarmes {
             .get(&cle)
             .map(|a| a.derniere_gravite)
             .unwrap_or(GraviteAlarme::Indeterminee);
-        publier(
-            &mut etat,
-            GenreEvenementAlarme::Traitee,
-            &cle,
-            gravite,
-            DateHeure::maintenant(),
-        );
+        if !etat.silencieux.contains(&cle.type_alarme) {
+            publier(
+                &mut etat,
+                GenreEvenementAlarme::Traitee,
+                &cle,
+                gravite,
+                DateHeure::maintenant(),
+            );
+        }
         etat.alarmes.get(&cle).cloned().ok_or(ErreurAlarme::Absente)
     }
 
@@ -1346,7 +1348,12 @@ fn borner_texte(texte: &str) -> String {
     }
 }
 fn ajouter_historique(alarme: &mut Alarme, changement: ChangementEtatAlarme, limite: usize) {
-    alarme.historique.push_back(changement);
+    let position = alarme
+        .historique
+        .iter()
+        .position(|existant| existant.heure_evenement > changement.heure_evenement)
+        .unwrap_or(alarme.historique.len());
+    alarme.historique.insert(position, changement);
     while alarme.historique.len() > limite {
         alarme.historique.pop_front();
     }
