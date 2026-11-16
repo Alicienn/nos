@@ -1,0 +1,19 @@
+nom: demo-routeur
+marque: NOS
+modele: routeur-demo
+famille: routeur-ip
+versions_logiciel: ["1.0"]
+niveau_support: communautaire
+reconnaissance:
+  - "urn:nosopensource:demo:routeur"
+modules:
+  source: get-schema
+  depart: [demo-routeur]
+datastore_cible: candidate
+verrouiller: true
+valider_avant_commit: false
+suppression: delete
+operation_par_defaut: merge
+filtres_lecture:
+  - '<interfaces xmlns="urn:nosopensource:demo:routeur"/>'
+  - '<routage xmlns="urn:nosopensource:demo:routeur"/>'
