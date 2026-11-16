@@ -9,3 +9,4 @@
 #   cargo nextest run -p nos-testkit --test sim_flotte -E 'test(=flotte_mille)'
 #
 crates/nos-testkit/tests/sim_flotte.rs::flotte_mille   # WSL2 en réseau miroir : ~10 ms par bind(), 1000 simulateurs > 10 s
+crates/nos-devices/tests/flotte.rs::fl_croissance_lineaire_cinq_cents_puis_mille   # rapport de deux durées faussé par la charge (agents qui compilent) ; seul : 30 s, rapport < 2,2

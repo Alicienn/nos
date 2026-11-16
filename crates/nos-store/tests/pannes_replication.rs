@@ -89,20 +89,47 @@ fn adresse_libre() -> Result<String, Box<dyn Error>> {
     Ok(ecouteur.local_addr()?.to_string())
 }
 
-fn certificats() -> Result<CertificatsNoeud, Box<dyn Error>> {
-    let ca_cle = KeyPair::generate()?;
+// Correction de l'orchestrateur (WP825, 2026-11-16) : les nœuds d'une grappe partagent une autorité dédiée (contrat
+// WP801, TLS mutuel) ; chaque appel en créait une nouvelle et aucun nœud ne pouvait vérifier ses pairs.
+fn parametres_autorite() -> CertificateParams {
     let mut ca_parametres = CertificateParams::default();
     ca_parametres.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca = ca_parametres.self_signed(&ca_cle)?;
-    let emetteur = Issuer::from_params(&ca_parametres, &ca_cle);
+    ca_parametres
+}
+
+fn autorite_commune() -> Result<&'static (String, String), Box<dyn Error>> {
+    static AUTORITE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    if let Some(autorite) = AUTORITE.get() {
+        return Ok(autorite);
+    }
+    let ca_cle = KeyPair::generate()?;
+    let ca = parametres_autorite().self_signed(&ca_cle)?;
+    let _ = AUTORITE.set((ca.pem(), ca_cle.serialize_pem()));
+    AUTORITE
+        .get()
+        .ok_or_else(|| "autorité commune absente".into())
+}
+
+fn certificats_signes(
+    nom: &str,
+    ca_pem: &str,
+    ca_cle: &KeyPair,
+) -> Result<CertificatsNoeud, Box<dyn Error>> {
+    let ca_parametres = parametres_autorite();
+    let emetteur = Issuer::from_params(&ca_parametres, ca_cle);
     let cle = KeyPair::generate()?;
-    let certificat =
-        CertificateParams::new(vec!["localhost".to_owned()])?.signed_by(&cle, &emetteur)?;
+    let certificat = CertificateParams::new(vec![nom.to_owned()])?.signed_by(&cle, &emetteur)?;
     Ok(CertificatsNoeud::depuis_pem(
-        ca.pem().as_bytes(),
+        ca_pem.as_bytes(),
         certificat.pem().as_bytes(),
         cle.serialize_pem().as_bytes(),
     )?)
+}
+
+fn certificats() -> Result<CertificatsNoeud, Box<dyn Error>> {
+    let (ca_pem, ca_cle_pem) = autorite_commune()?;
+    let ca_cle = KeyPair::from_pem(ca_cle_pem)?;
+    certificats_signes("localhost", ca_pem, &ca_cle)
 }
 
 fn config(
