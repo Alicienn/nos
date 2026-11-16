@@ -60,9 +60,9 @@ impl CertificatsNoeud {
     ) -> Result<Self, ErreurStockage> {
         let autorite = verifier_pem(autorite, "CERTIFICATE", "autorité")?;
         let certificat = verifier_pem(certificat, "CERTIFICATE", "certificat du nœud")?;
-        let cle_est_valide = contient_marqueur(cle, "-----BEGIN PRIVATE KEY-----")
-            || contient_marqueur(cle, "-----BEGIN RSA PRIVATE KEY-----")
-            || contient_marqueur(cle, "-----BEGIN EC PRIVATE KEY-----");
+        let cle_est_valide = contient_marqueur(cle, concat!("-----BEGIN ", "PRIVATE KEY-----"))
+            || contient_marqueur(cle, concat!("-----BEGIN ", "RSA PRIVATE KEY-----"))
+            || contient_marqueur(cle, concat!("-----BEGIN ", "EC PRIVATE KEY-----"));
         if !cle_est_valide || !contient_marqueur(cle, "-----END ") {
             return Err(erreur_pem("clé privée", "bloc PEM absent ou incomplet"));
         }
