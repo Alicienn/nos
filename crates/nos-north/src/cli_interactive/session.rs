@@ -203,6 +203,51 @@ pub struct SessionCli {
 }
 
 impl SessionCli {
+    async fn equipment_proposals(&self, ligne: &str) -> Option<Vec<super::analyse::Proposition>> {
+        let mots = ligne.split_whitespace().collect::<Vec<_>>();
+        let retrait = mots
+            .first()
+            .is_some_and(|mot| mot.eq_ignore_ascii_case("no"));
+        let offset = usize::from(retrait);
+        if mots.len() < offset + 2
+            || !mots[offset].eq_ignore_ascii_case("devices")
+            || !mots[offset + 1].eq_ignore_ascii_case("device")
+        {
+            return None;
+        }
+        let noms = self
+            .contexte_portes
+            .coeur
+            .lister_equipements()
+            .await
+            .unwrap_or_default();
+        let cible = mots
+            .get(offset + 2)
+            .and_then(|nom| nos_store::moteur::IdEquipement::nouveau(nom).ok())
+            .map(|id| crate::tls::CibleNord::Equipement {
+                id,
+                chemin: nos_data::chemin::CheminDonnees::racine(),
+            })
+            .unwrap_or_else(|| {
+                crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine())
+            });
+        let ecriture_permise = self
+            .contexte_portes
+            .coeur
+            .autoriser(
+                &self.info.identite,
+                crate::tls::ActionAcces::Ecriture,
+                &cible,
+            )
+            .is_ok();
+        super::equipements::completer_equipements(
+            ligne,
+            self.contexte.mode,
+            &noms,
+            ecriture_permise,
+        )
+    }
+
     /// Session neuve en mode opérationnel, pour une session déjà enregistrée dans le
     /// `RegistreSessions` (`info`). Fonction écrite.
     ///
@@ -571,25 +616,38 @@ impl SessionCli {
                     }
                 }
                 b'\t' => {
-                    let schema = self.contexte_portes.coeur.schema_serveur();
-                    let props =
-                        completer(&self.ligne[..self.curseur], &self.contexte, &schema, None);
+                    let ligne = &self.ligne[..self.curseur];
+                    let props = match self.equipment_proposals(ligne).await {
+                        Some(props) => props,
+                        None => {
+                            let schema = self.contexte_portes.coeur.schema_serveur();
+                            completer(ligne, &self.contexte, &schema, None)
+                        }
+                    };
                     let debut_mot = self.ligne[..self.curseur]
                         .rfind(char::is_whitespace)
                         .map_or(0, |i| i + 1);
                     let prefixe = &self.ligne[debut_mot..self.curseur];
-                    if let Some(p) = props.first()
+                    if props.len() == 1
+                        && let Some(p) = props.first()
                         && p.texte.starts_with(prefixe)
                     {
                         let suffixe = &p.texte[prefixe.len()..];
                         self.inserer(suffixe);
                         ligne_a_redessiner = true;
+                    } else if props.len() > 1 {
+                        ligne_a_redessiner = true;
                     }
                 }
                 b'?' => {
-                    let schema = self.contexte_portes.coeur.schema_serveur();
-                    let propositions =
-                        completer(&self.ligne[..self.curseur], &self.contexte, &schema, None);
+                    let ligne = &self.ligne[..self.curseur];
+                    let propositions = match self.equipment_proposals(ligne).await {
+                        Some(props) => props,
+                        None => {
+                            let schema = self.contexte_portes.coeur.schema_serveur();
+                            completer(ligne, &self.contexte, &schema, None)
+                        }
+                    };
                     if !propositions.is_empty() {
                         out.extend_from_slice(b"\r\n");
                         for proposition in propositions {

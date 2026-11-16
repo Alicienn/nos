@@ -8,6 +8,7 @@
 //! nom de variable est refusée **sans être répétée** (BRIEF-SEC-1) et la ligne n'entre pas dans
 //! l'historique ([`ligne_sensible`]).
 
+use super::analyse::{GenreProposition, ModeCli, Proposition};
 use crate::tls::{DemandeEquipement, FicheEquipementNord};
 use nos_store::moteur::IdEquipement;
 
@@ -50,6 +51,105 @@ pub fn nom_variable_valide(nom: &str) -> bool {
 
 fn mots(ligne: &str) -> Vec<&str> {
     ligne.split_whitespace().collect()
+}
+
+/// Propose les équipements, champs et actions de la famille `devices device`.
+/// `None` signifie que la ligne doit être traitée par le compléteur habituel.
+pub fn completer_equipements(
+    ligne_avant_curseur: &str,
+    mode: ModeCli,
+    noms: &[IdEquipement],
+    ecriture_permise: bool,
+) -> Option<Vec<Proposition>> {
+    let tokens = mots(ligne_avant_curseur);
+    let debut = usize::from(
+        tokens
+            .first()
+            .is_some_and(|mot| mot.eq_ignore_ascii_case("no")),
+    );
+    if tokens.len() < debut + 2
+        || !tokens[debut].eq_ignore_ascii_case("devices")
+        || !tokens[debut + 1].eq_ignore_ascii_case("device")
+    {
+        return None;
+    }
+    if debut == 1 && mode != ModeCli::Configuration {
+        return Some(Vec::new());
+    }
+    let termine_espace = ligne_avant_curseur
+        .chars()
+        .last()
+        .is_some_and(char::is_whitespace);
+    let reste = &tokens[debut + 2..];
+    let complet = |mots: &[&str], prefixe: &str, genre| {
+        mots.iter()
+            .filter(|mot| mot.starts_with(prefixe))
+            .map(|mot| Proposition {
+                texte: (*mot).to_owned(),
+                aide: None,
+                genre,
+            })
+            .collect::<Vec<_>>()
+    };
+    if reste.is_empty() || (reste.len() == 1 && !termine_espace) {
+        let prefixe = if termine_espace {
+            ""
+        } else {
+            reste.first().copied().unwrap_or("")
+        };
+        return Some(
+            noms.iter()
+                .map(ToString::to_string)
+                .filter(|nom| nom.starts_with(prefixe))
+                .map(|texte| Proposition {
+                    texte,
+                    aide: None,
+                    genre: GenreProposition::Noeud,
+                })
+                .collect(),
+        );
+    }
+    let suite = &reste[1..];
+    if suite.is_empty() || (suite.len() == 1 && !termine_espace) {
+        let prefixe = if termine_espace {
+            ""
+        } else {
+            suite.first().copied().unwrap_or("")
+        };
+        let mut propositions = Vec::new();
+        if mode == ModeCli::Configuration {
+            if ecriture_permise {
+                propositions.extend(complet(
+                    &["address", "port", "profil", "identifiants"],
+                    prefixe,
+                    GenreProposition::Noeud,
+                ));
+            }
+            propositions.extend(complet(&["config"], prefixe, GenreProposition::Commande));
+        }
+        let mut actions = vec!["check-sync", "compare-config"];
+        if ecriture_permise {
+            actions.extend(["ssh", "sync-from"]);
+        }
+        propositions.extend(complet(&actions, prefixe, GenreProposition::Commande));
+        return Some(propositions);
+    }
+    if suite[0].eq_ignore_ascii_case("config") {
+        return None;
+    }
+    if suite[0].eq_ignore_ascii_case("ssh") {
+        let prefixe = suite.get(1).copied().unwrap_or("");
+        return Some(if ecriture_permise {
+            complet(&["fetch-host-keys"], prefixe, GenreProposition::Commande)
+        } else {
+            Vec::new()
+        });
+    }
+    let reste_actions = suite.len() == 1 && !termine_espace;
+    if reste_actions {
+        return Some(Vec::new());
+    }
+    Some(Vec::new())
 }
 
 /// Vrai pour une ligne `... identifiants ...` dont un argument n'a pas la forme d'un nom de variable :
@@ -288,6 +388,50 @@ impl Attente {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equipment_completion_filters_names_and_hides_writes() {
+        let Ok(id) = IdEquipement::nouveau("sros1") else {
+            return;
+        };
+        let noms = vec![id];
+        let Some(propositions) =
+            completer_equipements("devices device sr", ModeCli::Operationnel, &noms, false)
+        else {
+            panic!("famille d'équipement reconnue");
+        };
+        assert_eq!(propositions[0].texte, "sros1");
+        let Some(propositions) = completer_equipements(
+            "devices device sros1 ",
+            ModeCli::Configuration,
+            &noms,
+            false,
+        ) else {
+            panic!("famille d'équipement reconnue");
+        };
+        let textes = propositions
+            .iter()
+            .map(|p| p.texte.as_str())
+            .collect::<Vec<_>>();
+        assert!(textes.contains(&"check-sync"));
+        assert!(!textes.contains(&"sync-from"));
+    }
+
+    #[test]
+    fn config_path_uses_the_regular_completer() {
+        let Ok(id) = IdEquipement::nouveau("sros1") else {
+            return;
+        };
+        assert!(
+            completer_equipements(
+                "devices device sros1 config ex",
+                ModeCli::Configuration,
+                &[id],
+                true,
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn analyse_les_champs_et_les_actions() {

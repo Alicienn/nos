@@ -449,11 +449,17 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
             nos_yang::contexte::FormatSource::Yang,
         )?
         .compiler()?;
-    let coeur = Arc::new(nos_server::assemblage::CoeurServeur::avec_sources(
+    let mut coeur = nos_server::assemblage::CoeurServeur::avec_sources(
         Arc::clone(&base),
         Arc::new(schema),
         sources_yang,
-    ));
+    );
+    if let Some(valeur_nacm) = j4.j7.nacm.as_ref() {
+        let nacm = nos_server::nacm_equipements::NacmEquipements::depuis_yaml(valeur_nacm)
+            .map_err(|erreur| anyhow::anyhow!("configuration NACM invalide : {erreur}"))?;
+        coeur = coeur.avec_nacm_equipements(nacm);
+    }
+    let coeur = Arc::new(coeur);
     if let Some(noeud) = &noeud_grappe {
         coeur.attacher_grappe(Arc::clone(noeud));
     }
