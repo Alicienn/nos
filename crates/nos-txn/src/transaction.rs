@@ -461,6 +461,8 @@ pub struct ContexteTransaction<'a, C: Connecteur> {
     /// configuration passe par `JournalAudit::valider_commit_audite` : un échec d'audit refuse
     /// aussi le commit. Sans journal, les appels historiques gardent leur comportement actuel.
     pub audit: Option<&'a nos_store::audit::JournalAudit>,
+    /// Registre facultatif de participants externes (équipements gérés via adaptateur, J11).
+    pub participants: Option<Arc<dyn crate::participant::RegistreParticipants>>,
 }
 
 impl<'a, C: Connecteur> ContexteTransaction<'a, C> {
@@ -494,7 +496,17 @@ impl<'a, C: Connecteur> ContexteTransaction<'a, C> {
             reglages: ReglagesTransaction::default(),
             regles: None,
             audit: None,
+            participants: None,
         }
+    }
+
+    /// Installe un registre de participants externes pour les équipements non NETCONF (J11).
+    pub fn avec_participants(
+        mut self,
+        participants: Arc<dyn crate::participant::RegistreParticipants>,
+    ) -> Self {
+        self.participants = Some(participants);
+        self
     }
 
     /// Installe un registre de règles et son contexte d'évaluation pour les applications.
