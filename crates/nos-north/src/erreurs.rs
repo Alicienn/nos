@@ -68,6 +68,7 @@ use nos_data::erreurs::ErreurDonnees;
 use nos_devices::erreurs::ErreurEquipement;
 use nos_services::erreurs::ErreurService;
 use nos_store::erreurs::ErreurStockage;
+use nos_txn::erreurs::ErreurFileCommits;
 use nos_txn::erreurs::{EffetSurEquipement, ErreurTxn};
 use nos_yang::erreurs::ErreurYang;
 use thiserror::Error;
@@ -111,6 +112,10 @@ pub enum ErreurNord {
     /// Erreur de `nos-txn` (plan, application, clôture). Code selon [`code_sortie_transaction`].
     #[error("{0}")]
     Transaction(Box<ErreurTxn>),
+
+    /// Erreur propre à la file des commits J8.
+    #[error("{0}")]
+    FileCommits(Box<ErreurFileCommits>),
 
     /// Erreur du magasin hors transaction (lecture du journal, d'une version, de la copie). Code 6.
     #[error("stockage : {0}")]
@@ -259,7 +264,30 @@ impl ErreurNord {
             }
             ErreurNord::Equipement(e) => code_sortie_equipement(e),
             ErreurNord::Transaction(e) => code_sortie_transaction(e),
-            ErreurNord::Stockage(_) => CodeSortie::Stockage,
+            ErreurNord::Stockage(e) => match e.as_ref() {
+                ErreurStockage::PasMeneur { .. } => CodeSortie::PasMeneur,
+                ErreurStockage::QuorumPerdu
+                | ErreurStockage::LectureSeule
+                | ErreurStockage::AdhesionRefusee { .. }
+                | ErreurStockage::GrappeInconnue
+                | ErreurStockage::GrappeExistante
+                | ErreurStockage::NoeudInconnu { .. }
+                | ErreurStockage::PairRefuse { .. }
+                | ErreurStockage::VersionProtocole { .. }
+                | ErreurStockage::MigrationIncompatible { .. }
+                | ErreurStockage::MigrationEnCours
+                | ErreurStockage::MigrationInterrompue
+                | ErreurStockage::MigrationInconnue => CodeSortie::GrappeIndisponible,
+                _ => CodeSortie::Stockage,
+            },
+            ErreurNord::FileCommits(e) => match e.as_ref() {
+                ErreurFileCommits::ElementInconnu { .. }
+                | ErreurFileCommits::ElementVerrouille { .. }
+                | ErreurFileCommits::ElementEnCours { .. }
+                | ErreurFileCommits::RetourFileEchoue { .. } => CodeSortie::ElementDeFile,
+                ErreurFileCommits::DelaiDepasse { .. } => CodeSortie::DelaiDepasse,
+                _ => CodeSortie::Stockage,
+            },
             ErreurNord::Donnees(_) => CodeSortie::ValidationRefusee,
             ErreurNord::Modeles(_) => CodeSortie::Modeles,
             ErreurNord::Service(e) => code_sortie_service(e),
@@ -555,6 +583,7 @@ pub fn etiquette_de(erreur: &ErreurNord) -> (TypeErreur, EtiquetteErreur) {
         }
         ErreurNord::Equipement(_)
         | ErreurNord::Transaction(_)
+        | ErreurNord::FileCommits(_)
         | ErreurNord::Stockage(_)
         | ErreurNord::Service(_)
         | ErreurNord::Io { .. }
@@ -960,5 +989,34 @@ mod tests_commandes_j7 {
             etiquette_de(&erreur_nord_commande_j7(erreur)),
             (TypeErreur::Application, EtiquetteErreur::DataMissing)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_j8 {
+    use super::ErreurNord;
+    use crate::commandes::CodeSortie;
+    use nos_store::erreurs::ErreurStockage;
+    use nos_txn::erreurs::ErreurFileCommits;
+    use nos_txn::file_commits::IdElement;
+
+    #[test]
+    fn erreurs_de_file_j8_gardent_leurs_codes() {
+        let element = ErreurNord::FileCommits(Box::new(ErreurFileCommits::ElementInconnu {
+            id: IdElement(99),
+        }));
+        let delai = ErreurNord::FileCommits(Box::new(ErreurFileCommits::DelaiDepasse {
+            id: IdElement(12),
+        }));
+        assert_eq!(element.code_sortie(), CodeSortie::ElementDeFile);
+        assert_eq!(delai.code_sortie(), CodeSortie::DelaiDepasse);
+    }
+
+    #[test]
+    fn refus_suiveur_garde_le_code_j8() {
+        let erreur = ErreurNord::Stockage(Box::new(ErreurStockage::PasMeneur {
+            meneur_connu: Some("a.example:4570".to_owned()),
+        }));
+        assert_eq!(erreur.code_sortie(), CodeSortie::PasMeneur);
     }
 }

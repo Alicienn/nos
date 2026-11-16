@@ -61,6 +61,7 @@ use std::future::Future;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use nos_data::arbre::ArbreDonnees;
 use nos_data::chemin::CheminDonnees;
@@ -174,6 +175,14 @@ pub enum CodeSortie {
     EffetInconnu = 10,
     /// 11 : **J6** (WP601), premier code libre après J2 à J5 : erreur de paquets ou de VM Python.
     Paquets = 11,
+    /// 20 : écriture refusée sur un suiveur.
+    PasMeneur = 20,
+    /// 21 : grappe indisponible ou action refusée.
+    GrappeIndisponible = 21,
+    /// 22 : erreur d'action sur un élément de file.
+    ElementDeFile = 22,
+    /// 23 : délai d'attente d'un élément dépassé.
+    DelaiDepasse = 23,
 }
 
 impl CodeSortie {
@@ -186,6 +195,283 @@ impl CodeSortie {
         self as u8
     }
 }
+
+// Types et ports réservés aux commandes d'échelle J8 (WP820).
+pub use nos_txn::file_commits::{EtatElement, FiltreFile};
+
+/// Options transmises par `appliquer` à la file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionsFileCli {
+    /// Mode de dépôt dans la file.
+    pub envoi: Option<nos_txn::file_commits::Envoi>,
+    /// Mode atomique demandé.
+    pub mode: Option<nos_txn::file_commits::Mode>,
+    /// Politique appliquée en cas d'erreur.
+    pub option_erreur: Option<nos_txn::file_commits::OptionErreur>,
+    /// Demande le verrouillage des équipements.
+    pub verrou: bool,
+    /// Bloque les éléments suivants.
+    pub bloquer_les_autres: bool,
+}
+
+/// Résumé local de l'état d'une mise à jour de protocole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EtatResume {
+    /// Mise à jour pas encore commencée.
+    EnAttente,
+    /// Mise à jour active sur un membre.
+    NoeudEnCours,
+    /// Le protocole cible est actif.
+    ProtocoleActive,
+    /// Mise à jour annulée.
+    Annulee,
+    /// Mise à jour échouée.
+    Echec,
+}
+
+/// État de la procédure de mise à jour exposé par la CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeMiseAJour {
+    /// État agrégé.
+    pub etat: EtatResume,
+    /// Nœud concerné, si une étape est en cours.
+    pub noeud: Option<u64>,
+    /// Étape lisible, sans donnée sensible.
+    pub etape: Option<String>,
+}
+
+/// Commandes de la file, de la grappe et de mise à jour de J8.
+#[derive(Debug, Clone)]
+pub enum CommandeJ8 {
+    /// Affiche les éléments filtrés de la file.
+    FileLister(FiltreFile),
+    /// Affiche le détail d'un élément.
+    FileDetail(IdElement),
+    /// Affiche les éléments terminés.
+    FileTermines(usize),
+    /// Supprime un élément.
+    FileSupprimer(IdElement),
+    /// Verrouille un élément.
+    FileVerrouiller(IdElement),
+    /// Déverrouille un élément.
+    FileDeverrouiller(IdElement),
+    /// Purge les éléments des équipements.
+    FilePurger(Vec<IdEquipement>),
+    /// Vide la file.
+    FileVider,
+    /// Relance un élément.
+    FileReessayer(IdElement),
+    /// Modifie le mode atomique.
+    FileAtomique(IdElement, Mode),
+    /// Dépose un élément de verrouillage.
+    FileAjouterVerrou(Vec<IdEquipement>, bool),
+    /// Attend un élément ou la file.
+    FileAttendre(Option<IdElement>, Option<Duration>),
+    /// Dépose le retour arrière d'un élément.
+    FileRetourArriere(IdElement),
+    /// Affiche le statut de grappe.
+    GrappeStatut,
+    /// Ajoute un membre.
+    GrappeAjouter(u64, String),
+    /// Retire un membre.
+    GrappeRetirer(u64),
+    /// Transfère ou abandonne le leadership.
+    GrappeTransferer(Option<u64>),
+    /// Réinitialise le nœud local.
+    GrappeReinitialiser(bool),
+    /// Modifie l'état de lecture seule.
+    GrappeLectureSeule(bool),
+    /// Lance la mise à jour de protocole.
+    MiseAJourLancer(u16),
+    /// Affiche la progression de mise à jour.
+    MiseAJourStatut,
+    /// Annule la mise à jour.
+    MiseAJourAnnuler,
+    /// Applique les changements en utilisant les options de file.
+    Appliquer {
+        /// Arguments de modification.
+        arguments: Vec<String>,
+        /// Options de dépôt.
+        options: OptionsFileCli,
+    },
+    /// Affiche l'aide générale.
+    Aide,
+}
+
+/// Port des opérations de file sollicitées par les commandes J8.
+pub trait MoteurFileCommits {
+    /// Liste les éléments selon le filtre demandé.
+    fn file_lister(&self, _filtre: &FiltreFile) -> Result<Vec<ResumeElement>, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Lit un élément de la file.
+    fn file_detail(&self, _id: IdElement) -> Result<ElementDetail, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Liste les éléments terminés.
+    fn file_termines(&self, _limite: usize) -> Result<Vec<ElementTermine>, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Supprime un élément.
+    fn file_supprimer(&self, _id: IdElement) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Verrouille un élément.
+    fn file_verrouiller(&self, _id: IdElement) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Déverrouille un élément.
+    fn file_deverrouiller(&self, _id: IdElement) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Purge les éléments des équipements donnés.
+    fn file_purger(&self, _equipements: &[IdEquipement]) -> Result<usize, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Vide la file.
+    fn file_vider(&self) -> Result<usize, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Relance un élément.
+    fn file_reessayer(&self, _id: IdElement) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Définit le mode atomique d'un élément.
+    fn file_definir_atomique(&self, _id: IdElement, _mode: Mode) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Ajoute un élément de verrouillage.
+    fn file_ajouter_verrou(
+        &self,
+        _equipements: &[IdEquipement],
+        _bloquant: bool,
+    ) -> Result<IdElement, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Attend un élément ou la file, avec délai facultatif.
+    fn file_attendre(
+        &self,
+        _id: Option<IdElement>,
+        _delai: Option<Duration>,
+    ) -> Result<ResultatAttente, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Dépose un retour arrière dans la file.
+    fn file_retour_arriere(&self, _id: IdElement) -> Result<IdElement, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Dépose une application dans la file (extension J8 du moteur transactions).
+    fn appliquer_file(
+        &self,
+        _arguments: &[String],
+        _options: &OptionsFileCli,
+    ) -> Result<Deposition, ErreurNord> {
+        Err(erreur_j8())
+    }
+}
+
+/// Détail non sensible d'un élément de file.
+#[derive(Clone)]
+pub struct ElementDetail {
+    /// Résumé non sensible de l'élément.
+    pub resume: ResumeElement,
+    /// Politique d'erreur associée.
+    pub option_erreur: OptionErreur,
+    /// Nombre de changements par équipement.
+    pub changements: Vec<(IdEquipement, usize)>,
+    /// Erreurs passagères observées.
+    pub erreurs: Vec<ErreurPassagere>,
+    /// Configuration interne conservée pour les opérations métier, jamais affichée.
+    pub contenu_configuration: String,
+    /// Emplacement interne éventuel, jamais affiché.
+    pub chemin_interne: Option<String>,
+}
+
+impl std::fmt::Debug for ElementDetail {
+    /// N'expose ni configuration, ni chemin interne.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ElementDetail")
+            .field("resume", &self.resume)
+            .field("option_erreur", &self.option_erreur)
+            .field("changements", &self.changements)
+            .field("erreurs", &self.erreurs.len())
+            .field("contenu", &"[expurgé]")
+            .field(
+                "chemin_interne",
+                &self.chemin_interne.as_ref().map(|_| "[expurgé]"),
+            )
+            .finish()
+    }
+}
+
+/// Port des actions de grappe et de mise à jour J8.
+pub trait MoteurGrappe {
+    /// Lit l'état des membres.
+    fn grappe_statut(&self) -> Result<StatutGrappe, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Ajoute un membre.
+    fn grappe_ajouter(&self, _id: u64, _adresse: &str) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Retire un membre.
+    fn grappe_retirer(&self, _id: u64) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Transfère le leadership.
+    fn grappe_transferer(&self, _vers: Option<u64>) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Réinitialise un nœud.
+    fn grappe_reinitialiser(&self, _force: bool) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Active ou désactive le mode lecture seule.
+    fn grappe_lecture_seule(&self, _actif: bool) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Lance une mise à jour de protocole.
+    fn mise_a_jour_lancer(&self, _version: u16) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Lit la progression de mise à jour.
+    fn mise_a_jour_statut(&self) -> Result<ResumeMiseAJour, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Annule la mise à jour.
+    fn mise_a_jour_annuler(&self) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+}
+
+/// Analyse les arguments des commandes d'échelle J8.
+pub fn analyser_arguments_j8(_args: &[String]) -> Result<CommandeJ8, ErreurNord> {
+    Err(erreur_j8())
+}
+
+fn erreur_j8() -> ErreurNord {
+    ErreurNord::Usage {
+        message: "commande J8 non disponible".to_owned(),
+    }
+}
+
+/// Exécute une commande J8 et rend son code de sortie.
+pub fn executer_j8(
+    _args: &[String],
+    _moteur: &(impl MoteurFileCommits + MoteurGrappe),
+    _sortie: &mut dyn Write,
+    erreurs: &mut dyn Write,
+) -> CodeSortie {
+    let erreur = erreur_j8();
+    let _ = writeln!(erreurs, "erreur : {erreur}");
+    CodeSortie::Usage
+}
+
+use nos_store::replication::StatutGrappe;
+use nos_txn::file_commits::{
+    Deposition, ElementTermine, ErreurPassagere, IdElement, Mode, OptionErreur, ResultatAttente,
+    ResumeElement,
+};
 
 impl From<CodeSortie> for u8 {
     /// Même valeur que [`CodeSortie::valeur`].
@@ -9238,5 +9524,16 @@ mod tests_j7 {
         assert_eq!(valeur["commande"], "alarmes lister");
         assert_eq!(valeur["parametres"]["page"]["debut"], 4);
         assert_eq!(valeur["parametres"]["equipement"], "routeur-7");
+    }
+}
+
+#[cfg(test)]
+mod tests_j8 {
+    use super::CodeSortie;
+
+    #[test]
+    fn codes_j8_occupent_la_plage_reservee() {
+        assert_eq!(CodeSortie::PasMeneur.valeur(), 20);
+        assert_eq!(CodeSortie::DelaiDepasse.valeur(), 23);
     }
 }
