@@ -1,0 +1,6 @@
+fn unchanged() {
+    // translated comment
+    /// Documentation traduite.
+    /* commentaire traduit */
+    let value = "same";
+}
