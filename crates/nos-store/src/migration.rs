@@ -1,15 +1,276 @@
 //! Migration en ligne des configurations entre deux empreintes de schéma.
 
-use std::sync::Arc;
-use std::time::Duration;
+use serde::{Deserialize, Serialize};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use nos_data::{arbre::ArbreDonnees, chemin::CheminDonnees};
+use nos_data::{
+    arbre::ArbreDonnees,
+    chemin::CheminDonnees,
+    defauts::{forme_complete, forme_reduite},
+    diff::diff,
+    valeur::Valeur,
+};
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
+use nos_yang::schema::{GenreNoeud, GenreType};
 
 use crate::{
     erreurs::ErreurStockage,
-    moteur::{IdEquipement, Magasin},
+    moteur::{
+        ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+        OperationAux,
+    },
 };
+
+const ESPACE: &str = "migration";
+const CLE: &str = "etat";
+const AUTEUR: &str = "migration";
+const PLAFOND_EQUIPEMENTS: usize = 1_000_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Persistance {
+    version: u8,
+    ancien: String,
+    nouveau: String,
+    ids: Vec<String>,
+    curseur: usize,
+    lots_faits: u64,
+    lots_total: u64,
+    equipements_migres: u64,
+    statut: String,
+    taille_lot: usize,
+}
+
+fn erreur(message: impl Into<String>) -> ErreurStockage {
+    ErreurStockage::Moteur {
+        message: message.into(),
+    }
+}
+
+fn chemin(texte: &str) -> Result<CheminDonnees, ErreurStockage> {
+    CheminDonnees::analyser(texte).map_err(ErreurStockage::Donnees)
+}
+
+fn libelle_type(ctx: &ContexteYang, chemin: &CheminDonnees) -> String {
+    ctx.noeud(&chemin.to_string())
+        .ok()
+        .and_then(|n| n.type_feuille())
+        .map(|t| match t.genre() {
+            GenreType::Int8 => "int8",
+            GenreType::Int16 => "int16",
+            GenreType::Int32 => "int32",
+            GenreType::Int64 => "int64",
+            GenreType::Uint8 => "uint8",
+            GenreType::Uint16 => "uint16",
+            GenreType::Uint32 => "uint32",
+            GenreType::Uint64 => "uint64",
+            GenreType::Chaine => "string",
+            GenreType::Booleen => "boolean",
+            GenreType::Enumeration => "enumeration",
+            GenreType::Decimal64 { .. } => "decimal64",
+            GenreType::Bits => "bits",
+            GenreType::Binaire => "binary",
+            GenreType::Leafref => "leafref",
+            GenreType::Identityref => "identityref",
+            GenreType::Vide => "empty",
+            GenreType::Union => "union",
+            GenreType::InstanceIdentifier => "instance-identifier",
+        })
+        .unwrap_or("nœud")
+        .to_owned()
+}
+
+fn renommer_chemin(
+    texte: &str,
+    renommages: &[Renommage],
+) -> Result<Option<CheminDonnees>, ErreurStockage> {
+    for r in renommages {
+        let de = r.de.to_string();
+        if texte == de
+            || texte.starts_with(&(de.clone() + "["))
+            || texte.starts_with(&(de.clone() + "/"))
+        {
+            let suffixe = &texte[de.len()..];
+            return Ok(Some(chemin(&format!("{}{suffixe}", r.vers))?));
+        }
+    }
+    Ok(None)
+}
+
+fn chemin_schema_instance(texte: &str) -> String {
+    let mut sortie = String::new();
+    let mut crochets = 0_u32;
+    for c in texte.chars() {
+        match c {
+            '[' => {
+                crochets += 1;
+            }
+            ']' => {
+                crochets = crochets.saturating_sub(1);
+            }
+            _ if crochets > 0 => {}
+            _ => sortie.push(c),
+        }
+    }
+    sortie
+}
+
+fn convertir(
+    arbre: &ArbreDonnees,
+    cible: Arc<ContexteYang>,
+    renommages: &[Renommage],
+    equipement: &IdEquipement,
+) -> Result<(ArbreDonnees, u64, Vec<ProblemeMigration>), ErreurStockage> {
+    let source = arbre.schema();
+    let reduite = forme_reduite(arbre);
+    let complete = forme_complete(arbre);
+    let mut sortie = ArbreDonnees::nouveau(cible.clone());
+    let mut problemes = Vec::new();
+    let mut retires = 0_u64;
+    let noeuds: Vec<(String, Option<String>)> = complete
+        .parcourir()
+        .map(|(p, v)| (p.to_string(), v.valeur().map(Valeur::canonique)))
+        .collect();
+    for (texte, valeur) in noeuds {
+        let original = chemin(&texte)?;
+        let cible_path = renommer_chemin(&texte, renommages)?.or_else(|| Some(original.clone()));
+        let Some(cible_path) = cible_path else {
+            continue;
+        };
+        let chemin_schema_cible = chemin_schema_instance(&cible_path.to_string());
+        let Ok(noeud_cible) = cible.noeud(&chemin_schema_cible) else {
+            retires = retires.saturating_add(1);
+            continue;
+        };
+        if noeud_cible.genre() != GenreNoeud::Feuille {
+            continue;
+        }
+        let Some(valeur) = valeur else { continue };
+        let schema_source = chemin_schema_instance(&original.to_string());
+        let Ok(noeud_source) = source.noeud(&schema_source) else {
+            continue;
+        };
+        let defaut_source = noeud_source.defauts().first().cloned();
+        let defaut_cible = noeud_cible.defauts().first().cloned();
+        let texte_valeur =
+            if defaut_source.as_deref() == Some(valeur.as_str()) && defaut_cible.is_some() {
+                defaut_cible.unwrap_or(valeur)
+            } else {
+                valeur
+            };
+        if Valeur::depuis_lexical(noeud_cible, &texte_valeur).is_err() {
+            problemes.push(ProblemeMigration {
+                equipement: equipement.clone(),
+                chemin: cible_path,
+                genre: GenreProbleme::ValeurHorsType {
+                    valeur: texte_valeur,
+                },
+            });
+            continue;
+        }
+        let _defaut_reduit = reduite.parcourir().any(|(p, _)| p.to_string() == texte);
+        sortie.definir_texte(&cible_path, &texte_valeur)?;
+    }
+    // Toute feuille obligatoire absente et sans défaut bloque la migration.
+    for racine in cible.racines() {
+        let mut pile = vec![racine];
+        while let Some(n) = pile.pop() {
+            if n.genre() == GenreNoeud::Feuille && n.obligatoire() && n.defauts().is_empty() {
+                let p = n.chemin_schema();
+                if !complete
+                    .parcourir()
+                    .any(|(x, _)| x.to_string().ends_with(&p[p.rfind('/').unwrap_or(0)..]))
+                {
+                    problemes.push(ProblemeMigration {
+                        equipement: equipement.clone(),
+                        chemin: chemin(&p)?,
+                        genre: GenreProbleme::ObligatoireSansDefaut,
+                    });
+                }
+            }
+            pile.extend(n.enfants_donnees());
+        }
+    }
+    let listes: Vec<String> = sortie
+        .parcourir()
+        .filter_map(|(p, _)| {
+            let schema_path = chemin_schema_instance(&p.to_string());
+            cible
+                .noeud(&schema_path)
+                .ok()
+                .filter(|n| n.genre() == GenreNoeud::Liste)
+                .map(|_| p.to_string())
+        })
+        .collect();
+    for racine in cible.racines() {
+        let mut pile = vec![racine];
+        while let Some(n) = pile.pop() {
+            if n.genre() == GenreNoeud::Feuille
+                && let Some(defaut) = n.defauts().first()
+            {
+                let schema_path = n.chemin_schema();
+                if let Some((parent_schema, nom)) = schema_path.rsplit_once('/') {
+                    for instance in &listes {
+                        if chemin_schema_instance(instance) == parent_schema {
+                            let destination = chemin(&format!("{instance}/{nom}"))?;
+                            if sortie.obtenir(&destination).is_none() {
+                                sortie.definir_texte(&destination, defaut)?;
+                                sortie.retirer_marque(&destination);
+                            }
+                        }
+                    }
+                }
+            }
+            pile.extend(n.enfants_donnees());
+        }
+    }
+    Ok((sortie, retires, problemes))
+}
+
+fn charger(magasin: &Magasin) -> Result<Persistance, ErreurStockage> {
+    let aux = magasin
+        .lire_aux(ESPACE, CLE)?
+        .ok_or(ErreurStockage::MigrationInconnue)?;
+    if aux.octets.len() > 16 * 1024 * 1024 {
+        return Err(ErreurStockage::Corrompu {
+            table: "annexes".into(),
+            cle: "migration/etat".into(),
+            raison: "état de migration trop volumineux".into(),
+        });
+    }
+    serde_json::from_slice(&aux.octets).map_err(|_| ErreurStockage::Corrompu {
+        table: "annexes".into(),
+        cle: "migration/etat".into(),
+        raison: "état de migration invalide".into(),
+    })
+}
+
+fn persister(
+    magasin: &Magasin,
+    changements: Vec<ChangementEquipement>,
+    etat: &Persistance,
+    attendu: Option<u64>,
+) -> Result<NumeroCommit, ErreurStockage> {
+    let octets = serde_json::to_vec(etat)
+        .map_err(|_| erreur("encodage de l'état de migration impossible"))?;
+    let horodatage = etat.lots_faits.saturating_add(etat.curseur as u64);
+    magasin.valider_commit_avec_aux(
+        NouveauCommit {
+            auteur: AUTEUR.into(),
+            message: "lot de migration de schéma".into(),
+            horodatage: Horodatage(horodatage),
+            changements,
+        },
+        vec![OperationAux {
+            espace: ESPACE.into(),
+            cle: CLE.into(),
+            valeur: Some(octets),
+            version_attendue: attendu,
+        }],
+    )
+}
 
 /// Périmètre des équipements convertis par un plan.
 #[derive(Debug, Clone)]
@@ -50,8 +311,12 @@ impl PlanMigration {
         portee: PorteeMigration,
         renommages: Vec<Renommage>,
     ) -> Result<Self, ErreurStockage> {
-        let _ = (ancien, nouveau, portee, renommages);
-        unimplemented!("WP812")
+        Ok(Self {
+            ancien,
+            nouveau,
+            portee,
+            renommages,
+        })
     }
 }
 
@@ -155,7 +420,22 @@ impl Default for OptionsMigration {
 impl OptionsMigration {
     /// Refuse des bornes hors contrat et toute échéance qui déborde avant de commencer un lot.
     pub fn verifier(&self) -> Result<(), ErreurStockage> {
-        unimplemented!("WP812")
+        if self.equipements_par_lot == 0
+            || self.equipements_par_lot > 1000
+            || self.duree_max_lot.is_zero()
+            || self.pause_entre_lots > Duration::from_secs(86_400)
+        {
+            return Err(erreur(
+                "options de migration invalides : lot entre 1 et 1000, durée positive et pause au plus 24 heures",
+            ));
+        }
+        Instant::now()
+            .checked_add(self.duree_max_lot)
+            .ok_or_else(|| erreur("échéance du lot de migration hors limites"))?;
+        Instant::now()
+            .checked_add(self.pause_entre_lots)
+            .ok_or_else(|| erreur("échéance de pause de migration hors limites"))?;
+        Ok(())
     }
 }
 
@@ -205,6 +485,9 @@ pub struct Migration {
     ancien: Arc<ContexteYang>,
     nouveau: Arc<ContexteYang>,
     plan: PlanMigration,
+    ids: Vec<IdEquipement>,
+    options: OptionsMigration,
+    reprise: bool,
 }
 
 impl Migration {
@@ -215,8 +498,105 @@ impl Migration {
         nouveau: Arc<ContexteYang>,
         plan: PlanMigration,
     ) -> Result<Self, ErreurStockage> {
-        let _ = (&magasin, &ancien, &nouveau, &plan);
-        unimplemented!("WP812")
+        if plan.ancien != ancien.empreinte() || plan.nouveau != nouveau.empreinte() {
+            return Err(erreur(
+                "empreintes de schéma du plan différentes des contextes fournis",
+            ));
+        }
+        for r in &plan.renommages {
+            if nouveau.noeud(&r.vers.to_string()).is_err() {
+                return Err(erreur(format!(
+                    "renommage vers un chemin absent du nouveau schéma : {}",
+                    r.vers
+                )));
+            }
+        }
+        let ids = match &plan.portee {
+            PorteeMigration::Tout => magasin.fiches()?.into_iter().map(|(id, _)| id).collect(),
+            PorteeMigration::Equipements(ids) => ids.clone(),
+        };
+        if ids.len() > PLAFOND_EQUIPEMENTS {
+            return Err(erreur(
+                "périmètre de migration supérieur à un million d'équipements",
+            ));
+        }
+        let mut changements = Vec::new();
+        let mut problemes = Vec::new();
+        let mut retraits = 0_u64;
+        let mut presents = 0_u64;
+        for id in &ids {
+            match magasin.lire_config(id, &ancien) {
+                Ok(Some(c)) => {
+                    presents += 1;
+                    let (_, nb, ps) =
+                        convertir(&c.arbre, Arc::clone(&nouveau), &plan.renommages, id)?;
+                    retraits = retraits.saturating_add(nb);
+                    problemes.extend(ps);
+                }
+                Ok(None) => {}
+                Err(ErreurStockage::SchemaIncompatible { .. }) => {
+                    if magasin.lire_config(id, &nouveau).is_err() {
+                        problemes.push(ProblemeMigration {
+                            equipement: id.clone(),
+                            chemin: chemin("/")?,
+                            genre: GenreProbleme::TypeNonConvertible,
+                        });
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        // Les changements de modèle sont présentés à partir des feuilles déclarées dans le schéma source.
+        for racine in ancien.racines() {
+            let mut pile = vec![racine];
+            while let Some(n) = pile.pop() {
+                if n.genre() == GenreNoeud::Feuille {
+                    let p = chemin(&n.chemin_schema())?;
+                    if plan.renommages.iter().any(|r| r.de == p) {
+                        if let Some(r) = plan.renommages.iter().find(|r| r.de == p) {
+                            changements.push(ChangementModele {
+                                chemin: p,
+                                genre: GenreChangement::Renommage {
+                                    vers: r.vers.clone(),
+                                },
+                            });
+                        }
+                    } else if nouveau.noeud(&p.to_string()).is_ok() {
+                        let de = libelle_type(&ancien, &p);
+                        let vers = libelle_type(&nouveau, &p);
+                        if de != vers {
+                            changements.push(ChangementModele {
+                                chemin: p,
+                                genre: GenreChangement::ConversionType { de, vers },
+                            });
+                        }
+                    } else {
+                        changements.push(ChangementModele {
+                            chemin: p,
+                            genre: GenreChangement::Suppression,
+                        });
+                    }
+                }
+                pile.extend(n.enfants_donnees());
+            }
+        }
+        let rapport = RapportCompatibilite {
+            compatible: problemes.is_empty(),
+            changements,
+            problemes,
+            equipements_concernes: presents,
+            noeuds_retires: retraits,
+        };
+        Ok(Self {
+            rapport,
+            magasin,
+            ancien,
+            nouveau,
+            plan,
+            ids,
+            options: OptionsMigration::default(),
+            reprise: false,
+        })
     }
 
     /// Rend le rapport calculé par [`Migration::preparer`].
@@ -227,18 +607,159 @@ impl Migration {
 
     /// Lance la migration si le rapport est compatible et persiste son état initial.
     pub fn lancer(&self, options: OptionsMigration) -> Result<(), ErreurStockage> {
-        let _ = (&self.magasin, options);
-        unimplemented!("WP812")
+        options.verifier()?;
+        if !self.rapport.compatible {
+            return Err(ErreurStockage::MigrationIncompatible {
+                problemes: self.rapport.problemes.clone(),
+            });
+        }
+        if self.magasin.lire_aux(ESPACE, CLE)?.is_some_and(|a| {
+            serde_json::from_slice::<Persistance>(&a.octets)
+                .is_ok_and(|p| p.statut == "cours" || p.statut == "annulation")
+        }) && !self.reprise
+        {
+            return Err(ErreurStockage::MigrationEnCours);
+        }
+        if self.reprise {
+            return Ok(());
+        }
+        let n = self.ids.len();
+        let total = n.div_ceil(options.equipements_par_lot) as u64;
+        let p = Persistance {
+            version: 1,
+            ancien: self.ancien.empreinte().to_string(),
+            nouveau: self.nouveau.empreinte().to_string(),
+            ids: self.ids.iter().map(ToString::to_string).collect(),
+            curseur: 0,
+            lots_faits: 0,
+            lots_total: total,
+            equipements_migres: 0,
+            statut: if n == 0 { "terminee" } else { "cours" }.into(),
+            taille_lot: options.equipements_par_lot,
+        };
+        if n != 0 {
+            persister(&self.magasin, Vec::new(), &p, None)?;
+        }
+        Ok(())
     }
 
     /// Convertit et valide le prochain lot comme un commit atomique.
     pub fn executer_lot(&self) -> Result<EtatMigration, ErreurStockage> {
-        unimplemented!("WP812")
+        if self.ids.is_empty() {
+            return Ok(EtatMigration::Terminee);
+        }
+        let mut p = charger(&self.magasin)?;
+        if p.statut == "terminee" {
+            return Ok(EtatMigration::Terminee);
+        }
+        if p.statut != "cours" {
+            return Err(ErreurStockage::MigrationInterrompue);
+        }
+        let aux = self.magasin.lire_aux(ESPACE, CLE)?;
+        let Some(aux) = aux else {
+            return Err(ErreurStockage::MigrationInconnue);
+        };
+        let debut = p.curseur;
+        let fin = debut.saturating_add(p.taille_lot).min(p.ids.len());
+        let echeance = Instant::now()
+            .checked_add(self.options.duree_max_lot)
+            .ok_or_else(|| erreur("échéance de lot hors limites"))?;
+        let mut changements = Vec::new();
+        let mut traite = debut;
+        while traite < fin && (traite == debut || Instant::now() < echeance) {
+            let id = IdEquipement::nouveau(&p.ids[traite])?;
+            if let Some(c) = self.magasin.lire_config(&id, &self.ancien).or_else(|e| {
+                if matches!(e, ErreurStockage::SchemaIncompatible { .. }) {
+                    self.magasin.lire_config(&id, &self.nouveau)
+                } else {
+                    Err(e)
+                }
+            })? {
+                let arbre = if c.empreinte_schema == self.nouveau.empreinte() {
+                    c.arbre
+                } else {
+                    convertir(
+                        &c.arbre,
+                        Arc::clone(&self.nouveau),
+                        &self.plan.renommages,
+                        &id,
+                    )?
+                    .0
+                };
+                let fiche = self.magasin.lire_fiche(&id)?;
+                changements.push(ChangementEquipement::Fiche {
+                    equipement: id.clone(),
+                    fiche: None,
+                });
+                changements.push(ChangementEquipement::Fiche {
+                    equipement: id.clone(),
+                    fiche,
+                });
+                let vide = ArbreDonnees::nouveau(Arc::clone(&self.nouveau));
+                changements.push(ChangementEquipement::Config {
+                    equipement: id,
+                    base: None,
+                    difference: diff(&vide, &arbre)?,
+                });
+            }
+            traite += 1;
+        }
+        p.curseur = traite;
+        p.equipements_migres = p.equipements_migres.saturating_add((traite - debut) as u64);
+        p.lots_faits = p.lots_faits.saturating_add(1);
+        p.statut = if traite == p.ids.len() {
+            "terminee"
+        } else {
+            "cours"
+        }
+        .into();
+        match persister(&self.magasin, changements.clone(), &p, Some(aux.version)) {
+            Err(ErreurStockage::BaseObsolete { .. }) => {
+                if persister(&self.magasin, changements, &p, Some(aux.version)).is_err() {
+                    return Err(ErreurStockage::MigrationInterrompue);
+                }
+            }
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+        if p.statut == "terminee" {
+            Ok(EtatMigration::Terminee)
+        } else {
+            Ok(EtatMigration::EnCours {
+                lots_faits: p.lots_faits,
+                lots_total: p.lots_total,
+                equipements_migres: p.equipements_migres,
+            })
+        }
     }
 
     /// Rend l'état courant de la migration.
     pub fn etat(&self) -> Result<EtatMigration, ErreurStockage> {
-        unimplemented!("WP812")
+        if self.ids.is_empty() {
+            return Ok(EtatMigration::Terminee);
+        }
+        let p = match charger(&self.magasin) {
+            Ok(p) => p,
+            Err(ErreurStockage::MigrationInconnue) if !self.rapport.compatible => {
+                return Ok(EtatMigration::Preparee);
+            }
+            Err(e) => return Err(e),
+        };
+        match p.statut.as_str() {
+            "cours" => Ok(EtatMigration::EnCours {
+                lots_faits: p.lots_faits,
+                lots_total: p.lots_total,
+                equipements_migres: p.equipements_migres,
+            }),
+            "terminee" => Ok(EtatMigration::Terminee),
+            "annulee" => Ok(EtatMigration::Annulee),
+            "annulation" => Ok(EtatMigration::AnnulationEnCours {
+                lots_annules: p.lots_faits,
+                lots_total: p.lots_total,
+                equipements_annules: p.equipements_migres,
+            }),
+            _ => Ok(EtatMigration::Preparee),
+        }
     }
 
     /// Recharge l'état durable et prépare la reprise de la migration.
@@ -247,13 +768,67 @@ impl Migration {
         ancien: Arc<ContexteYang>,
         nouveau: Arc<ContexteYang>,
     ) -> Result<Self, ErreurStockage> {
-        let _ = (&magasin, &ancien, &nouveau);
-        unimplemented!("WP812")
+        let p = charger(&magasin)?;
+        let ids = p
+            .ids
+            .iter()
+            .map(|s| IdEquipement::nouveau(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let plan = PlanMigration::nouveau(
+            ancien.empreinte(),
+            nouveau.empreinte(),
+            PorteeMigration::Equipements(ids.clone()),
+            Vec::new(),
+        )?;
+        let mut migration = Self::preparer(Arc::clone(&magasin), ancien, nouveau, plan)?;
+        migration.ids = ids;
+        migration.options.equipements_par_lot = p.taille_lot;
+        migration.reprise = true;
+        Ok(migration)
     }
 
     /// Reconduit les lots déjà écrits vers l'ancien schéma, lot par lot.
     pub fn annuler(&self) -> Result<(), ErreurStockage> {
-        unimplemented!("WP812")
+        let mut p = charger(&self.magasin)?;
+        let aux = self
+            .magasin
+            .lire_aux(ESPACE, CLE)?
+            .ok_or(ErreurStockage::MigrationInconnue)?;
+        let mut changements = Vec::new();
+        for idtxt in p.ids[..p.curseur].iter().rev() {
+            let id = IdEquipement::nouveau(idtxt)?;
+            let Some(c) = self.magasin.lire_config(&id, &self.nouveau)? else {
+                continue;
+            };
+            let arbre = convertir(&c.arbre, Arc::clone(&self.ancien), &[], &id)?.0;
+            if !convertir(&c.arbre, Arc::clone(&self.ancien), &[], &id)?
+                .2
+                .is_empty()
+            {
+                return Err(ErreurStockage::MigrationIncompatible {
+                    problemes: convertir(&c.arbre, Arc::clone(&self.ancien), &[], &id)?.2,
+                });
+            }
+            let vide = ArbreDonnees::nouveau(Arc::clone(&self.ancien));
+            let fiche = self.magasin.lire_fiche(&id)?;
+            changements.push(ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche: None,
+            });
+            changements.push(ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche,
+            });
+            changements.push(ChangementEquipement::Config {
+                equipement: id,
+                base: None,
+                difference: diff(&vide, &arbre)?,
+            });
+        }
+        p.curseur = 0;
+        p.statut = "annulee".into();
+        persister(&self.magasin, changements, &p, Some(aux.version))?;
+        Ok(())
     }
 
     /// Lit une configuration convertie en mémoire dans le schéma cible.
@@ -261,13 +836,51 @@ impl Migration {
         &self,
         id: &IdEquipement,
     ) -> Result<Option<ArbreDonnees>, ErreurStockage> {
-        let _ = id;
-        unimplemented!("WP812")
+        if let Some(c) = self.magasin.lire_config(id, &self.nouveau).or_else(|e| {
+            if matches!(e, ErreurStockage::SchemaIncompatible { .. }) {
+                self.magasin.lire_config(id, &self.ancien)
+            } else {
+                Err(e)
+            }
+        })? {
+            if c.empreinte_schema == self.nouveau.empreinte() {
+                Ok(Some(c.arbre))
+            } else {
+                Ok(Some(
+                    convertir(
+                        &c.arbre,
+                        Arc::clone(&self.nouveau),
+                        &self.plan.renommages,
+                        id,
+                    )?
+                    .0,
+                ))
+            }
+        } else {
+            Ok(None)
+        }
     }
 
     /// Rend l'empreinte à utiliser pour écrire la configuration de cet équipement.
     pub fn schema_de(&self, id: &IdEquipement) -> Result<EmpreinteSchema, ErreurStockage> {
-        let _ = id;
-        unimplemented!("WP812")
+        if matches!(self.magasin.lire_config(id, &self.nouveau), Ok(Some(_))) {
+            Ok(self.nouveau.empreinte())
+        } else {
+            Ok(self.ancien.empreinte())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OptionsMigration;
+
+    #[test]
+    fn options_migration_refuse_lot_hors_limites() {
+        let options = OptionsMigration {
+            equipements_par_lot: 1001,
+            ..OptionsMigration::default()
+        };
+        assert!(options.verifier().is_err());
     }
 }
