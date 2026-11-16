@@ -101,6 +101,8 @@ module ex-mig {
 }
 "#;
 
+// Correction de l'orchestrateur (WP826) : le schéma cible porte une révision, sinon son empreinte
+// (nom + révision des modules) est celle de MODULE_V1.
 fn module_v2(variant: char) -> String {
     let mtu_type = if variant == 'E' { "uint8" } else { "uint16" };
     let mtu_default = match variant {
@@ -136,6 +138,7 @@ fn module_v2(variant: char) -> String {
         r#"
 module ex-mig {{
   yang-version 1.1; namespace "urn:nos:test:ex-mig"; prefix em;
+  revision 2026-11-16;
   container conf {{ list interface {{ key "name";
     leaf name {{ type string; }}
     leaf mtu {{ type {mtu_type}; default {mtu_default}; }}
@@ -787,7 +790,8 @@ fn mig_echec_d_ecriture_pendant_un_lot_etat_intact() -> Resultat<()> {
     let magasin = Arc::new(Magasin::en_memoire()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 60, 1500, 100)?;
+    // Correction de l'orchestrateur (WP826) : 120 équipements, pour que le deuxième lot de 50 soit un lot du milieu.
+    let ids = equipements(&magasin, &a, 120, 1500, 100)?;
     let passerelle = Arc::new(PasserelleTest::nouvelle(Arc::clone(&magasin))?);
     magasin.brancher_replication(passerelle.clone())?;
     let m = migration(Arc::clone(&magasin), a, b, ids, vec![])?;
