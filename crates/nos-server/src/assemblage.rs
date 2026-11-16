@@ -162,6 +162,7 @@ use crate::config::Configuration;
 pub struct CoeurServeur {
     serveur: Arc<Serveur>,
     schema_serveur: Arc<ContexteYang>,
+    nacm_equipements: Option<crate::nacm_equipements::NacmEquipements>,
     sources_yang: HashMap<(String, Option<String>), String>,
     verrous_nord: Mutex<HashMap<nos_north::tls::Datastore, nos_north::tls::VerrouNord>>,
     confirmations_session: Mutex<HashMap<u32, (nos_txn::suivi::IdTransaction, String)>>,
@@ -200,6 +201,7 @@ impl CoeurServeur {
         Self {
             serveur,
             schema_serveur,
+            nacm_equipements: None,
             sources_yang,
             verrous_nord: Mutex::new(HashMap::new()),
             confirmations_session: Mutex::new(HashMap::new()),
@@ -211,6 +213,12 @@ impl CoeurServeur {
             plans_candidate_perimes: Mutex::new(BTreeSet::new()),
             noeud_grappe: Mutex::new(None),
         }
+    }
+
+    /// Attache la politique NACM des commandes d'équipement.
+    pub fn avec_nacm_equipements(mut self, nacm: crate::nacm_equipements::NacmEquipements) -> Self {
+        self.nacm_equipements = Some(nacm);
+        self
     }
 
     /// Attache le nœud Raft avant l'ouverture des portes nord.
@@ -1602,6 +1610,12 @@ impl CoeurServeur {
             id: demande.equipement().clone(),
             chemin: nos_data::chemin::CheminDonnees::racine(),
         };
+        if let Some(nacm) = &self.nacm_equipements
+            && let Err(erreur) = nacm.autoriser(identite, &demande)
+        {
+            crate::observabilite::observer_refus_nacm("cli");
+            return Err(erreur);
+        }
         nos_north::tls::Coeur::autoriser(self, identite, demande.action(), &cible)?;
         if demande.action() == ActionAcces::Ecriture {
             self.garder_ecriture_grappe()?;
@@ -8744,5 +8758,90 @@ mod tests {
         drop(coeur);
         drop(serveur);
         let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    // exigence: NSO-OPS-NACM-03
+    // exigence: NSO-OPS-NACM-12
+    #[tokio::test]
+    async fn equipment_nacm_denies_before_store_and_counts_cli_refusal() {
+        use nos_north::tls::{Coeur, DemandeEquipement};
+
+        let dossier = dossier_test("nacm-equipements-assemblage");
+        let configuration = Configuration {
+            donnees: dossier.join("donnees"),
+            cache_schemas: dossier.join("cache-schemas"),
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let serveur = Arc::new(Serveur::ouvrir(&configuration).expect("serveur ouvert"));
+        let schema = Arc::new(
+            ConstructeurContexte::nouveau()
+                .compiler()
+                .expect("schéma vide"),
+        );
+        let politique: yaml_serde::Value = yaml_serde::from_str(
+            "cmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: deny-sync, groups: [lecteurs], command: [devices, device, '*', sync-from], access: exec, action: deny}]\n",
+        )
+        .expect("YAML de politique valide");
+        let nacm = crate::nacm_equipements::NacmEquipements::depuis_yaml(&politique)
+            .expect("politique compilée");
+        let coeur = CoeurServeur::nouveau(Arc::clone(&serveur), schema).avec_nacm_equipements(nacm);
+        let id = IdEquipement::nouveau("absent").expect("identifiant valide");
+
+        let metriques = dossier.join("metriques.prom");
+        crate::observabilite::ecrire_metriques(&metriques).expect("métriques initiales écrites");
+        let avant = std::fs::read_to_string(&metriques).expect("métriques lues");
+        let valeur_avant = cli_nacm_counter(&avant);
+
+        let resultat = coeur
+            .gerer_equipement(
+                &identite_cli_test("bob"),
+                DemandeEquipement::SyncFrom(id.clone()),
+            )
+            .await;
+        assert!(matches!(
+            resultat,
+            Err(ErreurNord::Protocole {
+                etiquette: nos_north::erreurs::EtiquetteErreur::AccessDenied,
+                ..
+            })
+        ));
+        assert!(
+            Inventaire::sur(&serveur.magasin)
+                .obtenir(&id)
+                .expect("lecture de l'inventaire")
+                .is_none()
+        );
+        assert!(
+            Moteur::lister_equipements(&*serveur)
+                .await
+                .expect("inventaire listé")
+                .is_empty()
+        );
+
+        let autorise = coeur
+            .gerer_equipement(&identite_cli_test("alice"), DemandeEquipement::SyncFrom(id))
+            .await;
+        assert!(!matches!(
+            autorise,
+            Err(ErreurNord::Protocole {
+                etiquette: nos_north::erreurs::EtiquetteErreur::AccessDenied,
+                ..
+            })
+        ));
+
+        crate::observabilite::ecrire_metriques(&metriques).expect("métriques finales écrites");
+        let apres = std::fs::read_to_string(&metriques).expect("métriques finales lues");
+        assert_eq!(cli_nacm_counter(&apres), valeur_avant + 1);
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    fn cli_nacm_counter(metrics: &str) -> u64 {
+        metrics
+            .lines()
+            .find(|ligne| ligne.starts_with("nos_nacm_refus_total{porte=\"cli\"}"))
+            .and_then(|ligne| ligne.split_whitespace().last())
+            .and_then(|valeur| valeur.parse().ok())
+            .unwrap_or_default()
     }
 }
