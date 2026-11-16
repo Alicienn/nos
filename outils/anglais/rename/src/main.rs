@@ -716,11 +716,16 @@ fn apply(a: &Args) -> Result<i32, (i32, String)> {
     let mut report = Vec::<Vec<String>>::new();
     let mut touched = HashSet::new();
     let mut file_moves: Vec<(PathBuf, PathBuf, String, String, String)> = Vec::new();
+    // Two passes: every declaration of the workspace is known before any file is rewritten, so a use that
+    // appears in a file read before the declaring file is renamed too.
+    let mut sources = Vec::with_capacity(files.len());
     for p in &files {
         let src = fs::read_to_string(p).map_err(|e| (4, format!("{}: {e}", p.display())))?;
         syn::parse_file(&src).map_err(|e| (3, format!("{}: {e}", p.display())))?;
-        let declared_here = declared_names(&src, &map);
-        declarations.extend(declared_here);
+        declarations.extend(declared_names(&src, &map));
+        sources.push(src);
+    }
+    for (p, src) in files.iter().zip(sources) {
         let transformed = transform_rust(a, p, &src, &map, &declarations, &mut report);
         if transformed != src {
             plan.insert(p.clone(), transformed.into_bytes());
@@ -920,29 +925,145 @@ fn apply(a: &Args) -> Result<i32, (i32, String)> {
     }
     Ok(0)
 }
-fn declared_names(src: &str, map: &BTreeMap<String, String>) -> HashSet<String> {
-    let mut found = HashSet::new();
-    for name in map.keys() {
-        let patterns = [
-            format!("fn {name}"),
-            format!("struct {name}"),
-            format!("enum {name}"),
-            format!("trait {name}"),
-            format!("type {name}"),
-            format!("const {name}"),
-            format!("static {name}"),
-            format!("mod {name}"),
-            format!("let {name}"),
-            format!("let mut {name}"),
-            format!("let r#{name}"),
-            format!("let mut r#{name}"),
-        ];
-        let field_or_parameter = src
-            .match_indices(&format!("{name}:"))
-            .any(|(i, _)| src.as_bytes().get(i + name.len() + 1) != Some(&b':'));
-        if patterns.iter().any(|p| src.contains(p)) || field_or_parameter {
-            found.insert(name.clone());
+/// Declarations found by the syntax tree: items, fields, enum variants, trait and impl members, macro_rules
+/// names and every pattern binding (let, parameters, match arms, closures).
+struct DeclCollector<'m> {
+    map: &'m BTreeMap<String, String>,
+    found: HashSet<String>,
+}
+impl DeclCollector<'_> {
+    fn add(&mut self, ident: &Ident) {
+        let s = ident.to_string();
+        let s = s.strip_prefix("r#").unwrap_or(&s);
+        if self.map.contains_key(s) {
+            self.found.insert(s.to_string());
         }
+    }
+}
+impl<'ast> Visit<'ast> for DeclCollector<'_> {
+    fn visit_signature(&mut self, n: &'ast syn::Signature) {
+        self.add(&n.ident);
+        visit::visit_signature(self, n);
+    }
+    fn visit_item_struct(&mut self, n: &'ast syn::ItemStruct) {
+        self.add(&n.ident);
+        visit::visit_item_struct(self, n);
+    }
+    fn visit_item_enum(&mut self, n: &'ast syn::ItemEnum) {
+        self.add(&n.ident);
+        visit::visit_item_enum(self, n);
+    }
+    fn visit_item_union(&mut self, n: &'ast syn::ItemUnion) {
+        self.add(&n.ident);
+        visit::visit_item_union(self, n);
+    }
+    fn visit_variant(&mut self, n: &'ast syn::Variant) {
+        self.add(&n.ident);
+        visit::visit_variant(self, n);
+    }
+    fn visit_field(&mut self, n: &'ast syn::Field) {
+        if let Some(i) = &n.ident {
+            self.add(i);
+        }
+        visit::visit_field(self, n);
+    }
+    fn visit_item_trait(&mut self, n: &'ast syn::ItemTrait) {
+        self.add(&n.ident);
+        visit::visit_item_trait(self, n);
+    }
+    fn visit_item_type(&mut self, n: &'ast syn::ItemType) {
+        self.add(&n.ident);
+        visit::visit_item_type(self, n);
+    }
+    fn visit_item_const(&mut self, n: &'ast syn::ItemConst) {
+        self.add(&n.ident);
+        visit::visit_item_const(self, n);
+    }
+    fn visit_item_static(&mut self, n: &'ast syn::ItemStatic) {
+        self.add(&n.ident);
+        visit::visit_item_static(self, n);
+    }
+    fn visit_item_mod(&mut self, n: &'ast syn::ItemMod) {
+        self.add(&n.ident);
+        visit::visit_item_mod(self, n);
+    }
+    fn visit_item_macro(&mut self, n: &'ast syn::ItemMacro) {
+        if let Some(i) = &n.ident {
+            self.add(i);
+        }
+        visit::visit_item_macro(self, n);
+    }
+    fn visit_trait_item_const(&mut self, n: &'ast syn::TraitItemConst) {
+        self.add(&n.ident);
+        visit::visit_trait_item_const(self, n);
+    }
+    fn visit_trait_item_type(&mut self, n: &'ast syn::TraitItemType) {
+        self.add(&n.ident);
+        visit::visit_trait_item_type(self, n);
+    }
+    fn visit_impl_item_const(&mut self, n: &'ast syn::ImplItemConst) {
+        self.add(&n.ident);
+        visit::visit_impl_item_const(self, n);
+    }
+    fn visit_impl_item_type(&mut self, n: &'ast syn::ImplItemType) {
+        self.add(&n.ident);
+        visit::visit_impl_item_type(self, n);
+    }
+    fn visit_type_param(&mut self, n: &'ast syn::TypeParam) {
+        self.add(&n.ident);
+        visit::visit_type_param(self, n);
+    }
+    fn visit_pat_ident(&mut self, n: &'ast syn::PatIdent) {
+        self.add(&n.ident);
+        visit::visit_pat_ident(self, n);
+    }
+}
+/// Names of `map` declared in `src`: the syntax tree (see [`DeclCollector`]) plus one textual pass that keeps
+/// the former rules (`fn`/`struct`/`enum`/`trait`/`type`/`const`/`static`/`mod`/`let [mut] [r#]` followed by the
+/// name, or `name:` not followed by `:`), which also covers macro bodies that are not parsed.
+fn declared_names(src: &str, map: &BTreeMap<String, String>) -> HashSet<String> {
+    let mut c = DeclCollector {
+        map,
+        found: HashSet::new(),
+    };
+    if let Ok(file) = syn::parse_file(src) {
+        c.visit_file(&file);
+    }
+    let mut found = c.found;
+    const KW: [&str; 9] = [
+        "fn", "struct", "enum", "trait", "type", "const", "static", "mod", "let",
+    ];
+    let b = src.as_bytes();
+    // (word, gap before the word) for the last three words
+    let mut prev: [(&str, &str); 3] = [("", ""); 3];
+    let mut last_end = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if !is_word_byte(b[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && is_word_byte(b[i]) {
+            i += 1;
+        }
+        let w = &src[start..i];
+        let gap = &src[last_end..start];
+        if map.contains_key(w) {
+            let after_kw = gap == " " && KW.contains(&prev[0].0);
+            let after_let_mut =
+                gap == " " && prev[0].0 == "mut" && prev[0].1 == " " && prev[1].0 == "let";
+            let after_raw = gap == "#"
+                && prev[0].0 == "r"
+                && prev[0].1 == " "
+                && (prev[1].0 == "let" || (prev[1].0 == "mut" && prev[2].0 == "let"));
+            let field = b.get(i) == Some(&b':') && b.get(i + 1) != Some(&b':');
+            if after_kw || after_let_mut || after_raw || field {
+                found.insert(w.to_string());
+            }
+        }
+        prev = [(w, gap), prev[0], prev[1]];
+        last_end = i;
     }
     found
 }
@@ -1045,46 +1166,67 @@ fn transform_rust(
     }
     out
 }
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+/// Replaces every whole word (maximal run of ASCII letters, digits and `_`) that is a glossary key, in one pass
+/// (the glossary never maps to one of its own keys, so the result does not depend on replacement order).
 fn rewrite_doc_refs(text: &str, map: &BTreeMap<String, String>) -> String {
-    let mut out = text.to_string();
-    for (old, new) in map {
-        out = replace_word(&out, old, new);
-    }
-    out
-}
-fn replace_word(text: &str, old: &str, new: &str) -> String {
-    let mut out = String::new();
-    let mut pos = 0;
-    while let Some(found) = text[pos..].find(old) {
-        let start = pos + found;
-        let end = start + old.len();
-        let left = text[..start].chars().next_back();
-        let right = text[end..].chars().next();
-        let ok_left = left.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
-        let ok_right = right.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
-        if ok_left && ok_right {
-            out.push_str(&text[pos..start]);
-            out.push_str(new);
-            pos = end;
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if is_word_byte(b[i]) {
+            let start = i;
+            while i < b.len() && is_word_byte(b[i]) {
+                i += 1;
+            }
+            if let Some(new) = map.get(&text[start..i]) {
+                out.push_str(&text[last..start]);
+                out.push_str(new);
+                last = i;
+            }
         } else {
-            out.push_str(&text[pos..end]);
-            pos = end;
+            i += 1;
         }
     }
-    out.push_str(&text[pos..]);
+    out.push_str(&text[last..]);
     out
 }
+/// Renames the implicit captures of a format string (`{old}`, `{old:...}`, `{:old$}`) in one pass.
 fn rewrite_captures(literal: &str, map: &BTreeMap<String, String>) -> String {
-    let mut out = literal.to_string();
-    for (old, new) in map {
-        for pattern in [
-            format!("{{{old}}}"),
-            format!("{{{old}:"),
-            format!("{{:{old}$}}"),
-        ] {
-            out = out.replace(&pattern, &pattern.replace(old, new));
+    let b = literal.as_bytes();
+    let mut out = String::with_capacity(literal.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'{' {
+            i += 1;
+            continue;
         }
+        let width = b.get(i + 1) == Some(&b':');
+        let start = if width { i + 2 } else { i + 1 };
+        let mut end = start;
+        while end < b.len() && is_word_byte(b[end]) {
+            end += 1;
+        }
+        let closes = if width {
+            b.get(end) == Some(&b'$') && b.get(end + 1) == Some(&b'}')
+        } else {
+            matches!(b.get(end), Some(b'}') | Some(b':'))
+        };
+        if end > start
+            && closes
+            && let Some(new) = map.get(&literal[start..end])
+        {
+            out.push_str(&literal[last..start]);
+            out.push_str(new);
+            last = end;
+        }
+        i = if end > start { end } else { i + 1 };
     }
+    out.push_str(&literal[last..]);
     // `#[doc = ...]` literals carry intra-doc links in addition to format strings.
     if out.contains("doc") {
         out = rewrite_doc_refs(&out, map);
@@ -1106,9 +1248,8 @@ fn rewrite_spec(s: &str, map: &BTreeMap<String, String>) -> String {
                 || trim.starts_with("Verify:");
             let mut x = line.to_string();
             if selected || active {
-                for (o, n) in map {
-                    x = x.replace(o, n)
-                }
+                // whole words only, in one pass (a key inside a longer word must not change)
+                x = rewrite_doc_refs(&x, map);
                 active = selected && trim.ends_with(':');
             }
             x
