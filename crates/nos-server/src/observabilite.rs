@@ -6,8 +6,8 @@ use anyhow::{Context, Result};
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::WithExportConfig as _;
 use prometheus::{
-    Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry,
-    TextEncoder,
+    Encoder, Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts,
+    Registry, TextEncoder,
 };
 use std::net::SocketAddr;
 use std::path::Path;
@@ -17,6 +17,120 @@ use tracing_subscriber::fmt::format::FmtSpan;
 
 static ARRET_METRIQUES: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
 static FOURNISSEUR_OTLP: OnceLock<opentelemetry_sdk::trace::SdkTracerProvider> = OnceLock::new();
+
+#[derive(Default)]
+struct MesuresJ8 {
+    role: String,
+    noeud: String,
+    retard: std::collections::BTreeMap<String, u64>,
+    elections: u64,
+    elements: std::collections::BTreeMap<String, i64>,
+    flotte_memoire: u64,
+    flotte_connexions: i64,
+    demarrage_secondes: f64,
+}
+
+fn mesures_j8() -> &'static Mutex<MesuresJ8> {
+    static MESURES: OnceLock<Mutex<MesuresJ8>> = OnceLock::new();
+    MESURES.get_or_init(|| Mutex::new(MesuresJ8::default()))
+}
+
+/// Met à jour le rôle courant de ce nœud de grappe.
+pub fn observer_grappe_role(noeud: &str, role: &str) {
+    let role = match role {
+        "meneur" | "suiveur" | "candidat" | "apprenant" | "desactive" => role,
+        _ => "inconnu",
+    };
+    let mut mesures = mesures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    mesures.noeud = noeud
+        .chars()
+        .take(64)
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    mesures.role = role.to_owned();
+}
+
+/// Enregistre le retard observé pour un pair, sans conserver son adresse.
+pub fn observer_grappe_retard(pair: &str, entrees: u64) {
+    let mut mesures = mesures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let etiquette = pair
+        .chars()
+        .take(64)
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if mesures.retard.len() < 5 || mesures.retard.contains_key(&etiquette) {
+        mesures.retard.insert(etiquette, entrees);
+    }
+}
+
+/// Compte une nouvelle élection Raft.
+pub fn observer_grappe_election() {
+    let mut mesures = mesures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    mesures.elections = mesures.elections.saturating_add(1);
+}
+
+/// Met à jour le nombre d'éléments de file pour un état stable.
+pub fn observer_file_elements(etat: &str, nombre: i64) {
+    let etat = match etat {
+        "en_attente" | "en_cours" | "termine" | "echec" | "verrouille" => etat,
+        _ => "autre",
+    };
+    mesures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .elements
+        .insert(etat.to_owned(), nombre.max(0));
+}
+
+/// Met à jour les ressources actuellement comptées de la flotte.
+pub fn observer_flotte(memoire_octets: u64, connexions: i64) {
+    let mut mesures = mesures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    mesures.flotte_memoire = memoire_octets;
+    mesures.flotte_connexions = connexions.max(0);
+}
+
+/// Enregistre la durée du démarrage du serveur.
+pub fn observer_demarrage(duree: std::time::Duration) {
+    mesures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .demarrage_secondes = duree.as_secs_f64();
+}
+
+/// Lit la mémoire résidente depuis `/proc/self/status`; les plateformes sans procfs rendent `None`.
+pub fn memoire_residente_octets() -> Option<u64> {
+    let contenu = std::fs::read_to_string("/proc/self/status").ok()?;
+    let ligne = contenu.lines().find(|ligne| ligne.starts_with("VmRSS:"))?;
+    let kilo_octets = ligne.split_ascii_whitespace().nth(1)?.parse::<u64>().ok()?;
+    kilo_octets.checked_mul(1024)
+}
+
+/// Crée un span de proposition Raft sans donnée métier ni configuration.
+pub fn span_grappe_proposer(transaction_id: &str) -> tracing::Span {
+    tracing::info_span!("grappe.proposer", transaction_id = %transaction_id.chars().take(128).collect::<String>())
+}
+
+/// Crée un span de traitement d'un élément de file.
+pub fn span_file_element(id: u64) -> tracing::Span {
+    tracing::info_span!("file.element", id)
+}
+
+/// Crée un span de tâche de flotte avec une catégorie stable.
+pub fn span_flotte_tache(categorie: &str) -> tracing::Span {
+    let categorie = match categorie {
+        "verifier_ecarts" | "synchroniser" | "personnalisee" => categorie,
+        _ => "autre",
+    };
+    tracing::info_span!("flotte.tache", categorie)
+}
 
 /// Installe le tracing et active l'export OTLP si un endpoint est fourni.
 pub fn installer_avec_otlp(endpoint: Option<&str>) -> Result<()> {
@@ -852,6 +966,76 @@ fn registre_metriques(
     registre.register(Box::new(abonnements))?;
     registre.register(Box::new(ecarts))?;
     registre.register(Box::new(vagues))?;
+    let mesures = mesures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let role = GaugeVec::new(
+        Opts::new("nos_grappe_role", "Rôle Raft du nœud local"),
+        &["noeud", "role"],
+    )?;
+    if !mesures.noeud.is_empty() && !mesures.role.is_empty() {
+        role.with_label_values(&[&mesures.noeud, &mesures.role])
+            .set(1.0);
+    }
+    let retard = GaugeVec::new(
+        Opts::new(
+            "nos_grappe_retard_entrees",
+            "Retard du journal Raft par pair",
+        ),
+        &["pair"],
+    )?;
+    for (pair, compte) in &mesures.retard {
+        retard.with_label_values(&[pair]).set(*compte as f64);
+    }
+    let elections = prometheus::IntCounter::with_opts(Opts::new(
+        "nos_grappe_elections_total",
+        "Élections Raft observées",
+    ))?;
+    elections.inc_by(mesures.elections);
+    let elements = prometheus::IntGaugeVec::new(
+        Opts::new("nos_file_commits_elements", "Éléments de file par état"),
+        &["etat"],
+    )?;
+    for etat in [
+        "en_attente",
+        "en_cours",
+        "termine",
+        "echec",
+        "verrouille",
+        "autre",
+    ] {
+        elements
+            .with_label_values(&[etat])
+            .set(mesures.elements.get(etat).copied().unwrap_or_default());
+    }
+    let memoire_flotte = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_flotte_memoire_octets",
+        "Mémoire réservée à la flotte en octets",
+    ))?;
+    memoire_flotte.set(i64::try_from(mesures.flotte_memoire).unwrap_or(i64::MAX));
+    let connexions = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_flotte_connexions",
+        "Connexions de flotte actuellement ouvertes",
+    ))?;
+    connexions.set(mesures.flotte_connexions);
+    let demarrage = Gauge::with_opts(Opts::new(
+        "nos_demarrage_secondes",
+        "Durée du démarrage du serveur en secondes",
+    ))?;
+    demarrage.set(mesures.demarrage_secondes);
+    let rss = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_memoire_residente_octets",
+        "Mémoire résidente du processus en octets",
+    ))?;
+    rss.set(i64::try_from(memoire_residente_octets().unwrap_or_default()).unwrap_or(i64::MAX));
+    registre.register(Box::new(role))?;
+    registre.register(Box::new(retard))?;
+    registre.register(Box::new(elections))?;
+    registre.register(Box::new(elements))?;
+    registre.register(Box::new(memoire_flotte))?;
+    registre.register(Box::new(connexions))?;
+    registre.register(Box::new(demarrage))?;
+    registre.register(Box::new(rss))?;
     Ok(registre)
 }
 
@@ -937,6 +1121,38 @@ mod tests {
         assert!(texte.contains("nos_python_rappel_duree_secondes"));
         assert!(texte.contains("nos_paquets_etat"));
         assert!(!texte.contains("vm\nsecret"));
+    }
+
+    #[test]
+    fn metriques_j8_noms_et_etiquettes() {
+        observer_grappe_role("noeud-1", "meneur");
+        observer_grappe_retard("pair-2", 3);
+        observer_file_elements("en_attente", 2);
+        observer_flotte(4096, 2);
+        let registre = registre_metriques(&std::collections::BTreeMap::new()).expect("registre");
+        let noms = registre
+            .gather()
+            .into_iter()
+            .map(|famille| famille.name().to_owned())
+            .collect::<Vec<_>>();
+        for nom in [
+            "nos_grappe_role",
+            "nos_grappe_retard_entrees",
+            "nos_grappe_elections_total",
+            "nos_file_commits_elements",
+            "nos_flotte_memoire_octets",
+            "nos_flotte_connexions",
+            "nos_demarrage_secondes",
+            "nos_memoire_residente_octets",
+        ] {
+            assert!(noms.iter().any(|nom_mesure| nom_mesure == nom));
+        }
+    }
+
+    #[test]
+    fn memoire_residente_lue_dans_proc() {
+        let memoire = memoire_residente_octets();
+        assert!(memoire.is_some_and(|octets| octets > 0));
     }
     use std::io::Write;
     use std::sync::{Arc, Mutex};

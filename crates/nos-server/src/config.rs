@@ -34,6 +34,138 @@ pub struct ConfigurationJ4 {
     pub compat: Option<CompatJ6>,
     /// Réglages déclaratifs du jalon J7, conservés sous forme YAML après contrôle de taille.
     pub j7: ConfigurationJ7,
+    /// Réglages déclaratifs du jalon J8.
+    pub j8: ConfigurationJ8,
+}
+
+/// Sections J8 validées, avec la grappe absente en mode serveur seul.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConfigurationJ8 {
+    /// Configuration Raft avec TLS mutuel obligatoire.
+    pub grappe: Option<GrappeJ8>,
+    /// Réglages de la file durable.
+    pub file_commits: FileCommitsJ8,
+    /// Budget des tâches de flotte.
+    pub flotte: FlotteJ8,
+    /// Commande administrateur de redémarrage progressif.
+    pub mise_a_jour: MiseAJourJ8,
+    /// Socket local réservé au contrôle J8.
+    pub serveur: ServeurJ8,
+}
+
+/// Configuration déclarative d'un nœud Raft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrappeJ8 {
+    /// Nom de la grappe.
+    pub nom: String,
+    /// Identifiant local.
+    pub id_noeud: u64,
+    /// Adresse locale Raft.
+    pub adresse: SocketAddr,
+    /// Membres initiaux, hors nœud local.
+    pub pairs: Vec<PairJ8>,
+    /// Crée la grappe lorsque son journal n'existe pas.
+    pub creer: bool,
+    /// Certificat X.509 local.
+    pub certificat: PathBuf,
+    /// Clé privée locale.
+    pub cle: PathBuf,
+    /// Autorité de certification des pairs.
+    pub autorite: PathBuf,
+    /// Délais Raft.
+    pub delais: DelaisGrappeJ8,
+}
+
+/// Adresse d'un membre pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairJ8 {
+    /// Identifiant du pair.
+    pub id: u64,
+    /// Adresse du pair.
+    pub adresse: SocketAddr,
+}
+
+/// Délais Raft configurables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelaisGrappeJ8 {
+    /// Intervalle de battement.
+    pub battement_ms: u64,
+    /// Début de la plage d'élection.
+    pub election_min_ms: u64,
+    /// Fin de la plage d'élection.
+    pub election_max_ms: u64,
+    /// Délai d'écriture.
+    pub ecriture_s: u64,
+}
+
+/// Réglages par défaut de la file J8.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileCommitsJ8 {
+    /// Active la file pour les commits sans option explicite.
+    pub activee_par_defaut: bool,
+    /// Délai entre deux tentatives.
+    pub delai_nouvel_essai_s: u64,
+    /// Nombre maximal d'éléments traités en parallèle.
+    pub parallelisme: usize,
+    /// Mode utilisé par défaut.
+    pub mode_par_defaut: String,
+    /// Politique utilisée par défaut après échec.
+    pub option_erreur_par_defaut: String,
+}
+
+impl Default for FileCommitsJ8 {
+    fn default() -> Self {
+        Self {
+            activee_par_defaut: false,
+            delai_nouvel_essai_s: 30,
+            parallelisme: 16,
+            mode_par_defaut: "atomique".to_owned(),
+            option_erreur_par_defaut: "continuer".to_owned(),
+        }
+    }
+}
+
+/// Budget mémoire, connexions et tâches de flotte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlotteJ8 {
+    /// Budget mémoire maximal en Mio.
+    pub memoire_max_mio: u64,
+    /// Connexions simultanées maximales.
+    pub connexions_max: usize,
+    /// Tâches simultanées maximales.
+    pub parallelisme_max: usize,
+}
+
+impl Default for FlotteJ8 {
+    fn default() -> Self {
+        Self {
+            memoire_max_mio: 512,
+            connexions_max: 256,
+            parallelisme_max: 64,
+        }
+    }
+}
+
+/// Réglage de la commande administrateur de redémarrage.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MiseAJourJ8 {
+    /// Programme d'administration, vide en mode manuel.
+    pub commande_redemarrage: String,
+}
+
+/// Réglages du serveur de contrôle local.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeurJ8 {
+    /// Chemin de la socket Unix de contrôle.
+    pub socket_controle: PathBuf,
+}
+
+impl Default for ServeurJ8 {
+    fn default() -> Self {
+        Self {
+            socket_controle: PathBuf::from("./nos-controle.sock"),
+        }
+    }
 }
 
 /// Sections de démarrage J7 validées par le parseur YAML borné.
@@ -205,6 +337,109 @@ struct DocumentJ4 {
     regles: Option<yaml_serde::Value>,
     #[serde(default)]
     vagues: Option<yaml_serde::Value>,
+    #[serde(default)]
+    grappe: Option<GrappeYaml>,
+    #[serde(default)]
+    file_commits: FileCommitsYaml,
+    #[serde(default)]
+    flotte: FlotteYaml,
+    #[serde(default)]
+    mise_a_jour: MiseAJourYaml,
+    #[serde(default)]
+    serveur: ServeurYaml,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrappeYaml {
+    nom: String,
+    id_noeud: u64,
+    adresse: String,
+    pairs: Vec<PairYaml>,
+    #[serde(default)]
+    creer: bool,
+    certificat: String,
+    cle: String,
+    autorite: String,
+    #[serde(default)]
+    delais: DelaisGrappeYaml,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairYaml {
+    id: u64,
+    adresse: String,
+}
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DelaisGrappeYaml {
+    battement_ms: u64,
+    election_min_ms: u64,
+    election_max_ms: u64,
+    ecriture_s: u64,
+}
+impl Default for DelaisGrappeYaml {
+    fn default() -> Self {
+        Self {
+            battement_ms: 500,
+            election_min_ms: 1500,
+            election_max_ms: 3000,
+            ecriture_s: 10,
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileCommitsYaml {
+    activee_par_defaut: bool,
+    delai_nouvel_essai_s: u64,
+    parallelisme: usize,
+    mode_par_defaut: String,
+    option_erreur_par_defaut: String,
+}
+impl Default for FileCommitsYaml {
+    fn default() -> Self {
+        Self {
+            activee_par_defaut: false,
+            delai_nouvel_essai_s: 30,
+            parallelisme: 16,
+            mode_par_defaut: "atomique".to_owned(),
+            option_erreur_par_defaut: "continuer".to_owned(),
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FlotteYaml {
+    memoire_max_mio: u64,
+    connexions_max: usize,
+    parallelisme_max: usize,
+}
+impl Default for FlotteYaml {
+    fn default() -> Self {
+        Self {
+            memoire_max_mio: 512,
+            connexions_max: 256,
+            parallelisme_max: 64,
+        }
+    }
+}
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct MiseAJourYaml {
+    commande_redemarrage: String,
+}
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ServeurYaml {
+    socket_controle: PathBuf,
+}
+impl Default for ServeurYaml {
+    fn default() -> Self {
+        Self {
+            socket_controle: PathBuf::from("./nos-controle.sock"),
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -447,6 +682,87 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
     if brut.version != 1 {
         bail!("configuration {} : version doit être 1", chemin.display());
     }
+    let grappe = brut
+        .grappe
+        .map(|g| -> Result<GrappeJ8> {
+            let adresse = g
+                .adresse
+                .parse::<SocketAddr>()
+                .context("grappe.adresse doit être IP:port")?;
+            if g.nom.is_empty()
+                || g.nom.len() > 128
+                || g.id_noeud == 0
+                || g.pairs.len() < 2
+                || g.pairs.len() > 4
+            {
+                bail!("grappe : nom, identifiant ou nombre de pairs hors limites");
+            }
+            let mut ids = std::collections::BTreeSet::new();
+            let mut adresses = std::collections::BTreeSet::new();
+            ids.insert(g.id_noeud);
+            adresses.insert(adresse);
+            let pairs = g
+                .pairs
+                .into_iter()
+                .map(|p| -> Result<PairJ8> {
+                    let pair_adresse = p
+                        .adresse
+                        .parse::<SocketAddr>()
+                        .context("grappe.pairs.adresse doit être IP:port")?;
+                    if p.id == 0 || !ids.insert(p.id) || !adresses.insert(pair_adresse) {
+                        bail!("grappe.pairs contient un identifiant ou une adresse dupliqués");
+                    }
+                    Ok(PairJ8 {
+                        id: p.id,
+                        adresse: pair_adresse,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if g.delais.battement_ms == 0
+                || g.delais.election_min_ms <= g.delais.battement_ms
+                || g.delais.election_max_ms < g.delais.election_min_ms
+                || g.delais.ecriture_s == 0
+            {
+                bail!("grappe.delais est invalide");
+            }
+            Ok(GrappeJ8 {
+                nom: g.nom,
+                id_noeud: g.id_noeud,
+                adresse,
+                pairs,
+                creer: g.creer,
+                certificat: g.certificat.into(),
+                cle: g.cle.into(),
+                autorite: g.autorite.into(),
+                delais: DelaisGrappeJ8 {
+                    battement_ms: g.delais.battement_ms,
+                    election_min_ms: g.delais.election_min_ms,
+                    election_max_ms: g.delais.election_max_ms,
+                    ecriture_s: g.delais.ecriture_s,
+                },
+            })
+        })
+        .transpose()?;
+    if brut.file_commits.delai_nouvel_essai_s == 0
+        || brut.file_commits.parallelisme == 0
+        || !["atomique", "non-atomique"].contains(&brut.file_commits.mode_par_defaut.as_str())
+        || !["continuer", "retour", "arret"]
+            .contains(&brut.file_commits.option_erreur_par_defaut.as_str())
+    {
+        bail!("file_commits : réglages invalides");
+    }
+    if brut.flotte.memoire_max_mio == 0
+        || brut.flotte.memoire_max_mio > 544
+        || brut.flotte.connexions_max == 0
+        || brut.flotte.parallelisme_max == 0
+    {
+        bail!(
+            "flotte : budget hors bornes (mémoire 1..544 Mio, connexions et parallélisme positifs)"
+        );
+    }
+    if brut.serveur.socket_controle.as_os_str().is_empty() {
+        bail!("serveur.socket_controle ne peut pas être vide");
+    }
     let parse_adresse = |texte: &str, porte: &str| -> Result<SocketAddr> {
         let ip = texte
             .parse::<std::net::IpAddr>()
@@ -658,6 +974,27 @@ pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
             git: brut.git,
             regles: brut.regles,
             vagues: brut.vagues,
+        },
+        j8: ConfigurationJ8 {
+            grappe,
+            file_commits: FileCommitsJ8 {
+                activee_par_defaut: brut.file_commits.activee_par_defaut,
+                delai_nouvel_essai_s: brut.file_commits.delai_nouvel_essai_s,
+                parallelisme: brut.file_commits.parallelisme,
+                mode_par_defaut: brut.file_commits.mode_par_defaut,
+                option_erreur_par_defaut: brut.file_commits.option_erreur_par_defaut,
+            },
+            flotte: FlotteJ8 {
+                memoire_max_mio: brut.flotte.memoire_max_mio,
+                connexions_max: brut.flotte.connexions_max,
+                parallelisme_max: brut.flotte.parallelisme_max,
+            },
+            mise_a_jour: MiseAJourJ8 {
+                commande_redemarrage: brut.mise_a_jour.commande_redemarrage,
+            },
+            serveur: ServeurJ8 {
+                socket_controle: brut.serveur.socket_controle,
+            },
         },
     })
 }
@@ -1548,5 +1885,43 @@ mod tests {
             1_048_576
         );
         let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    #[test]
+    fn config_j8_valeurs_par_defaut() {
+        let chemin = env::temp_dir().join(format!("nos-j8-defauts-{}.yaml", std::process::id()));
+        std::fs::write(&chemin, "version: 1\n").expect("configuration écrite");
+        let configuration = charger_j4(&chemin).expect("configuration J8 par défaut");
+        assert_eq!(configuration.j8.flotte.memoire_max_mio, 512);
+        assert_eq!(configuration.j8.file_commits.parallelisme, 16);
+        assert!(configuration.j8.grappe.is_none());
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    #[test]
+    fn config_j8_refuse_tls_desactive() {
+        let chemin = env::temp_dir().join(format!("nos-j8-tls-{}.yaml", std::process::id()));
+        std::fs::write(&chemin, "version: 1\ngrappe: {tls: false}\n")
+            .expect("configuration écrite");
+        assert!(charger_j4(&chemin).is_err());
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    #[test]
+    fn config_j8_refuse_cle_inconnue() {
+        let chemin = env::temp_dir().join(format!("nos-j8-cle-{}.yaml", std::process::id()));
+        std::fs::write(&chemin, "version: 1\ngrappe: {mot_de_passe: secret}\n")
+            .expect("configuration écrite");
+        assert!(charger_j4(&chemin).is_err());
+        let _ = std::fs::remove_file(chemin);
+    }
+
+    #[test]
+    fn config_j8_secrets_jamais_dans_le_fichier() {
+        let chemin = env::temp_dir().join(format!("nos-j8-secret-{}.yaml", std::process::id()));
+        std::fs::write(&chemin, "version: 1\nserveur: {mot_de_passe: secret}\n")
+            .expect("configuration écrite");
+        assert!(charger_j4(&chemin).is_err());
+        let _ = std::fs::remove_file(chemin);
     }
 }
