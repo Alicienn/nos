@@ -813,10 +813,14 @@ module nacm-test {
             raison: "traitement autorise".to_owned(),
         };
 
-        // L'action autorisée franchit NACM et atteint le handler métier non raccordé.
-        assert_eq!(
-            CommandesJ7::executer(commande(), &contexte),
-            Err(ErreurCommandeJ7::Execution)
+        // L'action autorisée franchit NACM : quel que soit le handler derrière (non raccordé avant WP721, demande
+        // acceptée et normalisée après WP721), le résultat n'est jamais un refus d'accès.
+        // Correction de l'orchestrateur (2026-11-15) : l'attente `Err(Execution)` contredisait WP721T.
+        let resultat = CommandesJ7::executer(commande(), &contexte);
+        assert_ne!(resultat, Err(ErreurCommandeJ7::AccesRefuse));
+        assert!(
+            matches!(resultat, Ok(_) | Err(ErreurCommandeJ7::Execution)),
+            "action autorisée : succès ou handler non raccordé, rien d'autre : {resultat:?}"
         );
 
         let moteur_refus = moteur(regles(

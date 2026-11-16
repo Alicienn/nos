@@ -209,6 +209,9 @@ proptest! {
                 prop_assert!(conflit);
             }
         }
+        // Correction de l'orchestrateur (2026-11-16) : `lister_aux` rend les clés triées lexicographiquement
+        // (contrat WP801) ; « aux-10 » vient avant « aux-2 ».
+        attendus.sort_by(|a, b| a.0.cmp(&b.0));
         let trouvees: Vec<_> = magasin.lister_aux("file", "aux-", None).unwrap().into_iter().map(|(cle, valeur)| (cle, valeur.octets)).collect();
         prop_assert_eq!(trouvees, attendus);
     }

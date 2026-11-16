@@ -13,7 +13,11 @@ use nos_server::{assemblage::Serveur, config, observabilite};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    ExitCode::from(code_sortie(lancer().await))
+    let resultat = lancer().await;
+    if let Err(erreur) = observabilite::otlp_vidage_avant_sortie() {
+        tracing::warn!(erreur = %erreur, "vidage OTLP avant arrêt impossible");
+    }
+    ExitCode::from(code_sortie(resultat))
 }
 
 fn code_sortie(resultat: anyhow::Result<u8>) -> u8 {
@@ -27,8 +31,12 @@ fn code_sortie(resultat: anyhow::Result<u8>) -> u8 {
 }
 
 async fn lancer() -> anyhow::Result<u8> {
-    observabilite::installer()?;
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let endpoint_cli = arguments
+        .windows(2)
+        .find_map(|paire| (paire[0] == "--otlp").then(|| paire[1].as_str()));
+    let endpoint_env = std::env::var("NOS_OTLP_ENDPOINT").ok();
+    observabilite::installer_avec_otlp(endpoint_cli.or(endpoint_env.as_deref()))?;
     lancer_avec(arguments).await
 }
 
@@ -46,6 +54,11 @@ async fn lancer_avec(arguments: Vec<String>) -> anyhow::Result<u8> {
             .is_some_and(|nom| nom == "j5.yaml")
         {
             "J5"
+        } else if std::path::Path::new(chemin)
+            .file_name()
+            .is_some_and(|nom| nom == "j7.yaml")
+        {
+            "J7"
         } else {
             if std::path::Path::new(chemin)
                 .file_name()
@@ -251,6 +264,16 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         &j4.niveaux_support_profils,
     )?);
     base.reprendre_au_demarrage().await?;
+    let base_persistance = std::sync::Arc::clone(&base);
+    let tache_persistance_alarmes = tokio::spawn(async move {
+        let mut intervalle = tokio::time::interval(std::time::Duration::from_millis(250));
+        loop {
+            intervalle.tick().await;
+            if base_persistance.persister_alarmes_j7().is_err() {
+                tracing::warn!("échec de persistance des alarmes J7; nouvelle tentative planifiée");
+            }
+        }
+    });
     let pont_python = if let Some(compat) = j4.compat.as_ref() {
         Some(demarrer_compat_j6(compat, &base).await?)
     } else {
@@ -361,6 +384,11 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         let _ = tache.await;
     }
     portes.arreter().await;
+    tache_persistance_alarmes.abort();
+    let _ = tache_persistance_alarmes.await;
+    if base.persister_alarmes_j7().is_err() {
+        tracing::warn!("vidage final des alarmes J7 impossible");
+    }
     if let Some(pont) = pont_python {
         pont.arreter().await;
     }
@@ -558,10 +586,8 @@ fn preparer_commande(
         return Ok(None);
     }
     let (configuration, commande) = config::charger_j2(arguments)?;
-    if configuration.otlp.is_some() {
-        anyhow::bail!(
-            "l'export OTLP est reporté hors J2 par le contrat WP203 final; aucun SDK OTLP n'est déclaré pour nos-server"
-        );
+    if configuration.otlp.is_some() && aide_seule(&commande) {
+        anyhow::bail!("--otlp ne s'applique pas à une commande d'aide");
     }
     if aide_seule(&commande) {
         return Ok(None);
