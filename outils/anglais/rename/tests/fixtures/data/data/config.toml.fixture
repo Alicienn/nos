@@ -1,0 +1,4 @@
+old_key = "value"
+
+[old_key.child]
+other = "old_key"

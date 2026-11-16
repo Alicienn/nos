@@ -1,0 +1,25 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct NetworkConfig {
+    pub new_key: String,
+    #[serde(rename = "fixed-name")]
+    pub fixed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceState {
+    NewState,
+    OldState,
+}
+
+pub struct PlainType { pub new_key: String }
+
+impl Serialize for ManualType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where S: serde::Serializer { serializer.serialize_unit() }
+}
+
+pub struct ManualType;

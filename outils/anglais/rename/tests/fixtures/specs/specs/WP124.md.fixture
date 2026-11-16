@@ -1,0 +1,6 @@
+---
+id: WP124
+statut: termine
+owns: [old/file.rs]
+---
+Verify: cargo test --test old_test
