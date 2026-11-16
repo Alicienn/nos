@@ -865,8 +865,19 @@ fn apply(a: &Args) -> Result<i32, (i32, String)> {
     for (p, b) in &plan {
         if p.exists() && !b.is_empty() {
             let s = String::from_utf8_lossy(b);
-            if p.extension().is_some_and(|x| x == "rs") && syn::parse_file(&s).is_err() {
-                return Err((3, format!("{}: rewritten Rust does not parse", p.display())));
+            if p.extension().is_some_and(|x| x == "rs")
+                && let Err(e) = syn::parse_file(&s)
+            {
+                let at = e.span().start();
+                return Err((
+                    3,
+                    format!(
+                        "{}:{}:{}: rewritten Rust does not parse: {e}",
+                        p.display(),
+                        at.line,
+                        at.column + 1
+                    ),
+                ));
             }
         }
     }
@@ -1106,6 +1117,50 @@ fn transform_rust(
             out.push_str(&rewrite_doc_refs(part, map));
             i = end;
             continue;
+        }
+        // raw strings (`r"…"`, `r#"…"#`, `br##"…"##`): they end at `"` followed by the same number of `#`
+        let token_start = i == 0 || !is_word_byte(bytes[i - 1]);
+        let after_b = if bytes[i] == b'b' { i + 1 } else { i };
+        if token_start && bytes.get(after_b) == Some(&b'r') {
+            let mut j = after_b + 1;
+            while bytes.get(j) == Some(&b'#') {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'"') {
+                let hashes = j - after_b - 1;
+                let mut closing = String::from("\"");
+                closing.push_str(&"#".repeat(hashes));
+                let end = src[j + 1..]
+                    .find(&closing)
+                    .map(|n| j + 1 + n + closing.len())
+                    .unwrap_or(bytes.len());
+                out.push_str(&rewrite_captures(&src[i..end], map));
+                i = end;
+                continue;
+            }
+        }
+        // character literals (`'x'`, `'\n'`, `'\u{e9}'`, `b'd'`) are copied as they are; a lifetime (`'a`) is
+        // not a literal and its name is handled like any identifier
+        if bytes[i] == b'\'' {
+            let end = if bytes.get(i + 1) == Some(&b'\\') {
+                src[i + 2..]
+                    .char_indices()
+                    .take(12)
+                    .find(|(_, c)| *c == '\'')
+                    .map(|(n, _)| i + 2 + n + 1)
+            } else {
+                src[i + 1..]
+                    .chars()
+                    .next()
+                    .map(|c| i + 1 + c.len_utf8())
+                    .filter(|&k| bytes.get(k) == Some(&b'\''))
+                    .map(|k| k + 1)
+            };
+            if let Some(end) = end {
+                out.push_str(&src[i..end]);
+                i = end;
+                continue;
+            }
         }
         if bytes[i] == b'"' {
             let mut end = i + 1;
